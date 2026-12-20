@@ -208,6 +208,8 @@ type Subject {
   previousNumbers: [Int!]!
   preexistingNumbers: [Int!]! = []
   priorRound: Int! = 0
+  scopeNote: String! = ""
+  rangeDiff: String! = ""
 }
 
 """
@@ -376,11 +378,32 @@ and a thorough gate for a later pipeline stage.
 """
 type Reviewer {
   # Public for roles, the gate or checks; never tools.
-  let plumbing = ["finder", "editor", "quick", "subagentExpertise", "gateExpertise", "gateRun", "tally", "sanitizeFailure"]
+  let plumbing = ["finder", "editor", "quick", "subagentExpertise", "gateExpertise", "gateRun", "tally", "sanitizeFailure", "rangeDiff", "previewTask"]
 
   # Exercise provider diagnostics without a failing model request.
   sanitizeFailure(message: String!): String! {
     failureReason(message)
+  }
+
+  # Compute a git range-diff comparing pre-rebase commits (oldFork..oldHead)
+  # against post-rebase commits (newFork..newHead) relative to base.
+  rangeDiff(base: GitRef!, oldHead: GitRef!, newHead: GitRef!): String! {
+    computeRangeDiff(base, oldHead, newHead)
+  }
+
+  # Preview the general finder's task for operation-aware gate scoping checks
+  # without spawning any agent or model.
+  previewTask(
+    source: Workspace!, head: GitRef!, base: GitRef!,
+    briefing: String! = "", scopeNote: String! = "",
+    rebaseFrom: GitRef = null, rebaseNew: GitRef = null,
+  ): String! {
+    let s = prepare(source, head, base, null, briefing, "", defaultMaxRounds)
+    s.scopeNote = scopeNote.trimSpace
+    if (rebaseFrom != null) {
+      s.rangeDiff = computeRangeDiff(base, rebaseFrom!, rebaseNew ?? s.tip)
+    }
+    finderTask("general", s)
   }
   # The gate's triage key; see new.
   let jevKey: Secret = null
@@ -558,6 +581,12 @@ type Reviewer {
     # Omit checkpoint for a standalone review. The factory always supplies
     # it, and reattaches private capabilities separately after registration.
     checkpoint: String = null, grants: String! = "",
+    # Operation-aware gate scoping context: scope description and optional
+    # pre-rebase commit ref (and post-rebase target ref, defaulting to head)
+    # for computing git range-diff on rebase: true updates.
+    scopeNote: String! = "",
+    rebaseFrom: GitRef = null,
+    rebaseNew: GitRef = null,
   ): GateRun! @cache(policy: FunctionCachePolicy.NEVER) {
     if (finders < 1 or finders > maxFinders) { raise "invalid finder count" }
     # Only fast-forward stack updates can safely use the aggregate delta.
@@ -573,6 +602,10 @@ type Reviewer {
     s.priorRound = priorRound
     s.previousNumbers = previousNumbers
     s.preexistingNumbers = preexistingNumbers
+    s.scopeNote = scopeNote.trimSpace
+    if (rebaseFrom != null) {
+      s.rangeDiff = computeRangeDiff(base, rebaseFrom!, rebaseNew ?? s.tip)
+    }
     let empty = s.files.isEmpty and previousNumbers.isEmpty and (!stack or s.sinceSha != "")
     let count = if (empty) { 0 } else if (s.recheck) { 1 } else { finders }
     # The private fold goes to both roles, not to the triage service.
@@ -921,6 +954,15 @@ let finderTask(angle: String!, s: Subject!): String! {
   if (round != "") {
     parts += ["", round]
   }
+  if (s.rangeDiff != "") {
+    parts += [
+      "",
+      "Rebase range-diff against pre-rebase commits (focus on conflict resolutions, altered or dropped hunks marked !, <, >, and semantic drift rather than re-reviewing unchanged commits marked =):",
+      "```diff",
+      firstLines(s.rangeDiff, maxPatchLines),
+      "```",
+    ]
+  }
   parts += [
     "",
     "Commits in the range:",
@@ -943,7 +985,36 @@ let finderTask(angle: String!, s: Subject!): String! {
 
 # What a sub-agent is reviewing, and where.
 let subjectLine(s: Subject!): String! {
-  `The subject is the commit range ${s.forkSha}..${s.headSha}: from the merge base with the base branch to head, like a pull request's diff. Your workspace is a private copy of head (${s.headSha}); its history includes the merge base, so you can read any file at either end.`
+  let baseLine = `The subject is the commit range ${s.forkSha}..${s.headSha}: from the comparison base to head. Your workspace is a private copy of head (${s.headSha}); its history includes the comparison base, so you can read any file at either end.`
+  if (s.scopeNote == "") { baseLine } else { baseLine + "\n\n" + s.scopeNote }
+}
+
+let computeRangeDiff(base: GitRef!, oldHead: GitRef!, newHead: GitRef!): String! {
+  let oldSha = oldHead.commitSha rescue { e: Error! => return "" }
+  let newSha = newHead.commitSha rescue { e: Error! => return "" }
+  let oldFork = oldHead.commonAncestor(other: base).commitSha rescue { e: Error! => return "" }
+  let newFork = newHead.commonAncestor(other: base).commitSha rescue { e: Error! => return "" }
+  if (oldSha == "" or newSha == "" or oldFork == "" or newFork == "") {
+    return ""
+  }
+  let ran = container
+    .from("alpine:3.22")
+    .withExec(["apk", "add", "--no-cache", "git"])
+    .withDirectory("/new", newHead.tree(discardGitDir: false, depth: 0))
+    .withDirectory("/old", oldHead.tree(discardGitDir: false, depth: 0))
+    .withEnvVariable("OLD_FORK", oldFork)
+    .withEnvVariable("OLD_HEAD", oldSha)
+    .withEnvVariable("NEW_FORK", newFork)
+    .withEnvVariable("NEW_HEAD", newSha)
+    .withExec(["sh", "-c", "sh -ec \"$1\" || exit 1", "sh", '''
+      cd /new
+      git -c safe.directory="*" fetch --no-tags -q /old HEAD
+      git -c safe.directory="*" range-diff --no-color "${OLD_FORK}..${OLD_HEAD}" "${NEW_FORK}..${NEW_HEAD}"
+    '''], expect: ReturnType.ANY)
+  if (ran.exitCode != 0) {
+    return ""
+  }
+  ran.stdout.trimSpace
 }
 
 let diffHeading(s: Subject!): String! {
@@ -983,8 +1054,20 @@ let editorTask(s: Subject!, kept: [Finding!]!): String! {
     gateStandard,
     if (s.sinceSha == "") { "" } else { `For new issues and promotions judge causedByChange against ${s.sinceSha}..${s.headSha} only. Keep serious discoveries outside that delta for owner review.` },
     "",
-    `The change under review is the commit range ${s.forkSha}..${s.headSha}. Your workspace is a private copy of head (${s.headSha}); its history includes the merge base.` +
-      (if (s.round == 1) { "" } else { ` This is round ${toString(s.round)} of the review: a finding that restates one of the previous round's says so.` }),
+    `The change under review is the commit range ${s.forkSha}..${s.headSha}. Your workspace is a private copy of head (${s.headSha}); its history includes the comparison base.` +
+      (if (s.round == 1) { "" } else { ` This is round ${toString(s.round)} of the review: a finding that restates one of the previous round's says so.` }) +
+      (if (s.scopeNote == "") { "" } else { "\n\n" + s.scopeNote }),
+  ]
+  if (s.rangeDiff != "") {
+    parts += [
+      "",
+      "Rebase range-diff against pre-rebase commits:",
+      "```diff",
+      firstLines(s.rangeDiff, maxPatchLines),
+      "```",
+    ]
+  }
+  parts += [
     "",
     "Commits in the range:",
     s.commits.map { c => "- " + c }.join("\n"),

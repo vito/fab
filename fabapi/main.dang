@@ -630,7 +630,9 @@ type Fab {
   allowed; independent parallel or branching PRs belong in separate
   workstreams); `repo` and `base` are inferred when omitted. Set `adopt: true`
   to take ownership of the listed PRs (default `false` keeps them external
-  and preserves descriptions).
+  and preserves descriptions). Set `reviewOnly: true` alongside `prs` to enter
+  the review gate directly without spawning a builder, producing a private
+  final report with zero GitHub writes (steering later enters build normally).
   """
   startWorkstream(
     """
@@ -670,6 +672,12 @@ type Fab {
     """
     adopt: Boolean! = false,
     """
+    Start directly at the review gate for the listed `prs` without spawning a
+    builder. Runs the gate over the PR/stack diff, writes the private final
+    report, and finishes in done with zero GitHub writes. Requires `prs`.
+    """
+    reviewOnly: Boolean! = false,
+    """
     Notes in other scopes it waits on (ids). Omit to keep the adopted
     TASK's dependencies; [] clears them.
     """
@@ -699,6 +707,9 @@ type Fab {
     let deps = blockedBy
     let ctxs = context
     let prList = (prs ?? []).map { p => p.trimSpace }.filter { p => p != "" }
+    if (reviewOnly and prList.isEmpty) {
+      raise "startWorkstream: reviewOnly requires prs"
+    }
     let repoVal = (repo ?? "").trimSpace
     if (repoVal == "" and prList.isEmpty) {
       raise "startWorkstream: repo is required unless prs are given"
@@ -712,6 +723,7 @@ type Fab {
       base: baseVal,
       prs: prList,
       adopt: adopt,
+      reviewOnly: reviewOnly,
       blockedBy: if (deps != null) { deps.map { b => clean(b) } } else { null },
       context: if (ctxs != null) { ctxs.map { c => clean(c) } } else { null },
       model: model ?? "",

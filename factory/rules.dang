@@ -10,12 +10,14 @@ let phases: [String!]! = ["intake", "build", "gate", "deliver", "done", "failed"
 # each canned scenario's transitions are listed here.
 let edges: [Edge!]! = [
   Edge(from: "intake", to: "build"),
+  Edge(from: "intake", to: "gate"),
   Edge(from: "intake", to: "failed"),
   Edge(from: "build", to: "gate"),
   Edge(from: "build", to: "done"),
   Edge(from: "build", to: "failed"),
   Edge(from: "gate", to: "build"),
   Edge(from: "gate", to: "deliver"),
+  Edge(from: "gate", to: "done"),
   Edge(from: "gate", to: "failed"),
   Edge(from: "deliver", to: "done"),
   Edge(from: "deliver", to: "build"),
@@ -214,7 +216,7 @@ let workFor(s: State!, e: Event!): String! {
     return ""
   }
   if (e.kind == "created") {
-    return if (phase == "intake") { "builder" } else { "" }
+    return if (phase == "intake" and !s.workstream.reviewOnly) { "builder" } else { "" }
   }
   if (e.kind == "agent-settled") {
     let h = e.handle ?? ""
@@ -231,7 +233,7 @@ let workFor(s: State!, e: Event!): String! {
     if (work != null and !work.again) { return "" }
     if (phase == "gate" and s.pendingKickback) { return "kickback" }
     # A tick in intake retries the spawn a failed `created` step never made.
-    return if (phase == "intake" or phase == "build") { "builder" } else if (phase == "gate") { "gate" } else if (phase == "deliver") { "deliver" } else { "" }
+    return if (phase == "intake") { if (s.workstream.reviewOnly) { "" } else { "builder" } } else if (phase == "build") { "builder" } else if (phase == "gate") { "gate" } else if (phase == "deliver") { "deliver" } else { "" }
   }
   if (e.kind == "answered") {
     if (kicksBack(s, e)) {
@@ -248,9 +250,9 @@ let workFor(s: State!, e: Event!): String! {
   }
   if (e.kind == "steer") {
     # Check the builder is live before sending; with none, the steer only
-    # joins the brief.
+    # joins the brief unless steering a review-only workstream into build.
     let text = (e.text ?? "").trimSpace
-    return if (text != "" and builderOf(s) != null) { "liveness" } else { "" }
+    return if (text != "" and (builderOf(s) != null or (s.workstream.reviewOnly and phase != "intake"))) { "liveness" } else { "" }
   }
   ""
 }
@@ -439,6 +441,14 @@ let created(d: Step!, o: Observed!): Step! {
       q.assigned = true
       q
     } else { p }
+  }
+  if (r.state.workstream.reviewOnly) {
+    let active = activeOpenPulls(r.state)
+    if (active.isEmpty) {
+      return r.fail("gate", "review-only workstream requires at least one open pull request")
+    }
+    let labels = active.map { p => pullLabel(p) }.join(", ")
+    return r.move("gate", `review-only workstream for ${labels}: entering gate without a builder`).andTick
   }
   building(r, o)
 }
@@ -942,31 +952,49 @@ let gating(d: Step!, o: Observed!): Step! {
     d.state.plan = o.plan
     return checkpoint(d.state, work)
   }
+  let pinnedScope = if (d.state.gateWork != null) { d.state.gateWork!.scope } else { null }
   d.state.gateWork = null
+  # Compute preScope against the refreshed plan from observe() so observe() and
+  # gating() always agree on whether code review finders were skipped.
+  let scopeState = d.state
+  if (o.plan != null) {
+    scopeState.plan = continuedPlan(d.state, o.plan!)
+  }
+  let preScope = pinnedScope ?? gateScopeOf(scopeState)
+  # Metadata-only edit (no commit changes, no prior BLOCK to recheck): skip code
+  # review finders and proceed straight to Delivery Preview / Deliver.
+  if (pinnedScope == null and preScope.mode == "metadata-only" and o.review == null and o.gate == null) {
+    let r = d
+    if (o.plan != null) {
+      r.state.plan = scopeState.plan
+    }
+    return enterDeliver(r.note("metadata-only edit: skipped code review finders"), "metadata-only edit: skipped code review finders")
+  }
   let review = o.review
   let head = o.head ?? ""
   let n = d.state.round.gate + 1
   # Only old canned observations have a report without records.
-  let verdict = if (review != null) { reviewVerdict(d.state.lastGate, review) } else { o.legacyVerdict ?? "INCOMPLETE" }
+  let verdict = if (review != null) { reviewVerdict(rechecks(d.state, d.state.lastGate, preScope), review) } else { o.legacyVerdict ?? "INCOMPLETE" }
   let report = if (review != null) { verdict + " · " + review.body } else { o.gate ?? "" }
   let r = d
   if (o.plan != null or r.state.pendingOps.isEmpty) {
     r.state.plan = continuedPlan(d.state, o.plan ?? planAt(d.state, head))
   }
-  let g = LastGate(round: n, head: head, verdict: verdict, report: report, boundaries: boundaries(r.state),
-    branches: activeLayers(r.state).map { l => l.branch },
-    review: if (review != null) { verify(d.state, n, review) } else { null })
+  let scope = pinnedScope ?? gateScopeOf(r.state)
+  let reviewedLayers = if (scope.layers.isEmpty) { activeLayers(r.state) } else { scope.layers }
+  let g = LastGate(round: n, head: head, verdict: verdict, report: report, boundaries: scopeBoundaries(r.state, scope),
+    branches: reviewedLayers.map { l => l.branch },
+    review: if (review != null) { verify(d.state, n, review, scope) } else { null })
   r.agents = r.agents + o.gateAgents.map { a => StepAgent(handle: a.handle, name: `r${toString(n)}/${a.name}`, role: "gate", unit: a.unit) }
   r.state.round.gate = n
   if (verdict == "PASS" or verdict == "BLOCK") {
     r.state.gates = gatesOf(d.state).reject { x => x.round == n } + [g]
     r.state.lastGate = g
     r.state.ownerRepair = null
-    let reviewed = activeLayers(r.state)
     r.state.prs = r.state.prs.map { p =>
       let op = pendingOpForPull(r.state, p)
-      let l = reviewed.find { x => x.branch == p.branch }
-      let revHead = if (op != null and op.fromHead != "") { op.fromHead } else if (l != null) { l.head } else { "" }
+      let l = reviewedLayers.find { x => x.branch == p.branch }
+      let revHead = if (l != null and op != null and op.fromHead != "") { op.fromHead } else if (l != null) { l.head } else { "" }
       if (revHead != "" and !p.retired and (p.state == "" or p.state == "OPEN")) {
         let q = p
         q.lastReviewedHead = revHead
@@ -978,6 +1006,12 @@ let gating(d: Step!, o: Observed!): Step! {
   } else if (review != null) {
     r.state.incomplete = r.state.incomplete + [g]
     if (verdict == "FAILED") { return r.fail("gate", "No finder completed the review." + incompleteDetails(g)) }
+  }
+  # Review-only workstream: finish directly in done with the private final
+  # reporter and zero GitHub writes (on either PASS or BLOCK).
+  if (r.state.workstream.reviewOnly and (verdict == "PASS" or verdict == "BLOCK")) {
+    let reason = `review-only gate round ${toString(n)}: ${verdict} at ${short(head)} (no GitHub changes)`
+    return keepReporter(withReporter(r.move("done", reason), o))
   }
   if (verdict == "PASS") {
     return enterDeliver(r, `gate round ${toString(n)} passed ${short(head)}`)
@@ -1000,6 +1034,15 @@ let gating(d: Step!, o: Observed!): Step! {
       ["Kick back once more", "Accept risk and deliver a draft", "Stop"],
       "Kick back once more",
       true,
+    )
+  }
+  if (r.state.workstream.reviewOnly) {
+    return r.ask(
+      "gate-incomplete",
+      `Review-only gate round ${toString(n)} on ${branchOf(r.state)} reached no verdict ("${verdict}"): the review did not finish. Rerun it, or finish without a verdict?` + incompleteDetails(g),
+      ["Rerun the gate", "Finish without a verdict"],
+      "Rerun the gate",
+      false,
     )
   }
   r.ask(
@@ -2275,6 +2318,9 @@ let answered(d: Step!, e: Event!, o: Observed!, prov: Provenance! = Provenance()
   }
   if (q.kind == "gate-incomplete") {
     if (i == 1) {
+      if (r.state.workstream.reviewOnly) {
+        return r.move("done", "the owner chose to finish review-only workstream without a gate verdict")
+      }
       return enterDeliver(r, "the owner chose to deliver without a gate verdict")
     }
     let rerun = if (ignored == "") { r } else { r.note(ignored) }
@@ -2436,9 +2482,11 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
     r.state.pendingGroups = []
   }
   let b = builderOf(r.state)
-  if (b == null) {
+  let startingFromReviewOnly = b == null and r.state.workstream.reviewOnly and r.state.workstream.phase != "intake"
+  if (b == null and !startingFromReviewOnly) {
     return r.note("no builder yet: the steer was added to the brief")
   }
+  r.state.workstream.reviewOnly = false
   r.state = forSteer(r.state)
   # The last published revision stays readable, not current. Stop
   # accepting a superseded writer even before the next gate runs.
@@ -2450,13 +2498,15 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
     images = f.images + images
     groups = f.imageGroups + groups
   }
-  let steer = Send(agent: b.handle, message: steerMessage(r.state, batchText(batch)), resume: true, images: images, imageGroups: groups)
   let phase = r.state.workstream.phase
   let err = o.error
   if (err != null) {
     # Through build, as a failed send is: done -> failed is no transition.
     let moved = if (phase == "build" or phase == "failed") { r } else { r.move("build", "steered by the owner") }
-    return sendFailed(moved, err, [steer], batch)
+    let undelivered: [Send!]! = if (b != null) {
+      [Send(agent: b!.handle, message: steerMessage(r.state, batchText(batch)), resume: true, images: images, imageGroups: groups)]
+    } else { [] }
+    return sendFailed(moved, err, undelivered, batch)
   }
   if (phase == "deliver" or phase == "done") {
     # New work after delivery: the kick-back budget starts over.
@@ -2464,19 +2514,26 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
   }
   let spawned = o.spawned
   if (spawned != null) {
-    # The old builder is gone (its session released, say): a new one started
-    # on the branch head with the steer in its task, so nothing is sent.
+    # The old builder is gone (or this was a review-only workstream): a new one
+    # started on the branch head with the steer in its task, so nothing is sent.
     r = r.withBuilder(spawned)
     if (phase != "build") {
       r = r.move("build", `steered by the owner: builder ${spawned} spawned on ${branchOf(r.state)}`)
     }
     return r.waitOn(spawned)
   }
+  if (b == null) {
+    if (phase != "build") {
+      r = r.move("build", "steered by the owner")
+    }
+    return r.andTick
+  }
+  let steer = Send(agent: b!.handle, message: steerMessage(r.state, batchText(batch)), resume: true, images: images, imageGroups: groups)
   r.sends += [steer]
   if (phase != "build") {
     r = r.move("build", "steered by the owner")
   }
-  r.waitOn(b.handle)
+  r.waitOn(b!.handle)
 }
 
 # A new builder's task addition for a steer.
@@ -3020,7 +3077,7 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
   # A replacement inherits the build's assignment, even after partial answers.
   if (!kickback and g != null and s.round.repairGate == g.round) {
     parts += ["", kickBackMessage(s, s.ownerRepair.guidance ?? "", guidance != "")]
-  } else if (!kickback and resuming and g != null) {
+  } else if (!kickback and (resuming or s.lastBuild == null) and g != null) {
     parts += [
       "",
       `Historical review at ${short(g.head)} (round ${g.round}: ${g.verdict}). Context only: do not fix, answer or file tasks for these findings unless separately assigned.`,
@@ -3129,22 +3186,33 @@ let steerMessage(s: State!, text: String!): String! {
   ] + clearedPreview + pendingOpsSummary(s)).join("\n")
 }
 
-# What the gate is told about the change: the brief, the stack's layers
-# (each layer's own range, so findings can say which layer they belong to),
-# and the builder's report and answers to earlier findings.
+# What the gate is told about the change: the brief, the operation-aware scope,
+# the stack's reviewed layers (each layer's own range, so findings can say which
+# layer they belong to), and the builder's report and answers to earlier findings.
 let gateBriefing(s: State!): String! {
   let parts = [s.workstream.title, "", assignmentBrief(s)]
-  let ls = activeLayers(s)
+  let scope = gateScopeOf(s)
+  let ls = if (scope.layers.isEmpty) { activeLayers(s) } else { scope.layers }
   if (!mergedPrefix(s).isEmpty) {
     parts += ["", `Review only the remaining change from ${s.workstream.base} to ${branchOf(s)}. Lower PRs already merged; verify assigned fixes in the remaining change, not by reviewing merged code.`]
   }
+  let scopeNote = gateScopeNote(s, scope)
+  if (scopeNote != "") {
+    parts += ["", scopeNote]
+  }
   if (ls.length > 1) {
-    parts += ["", `The change is a stack of ${toString(ls.length)} pull requests, reviewed here as one range (${s.workstream.base}..${ls[ls.length - 1]!.branch}). Each layer is its own pull request and should stand on its own (build and pass its checks without the layers above it). In recordFinding, set layer to the number of the layer that introduced the problem. Omit it for shared or uncertain findings:`]
+    let rangeBase = if (scope.baseLabel != "") { scope.baseLabel } else { s.workstream.base }
+    parts += ["", `The reviewed change is a stack of ${toString(ls.length)} pull requests, reviewed here as one range (${rangeBase}..${ls[ls.length - 1]!.branch}). Each layer is its own pull request and should stand on its own (build and pass its checks without the layers above it). In recordFinding, set layer to the number of the layer that introduced the problem. Omit it for shared or uncertain findings:`]
     parts += ls.map { l, i =>
       let below = layerBaseFor(s, l)
       let at = if (l.head == "") { "" } else { ` (head ${short(l.head)})` }
       `- layer ${toString(i + 1)}: ${l.branch}${at}, its own diff ${below}..${l.branch}` + (if (l.title == "") { "" } else { `: ${l.title}` })
     }
+  } else if (ls.length == 1 and !scope.omittedLayers.isEmpty) {
+    let only = ls[0]!
+    let below = layerBaseFor(s, only)
+    let at = if (only.head == "") { "" } else { ` (head ${short(only.head)})` }
+    parts += ["", `Reviewed layer: ${only.branch}${at}, diff ${below}..${only.branch}` + (if (only.title == "") { "" } else { `: ${only.title}` })]
   }
   let b = s.lastBuild
   if (b != null) {
@@ -3152,7 +3220,7 @@ let gateBriefing(s: State!): String! {
       parts += ["", "The builder's report (the author's answers to earlier findings, if any):", "", b.reply]
     }
   }
-  let g = rechecks(s, s.lastGate)
+  let g = rechecks(s, s.lastGate, scope)
   if (g != null) {
     let numbers = gateFindings(g).map { f => f.number }
     let mine = s.answers.filter { a => a.round == g.round and numbers.contains(a.finding) }
@@ -3165,7 +3233,7 @@ let gateBriefing(s: State!): String! {
     parts += ["", `Verify the assigned repair from round ${repair.round} in this change, even if its original PR has merged.`]
     parts += ownerInstructions(repair.guidance, repair.updates)
   }
-  parts += previousFixes(s).map { a => `Fix ${reference(a.round, a.finding)} in ${a.commit}` }
+  parts += previousFixes(s, scope).map { a => `Fix ${reference(a.round, a.finding)} in ${a.commit}` }
   parts.join("\n").trimSpace
 }
 
@@ -3379,7 +3447,9 @@ let footerFor(s: State!, p: Provenance!, layer: Layer!, pr: Pull): String! {
     lines += traces + [""]
   }
   if (gs.isEmpty) {
-    lines += ["The review gate reached no verdict; the owner chose to deliver anyway.", ""]
+    if (s.round.gate > 0) {
+      lines += ["The review gate reached no verdict; the owner chose to deliver anyway.", ""]
+    }
     lines += ["<sub>Built by fab.</sub>"]
     return lines.join("\n")
   }
@@ -3450,7 +3520,7 @@ let reporterTask(s: State!, pulls: [Pull!]!): String! {
     if (s.mergedBefore != "") {
       `Your workspace is ${repoSlug(w.repo)} on ${w.base} after the stack merged. Inspect the merged changes and history. Distinguish the merged tip (${latestPull(s, branchOf(s)).head ?? "unknown"}) from the reviewed heads. Do not change or push anything.`
     } else {
-      `Your workspace is ${repoSlug(w.repo)} at the head of ${branchOf(s)} (detached). Read the code and commits (log against ${w.base}) to explain the change accurately. If the evidence contradicts a claim, say what it shows. Do not change or push anything.`
+      `Your workspace is ${builderHeadRepo(s)} at the head of ${branchOf(s)} (detached). Read the code and commits (log against ${w.base}) to explain the change accurately. If the evidence contradicts a claim, say what it shows. Do not change or push anything.`
     },
     "",
     "The pull requests:",
@@ -3473,7 +3543,8 @@ let reporterTask(s: State!, pulls: [Pull!]!): String! {
   }
   # lastGate can be an older verdict after an incomplete review.
   let current = gatesOf(s).find { g => g.round == s.round.gate }
-  let outcome = `Delivery gate round ${s.round.gate}: `
+  let isReviewOnly = s.workstream.reviewOnly and s.round.build == 0
+  let outcome = if (isReviewOnly) { `Review-only gate round ${s.round.gate}: ` } else { `Delivery gate round ${s.round.gate}: ` }
   if (s.mergedBefore == "review") {
     parts += ["", "The stack merged before review of this build."]
     let attempt = s.incomplete.find { g => g.round == s.round.gate }
@@ -3485,13 +3556,21 @@ let reporterTask(s: State!, pulls: [Pull!]!): String! {
     parts += ["", `The stack merged before repair. Gate round ${s.round.gate} recorded BLOCK at ${short(s.lastGate!.head)}. The BLOCK stands; no draft delivery decision was made.`]
     let attention = current.review.attention ?? ""
     if (attention != "") { parts += ["", attention] }
+  } else if (s.round.gate == 0) {
+    parts += ["", "Metadata-only pull request update (no commit changes; code review finders skipped)."]
   } else if (current == null) {
     parts += ["", outcome + "Review incomplete. The owner chose draft delivery without a verdict."]
     let attempt = s.incomplete.find { g => g.round == s.round.gate }
     if (attempt != null) { parts += [incompleteDetails(attempt)] }
   } else {
     parts += ["", outcome + current.verdict]
-    if (current.verdict == "BLOCK") {
+    if (isReviewOnly) {
+      if (current.verdict == "BLOCK") {
+        parts += ["Review-only run (zero GitHub changes made). The gate verdict is BLOCK; steer this workstream to have a builder implement fixes."]
+      } else {
+        parts += ["Review-only run (zero GitHub changes made)."]
+      }
+    } else if (current.verdict == "BLOCK") {
       parts += ["The owner accepted the risk and chose draft delivery. The BLOCK stands."]
     }
     let review = current.review

@@ -97,6 +97,9 @@ func InitialState(w Workstream) map[string]any {
 	if w.Effort != "" {
 		ws["effort"] = w.Effort
 	}
+	if w.ReviewOnly {
+		ws["reviewOnly"] = true
+	}
 	prs := any([]any{})
 	if len(w.seedPulls) > 0 {
 		prs = w.seedPulls

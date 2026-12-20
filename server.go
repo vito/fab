@@ -460,6 +460,7 @@ func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 		Context                        []string
 		PRs                            []string
 		Adopt                          bool
+		ReviewOnly                     bool
 		modelChoice
 	}
 	if !readBody(w, r, &in) {
@@ -467,12 +468,16 @@ func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 	}
 	in.Title = strings.TrimSpace(in.Title)
 	if in.AcceptedVersion != "" {
-		if in.Path == "" || in.Unique || in.BlockedBy != nil || in.Context != nil || in.Title != "" || in.Brief != "" || in.Repo != "" || len(in.PRs) > 0 || in.Adopt {
+		if in.Path == "" || in.Unique || in.BlockedBy != nil || in.Context != nil || in.Title != "" || in.Brief != "" || in.Repo != "" || len(in.PRs) > 0 || in.Adopt || in.ReviewOnly {
 			httpError(w, http.StatusBadRequest, errors.New("acceptedVersion requires an exact path and no TASK overrides"))
 			return
 		}
 	} else if in.Title == "" {
 		httpError(w, http.StatusBadRequest, errors.New("title is required"))
+		return
+	}
+	if in.ReviewOnly && len(in.PRs) == 0 {
+		httpError(w, http.StatusBadRequest, errors.New("reviewOnly requires at least one pull request in prs"))
 		return
 	}
 	if in.Base == "" && len(in.PRs) == 0 {
@@ -483,7 +488,7 @@ func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w0 := Workstream{ID: in.Path, Title: in.Title, Brief: in.Brief, Repo: in.Repo, Base: in.Base, BlockedBy: in.BlockedBy, Context: in.Context,
-		PRs: in.PRs, Adopt: in.Adopt, Model: in.Model, Provider: in.Provider, Effort: in.Effort, acceptedVersion: in.AcceptedVersion}
+		PRs: in.PRs, Adopt: in.Adopt, ReviewOnly: in.ReviewOnly, Model: in.Model, Provider: in.Provider, Effort: in.Effort, acceptedVersion: in.AcceptedVersion}
 	if len(w0.PRs) > 0 {
 		if err := s.r.resolveSeedPRs(r.Context(), &w0); err != nil {
 			var bad ErrInvalidWorkstream
