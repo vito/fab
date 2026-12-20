@@ -11,7 +11,6 @@ try {
     const res = await page.request.post(path, { data });
     assert(res.ok(), await res.text());
   };
-  const cards = page.locator('.planned');
   const checkStepperEnd = async () => {
     const gap = await page.locator('.stepper').evaluate(bar => {
       const style = getComputedStyle(bar);
@@ -92,7 +91,7 @@ try {
   assert.equal(await page.locator('.step-dot:visible').count(), 3);
   assert.deepEqual(await page.locator('.step-label').allTextContents(), ['Intake','Build','Done']);
   await checkStepperEnd();
-  assert.equal(await page.locator('.planned, .rounds, a[href*="/pull/"]').count(), 0);
+  assert.equal(await page.locator('.rounds, a[href*="/pull/"]').count(), 0);
   await page.locator('.task-evidence .list-item').getByText('orders/one · rev 2').waitFor();
   await page.locator('.result-toggle').nth(1).waitFor();
   assert.equal(await page.locator('.result-toggle').count(), 2);
@@ -170,16 +169,13 @@ try {
   const submit = (id, data) => post(`/v1/workstreams/${id}/delivery/submit`, {
     token: `test-${id}`, attempt: '2:1', nonce: randomUUID(), ...data,
   });
-  for (const title of ['Initial proposal', 'Revised proposal']) {
-    await submit('typo', { layers: [{ layer: 1, branch: 'fab/typo/1-core', title, body: 'Proposal' }] });
-    await cards.getByText(title).waitFor();
-    assert.equal(await cards.count(), 1);
-  }
-  await submit('typo', { op: { op: 'open', branch: 'fab/typo/patch-ui', base: 'main', title: 'Patch op proposal', body: 'Via openPullRequest' } });
-  await cards.getByText('Patch op proposal').waitFor();
-  assert.equal(await cards.count(), 1);
-  await submit('typo', { op: { op: 'withdraw', branch: 'fab/typo/patch-ui' } });
-  await cards.getByText('Revised proposal').waitFor();
+  // A Build tool's observed PR reaches the live rail before settlement.
+  const observed = {number:42,repo:'vito/fab',branch:'fab/typo/topic',base:'main',head:'h1',draft:true,state:'OPEN',url:'https://github.com/vito/fab/pull/42',title:'Early draft'};
+  const receipt = {key:randomUUID(),kind:'open',actor:'operator',target:{branch:observed.branch}};
+  await submit('typo', {receipt});
+  await submit('typo', {receipt:{...receipt,observed}});
+  await page.locator('.rail a.chip-draft[href$="/pull/42"]').waitFor();
+  await page.getByText('Review pending').waitFor();
   await submit('typo', { answer: {round: 1, finding: 1, status:'FIXED', commit:'1234abc', note:'Updated the default'} });
   await page.locator('.round summary').click();
   await page.locator('.answer').getByText('Missing default').waitFor();
@@ -193,12 +189,9 @@ try {
 
   await post('/v1/workstreams', { path: 'atlas/export', title: 'Export orders', repo: 'sample/atlas', brief: 'Build a stack for the export service and the download panel.' });
   await visit('/ws/atlas/export');
-  await cards.nth(1).waitFor();
-  await cards.first().locator('summary').click();
-  assert((await cards.first().innerText()).includes('Verified with the unit tests.'));
-  assert((await cards.nth(1).innerText()).includes('fab/atlas/export/2-ui → fab/atlas/export/1-core'));
-  assert.equal(await cards.locator('a').count(), 0);
-  await shots('planned');
+  await page.locator('.rail a.chip-draft').nth(1).waitFor();
+  await page.getByText('Review pending').waitFor();
+  await shots('drafts');
   await page.setViewportSize({width:375,height:800});
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await page.setViewportSize({width:1320,height:960});
@@ -213,14 +206,13 @@ try {
   const drafts = page.locator('.rail a[href*="/pull/"]');
   await drafts.nth(1).waitFor();
   assert.equal(await drafts.count(), 2);
-  assert.equal(await cards.count(), 0);
   await page.locator('.main').getByText('Show final report').waitFor();
   assert.equal(await page.locator('.step-dot:visible').count(), 5);
   assert.equal(await page.locator('.result-row, iframe').count(), 0);
-  await shots('drafts');
+  await shots('ready');
   await page.getByRole('link', {name: /Final report note/}).click();
   await page.getByRole('link', {name: /Download report.html/}).first().waitFor();
-  console.log('✔ planned stack through two opened drafts');
+  console.log('✔ early drafts through ready');
 
   // Source links alone don't put any of the open drafts in Task evidence.
   const stackPath = '/v1/workstreams/atlas%2Fexport';
@@ -232,7 +224,7 @@ try {
   await page.locator(`.task-evidence a[href="${source}"]`).waitFor();
   const delivery = page.locator('.rail section:has(.list:not(.task-evidence) a.chip)');
   assert.equal(await delivery.locator('.section-title').innerText(), 'Delivery');
-  assert.equal(await delivery.locator('a.chip-draft').count(), 2);
+  assert.equal(await delivery.locator('a.chip-open').count(), 2);
 
   // Replay merge using this stack's actual report publication and revision URL.
   stack.workstream.phase = stack.state.workstream.phase = 'done';
@@ -265,7 +257,6 @@ try {
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   // A replacement is not another layer, and the closed PR isn't evidence.
   const [first, replacement] = stack.state.prs;
-  stack.state.plan = {layers: [{branch:first.branch}]};
   Object.assign(replacement, {branch:first.branch, layer:1});
   first.state = 'CLOSED';
   stack.task.evidence = ['Unit tests passed', replacement.url, 'Smoke check passed'];
@@ -304,16 +295,22 @@ try {
   await deliver();
   await row('export').click();
   await card('export').getByText('Gate: PASS', { exact: true }).waitFor();
-  assert.equal(await card('export').locator('a.chip-draft').count(), 2);
+  assert.equal(await card('export').locator('a.chip-open').count(), 2);
 
-  // The real demo stack (not the merge replay). Cancelling discards the
-  // choice, but a live refresh must not reset it before confirmation.
-  await visit('/ws/atlas/export');
+  // Ready PRs are protected. Exercise draft cleanup on a separate
+  // interrupted Build, before promotion.
+  await post('/v1/workstreams', {path:'atlas/paused', title:'Paused stack', repo:'sample/atlas', brief:'Build a stack'});
+  const pausedPath = '/v1/workstreams/atlas%2Fpaused';
+  await visit('/ws/atlas/paused');
+  await page.locator('.rail a.chip-draft').nth(1).waitFor();
+  const stopBuilder = async path => post('/v1/agents/' + encodeURIComponent((await read(path)).state.waiting) + '/stop', {});
   const open = page.getByRole('button', {name:'Abandon…', exact:true});
   const preview = page.getByRole('dialog', {name:/^abandon workstream /});
   const cleanup = preview.getByRole('checkbox');
   const confirm = preview.getByRole('button', {name:'Abandon', exact:true});
   const read = async path => (await page.request.get(path)).json();
+  await stopBuilder(pausedPath);
+  await page.locator('.step-failed').waitFor();
   await open.click();
   await cleanup.waitFor();
   assert.equal(await preview.locator('a').count(), 2);
@@ -321,28 +318,25 @@ try {
   await cleanup.uncheck();
   await preview.getByText('Cancel').click();
   await preview.waitFor({state:'hidden'});
-  assert.equal((await read(stackPath)).workstream.phase, 'deliver');
+  assert.equal((await read(pausedPath)).workstream.phase, 'failed');
   await open.click();
   assert(await cleanup.isChecked());
   await cleanup.press('Space');
-  await Promise.all([page.waitForResponse('**' + stackPath), refresh()]);
+  await Promise.all([page.waitForResponse('**' + pausedPath), refresh()]);
   await confirm.click();
   await page.getByText('Task dropped. This workstream cannot be restarted.').waitFor();
-  const kept = await read(stackPath);
+  const kept = await read(pausedPath);
   assert.equal(kept.task.status, 'DROPPED');
   assert.deepEqual(kept.state.prs.map(pr => pr.state), ['OPEN', 'OPEN']);
   console.log('✔ Abandon cancels cleanly and can leave the entire stack open');
 
-  // A stopped builder after a steer has both a failed question and an
+  // A stopped builder during Build has both a failed question and an
   // open draft. Exercise the answer path against the demo ledger too.
   const path = '/v1/workstreams/atlas%2Fsearch';
   await post('/v1/workstreams', {path:'atlas/search', title:'Search orders', repo:'sample/atlas'});
   await visit('/ws/atlas/search');
-  await page.locator('[data-q]').getByText('Rerun the gate', {exact:true}).click();
-  await page.locator('.main').getByText('Show final report').waitFor();
-  await post(path + '/steer', {text:'Revisit search'});
-  await page.locator('.page-title-row').getByText('Build', {exact:true}).waitFor();
-  await post('/v1/agents/' + encodeURIComponent((await read(path)).state.waiting) + '/stop', {});
+  await page.locator('.rail a.chip-draft').waitFor();
+  await stopBuilder(path);
   // Present the demo failure as an uncertain dispatch. There must be no
   // free-form retry path, and Abandon must still use the shared preview.
   const failed = page.locator('[data-q^="atlas/search:"]');
@@ -459,18 +453,18 @@ try {
   assert.deepEqual(closed.state.prs.map(pr => pr.state), ['CLOSED']);
   console.log('✔ one Abandon dialog; cancellation, delayed preview, confirmed answer and terminal refresh');
 
-  // A parked first build has questions to drop but no GitHub choice.
+  // A parked first build has questions to drop and an early draft.
   await post('/v1/notes', {id:'atlas/tax', kind:'TASK', text:'Calculate tax'});
   await post('/v1/notes', {id:'atlas/tax/rate', kind:'QUESTION', blocking:true, text:'Which rate?'});
   await post('/v1/workstreams', {path:'atlas/tax', title:'Calculate tax', repo:'sample/atlas'});
   await visit('/ws/atlas/tax');
   await open.click();
   await preview.getByText('atlas/tax/rate').waitFor();
-  assert.equal(await cleanup.count(), 0);
+  assert.equal(await cleanup.count(), 1);
   await confirm.click();
   await page.getByText('Task dropped. This workstream cannot be restarted.').waitFor();
   assert.equal((await read('/v1/workstreams/atlas%2Ftax')).task.status, 'DROPPED');
-  console.log('✔ no draft cleanup on a parked first build');
+  console.log('✔ draft cleanup on a parked first build');
 
   // The demo can't return BLOCK. Replay board summaries for all three
   // deliveries, including an incomplete round after a prior PASS.

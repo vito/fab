@@ -366,7 +366,7 @@ applyRead request response model =
             in
             let
                 ( syncedCards, previewCmd ) =
-                    Needs.sync ns model.cards |> Needs.loadPreviews ns
+                    ( Needs.sync ns model.cards, Cmd.none )
             in
             ( { model
                 | needs = ns
@@ -831,7 +831,7 @@ page shared model d =
                             )
                             (Ui.section
                                 { icon = Icon.shieldCheck
-                                , title = if g.verdict == "BLOCK" then "Unresolved at draft delivery" else "Review advisories"
+                                , title = if g.verdict == "BLOCK" then "Unresolved review findings" else "Review advisories"
                                 , count = Nothing
                                 , aside = [ Ui.pill (if g.verdict == "BLOCK" then Red else Yellow) [] [ text ("Round " ++ String.fromInt g.round ++ " · " ++ g.verdict) ] ]
                                 }
@@ -1517,7 +1517,7 @@ entryLink d e =
 isToolEntry : String -> Bool
 isToolEntry kind =
     String.startsWith "tool." kind
-        || List.member kind [ "prompt.added", "prompt.removed", "note.recorded", "delivery.plan", "delivery.open", "delivery.withdraw", "delivery.update", "delivery.close", "delivery.answer", "delivery.report", "delivery.finish" ]
+        || List.member kind [ "prompt.added", "prompt.removed", "note.recorded", "delivery.receipt", "delivery.plan", "delivery.open", "delivery.withdraw", "delivery.update", "delivery.close", "delivery.answer", "delivery.report", "delivery.finish" ]
 
 
 fieldStr : String -> D.Value -> String
@@ -1673,6 +1673,9 @@ story roles questions e =
 
         "question.reopened" ->
             Just ( Icon.refreshCw, "tone-orange", [ text ("Reopened " ++ fieldStr "key" d ++ ": the answer's step failed") ] )
+
+        "delivery.receipt" ->
+            Just ( Icon.gitPullRequest, "tone-blue", [ text ("GitHub · " ++ fieldStr "operation" d ++ (if D.decodeValue (D.field "confirmed" D.bool) d == Ok True then " confirmed" else " started")) ] )
 
         "delivery.plan" ->
             Just ( Icon.packageCheck, "tone-blue", [ text ("Builder planned " ++ Ui.plural (fieldInt "count" d) "pull request") ] )
@@ -1870,102 +1873,10 @@ withSubmissions value_ st =
             List.any (\x -> x.round == a.round && x.finding == a.finding) fresh
     in
     { st
-        | answers = List.filter (not << replaced) st.answers ++ fresh
+        | prs = List.foldl (\pr prs -> List.filter (\old -> old.number /= pr.number) prs ++ [ pr ]) st.prs (stateOf value_).prs
+        , answers = List.filter (not << replaced) st.answers ++ fresh
         , report = if D.decodeValue (D.field "submitted" D.bool) value_ == Ok True then "submitted" else st.report
     }
-
-
-type alias Layer =
-    { branch : String, base : String, title : String, body : String }
-
-
-type alias RawOp =
-    { op : String, branch : String, base : String, title : String, body : String }
-
-
-plannedFromOps : List RawOp -> List Layer
-plannedFromOps ops =
-    let
-        step op acc =
-            case op.op of
-                "open" ->
-                    let
-                        item =
-                            { branch = op.branch, base = op.base, title = op.title, body = op.body }
-                    in
-                    if List.any (\l -> l.branch == op.branch) acc then
-                        List.map (\l -> if l.branch == op.branch then item else l) acc
-
-                    else
-                        acc ++ [ item ]
-
-                "withdraw" ->
-                    List.filter (\l -> l.branch /= op.branch) acc
-
-                _ ->
-                    acc
-    in
-    List.foldl step [] ops
-
-
-plannedPulls : WorkstreamDetail -> State -> List (Html Msg)
-plannedPulls d st =
-    let
-        optStr k =
-            D.oneOf [ D.field k D.string, D.succeed "" ]
-
-        layer =
-            D.map4 Layer (D.field "branch" D.string) (optStr "base") (D.field "title" D.string) (D.field "body" D.string)
-
-        rawOp =
-            D.map5 RawOp (D.field "op" D.string) (optStr "branch") (optStr "base") (optStr "title") (optStr "body")
-
-        plan =
-            D.at [ "plan", "layers" ] (D.list layer)
-
-        opsLayers =
-            D.decodeValue (D.field "ops" (D.list rawOp)) d.delivery
-                |> Result.map plannedFromOps
-                |> Result.withDefault []
-
-        planLayers =
-            D.decodeValue plan d.delivery
-                |> Result.withDefault (D.decodeValue plan d.state |> Result.withDefault [])
-
-        layers =
-            if List.isEmpty opsLayers then
-                planLayers
-
-            else
-                opsLayers
-
-        preview i l =
-            let
-                base =
-                    if l.base /= "" then
-                        l.base
-
-                    else
-                        List.take i layers |> List.reverse |> List.head |> Maybe.map .branch |> Maybe.withDefault d.ws.base
-            in
-            if List.any (\pr -> pr.branch == l.branch) st.prs then
-                Nothing
-
-            else
-                Just
-                    (details [ class "planned" ]
-                        [ summary []
-                            [ span [ class "pill tone-blue" ] [ text "Planned" ]
-                            , span [ class "muted" ] [ text (" Layer " ++ String.fromInt (i + 1) ++ " of " ++ String.fromInt (List.length layers)) ]
-                            , b [] [ text l.title ]
-                            , span [ class "mono" ] [ text (l.branch ++ " → " ++ base) ]
-                            , span [ class "inspect faint" ] [ text "Show proposed body" ]
-                            ]
-                        , pre [ class "code" ] [ text l.body ]
-                        ]
-                    )
-    in
-    List.indexedMap preview layers |> List.filterMap identity
 
 
 delivery : WorkstreamDetail -> State -> Html Msg
@@ -1978,11 +1889,11 @@ delivery d st =
             List.partition (\pr -> List.member pr.url evidence) st.prs
 
         rows =
-            List.map pullRow other ++ plannedPulls d st
+            List.map pullRow (List.filter (\pr -> pr.number > 0) other)
     in
     Ui.when (rows /= [])
         (Ui.section { icon = Icon.gitPullRequest, title = if cited == [] then "Delivery" else "Other pull requests", count = Nothing, aside = [] }
-            [ div [ class "list" ] rows ]
+            [ Ui.when (List.member d.ws.phase [ "build", "gate" ]) (Ui.pill Orange [] [ text "Review pending" ]), div [ class "list" ] rows ]
         )
 
 

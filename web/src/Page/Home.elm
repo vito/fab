@@ -325,7 +325,7 @@ receivedNeeds : List Need -> Model -> ( Model, Cmd Msg )
 receivedNeeds needs model =
     let
         ( syncedCards, previewCmd ) =
-            Needs.sync needs model.cards |> Needs.loadPreviews needs
+            ( Needs.sync needs model.cards, Cmd.none )
 
         fresh = { model | needs = needs, cards = syncedCards, jumpTarget = "" }
         target = model.jumpTarget
@@ -1000,9 +1000,6 @@ needText n =
             ( firstLine q.text
             , if q.kind == "failed" then
                 "Retry or abandon"
-
-              else if q.kind == "delivery-preview" then
-                "Delivery preview"
 
               else
                 "Factory question"

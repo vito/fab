@@ -718,19 +718,19 @@ edges =
     , Edge "intake" "failed" "M125 58 H64 Q46 58 46 76 V272" "Launch fails"
     , Edge "build" "gate" "M170 153 V191" "Valid push or patch op at turn end · even if blocked"
     , Edge "build" "done" "M214 134 H303 Q320 134 320 151 V369 Q320 386 303 386 H214" "Agreed answer or design · builder finishes with cited results and a private report"
-    , Edge "build" "failed" "M126 134 H64 Q46 134 46 152 V272" "Build fails · bad plan · missing push without a wait"
-    , Edge "gate" "build" "M126 210 H45 Q28 210 28 193 V151 Q28 134 45 134 H126" "Automatic kick-back ×2 · Kick back once more · Steer"
-    , Edge "gate" "deliver" "M170 229 V275" "PASS · Metadata-only edit · Accept risk and deliver a draft · Deliver anyway as a draft"
+    , Edge "build" "failed" "M126 134 H64 Q46 134 46 152 V272" "Build fails · missing handoff without a wait"
+    , Edge "gate" "build" "M126 210 H45 Q28 210 28 193 V151 Q28 134 45 134 H126" "Automatic kick-back ×2 · Keep fixing · Steer"
+    , Edge "gate" "deliver" "M170 229 V275" "PASS · Mark ready anyway · Leave as draft"
     , Edge "gate" "done" "M214 210 H272 Q289 210 289 227 V369 Q289 386 272 386 H214" "Review-only run finishes with private report · zero GitHub writes"
     , Edge "gate" "failed" "M126 210 H64 Q46 210 46 228 V272" "Review fails"
     , Edge "deliver" "failed" "M119 294 H93" "Delivery fails"
-    , Edge "deliver" "build" "M221 294 H303 Q320 294 320 277 V151 Q320 134 303 134 H214" "Steer (including from Delivery Preview)"
+    , Edge "deliver" "build" "M221 294 H303 Q320 294 320 277 V151 Q320 134 303 134 H214" "Steer"
     , Edge "deliver" "done" "M170 313 V367" "Every owned PR merged · or external-only updates verified"
     , Edge "done" "build" "M214 386 H303 Q320 386 320 369 V151 Q320 134 303 134 H214" "Steer reopens task or implements fixes after a review-only run · even an answer routed here"
     , Edge "failed" "build" "M22 272 V151 Q22 121 45 121 H126" "Retry launch or build · Steer with builder on record"
     , Edge "failed" "gate" "M46 272 V228 Q46 210 64 210 H126" "Retry review or hand off a saved BLOCK for repair"
     , Edge "build" "abandoned" "M126 134 H18 Q4 134 4 150 V340 Q4 353 20 353 H55 V365" "Abandon while waiting on a blocking question"
-    , Edge "gate" "abandoned" "M126 210 H20 Q4 210 4 226 V340 Q4 353 20 353 H55 V365" "Stop after third BLOCK"
+    , Edge "gate" "abandoned" "M126 210 H20 Q4 210 4 226 V340 Q4 353 20 353 H55 V365" "Abandon after third BLOCK"
     , Edge "deliver" "abandoned" "M148 313 Q148 350 90 350 V365" "Abandon · optionally close owned drafts (external PRs untouched)"
     , Edge "failed" "abandoned" "M46 313 V365" "Abandon instead of Retry"
     , Edge "failed" "deliver" "M93 294 H119" "Retry delivery"
@@ -741,9 +741,9 @@ stay : String -> String
 stay here =
     case here of
         "intake" -> "Steer adds to the brief"
-        "build" -> "One PR or one linear stack per workstream. Saving a result alone doesn’t finish the task. No push + own blocking question: wait. Steers queue until last answer."
-        "gate" -> "Scoped to what changed (delta, partial stack, or range-diff on rebase); metadata-only skips finders. Third BLOCK: owner decides. No verdict: Rerun the gate."
-        "deliver" -> "Consequential edits pause for Delivery Preview (Deliver, Steer, or Abandon). Owner merges owned PRs · closed? Reopen or Open a new PR. BLOCK + ready PR? Convert to draft before Retry."
+        "build" -> "Publish a real draft early and repair it in place. Hand off one PR or one linear stack. Blocking questions wait for answers. Saving a result alone doesn’t finish the task."
+        "gate" -> "Scoped to what changed (delta, partial stack, or range-diff on rebase). Third BLOCK: owner decides. No verdict: Rerun the gate."
+        "deliver" -> "Verify the reviewed heads and bases. Mark eligible drafts ready without waiting for CI. Already-ready PRs stay ready. Only you merge."
         "done" -> "After a merge or review-only pass the reporter may still be writing"
         "abandoned" -> "TASK dropped · history stays · no Retry or Steer"
         _ -> "Awaiting Retry or Abandon · TASK still open"
@@ -782,14 +782,14 @@ pathLabel transition =
         label position copy = span [ class ("path-label " ++ position) ] [ text copy ]
     in
     case transition of
-        ( Capped, Abandoned ) -> label "stop" "Stop"
+        ( Capped, Abandoned ) -> label "stop" "Abandon"
         ( Failed, Abandoned ) -> label "abandon" "Abandon"
         ( Closed, Abandoned ) -> label "abandon" "Abandon"
         ( _, Failed ) -> label "failure" "Build failed"
         ( Failed, CleanBuild ) -> label "loop" "Retry"
         ( Capped, Repair ) -> label "loop" "Kick back"
         ( Block, Repair ) -> label "loop" "BLOCK"
-        ( Capped, Opening _ ) -> label "override" "Accept risk · BLOCK"
+        ( Capped, Opening _ ) -> label "override" "Owner choice · BLOCK"
         ( Incomplete, Opening _ ) -> label "override" "No verdict · deliver"
         ( Pass, _ ) -> label "pass" "PASS"
         ( Merged, Done ) -> label "merge" "Fab sees merge"
@@ -907,8 +907,8 @@ activity m step =
                     , Ui.when (not fixed) (Ui.mono "42") ]
         number = (pulls m.frames).number
         cancelled = builderQuestion m
-        pr state = Ui.pullBadge span (Api.Pull m.repo (exampleBranch m) "main" 1 (taskAt m).text number "" state (state == "OPEN"))
-        building = [ head Icon.bot "Builder" (Ui.pill Blue [] [ text "Working" ]), Ui.iconLabel Icon.notebookPen ("Brief · UTC · " ++ m.answer), Ui.mono ("+ export." ++ String.toLower m.answer), auto "Test, push & review" ]
+        pr state = Ui.pullBadge span (Api.Pull m.repo (exampleBranch m) "main" 1 (taskAt m).text number "" state (step == Draft "Draft"))
+        building = [ head Icon.bot "Builder" (Ui.pill Blue [] [ text "Working" ]), Ui.iconLabel Icon.notebookPen ("Brief · UTC · " ++ m.answer), Ui.mono ("+ export." ++ String.toLower m.answer), auto "Open draft, test & repair" ]
         review result = head Icon.shieldCheck "Review" (Ui.verdict result)
     in
     div [ class "card activity-card", attribute "role" "status", attribute "aria-atomic" "true" ]
@@ -918,15 +918,15 @@ activity m step =
             CleanBuild -> building
             Block -> [ review "BLOCK", strong [] [ text (if m.answer == "JSON" then "Trailing comma breaks JSON" else "A comma shifts the total") ], row False, auto "Automatic kick-back · 1 of 2" ]
             Repair -> [ head Icon.bot "Builder" (Ui.pill Blue [] [ text "Repair" ]), strong [] [ text (if m.answer == "JSON" then "Remove trailing comma" else "Quote the customer name") ], row True, auto "Push fix & recheck" ]
-            Pass -> [ review "PASS", Ui.iconLabel Icon.check "Export test passed", auto "Approve draft delivery" ]
-            Opening result -> [ head Icon.factory "Delivery" (Ui.pill Muted [] [ text result ]), auto "Open draft on GitHub" ]
+            Pass -> [ review "PASS", Ui.iconLabel Icon.check "Export test passed", auto "Verify reviewed PRs" ]
+            Opening result -> [ head Icon.factory "Delivery" (Ui.pill Muted [] [ text result ]), auto (if result == "Draft" then "Keep draft · BLOCK" else "Mark ready on GitHub") ]
             Draft result ->
-                [ head Icon.gitPullRequestDraft "Draft" turn
+                [ head Icon.gitPullRequest (if result == "Draft" then "Draft" else "Ready for review") turn
                 , div [ class "row" ] [ pr "OPEN", text result ]
                 , Ui.when (result == "PASS")
                     (div [ class "small" ]
                         [ text "The gate found no in-scope merge blockers. The same standard applies to drafts. Repository checks and approvals still apply. Only you decide whether to merge. The final report explains the evidence; it isn’t a second verdict." ])
-                , owner "Mark ready & merge on GitHub" Merged
+                , owner (if result == "Draft" then "Mark ready & merge on GitHub" else "Merge on GitHub") Merged
                 ]
             Merged -> [ head Icon.gitMerge "Merged" (pr "MERGED"), auto "Check every PR" ]
             Done -> [ head Icon.circleCheck "Evidence saved" (pr "MERGED"), docs True, Ui.when (not (List.member Reopened m.frames)) (owner "Steer · add refunds" Reopened) ]
@@ -940,8 +940,8 @@ activity m step =
                     cancelled (NoteRef.pair cancelled.kind cancelledId)
                     [ Needs.choices cancelledId cancelled.options "" (Just m.builderPick) (\a -> { m | builderPick = a }) Ui.none (advance { m | paused = False, builderPick = "" } (Resumed m.builderPick)) (m.builderPick == "") ]
                 ]
-            Resumed choice -> [ head Icon.bot "Builder resumed" Needs.answeredLabel, note (answeredNote cancelled choice), auto "Test, push & review" ]
-            Capped -> [ head Icon.shieldAlert "Third BLOCK" turn, owner "Kick back once more" Repair, owner "Accept risk and deliver a draft" (Opening "BLOCK"), owner "Stop" Abandoned ]
-            Incomplete -> [ head Icon.shieldAlert "No verdict" turn, owner "Rerun the gate" Pass, owner "Deliver anyway as a draft" (Opening "No verdict") ]
-            Closed -> [ head Icon.gitPullRequestClosed "Closed unmerged" turn, pr "CLOSED", owner "Reopen" (Draft "PASS"), owner "Open a new PR" (Opening "PASS"), owner "Abandon" Abandoned ]
+            Resumed choice -> [ head Icon.bot "Builder resumed" Needs.answeredLabel, note (answeredNote cancelled choice), auto "Open draft, test & repair" ]
+            Capped -> [ head Icon.shieldAlert "Third BLOCK" turn, owner "Keep fixing" Repair, owner "Mark ready anyway" (Opening "BLOCK"), owner "Leave as draft" (Opening "Draft"), owner "Abandon" Abandoned ]
+            Incomplete -> [ head Icon.shieldAlert "No verdict" turn, owner "Rerun the gate" Pass ]
+            Closed -> [ head Icon.gitPullRequestClosed "Closed unmerged" turn, pr "CLOSED", owner "Retry after reopening" (Draft "PASS"), owner "Abandon" Abandoned ]
         )
