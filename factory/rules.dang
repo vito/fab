@@ -3432,13 +3432,15 @@ let footer(s: State!, p: Provenance!, layer: Layer!): String! {
 # When `pr` is provided for an untouched PR, only gate rounds up to its
 # lastSyncedRound are included.
 let footerFor(s: State!, p: Provenance!, layer: Layer!, pr: Pull): String! {
-  let allGates = gatesOf(s)
-  let gs = if (pr != null and (pr.lastSyncedRound ?? 0) > 0 and (pr.lastSyncedRound ?? 0) < s.round.gate) {
-    let sr = pr.lastSyncedRound!
-    allGates.filter { g => g.round <= sr }
-  } else {
-    allGates
+  # Cap the local state, not just the headings: finding statuses look up
+  # the next gate via gatesOf (including its lastGate fallback).
+  let synced = pr.lastSyncedRound ?? 0
+  if (synced > 0 and synced < s.round.gate) {
+    s.round.gate = synced
+    s.gates = gatesOf(s).filter { g => g.round <= synced }
+    s.lastGate = s.gates.takeLast[0]
   }
+  let gs = gatesOf(s)
   let branches = layersOf(s).map { l => l.branch }
   let stack = branches.length > 1
   let lines: [String!]! = ["---", ""]
@@ -3474,7 +3476,7 @@ let footerFor(s: State!, p: Provenance!, layer: Layer!, pr: Pull): String! {
   if (!unsettled.isEmpty) {
     lines += ["#### Earlier findings still open or unconfirmed", "", unsettled.join("\n"), ""]
   }
-  let maxRound = if (pr != null and (pr.lastSyncedRound ?? 0) > 0 and (pr.lastSyncedRound ?? 0) < s.round.gate) { pr.lastSyncedRound! } else { s.round.gate }
+  let maxRound = s.round.gate
   if (lg.round != maxRound) {
     lines += [`Gate round ${toString(maxRound)} reached no verdict; the owner chose to deliver anyway.`, ""]
   }
