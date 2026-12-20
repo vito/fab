@@ -428,6 +428,8 @@ Why the workstream is in phase "failed", and the phase a retry returns to.
 type Failure {
   phase: String! = ""
   error: String! = ""
+  # Retry must refresh and classify the ops before any delivery writes.
+  beforePreview: Boolean! = false
   """
   An undelivered message, or "kickback" to regenerate the assignment
   from the saved gate and current branches on Retry.

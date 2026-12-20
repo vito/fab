@@ -2263,6 +2263,22 @@ let abandon(d: Step!): Step! {
   r
 }
 
+# These answers need fresh draft/base information before deciding whether
+# to ask for approval. A failed refresh must retry here, not at the write.
+let deliveryEntryReason(s: State!, e: Event!): String {
+  if (e.kind != "answered") { return null }
+  let q = questionOf(s, e.question ?? "")
+  if (q == null) { return null }
+  let i = optionIndex(q, e.answer ?? "")
+  if (q.kind == "failed" and i != 1 and s.failure.beforePreview == true) {
+    return "the owner asked to retry delivery"
+  }
+  if (i != 1) { return null }
+  if (q.kind == "gate-cap") { return "the owner chose to deliver despite the gate" }
+  if (q.kind == "gate-incomplete" and !s.workstream.reviewOnly) { return "the owner chose to deliver without a gate verdict" }
+  null
+}
+
 let answered(d: Step!, e: Event!, o: Observed!, prov: Provenance! = Provenance()): Step! {
   let id = e.question ?? ""
   let q = questionOf(d.state, id)
@@ -2272,15 +2288,28 @@ let answered(d: Step!, e: Event!, o: Observed!, prov: Provenance! = Provenance()
   if (q.kind == "dispatch-lost" and e.answer != "Retry") { return d }
   let answer = (e.answer ?? "").trimSpace
   let i = optionIndex(q, answer)
-  let r = d.closeQuestion(id).note(`${id} answered: ${answer}`)
+  let receipt = `${id} answered: ${answer}`
+  if (q.kind == "delivery-preview" and i == 1) {
+    let g = guidanceOf(d.state, e)
+    if (g == "") { return d.note("steer from delivery preview requires guidance text") }
+    # steered needs the open preview to discard rejected operations.
+    return steered(d.note(receipt), Event(kind: "steer", text: g), o)
+  }
+  let r = d.closeQuestion(id).note(receipt)
+  let entry = deliveryEntryReason(d.state, e)
+  if (entry != null) {
+    if (o.error != null) {
+      let failed = r.fail("deliver", o.error!)
+      failed.state.failure = Failure(phase: "deliver", error: o.error!, beforePreview: true)
+      return failed
+    }
+    return enterDeliver(r, entry)
+  }
   let ignored = if (i == null and answer != "") { `the free text of ${id} has nothing to guide here: ignored` } else { "" }
   if (q.kind == "failed" or q.kind == "dispatch-lost") {
     return retrying(r, o, i, guidanceOf(d.state, e))
   }
   if (q.kind == "gate-cap") {
-    if (i == 1) {
-      return enterDeliver(r, "the owner chose to deliver despite the gate")
-    }
     if (i == 2) {
       return abandon(r)
     }
@@ -2291,13 +2320,6 @@ let answered(d: Step!, e: Event!, o: Observed!, prov: Provenance! = Provenance()
   if (q.kind == "delivery-preview") {
     if (i == 2) {
       return abandon(r)
-    }
-    if (i == 1) {
-      let g = guidanceOf(d.state, e)
-      if (g != "") {
-        return steered(r, Event(kind: "steer", text: g), o)
-      }
-      return d.note("steer from delivery preview requires guidance text")
     }
     return r.andTick
   }
@@ -2317,11 +2339,8 @@ let answered(d: Step!, e: Event!, o: Observed!, prov: Provenance! = Provenance()
     return delivering(r, o, prov, i != 1)
   }
   if (q.kind == "gate-incomplete") {
-    if (i == 1) {
-      if (r.state.workstream.reviewOnly) {
-        return r.move("done", "the owner chose to finish review-only workstream without a gate verdict")
-      }
-      return enterDeliver(r, "the owner chose to deliver without a gate verdict")
+    if (i == 1 and r.state.workstream.reviewOnly) {
+      return r.move("done", "the owner chose to finish review-only workstream without a gate verdict")
     }
     let rerun = if (ignored == "") { r } else { r.note(ignored) }
     return rerun.andTick

@@ -364,10 +364,7 @@ type Factory {
       if ((w != "builder" or submitted.finish == null) and token != null and s.privateRepo == null and (w == "builder" or w == "gate" or w == "kickback" or w == "liveness")) {
         s.privateRepo = needsAuth(repoUrl(s.workstream.repo))
       }
-      let enteringDeliver = e.kind == "answered" and {
-        let q = questionOf(s, e.question ?? "")
-        q != null and (q.kind == "gate-cap" or q.kind == "gate-incomplete") and optionIndex(q, e.answer ?? "") == 1
-      }
+      let enteringDeliver = deliveryEntryReason(s, e) != null
       if ((w == "deliver" and (s.synced < s.round.gate or !s.pendingOps.isEmpty)) or enteringDeliver) {
         s = refreshMerges(s, "gate", null, [])
       } else if (s.gateWork == null or w == "liveness" or (w == "gate" and !s.pendingOps.isEmpty)) {
@@ -574,10 +571,7 @@ type Factory {
     let e: Event! = JSON.decode(event)
     if (busyBuilder(s, e, builderState) != null) { return state }
     let w = workFor(s, e)
-    let enteringDeliver = e.kind == "answered" and {
-      let q = questionOf(s, e.question ?? "")
-      q != null and (q.kind == "gate-cap" or q.kind == "gate-incomplete") and optionIndex(q, e.answer ?? "") == 1
-    }
+    let enteringDeliver = deliveryEntryReason(s, e) != null
     let effWork = if ((w == "deliver" and (s.synced < s.round.gate or !s.pendingOps.isEmpty)) or enteringDeliver) { "gate" } else { w }
     if (s.gateWork != null and w != "liveness" and !(w == "gate" and !s.pendingOps.isEmpty) and !enteringDeliver) {
       return state

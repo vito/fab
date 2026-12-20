@@ -6856,6 +6856,23 @@ let checkFactoryDeliveryPreview(f: Dagger.Factory!): String! {
   let capRefreshed = f.refreshWith(state: capOwnedRebase, event: capEv, gh: readyOnGh)
   expectPreview("gate-cap deliver refreshes live ready state", stepOf(f, capRefreshed, capEv, none), "force-push (rebase) on ready (non-draft) PR #11")
 
+  # A failed refresh must not authorize delivery on stale draft state. Retry
+  # must repeat the refresh and pause for approval if the PR is now ready.
+  ["gate-cap", "gate-incomplete"].each { kind =>
+    let before = capOwnedRebase.replace("gate-cap", kind)
+    let outage = `{"error":"gh pr view failed"}`
+    let failed = stepOf(f, before, answerEv("Q-1", "B"), outage)
+    let failure = parsed(failed)
+    assert(message: kind) {
+      failure.state.workstream.phase == "failed" and failure.state.failure.phase == "deliver"
+        and failure.state.failure.error == "gh pr view failed" and !failure.again
+        and failure.questions[0]!.kind == "failed"
+    }
+    let retry = answerEv(failure.questions[0]!.id, "Retry")
+    let refreshed = f.refreshWith(state: nextState(failed), event: retry, gh: readyOnGh)
+    expectPreview(kind + " retry", stepOf(f, refreshed, retry, none), "force-push (rebase) on ready (non-draft) PR #11")
+  }
+
   # 19. R1-#2: Steering from a Delivery Preview pause clears rejected update ops
   #     (and resets numbered PR plan metadata) so the builder can drop rejected
   #     title/body/base/rebase edits and auto-deliver a clean fast-forward.
@@ -6864,7 +6881,13 @@ let checkFactoryDeliveryPreview(f: Dagger.Factory!): String! {
     `{"op":"update","id":"pr:vito/fab#10","branch":"feat-ext","repo":"vito/fab","headRepo":"vito/fork-fab","number":10,"from":"fab/dp/stage-1","fromHead":"h2","expectedHead":"h1","rebase":true,"title":"Unwanted title","body":"Unwanted body"}`,
   ))
   expectPreview("unwanted metadata edit", unwantedMeta, "edit title and body on external PR #10")
-  let steeredMeta = stepOf(f, nextState(unwantedMeta), steerEv("Keep #10 original description and just fast-forward."), none)
+  let guidance = "Keep #10 original description and just fast-forward."
+  let previewAnswer = answerEv(parsed(unwantedMeta).questions[0]!.id, "Steer\n" + guidance)
+  let viaAnswer = stepOf(f, nextState(unwantedMeta), previewAnswer, none)
+  let steeredMeta = stepOf(f, nextState(unwantedMeta), steerEv(guidance), none)
+  assert(message: viaAnswer) {
+    nextState(viaAnswer) == nextState(steeredMeta) and parsed(viaAnswer).sends == parsed(steeredMeta).sends
+  }
   let steeredMetaParsed = parsed(steeredMeta)
   assert(message: steeredMeta) {
     steeredMetaParsed.transitions.map { t => [t.from, t.to] } == [["deliver", "build"]]
