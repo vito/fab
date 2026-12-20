@@ -364,12 +364,16 @@ applyRead request response model =
                         _ ->
                             summaries
             in
+            let
+                ( syncedCards, previewCmd ) =
+                    Needs.sync ns model.cards |> Needs.loadPreviews ns
+            in
             ( { model
                 | needs = ns
-                , cards = Needs.sync ns model.cards
+                , cards = syncedCards
                 , blockers = { blockers | byId = List.foldl withQuestion blockers.byId ns }
               }
-            , Cmd.none
+            , Cmd.map NeedsMsg previewCmd
             )
 
         GotNeeds (Err _) ->

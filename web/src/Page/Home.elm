@@ -324,38 +324,43 @@ revealSelection =
 receivedNeeds : List Need -> Model -> ( Model, Cmd Msg )
 receivedNeeds needs model =
     let
-        fresh = { model | needs = needs, cards = Needs.sync needs model.cards, jumpTarget = "" }
+        ( syncedCards, previewCmd ) =
+            Needs.sync needs model.cards |> Needs.loadPreviews needs
+
+        fresh = { model | needs = needs, cards = syncedCards, jumpTarget = "" }
         target = model.jumpTarget
+        withPreview ( m, c ) = ( m, Cmd.batch [ c, Cmd.map NeedsMsg previewCmd ] )
     in
-    if String.startsWith "answer-" target then
-        let
-            match = needs |> List.filter (\n -> "answer-" ++ n.id == target) |> List.head
-            key = Maybe.map Needs.cardKey match
-            queue = if Maybe.map .urgent match == Just False then Questions else Waiting
-        in
-        ( { fresh | queue = Just queue, selection = Just (Maybe.withDefault "missing" key), reading = True }
-        , Cmd.batch [ revealSelection, Dom.focus target |> Task.attempt (always NoOp) ]
-        )
+    withPreview <|
+        if String.startsWith "answer-" target then
+            let
+                match = needs |> List.filter (\n -> "answer-" ++ n.id == target) |> List.head
+                key = Maybe.map Needs.cardKey match
+                queue = if Maybe.map .urgent match == Just False then Questions else Waiting
+            in
+            ( { fresh | queue = Just queue, selection = Just (Maybe.withDefault "missing" key), reading = True }
+            , Cmd.batch [ revealSelection, Dom.focus target |> Task.attempt (always NoOp) ]
+            )
 
-    else if target == "needs-you" then
-        ( selectFirst Waiting fresh
-        , Cmd.batch
-            [ Dom.setViewport 0 0 |> Task.attempt (always NoOp)
-            , Dom.setViewportOf "inbox-list" 0 0 |> Task.attempt (always NoOp)
-            ]
-        )
+        else if target == "needs-you" then
+            ( selectFirst Waiting fresh
+            , Cmd.batch
+                [ Dom.setViewport 0 0 |> Task.attempt (always NoOp)
+                , Dom.setViewportOf "inbox-list" 0 0 |> Task.attempt (always NoOp)
+                ]
+            )
 
-    else if model.queue == Nothing then
-        -- The floor is the landing page. Queues open only when asked.
-        ( fresh, Cmd.none )
+        else if model.queue == Nothing then
+            -- The floor is the landing page. Queues open only when asked.
+            ( fresh, Cmd.none )
 
-    else if model.queue == Just Waiting && List.any (\n -> not n.urgent && Just (Needs.cardKey n) == model.selection) needs then
-        -- The same question is still open. Keep its reader and draft even
-        -- when the last workstream stops waiting.
-        ( { fresh | queue = Just Questions }, revealSelection )
+        else if model.queue == Just Waiting && List.any (\n -> not n.urgent && Just (Needs.cardKey n) == model.selection) needs then
+            -- The same question is still open. Keep its reader and draft even
+            -- when the last workstream stops waiting.
+            ( { fresh | queue = Just Questions }, revealSelection )
 
-    else
-        ( settle fresh, Cmd.none )
+        else
+            ( settle fresh, Cmd.none )
 
 
 update : Shared -> Msg -> Model -> ( Model, Cmd Msg )
@@ -991,7 +996,17 @@ needText n =
     in
     case n.item of
         Api.NeedNote note -> ( Prose.noteSummary note, if n.urgent then "" else "Scope question" )
-        Api.NeedQuestion q -> ( firstLine q.text, if q.kind == "failed" then "Retry or abandon" else "Factory question" )
+        Api.NeedQuestion q ->
+            ( firstLine q.text
+            , if q.kind == "failed" then
+                "Retry or abandon"
+
+              else if q.kind == "delivery-preview" then
+                "Delivery preview"
+
+              else
+                "Factory question"
+            )
         Api.NeedPrompt _ pr -> ( firstLine (if pr.title /= "" then pr.title else if pr.question /= "" then pr.question else pr.message), pr.type_ ++ " prompt" )
 
 

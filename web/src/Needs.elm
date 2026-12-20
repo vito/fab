@@ -6,6 +6,7 @@ module Needs exposing
     , nextVisit
     , justReady
     , sync
+    , loadPreviews
     , syncNotes
     , update
     , view
@@ -43,7 +44,7 @@ import Api exposing (Need, NeedItem(..), Note, Prompt, Question)
 import Delete
 import Dict exposing (Dict)
 import Json.Encode as E
-import Html exposing (Html, a, button, div, input, label, p, pre, span, text, textarea)
+import Html exposing (Html, a, button, details, div, input, label, p, pre, span, summary, text, textarea)
 import Html.Attributes exposing (attribute, checked, class, classList, disabled, href, name, placeholder, rel, rows, target, title, type_, value)
 import Html.Events exposing (onClick, onInput)
 import Html.Keyed as Keyed
@@ -69,7 +70,17 @@ type alias Model =
     , abandon : Abandon.Model
     , rules : Dict String RuleBox
     , ready : Dict String String
+    , previews : Dict String DeliveryPreviewState
+    , previewGen : Int
+    , steerOpen : Set String
     }
+
+
+type DeliveryPreviewState
+    = PreviewLoading Int
+    | PreviewLoaded Api.DeliveryPreview
+    | PreviewStale Api.DeliveryPreview String
+    | PreviewFailed String
 
 
 {-| Answered is a note answered here: where the answer went.
@@ -100,6 +111,9 @@ init =
     , abandon = Abandon.init
     , rules = Dict.empty
     , ready = Dict.empty
+    , previews = Dict.empty
+    , previewGen = 0
+    , steerOpen = Set.empty
     }
 
 
@@ -130,6 +144,13 @@ type Msg
     | RuleSaved String (Result Api.Error Api.AlwaysAllowed)
     | OpenAgent String String
     | DeleteNote String
+    | GotDeliveryPreview String Int (Result Api.Error Api.DeliveryPreview)
+    | RefreshDeliveryPreview Question
+    | ConfirmDelivery Question Api.DeliveryPreview
+    | DeliveryConfirmed String Question (Result Api.Error ())
+    | ToggleSteerPreview String
+    | SubmitSteerPreview Question
+    | DeliverySteered String (Result Api.Error ())
 
 
 {-| Out is what a page does about a card: reload (an answer went), show an
@@ -217,7 +238,50 @@ sync needs model =
             | sent = Dict.filter keep model.sent
             , abandon = Abandon.sync needs model.abandon
             , picks = Dict.filter keep model.picks
+            , previews = Dict.filter (\k _ -> Set.member k keys) model.previews
+            , steerOpen = Set.filter (\k -> Set.member k keys) model.steerOpen
         }
+
+
+{-| loadPreviews fetches live Delivery Preview snapshots for any open
+delivery-preview questions not yet loaded in the model.
+-}
+loadPreviews : List Need -> Model -> ( Model, Cmd Msg )
+loadPreviews needs model =
+    let
+        step nd ( acc, cmds ) =
+            case nd.item of
+                NeedQuestion q ->
+                    if q.kind == "delivery-preview" then
+                        let
+                            key =
+                                questionKey q
+                        in
+                        if Dict.member key acc.previews then
+                            ( acc, cmds )
+
+                        else
+                            let
+                                gen =
+                                    acc.previewGen + 1
+                            in
+                            ( { acc
+                                | previewGen = gen
+                                , previews = Dict.insert key (PreviewLoading gen) acc.previews
+                              }
+                            , Api.getDeliveryPreview q.ws (GotDeliveryPreview key gen) :: cmds
+                            )
+
+                    else
+                        ( acc, cmds )
+
+                _ ->
+                    ( acc, cmds )
+
+        ( next, outCmds ) =
+            List.foldl step ( model, [] ) needs
+    in
+    ( next, Cmd.batch outCmds )
 
 
 -- A replacement question must not inherit permission to send the default
@@ -466,6 +530,135 @@ update msg model =
         DeleteNote id ->
             ( model, Cmd.none, [ Delete "note" id ] )
 
+        GotDeliveryPreview key gen res ->
+            case Dict.get key model.previews of
+                Just (PreviewLoading expected) ->
+                    if expected /= gen then
+                        ( model, Cmd.none, [] )
+
+                    else
+                        case res of
+                            Ok p ->
+                                ( { model | previews = Dict.insert key (PreviewLoaded p) model.previews, errors = Dict.remove key model.errors }, Cmd.none, [] )
+
+                            Err e ->
+                                ( { model | previews = Dict.insert key (PreviewFailed e.message) model.previews }, Cmd.none, [] )
+
+                _ ->
+                    ( model, Cmd.none, [] )
+
+        RefreshDeliveryPreview q ->
+            let
+                key =
+                    questionKey q
+
+                gen =
+                    model.previewGen + 1
+            in
+            ( { model
+                | previewGen = gen
+                , previews = Dict.insert key (PreviewLoading gen) model.previews
+                , errors = Dict.remove key model.errors
+              }
+            , Api.getDeliveryPreview q.ws (GotDeliveryPreview key gen)
+            , []
+            )
+
+        ConfirmDelivery q p ->
+            let
+                key =
+                    questionKey q
+            in
+            if p.blocked || Set.member key model.sending then
+                ( model, Cmd.none, [] )
+
+            else
+                ( sending key "Deliver" model
+                , Api.confirmDeliveryPreview q.ws p (DeliveryConfirmed key q)
+                , []
+                )
+
+        DeliveryConfirmed key _ (Ok ()) ->
+            ( { model
+                | sending = Set.remove key model.sending
+                , steerOpen = Set.remove key model.steerOpen
+                , drafts = Dict.remove key model.drafts
+              }
+            , Cmd.none
+            , [ Reload ]
+            )
+
+        DeliveryConfirmed key _ (Err e) ->
+            case Api.changedDeliveryPreview e of
+                Just fresh ->
+                    ( { model
+                        | sending = Set.remove key model.sending
+                        , sent = Dict.remove key model.sent
+                        , errors = Dict.remove key model.errors
+                        , previews = Dict.insert key (PreviewStale fresh e.message) model.previews
+                      }
+                    , Cmd.none
+                    , []
+                    )
+
+                Nothing ->
+                    ( { model
+                        | sending = Set.remove key model.sending
+                        , sent = Dict.remove key model.sent
+                        , errors = Dict.insert key e.message model.errors
+                      }
+                    , Cmd.none
+                    , [ Reload ]
+                    )
+
+        ToggleSteerPreview key ->
+            let
+                next =
+                    if Set.member key model.steerOpen then
+                        Set.remove key model.steerOpen
+
+                    else
+                        Set.insert key model.steerOpen
+            in
+            ( { model | steerOpen = next }, Cmd.none, [] )
+
+        SubmitSteerPreview q ->
+            let
+                key =
+                    questionKey q
+
+                guidance =
+                    String.trim (draft key model)
+            in
+            if guidance == "" || Set.member key model.sending then
+                ( model, Cmd.none, [] )
+
+            else
+                ( sending key ("Steered: " ++ guidance) model
+                , Api.steerDeliveryPreview q.ws guidance (DeliverySteered key)
+                , []
+                )
+
+        DeliverySteered key (Ok ()) ->
+            ( { model
+                | sending = Set.remove key model.sending
+                , steerOpen = Set.remove key model.steerOpen
+                , drafts = Dict.remove key model.drafts
+              }
+            , Cmd.none
+            , [ Reload ]
+            )
+
+        DeliverySteered key (Err e) ->
+            ( { model
+                | sending = Set.remove key model.sending
+                , sent = Dict.remove key model.sent
+                , errors = Dict.insert key e.message model.errors
+              }
+            , Cmd.none
+            , []
+            )
+
 
 
 -- VIEW
@@ -682,37 +875,359 @@ retires q answer =
         "failed" -> List.member option [ "b", "abandon" ]
         "dispatch-lost" -> option == "abandon"
         "pr-closed" -> List.member option [ "c", "abandon" ]
+        "delivery-preview" -> List.member option [ "c", "abandon" ]
         "gate-cap" -> List.member option [ "c", "stop" ]
         _ -> False
 
 
 questionCard : Clock -> Bool -> Model -> Need -> Question -> Html Msg
 questionCard clock showWs model nd q =
+    if q.kind == "delivery-preview" then
+        deliveryPreviewCard clock showWs False model nd q
+
+    else
+        let
+            key =
+                questionKey q
+
+            busy =
+                Set.member key model.sending
+        in
+        div [ class "need", classList [ ( "need-design", q.design ) ], attribute "data-q" q.id, Html.Attributes.id ("answer-" ++ q.id), Html.Attributes.tabindex -1 ]
+            [ head clock
+                (kindLabel Icon.circleQuestionMark "Question" Orange)
+                [ wsLink showWs q.ws, Ui.when q.design (Ui.pill Purple [] [ text "design" ]) ]
+                q.askedAt
+            , p [ class "need-text" ] [ text q.text ]
+            , holds nd
+            , questionControls model q
+                (div [ class "need-actions" ]
+                    (if q.kind == "dispatch-lost" then
+                        [ optionButtons key q.options "" (AnswerQuestion q) busy ]
+
+                     else
+                        [ optionButtons key q.options q.recommended (\o -> AnswerQuestion q (withNote o (draft key model))) busy
+                        , freeText key "Or answer in your own words…" model (AnswerQuestion q)
+                        ]
+                    )
+                )
+            , status key model
+            ]
+
+
+shortSha : String -> String
+shortSha sha =
+    String.left 7 sha
+
+
+actionBadge : String -> Html msg
+actionBadge action =
+    let
+        tone =
+            case action of
+                "create" ->
+                    Green
+
+                "fast-forward" ->
+                    Blue
+
+                "force-with-lease" ->
+                    Red
+
+                "retarget" ->
+                    Orange
+
+                "edit metadata" ->
+                    Yellow
+
+                "close" ->
+                    Red
+
+                _ ->
+                    Muted
+    in
+    Ui.pill tone [ class "dp-badge" ] [ text action ]
+
+
+previewOpView : Api.DeliveryPreviewOp -> Html msg
+previewOpView op =
+    let
+        targetText =
+            if op.number > 0 then
+                op.repo ++ "#" ++ String.fromInt op.number
+
+            else
+                op.repo ++ " (new draft)"
+
+        targetEl =
+            if op.url /= "" then
+                a [ class "dp-target mono", href op.url, target "_blank", rel "noopener" ] [ text targetText ]
+
+            else
+                span [ class "dp-target mono" ] [ text targetText ]
+
+        ownerTag =
+            op.ownership ++ " · " ++ (if op.draft then "draft" else "ready")
+
+        branchSpec =
+            if op.headRepo /= "" then
+                op.headRepo ++ ":" ++ op.branch
+
+            else
+                op.branch
+
+        shaRow =
+            if op.oldSha /= "" && op.newSha /= "" then
+                div [ class "dp-op-row dp-op-sha" ]
+                    [ span [ class "mono", title (op.oldSha ++ " → " ++ op.newSha) ]
+                        [ text (shortSha op.oldSha ++ " → " ++ shortSha op.newSha) ]
+                    , span [ class "muted" ] [ text (if op.rebase then "force-with-lease" else "fast-forward") ]
+                    , Ui.when op.headDrifted
+                        (Ui.pill Red [ title ("expected " ++ op.expectedSha) ] [ text ("drifted from " ++ shortSha op.expectedSha) ])
+                    ]
+
+            else if op.newSha /= "" then
+                div [ class "dp-op-row dp-op-sha" ]
+                    [ span [ class "mono", title op.newSha ] [ text ("head " ++ shortSha op.newSha) ] ]
+
+            else if op.oldSha /= "" then
+                div [ class "dp-op-row dp-op-sha" ]
+                    [ span [ class "mono", title op.oldSha ] [ text ("at " ++ shortSha op.oldSha) ] ]
+
+            else
+                Ui.none
+
+        baseRow =
+            if op.baseChanged then
+                div [ class "dp-op-row dp-op-base" ]
+                    [ span [ class "muted" ] [ text "base" ]
+                    , span [ class "mono" ] [ text (op.oldBase ++ " → " ++ op.newBase) ]
+                    ]
+
+            else if op.op == "open" && op.newBase /= "" then
+                div [ class "dp-op-row dp-op-base" ]
+                    [ span [ class "muted" ] [ text "base" ]
+                    , span [ class "mono" ] [ text op.newBase ]
+                    ]
+
+            else
+                Ui.none
+
+        metaSummary =
+            if op.op == "open" then
+                "PR title & description"
+
+            else if op.titleChanged && op.bodyChanged then
+                "Title & body changes"
+
+            else if op.titleChanged then
+                "Title change"
+
+            else
+                "Body change"
+
+        metaDetails =
+            Ui.when (op.titleChanged || op.bodyChanged)
+                (details [ class "dp-meta-diff" ]
+                    [ summary [] [ text metaSummary ]
+                    , div [ class "dp-diff-body" ]
+                        [ Ui.when op.titleChanged
+                            (div [ class "dp-diff-sec" ]
+                                [ div [ class "dp-diff-label" ] [ text "Title" ]
+                                , Ui.when (op.oldTitle /= "" && op.op /= "open")
+                                    (div [ class "dp-diff-line dp-diff-del" ] [ text ("- " ++ op.oldTitle) ])
+                                , div [ class "dp-diff-line dp-diff-add" ]
+                                    [ text ((if op.oldTitle /= "" && op.op /= "open" then "+ " else "") ++ op.newTitle) ]
+                                ]
+                            )
+                        , Ui.when op.bodyChanged
+                            (div [ class "dp-diff-sec" ]
+                                [ div [ class "dp-diff-label" ] [ text "Description" ]
+                                , Ui.when (op.oldBody /= "" && op.op /= "open")
+                                    (pre [ class "dp-diff-block dp-diff-del" ] [ text op.oldBody ])
+                                , pre [ class "dp-diff-block dp-diff-add" ] [ text op.newBody ]
+                                ]
+                            )
+                        ]
+                    ]
+                )
+    in
+    div
+        [ class "dp-op"
+        , classList [ ( "dp-op-approval", op.requiresApproval ), ( "dp-op-stale", op.stale ) ]
+        , attribute "data-op" op.id
+        ]
+        [ div [ class "dp-op-head" ]
+            (List.map actionBadge op.actions
+                ++ [ targetEl
+                   , span [ class "dp-owner muted" ] [ text ownerTag ]
+                   ]
+            )
+        , div [ class "dp-op-row dp-op-branch" ]
+            [ Ui.icon Icon.gitBranch
+            , div [ class "dp-branch-body" ]
+                [ span [ class "mono dp-branch-spec", title branchSpec ] [ text branchSpec ]
+                , Ui.when (op.from /= "")
+                    (span [ class "muted dp-stage" ] [ text ("via " ++ op.from) ])
+                ]
+            ]
+        , shaRow
+        , baseRow
+        , Ui.when (op.op == "close" && op.reason /= "")
+            (div [ class "dp-op-row dp-reason" ] [ text ("Reason: " ++ op.reason) ])
+        , metaDetails
+        , Ui.when (not (List.isEmpty op.warnings))
+            (div [ class "dp-op-warn", attribute "role" "alert" ]
+                (List.map (\w -> div [ class "row" ] [ Ui.icon Icon.circleAlert, span [] [ text w ] ]) op.warnings)
+            )
+        ]
+
+
+deliveryPreviewCard : Clock -> Bool -> Bool -> Model -> Need -> Question -> Html Msg
+deliveryPreviewCard clock showWs inbox model nd q =
     let
         key =
             questionKey q
 
         busy =
             Set.member key model.sending
-    in
-    div [ class "need", classList [ ( "need-design", q.design ) ], attribute "data-q" q.id, Html.Attributes.id ("answer-" ++ q.id), Html.Attributes.tabindex -1 ]
-        [ head clock
-            (kindLabel Icon.circleQuestionMark "Question" Orange)
-            [ wsLink showWs q.ws, Ui.when q.design (Ui.pill Purple [] [ text "design" ]) ]
-            q.askedAt
-        , p [ class "need-text" ] [ text q.text ]
-        , holds nd
-        , questionControls model q
-            (div [ class "need-actions" ]
-                (if q.kind == "dispatch-lost" then
-                    [ optionButtons key q.options "" (AnswerQuestion q) busy ]
 
-                 else
-                    [ optionButtons key q.options q.recommended (\o -> AnswerQuestion q (withNote o (draft key model))) busy
-                    , freeText key "Or answer in your own words…" model (AnswerQuestion q)
+        previewState =
+            Dict.get key model.previews
+
+        loadedPreview =
+            case previewState of
+                Just (PreviewLoaded p) ->
+                    Just ( p, "" )
+
+                Just (PreviewStale p msg) ->
+                    Just ( p, msg )
+
+                _ ->
+                    Nothing
+
+        roundPill =
+            case loadedPreview of
+                Just ( p, _ ) ->
+                    Ui.when (p.round > 0) (Ui.pill Muted [] [ text ("Round " ++ String.fromInt p.round) ])
+
+                Nothing ->
+                    Ui.none
+
+        refreshBtn =
+            Ui.btn "ghost"
+                [ class "btn-icon"
+                , onClick (RefreshDeliveryPreview q)
+                , disabled busy
+                , attribute "aria-label" "Refresh delivery preview"
+                , title "Refresh live GitHub state"
+                ]
+                [ Ui.icon Icon.refreshCw ]
+
+        previewBody =
+            case previewState of
+                Nothing ->
+                    div [ class "dp-loading" ]
+                        [ Ui.btn "ghost" [ onClick (RefreshDeliveryPreview q) ] [ Ui.icon Icon.refreshCw, text "Load delivery preview" ] ]
+
+                Just (PreviewLoading _) ->
+                    Ui.loading
+
+                Just (PreviewFailed err) ->
+                    div [ class "dp-body" ]
+                        [ Ui.errorBanner err
+                        , div [ class "row" ] [ Ui.btn "ghost" [ onClick (RefreshDeliveryPreview q) ] [ Ui.icon Icon.refreshCw, text "Try again" ] ]
+                        ]
+
+                Just (PreviewLoaded p) ->
+                    previewSnapshot p ""
+
+                Just (PreviewStale p staleMsg) ->
+                    previewSnapshot p staleMsg
+
+        previewSnapshot p staleMsg =
+            div [ class "dp-body" ]
+                [ Ui.when (staleMsg /= "")
+                    (div [ class "dp-stale-banner", attribute "role" "alert" ]
+                        [ Ui.icon Icon.triangleAlert
+                        , span [] [ text (staleMsg ++ (if p.blocked then "" else " Review the updated operations before confirming.")) ]
+                        ]
+                    )
+                , Ui.when (p.blocked && staleMsg == "" && not (List.isEmpty p.warnings))
+                    (div [ class "dp-stale-banner", attribute "role" "alert" ]
+                        [ Ui.icon Icon.circleAlert
+                        , span [] [ text (String.join "; " p.warnings) ]
+                        ]
+                    )
+                , div [ class "dp-ops" ] (List.map previewOpView p.ops)
+                ]
+
+        steerExpanded =
+            Set.member key model.steerOpen
+
+        steerDraft =
+            draft key model
+
+        controls =
+            let
+                deliverBtn =
+                    case loadedPreview of
+                        Just ( p, _ ) ->
+                            Ui.btn "primary"
+                                [ onClick (ConfirmDelivery q p)
+                                , disabled (busy || p.blocked)
+                                , title (if p.blocked then "Delivery is blocked by remote changes; steer or abandon" else "Execute the exact previewed operations")
+                                ]
+                                [ if busy then Ui.spinner else Ui.icon Icon.rocket, text "Deliver" ]
+
+                        Nothing ->
+                            Ui.btn "primary" [ disabled True ] [ Ui.icon Icon.rocket, text "Deliver" ]
+            in
+            div [ class "need-actions dp-controls" ]
+                [ div [ class "dp-actions" ]
+                    [ deliverBtn
+                    , Ui.btn "" [ onClick (ToggleSteerPreview key), disabled busy ] [ Ui.icon Icon.messageSquareText, text "Steer" ]
+                    , Ui.btn "ghost danger" [ onClick (OpenAbandon q.ws (Just ( q, "Abandon" ))), disabled busy ] [ Ui.icon Icon.circleStop, text "Abandon" ]
                     ]
-                )
-            )
+                , Ui.when steerExpanded
+                    (div [ class "dp-steer" ]
+                        [ textarea
+                            [ class "input"
+                            , rows 2
+                            , value steerDraft
+                            , onInput (Draft key)
+                            , placeholder "Guidance to send back to Build…"
+                            , attribute "aria-label" "Steer guidance"
+                            , attribute "data-steer-preview" q.ws
+                            ]
+                            []
+                        , div [ class "row" ]
+                            [ Ui.btn "primary"
+                                [ onClick (SubmitSteerPreview q)
+                                , disabled (busy || String.trim steerDraft == "")
+                                ]
+                                [ Ui.icon Icon.send, text "Send steer" ]
+                            , Ui.btn "ghost" [ onClick (ToggleSteerPreview key), disabled busy ] [ text "Cancel" ]
+                            ]
+                        ]
+                    )
+                ]
+    in
+    div
+        [ class "need need-preview"
+        , classList [ ( "inbox-question", inbox ) ]
+        , attribute "data-q" q.id
+        , attribute "data-delivery-preview" q.ws
+        , Html.Attributes.id ("answer-" ++ q.id)
+        , Html.Attributes.tabindex -1
+        ]
+        [ head clock
+            (kindLabel Icon.gitPullRequest "Delivery preview" Orange)
+            [ wsLink showWs q.ws, roundPill, refreshBtn ]
+            q.askedAt
+        , holds nd
+        , previewBody
+        , questionControls model q controls
         , status key model
         ]
 
@@ -890,7 +1405,11 @@ inboxCard clock phaseIcon phase nd model =
             promptCard clock True model nd links pr
 
         NeedQuestion q ->
-            card [ attribute "data-q" q.id ] q (text q.text) [ questionControls model q (controls q) ]
+            if q.kind == "delivery-preview" then
+                deliveryPreviewCard clock True True model nd q
+
+            else
+                card [ attribute "data-q" q.id ] q (text q.text) [ questionControls model q (controls q) ]
 
         NeedNote n ->
             questionShell True clock n (NoteRef.pair n.kind n.id)
