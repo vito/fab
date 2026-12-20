@@ -716,7 +716,7 @@ edges =
     [ Edge "intake" "build" "M170 77 V115" "Launch builder (new PR, linear stack, or seeded PRs)"
     , Edge "intake" "gate" "M215 58 H256 Q273 58 273 75 V193 Q273 210 256 210 H214" "Review-only run on existing PRs (skips build)"
     , Edge "intake" "failed" "M125 58 H64 Q46 58 46 76 V272" "Launch fails"
-    , Edge "build" "gate" "M170 153 V191" "Valid push or patch op at turn end · even if blocked"
+    , Edge "build" "gate" "M170 153 V191" "Unblocked handoff of a real PR or one linear stack"
     , Edge "build" "done" "M214 134 H303 Q320 134 320 151 V369 Q320 386 303 386 H214" "Agreed answer or design · builder finishes with cited results and a private report"
     , Edge "build" "failed" "M126 134 H64 Q46 134 46 152 V272" "Build fails · missing handoff without a wait"
     , Edge "gate" "build" "M126 210 H45 Q28 210 28 193 V151 Q28 134 45 134 H126" "Automatic kick-back ×2 · Keep fixing · Steer"

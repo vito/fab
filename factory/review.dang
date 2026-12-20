@@ -125,7 +125,7 @@ let rechecks(s: State!, gate: LastGate, scope: GateScope = null): LastGate {
   # A merge retires a destination, not the findings explicitly assigned
   # for repair. Only that round can cross onto the fresh branches.
   if (s.ownerRepair.round == gate.round) { return gate }
-  if (scope != null and scope!.mode == "delta" and scope!.baseOverride != "" and s.round.repairGate == null and s.ownerRepair == null) {
+  if (scope != null and scope!.mode == "delta" and scope!.baseOverride != "" and s.round.repairGate == null and s.lastBuild.repairing != gate.round and s.ownerRepair == null) {
     let priorFork = if (gate.review != null) { gate.review!.forkSha } else { "" }
     if (gate.head == scope!.baseOverride or (priorFork != "" and priorFork != scope!.baseOverride)) {
       return null

@@ -160,7 +160,7 @@ let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! 
 let checkCarry(f: Dagger.Factory!, blocked: String!): Void {
   let builder = JSON.encode({{builderState: "IDLE", builderReply: "fixed", head: "h2", baseHead: "b0",
     answers: [{{round: 1, finding: 1, status: "FIXED", commit: "abc1234", note: "private answer"}}]}})
-  let back = nextState(stepOf(f, blocked, settledEv(builderH), builder))
+  let back = nextState(stepOf(f, blocked, pushedEvent(blocked, "h2"), builder))
   let second = '''
     {"head":"h2","review":{"run":"next","complete":true,"answered":2,"body":"private\nIMPORTANT:\n- #99 bogus:9 — bogus", "findings":[
       {"path":"a","line":3,"evidence":"private quote","claim":"private claim","worth":"impact","fix":"sketch","fixKind":"change","reproduction":"","severity":"CONCERN","anchored":false,"causedByChange":false,"restates":[1],"finders":["one"],"sources":[1]},
@@ -177,7 +177,8 @@ let checkCarry(f: Dagger.Factory!, blocked: String!): Void {
   let body = f.reviewFooter(state: state)
   assert(message: body) { body.contains("Status: reported fixed in abc1234; still open in round 2 as R2-F1") and body.contains("- **R2-F3 · PRE-EXISTING**") and !body.contains("#99") and !body.contains("F99") and !body.contains("private") }
   let changed = nextState(stepOf(f, state, steerEv("again"), none))
-  let regate = nextState(stepOf(f, changed, settledEv(builderH), builder.replace("abc1234", " abcdef0 ")))
+  let revision = idle("follow-up", "h2").trimSuffix("}") + `,"answers":[{"round":1,"finding":1,"status":"FIXED","commit":" abcdef0 "}]}`
+  let regate = nextState(stepOf(f, changed, settledEv(builderH), revision))
   let advisory = nextState(stepOf(f, regate, ev("tick"), second.replace("\"restates\":[1]", "\"restates\":[3]").replace("\"severity\":\"CONCERN\"", "\"severity\":\"IMPORTANT\"")))
   assert { phaseOf(advisory) == "deliver" and f.reviewFooter(state: advisory).contains("- **R3-F1 · PRE-EXISTING**") }
   let historical = f.reviewFooter(state: regate)
@@ -285,7 +286,7 @@ let checkMixedTriage(source: Workspace!, f: Dagger.Factory!, blocked: String!): 
   checkPair(pair, "record", "DECISION", "PASS")
   checkPair(pair, "", "IMPORTANT", "BLOCK")
 
-  let back = nextState(stepOf(f, blocked, settledEv(builderH), JSON.encode({{builderState: "IDLE", head: "h2", baseHead: "b0",
+  let back = nextState(stepOf(f, blocked, pushedEvent(blocked, "h2"), JSON.encode({{builderState: "IDLE", head: "h2", baseHead: "b0",
     answers: [{{round: 1, finding: 1, status: "FIXED", commit: "abc1234"}}]}})))
   ["\"previous\":1", "\"regression\":\"1:1\""].each { link, i =>
     let advice = decision("IMPORTANT").replace("\"claim\":", link + ",\"claim\":")

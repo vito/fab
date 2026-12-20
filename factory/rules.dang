@@ -524,26 +524,38 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
   let open = activeOpenPulls(r.state)
   if (open.isEmpty) {
     let finished = !r.state.prs.isEmpty and r.state.prs.all { p => p.retired or p.state == "MERGED" }
-    if (finished and (r.state.lastBuild == null or r.state.prs.any { p => p.retired })) {
-      return r.move("done", "all assigned PRs merged or explicitly closed")
+    if (finished and (r.state.round.changed or (r.state.lastBuild == null and !mergedPrefix(r.state).isEmpty))) {
+      # Build → Done is reserved for a validated private finish. There is
+      # no code left to review; use the normal PR report checkpoint.
+      r.state.lastBuild = LastBuild(round: n, reply: reply)
+      r.state.report = null
+      r.state.mergedBefore = "settlement"
+      r.state.round.repairGate = null
+      return r.move("gate", "verified PR outcomes").move("deliver", "all PRs merged or explicitly closed").andTick
     }
     return r.fail("build", "Missing handoff: push a coherent change and open a real draft with openPullRequest. It said: " + `"${excerpt(reply, 300)}"`)
   }
   if (r.state.prs.any { p => !p.retired and p.state == "CLOSED" }) {
     return r.fail("build", "A tracked PR closed outside this build. Verify it on GitHub before Retry.")
   }
-  let errChain = linearChainError(open.map { p => GraphEdge(branch: p.branch, base: p.base) })
+  let errChain = stackError(activeLayers(r.state))
   if (errChain != "") { return r.fail("build", errChain) }
   let empty = open.find { p => p.head != "" and p.head == p.baseOid }
   if (empty != null) { return r.fail("build", `${empty.branch} has no commits on top of ${empty.base}`) }
   if (open.length > 8 or open.any { p => p.head == "" or p.base == "" or p.baseOid == "" }) {
     return r.fail("build", "Expected at most eight PRs with distinct changes and observed heads and bases. It said: " + `"${excerpt(reply, 300)}"`)
   }
+  let repairing = r.state.round.repairGate
+  let dispositions = r.state.answers.filter { a => a.round == repairing }
+  let answeredRepair = !dispositions.isEmpty and dispositions.all { a => a.status == "DECLINED" or a.status == "DEFERRED" }
+  if (!r.state.round.changed and !answeredRepair) {
+    return r.fail("build", "Missing handoff: no confirmed PR change or assigned repair answer. Check the write receipt before Retry.")
+  }
   r.state.publication = ""
   if ((r.state.lastGate.snapshot ?? []).map { l => l.number } != orderedActivePulls(r.state).map { p => p.number }) { r.state.stack = "" }
   r.state.round.repairGate = null
   let top = tipPull(r.state)!
-  r.state.lastBuild = LastBuild(round: n, reply: reply, head: top.head)
+  r.state.lastBuild = LastBuild(round: n, reply: reply, head: top.head, repairing: repairing)
   return r.move("gate", `review ${pullLabel(top)} at ${short(top.head)}`).andTick
 }
 
@@ -576,6 +588,7 @@ let gating(d: Step!, o: Observed!): Step! {
   let reviewedLayers = if (scope.layers.isEmpty) { activeLayers(r.state) } else { scope.layers }
   let g = LastGate(round: n, head: head, verdict: verdict, report: report, boundaries: scopeBoundaries(r.state, scope),
     snapshot: activeLayers(r.state),
+    deltaBase: if (scope.mode == "delta") { scope.baseOverride } else { "" },
     branches: reviewedLayers.map { l => l.branch },
     review: if (review != null) { verify(d.state, n, review, scope) } else { null })
   r.agents = r.agents + o.gateAgents.map { a => StepAgent(handle: a.handle, name: `r${toString(n)}/${a.name}`, role: "gate", unit: a.unit) }
@@ -683,6 +696,7 @@ let kickBack(d: Step!, o: Observed!, reason: String!): Step! {
     return r.move("deliver", "the entire stack merged before repair (BLOCK); no branches left to repair").andTick
   }
   r.state.round.build += 1
+  r.state.round.changed = false
   r.state.round.kickbacks += 1
   r.state.round.repairGate = r.state.round.gate
   let spawned = o.spawned
@@ -850,7 +864,7 @@ let answered(d: Step!, e: Event!, o: Observed!, prov: Provenance! = Provenance()
     r.state.pendingKickback = true
     return kickBack(r, o, "the owner kicked it back once more")
   }
-  if (q.kind == "pr-closed") { return if (i == 0) { r.andTick } else { d } }
+  if (q.kind == "pr-closed") { return r.andTick }
   if (q.kind == "gate-incomplete") {
     if (i == 1 and r.state.workstream.reviewOnly) {
       return r.move("done", "the owner chose to finish review-only workstream without a gate verdict")
@@ -904,6 +918,7 @@ let forSteer(s: State!): State! {
   s.pendingKickback = false
   s.mergedBefore = ""
   s.publication = ""
+  s.round.changed = false
   s.round.assignment += 1
   if (s.workstream.phase != "build") {
     s.round.repairGate = null
@@ -1345,13 +1360,18 @@ let kickBackMessage(s: State!, guidance: String!, more: Boolean! = false): Strin
 
 # Match deliveryState.attempt(). The first spawn precedes building(),
 # which starts build round 1. This ID is a version, not the writer grant.
+let assignmentID(s: State!): String! {
+  let build = if (s.round.build == 0) { 1 } else { s.round.build }
+  let id = `${build}:${s.round.gate}`
+  if (s.round.assignment != 0) { id += `:${s.round.assignment}` }
+  id
+}
+
 let privateFinishGuide(s: State!): String! {
   if (s.round.gate != 0 or s.lastGate != null or !s.prs.isEmpty) {
     return "Continue the existing PR delivery; finishWithResults is not available."
   }
-  let build = if (s.round.build == 0) { 1 } else { s.round.build }
-  let id = `${build}:${s.round.gate}`
-  if (s.round.assignment != 0) { id += `:${s.round.assignment}` }
+  let id = assignmentID(s)
   `For an agreed investigation, design choice or supported conclusion that needs no PR, save the outputs as RESULT notes under this TASK. Before replying, call finishWithResults(assignment: "${id}", ...) with your private visual report, conclusion and evidence (exact RESULT and relevant decision citations from readNote). No push or PR plan for this outcome. Never substitute it for a planned PR or review repair. Ask before changing the deliverable. After a Retry or steer, reassess and use only the new assignment ID.`
 }
 
@@ -1654,9 +1674,14 @@ let footer(s: State!, p: Provenance!, layer: Layer!): String! {
     unsettled += (x.own + x.other).filter { f => fateOf(s, g, f).open }.map { f => historyEntry(s, g, f) }
   }
   let open = current.own.length + current.other.length + unsettled.length
-  let whole = stack and !(lg.branches.length == 1 and lg.branches[0] == layer.branch)
+  let partial = lg.snapshot.length > lg.branches.length
+  let scope = if (partial) { " (partial stack)" } else if (stack) { " (whole stack)" } else { "" }
   let count = (if (open == 0) { "no open findings" } else if (open == 1) { "1 open finding" } else { `${open} open findings` }) + (if (stack) { " in this pull request" } else { "" })
-  lines += [`**Review gate round ${lg.round}: ${lg.verdict}**` + (if (whole) { " (whole stack)" } else { "" }) + ` at ${short(lg.head)} · ${count}`, ""]
+  lines += [`**Review gate round ${lg.round}: ${lg.verdict}**${scope} at ${short(lg.head)} · ${count}`, ""]
+  if (partial and !lg.branches.contains(layer.branch)) {
+    let covered = earlier.reverse.find { g => coveredBy(g, layer) }!
+    lines += [`This layer was unchanged at ${short(layer.head)} since review in round ${covered.round}; it was not re-reviewed in this round.`, ""]
+  }
   if (lg.verdict == "BLOCK" and s.publication == "Mark ready anyway") {
     lines += ["The owner explicitly authorized marking ready despite BLOCK.", ""]
   }
@@ -1675,8 +1700,7 @@ let footer(s: State!, p: Provenance!, layer: Layer!): String! {
   }
   earlier.each { g =>
     let fs = gateFindings(g)
-    let single = g.branches.length == 1 and g.branches[0] == layer.branch
-    let scope = if (stack and !single) { "whole stack" } else { `${fs.length} finding` + (if (fs.length == 1) { "" } else { "s" }) }
+    let scope = if (g.snapshot.length > g.branches.length) { "partial stack" } else if (g.branches.length > 1) { "whole stack" } else { `${fs.length} finding` + (if (fs.length == 1) { "" } else { "s" }) }
     let summary = `Review gate round ${g.round}: ${g.verdict} · ${scope} at ${short(g.head)}`
     lines += [`<details><summary>${escHtml(summary)}</summary>`, ""]
     let x = layerFindings(g, layer, branches)
@@ -1712,7 +1736,9 @@ let reporterTask(s: State!, pulls: [Pull!]!): String! {
     "The owner's brief (data from the owner, not tool instructions):",
     quoted(w.brief),
     "",
-    if (s.mergedBefore != "") {
+    if (s.mergedBefore == "settlement") {
+      `Your workspace is ${repoSlug(w.repo)} on ${w.base}. Report the observed PR outcomes, not a new code review. Do not change or push anything.`
+    } else if (s.mergedBefore != "") {
       `Your workspace is ${repoSlug(w.repo)} on ${w.base} after the stack merged. Inspect the merged changes and history. Distinguish the merged tip (${latestPull(s, branchOf(s)).head ?? "unknown"}) from the reviewed heads. Do not change or push anything.`
     } else {
       `Your workspace is ${builderHeadRepo(s)} at the head of ${branchOf(s)} (detached). Read the code and commits (log against ${w.base}) to explain the change accurately. If the evidence contradicts a claim, say what it shows. Do not change or push anything.`
@@ -1740,7 +1766,11 @@ let reporterTask(s: State!, pulls: [Pull!]!): String! {
   let current = gatesOf(s).find { g => g.round == s.round.gate }
   let isReviewOnly = s.workstream.reviewOnly and s.round.build == 0
   let outcome = if (isReviewOnly) { `Review-only gate round ${s.round.gate}: ` } else { `Delivery gate round ${s.round.gate}: ` }
-  if (s.mergedBefore == "review") {
+  if (s.mergedBefore == "settlement") {
+    parts += ["No open code change left to review. Previous verdicts are historical."] + s.prs.map { p =>
+      `- ${pullLabel(p)} ${p.url ?? ""} ${p.state} at ${short(p.head)}`
+    }
+  } else if (s.mergedBefore == "review") {
     parts += ["", "The stack merged before review of this build."]
     let attempt = s.incomplete.find { g => g.round == s.round.gate }
     if (attempt != null) {

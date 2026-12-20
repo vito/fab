@@ -46,7 +46,9 @@ type Factory {
 
         dagger settings --global factory githubToken 'cmd://gh auth token --hostname github.com'
 
-    Builders push with their own committer tools, not this token.
+    The scoped push tool uses this credential for actor verification and
+    HTTPS Git writes. Grant contents write access in the push repository,
+    including forks.
     """
     githubToken: Secret = null,
     """
@@ -305,6 +307,9 @@ type Factory {
     let canned = observed
     if (canned != null) {
       let fake: Observed! = JSON.decode(canned)
+      if (!submitted.receipts.isEmpty and submitted.receipts.all { r => r.observed != null }) {
+        s = reconcile(s, submitted).state
+      }
       return JSON.encode(decide(s, e, fake, prov))
     }
     if (e.delivery == null and (workFor(s, e) == "builder" or workFor(s, e) == "reporter")) {
@@ -319,16 +324,13 @@ type Factory {
       # Discover once on intake, or on resuming a pre-existing workstream.
       # Don't make a PR poll or an idle tick depend on a new Git request.
       let w = workFor(s, e)
+      if (!submitted.receipts.isEmpty) {
+        let result = reconcile(s, submitted)
+        s = result.state
+        if (result.problem != "") { raise result.problem }
+      }
       if ((w != "builder" or submitted.finish == null) and token != null and s.privateRepo == null and (w == "builder" or w == "gate" or w == "kickback" or w == "liveness")) {
         s.privateRepo = needsAuth(repoUrl(s.workstream.repo))
-      }
-      if (!submitted.receipts.isEmpty) {
-        # Retain the Abandon safeguard on a failed read-back. These branch
-        # names are never instructions to create PRs.
-        let uncertain = submitted.receipts.filter { r => r.kind == "open" and r.observed == null }.map { r => r.target.branch }
-        s.unresolvedOpens = (s.unresolvedOpens + uncertain).uniq
-        s = reconcile(s, submitted)
-        s.unresolvedOpens = s.unresolvedOpens.reject { b => uncertain.contains(b) }
       }
       let beforeGate = w == "gate" and s.gateWork == null
       if (submitted.finish == null and (["builder", "kickback", "liveness"].contains(w) or beforeGate)) {
@@ -495,6 +497,15 @@ type Factory {
     reporterTask(s, [])
   }
 
+  # Run Gate's containment check on caller-supplied Git history.
+  checkStack(state: String!, repo: GitRepository!): String! {
+    let active = activeLayers(decodeState(state))
+    let problem = stackError(active)
+    if (problem != "") { return problem }
+    verifyHistory(active, active.map { l => repo.ref(l.head) }) rescue { err: Error! => return plain(err.message) }
+    ""
+  }
+
   # Run a single publication checkpoint against a disposable gh fixture.
   deliverWith(state: String!, gh: Container!, provenance: String = null): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let s = decodeState(state)
@@ -540,11 +551,14 @@ type Factory {
       let snapshot = s
       let saved = s.gateWork
       let active = activeLayers(snapshot)
-      let chain = linearChainError(active.map { l => GraphEdge(branch: l.branch, base: l.base) })
+      let chain = stackError(active)
       if (chain != "") { raise chain }
       if (active.isEmpty) { raise "No open PR at Gate. Steer for a fresh handoff." }
       let missing = active.find { l => l.head == "" }
       if (missing != null) { raise missing.branch + " does not exist in " + builderHeadRepo(s) }
+      if (saved == null and active.length > 1) {
+        verifyHistory(active, active.map { l => repoFor(s, l.headRepo).ref(l.head) })
+      }
       let head = active.takeLast[0]!.head
       let scope = if (saved != null and saved!.scope != null) { saved!.scope! } else { gateScopeOf(snapshot) }
       let work = saved ?? {
@@ -723,10 +737,11 @@ type Factory {
     # upstream baseHead, check out from workstreamRepo (which holds that SHA).
     let ws = if (head != "") { repoFor(s, checkoutSlug).ref(start).asWorkspace } else { workstreamRepo(s).ref(start).asWorkspace }
     let tw = toolsWs.id
-    let exp = expertiseIn(tw, "dag://editor/agent") + expertiseIn(tw, "dag://committer/readonly")
-    # Contributor and committer cannot publish. Only the scoped delivery
-    # tools below may change a branch or PR.
-    let base = project(agentLLM(s.workstream), ws, "build")
+    let exp = expertiseIn(tw, "dag://editor/agent")
+    # Compose just the local git tools before adding project or agent prompts.
+    # The standalone readonly role's harvest-only guidance doesn't apply.
+    let gitTools = agentLLM(s.workstream).compose(expertiseIn(tw, "dag://committer/readonly")).withoutSystemPrompts
+    let base = project(gitTools, ws, "build")
     if (token == null) {
       base = base.withSystemPrompt(noTokenPrompt)
     }
@@ -860,19 +875,49 @@ type Factory {
       repo: repoSlug(s.workstream.repo), headRepo: builderHeadRepo(s), gh: gh, token: auth)
   }
 
-  let reconcile(s: State!, journal: Submissions!): State! {
+  # Disposable recovery seam, like deliverWith. Never supplies real credentials.
+  recoverWith(state: String!, journal: String!, gh: Container!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let entries: Submissions! = JSON.decode(journal)
+    JSON.encode(reconcile(decodeState(state), entries, gh))
+  }
+
+  let reconcile(s: State!, journal: Submissions!, gh: Container = null): {{state: State!, problem: String!}}! {
+    let problem = ""
+    # Keep the journal cursor behind any uncertain effects. Re-reading
+    # receipts never performs a mutation. Retain known siblings for Abandon.
+    let uncertain = journal.receipts.filter { r => r.kind == "open" and r.observed == null }.map { r => r.target.branch }
+    s.unresolvedOpens = (s.unresolvedOpens + uncertain).uniq
     journal.receipts.each { r =>
-      let raw = if (r.observed == null) { github(s).recover(JSON.encode(r)) } else { JSON.encode(r.observed!) }
+      let raw = if (r.observed == null) {
+        github(s, gh).recover(JSON.encode(r)) rescue { err: Error! => {
+          problem = plain(err.message)
+          ""
+        } }
+      } else { JSON.encode(r.observed!) }
       if (raw != "") {
         let p: Pull! = JSON.decode(raw)
         if (p.number != null) {
           p.rewritten = r.rewrite and p.head == r.sha
+          let before = r.target
+          let changed = case (r.kind) {
+            "open" => p.createdHere
+            "close" => p.retired and p.state == "CLOSED"
+            "push" => p.head == r.sha and p.head != before.head
+            "update" => p.head == before.head and (p.base != before.base or p.title != before.title or p.body != before.body)
+            else => false
+          }
+          # Late reconciliation still adds to the inventory, never to the
+          # evidence of a different assignment. Canned observations omit attempt.
+          if (r.attempt == "" or r.attempt == assignmentID(s)) { s.round.changed = s.round.changed or changed }
           s = withPulls(s, [p])
         }
       }
     }
-    s.receiptSeq = journal.receiptSeq
-    s
+    if (problem == "") {
+      s.receiptSeq = journal.receiptSeq
+      s.unresolvedOpens = s.unresolvedOpens.reject { b => uncertain.contains(b) }
+    }
+    {{state: s, problem}}
   }
 
   let readPulls(s: State!, gh: Container = null): [Pull!]! {
@@ -893,32 +938,40 @@ type Factory {
     let gate = s.lastGate
     if (s.mergedBefore == "" and s.synced < s.round.gate and gate != null and !open.isEmpty and !live.any { p => p.state == "CLOSED" }) {
       let eligible = open.filter { p => isOwnedPull(p) and (p.createdHere or p.assigned == true) }
+      let uncovered = gate.snapshot.find { l =>
+        eligible.any { p => p.number == l.number } and !gatesOf(s).any { g => coveredBy(g, l) }
+      }
+      if (uncovered != null) { raise `No review covers ${uncovered.branch} at ${uncovered.head}. Steer for review.` }
       if (s.stack == "" and open.length > 1 and open.any { p => p.createdHere } and open.all { p => p.createdHere or p.assigned == true }) {
         let result = github(s, gh).linkStack(JSON.encode(open))
         if (result != "linked" and result != "unsupported") { raise result }
         return Observed(pulls: live, stackLink: result, more: true)
       }
-      let managed = eligible.find { p => p.descriptionPolicy == "managed" and (p.lastSyncedRound ?? 0) < gate.round and gate.branches.contains(p.branch) }
+      let managed = eligible.find { p =>
+        let previous = p.lastSyncedRound ?? 0
+        p.descriptionPolicy == "managed" and previous < gate.round and (previous == 0 or p.lastSyncedHead != p.head or gate.branches.contains(p.branch))
+      }
       if (managed != null) {
         let layer = gate.snapshot.find { l => l.number == managed.number }!
         let text = footer(s, prov, layer)
         if (view.stack == "unsupported" and layer.layer > 1) {
           text = `Depends on #${gate.snapshot[layer.layer - 2]!.number!}` + "\n\n" + text
         }
-        let after: Pull! = JSON.decode(github(s, gh).publish(JSON.encode(managed), footer: text))
+        let after: Pull! = JSON.decode(github(s, gh).publish(JSON.encode(open), managed.number!, footer: text))
         after.lastSyncedRound = gate.round
         after.lastSyncedHead = after.head
         return Observed(pulls: live.map { p => if (p.number == after.number) { after } else { p } }, more: true)
       }
       let draft = eligible.find { p => p.draft }
       if (draft != null and (gate.verdict == "PASS" or s.publication == "Mark ready anyway")) {
-        let after: Pull! = JSON.decode(github(s, gh).publish(JSON.encode(draft), ready: true))
+        let after: Pull! = JSON.decode(github(s, gh).publish(JSON.encode(open), draft.number!, ready: true))
         return Observed(pulls: live.map { p => if (p.number == after.number) { after } else { p } }, more: true)
       }
+      let verified = github(s, gh).verifySnapshot(JSON.encode(open))
     }
     let o = Observed(pulls: live)
     if (gh == null and needsReport(view) and !live.any { p => p.state == "CLOSED" }) {
-      let h = spawnReporter(view, view.prs, gate.head ?? "") rescue { err: Error! => return Observed(pulls: live, reporterError: plain(err.message)) }
+      let h = spawnReporter(view, view.prs, if (s.mergedBefore == "") { gate.head ?? "" } else { "" }) rescue { err: Error! => return Observed(pulls: live, reporterError: plain(err.message)) }
       o.reporter = h
     }
     o
@@ -1030,7 +1083,17 @@ let checkoutRepo(url: String!, token: Secret, privateRepo: Boolean, service: Ser
   git(url, experimentalServiceHost: service)
 }
 
-# Decode state JSON and apply schema-1 legacy migration on every entrypoint.
+# Verify every edge, even when only a suffix is up for re-review. A
+# single checkout can represent all layers only if it contains them.
+let verifyHistory(layers: [Layer!]!, refs: [GitRef!]!): Void {
+  layers.dropFirst.each { child, i =>
+    if (!refs[i + 1]!.contains(refs[i]!)) {
+      raise `Restack ${child.branch} onto ${layers[i]!.branch} at ${layers[i]!.head} and push it before review.`
+    }
+  }
+  null
+}
+
 let decodeState(raw: String!): State! {
   let s: State! = JSON.decode(raw)
   migrateState(s)

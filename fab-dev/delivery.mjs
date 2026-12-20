@@ -337,6 +337,9 @@ try {
   await visit('/ws/atlas/search');
   await page.locator('.rail a.chip-draft').waitFor();
   await stopBuilder(path);
+  // Stop returns before settlement. Wait for the failure to commit so the
+  // mocked initial Needs response cannot race the SSE subscription.
+  await page.locator('.step-failed').waitFor();
   // Present the demo failure as an uncertain dispatch. There must be no
   // free-form retry path, and Abandon must still use the shared preview.
   const failed = page.locator('[data-q^="atlas/search:"]');

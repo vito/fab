@@ -40,7 +40,7 @@ type Delivery {
   let repository: String! = ""
   let pushRepo: String! = ""
   let origin: GitRepository = null
-  let plumbing = ["workstream", "agent", "reportTools", "observe", "linkStack", "confirmation", "recover", "publish"]
+  let plumbing = ["workstream", "agent", "reportTools", "observe", "verifySnapshot", "linkStack", "confirmation", "recover", "publish"]
 
   new(
     workstream: String!,
@@ -249,6 +249,7 @@ type Delivery {
   recover(receipt: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let r: Receipt! = JSON.decode(receipt)
     let p = observeReceipt(cli, r)
+    if (r.kind == "update" and p != null and r.metadata != metadataDigest(p.base, p.title, p.body)) { return "" }
     if (p == null) { "" } else { JSON.encode(p!) }
   }
 
@@ -261,6 +262,14 @@ type Delivery {
     JSON.encode(readPR(cli, number))
   }
 
+  # Approval may have taken arbitrarily long. Recheck the whole range,
+  # including omitted lower layers and the refs behind GitHub's PR cache.
+  verifySnapshot(snapshot: String!): Boolean! @cache(policy: FunctionCachePolicy.NEVER) {
+    let prs: [Remote!]! = JSON.decode(snapshot)
+    verifyOpen(cli, prs)
+    true
+  }
+
   linkStack(snapshot: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let prs: [Remote!]! = JSON.decode(snapshot)
     let c = cli
@@ -268,18 +277,15 @@ type Delivery {
     if (actor == "") { raise "cannot verify GitHub actor" }
     let urls = prs.map { p => p.url! }.join(" ")
     prs.each { p => authorize(p, actor, "link in stack", Random.string, urls) }
-    prs.each { p =>
-      let live = checked(p, readPR(c, p.number!))
-      if (live.author != p.author or live.baseOid != p.baseOid) { raise "stack changed before linking" }
-      verifyRefs(c, live)
-    }
+    verifyOpen(c, prs)
     run(c.withEnvVariable("BASE", prs[0]!.base).withEnvVariable("URLS", urls), linkScript)
   }
 
   # One idempotent delivery effect. Read back before acknowledging, and
   # skip a completed effect if the step receipt was lost.
-  publish(snapshot: String!, footer: String = null, ready: Boolean! = false): String! @cache(policy: FunctionCachePolicy.NEVER) {
-    let expected: Remote! = JSON.decode(snapshot)
+  publish(snapshot: String!, number: Int!, footer: String = null, ready: Boolean! = false): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let prs: [Remote!]! = JSON.decode(snapshot)
+    let expected = prs.find { pr => pr.number == number }!
     let c = cli.withEnvVariable("NUM", toString(expected.number!))
     let p = checked(expected, readPR(c, expected.number!))
     let actor = run(c, "gh api user --jq .login")
@@ -290,12 +296,14 @@ type Delivery {
       let marked = startMarker + "\n" + footer! + "\n" + endMarker
       text = if (old == "") { text + "\n\n" + marked } else { text.replace(old.trimSpace, marked) }
     }
-    if (text == p.body and (!ready or !p.draft)) { return JSON.encode(p) }
-    let kind = if (ready) { "mark ready" } else { "refresh footer" }
-    authorize(p, actor, kind, Random.string, "after review")
-    let fresh = checked(p, readPR(c, p.number!))
-    if (fresh.baseOid != expected.baseOid or fresh.author != p.author or fresh.body != p.body or fresh.draft != p.draft) { raise "PR changed before publication" }
-    verifyRefs(c, fresh)
+    let writing = text != p.body or (ready and p.draft)
+    if (writing) {
+      let kind = if (ready) { "mark ready" } else { "refresh footer" }
+      authorize(p, actor, kind, Random.string, "after review")
+    }
+    let fresh = verifyOpen(c, prs).find { x => x.number == number }!
+    if (fresh.author != p.author or fresh.body != p.body or fresh.draft != p.draft) { raise "PR changed before publication" }
+    if (!writing) { return JSON.encode(fresh) }
     if (ready) {
       let result = run(c, "gh pr ready \"$NUM\" --repo \"$REPO\"")
     } else {
@@ -355,7 +363,13 @@ type Delivery {
       if (file.size < 1 or file.size > maxImageBytes) { raise "invalid image size: " + path }
       c = c.withFile(path, file)
     }
+    c = c.withEnvVariable("IMAGES", imgs.join(" "))
+    if (!imgs.isEmpty) { run(c, validateImages) }
     let r = Receipt(kind: kind, key: key, actor: actor, target: p, sha: sha, rewrite: lease != null)
+    if (kind == "update") {
+      let expectedBody = if (body == null) { p.body } else { body! + existingFooter(p.body) }
+      r.metadata = metadataDigest(base ?? p.base, title ?? p.title, expectedBody)
+    }
     let started = record(inventory.attempt, r)
     if (p.number != null) {
       let fresh = checked(p, readPR(c, p.number!))
@@ -388,7 +402,7 @@ type Delivery {
       }
       let output = run(c.withEnvVariable("SPEC", spec).withEnvVariable("KIND", kind)
         .withEnvVariable("TITLE", title ?? "").withEnvVariable("BASE", if (!opening and base == p.base) { "" } else { base ?? "" })
-        .withEnvVariable("NUM", toString(p.number ?? 0)).withEnvVariable("IMAGES", imgs.join(" ")).withEnvVariable("REASON", reason), editScript)
+        .withEnvVariable("NUM", toString(p.number ?? 0)).withEnvVariable("REASON", reason), editScript)
     }
     let after = observeReceipt(c, r)
     if (after == null or (pushing and after.head != sha) or (opening and (after.head != p.head or after.base != base)) or (kind == "close" and !after.retired)) { raise "write not confirmed; inspect GitHub before continuing" }
@@ -520,6 +534,8 @@ let deliveryGuide: String! = """
   Push and open a real draft as soon as a coherent change is worth sharing,
   even before all checks pass. No empty placeholders or push per commit.
   Continue testing and repairing on the same PR. Tools write immediately.
+  Use the scoped push tool for publication. The committer handles local Git
+  history only; its post-rebase message about harvesting does not apply.
   Push directly to assigned branches (including ready PRs). For a rebase
   use expectedRemoteSha. Only change requested metadata with updatePullRequest.
   Only close intentionally with closePullRequest. Omission leaves PRs alone.

@@ -182,8 +182,20 @@ let orderedActivePulls(s: State!): [Pull!]! {
   if (open.length <= 1) { return open }
   let edges = open.map { p => GraphEdge(branch: p.branch, base: p.base) }
   let sorted = topoOrderBranches(edges)
-  if (!sorted.cycle.isEmpty) { return open }
+  if (!sorted.cycle.isEmpty or sorted.order.length != open.length) { return open }
   sorted.order.map { br => open.find { p => p.branch == br } }.filter { p => p != null }.map { p => p! }
+}
+
+# Branch names alone can join unrelated repositories, or hide a parent
+# which advanced after its dependent was last rebased.
+let stackError(ls: [Layer!]!): String! {
+  let chain = linearChainError(ls.map { l => GraphEdge(branch: l.branch, base: l.base) })
+  if (chain != "") { return chain }
+  let broken = ls.dropFirst.find { child =>
+    let parent = ls[child.layer - 2]!
+    child.repo.toLower != parent.headRepo.toLower or child.baseOid != parent.head
+  }
+  if (broken == null) { "" } else { `Restack ${broken.branch}: its base must identify the preceding PR's head repository and commit.` }
 }
 
 # Top PR in topological order (for builder/reporter checkout & branchOf).
@@ -215,9 +227,18 @@ let layerBaseChanged(s: State!, l: Layer!): Boolean! {
   p.priorBase != "" and p.priorBase != p.base
 }
 
+# A snapshot includes omitted PRs too; only a scoped layer was reviewed.
+let coveredBy(g: LastGate!, l: Layer!): Boolean! {
+  g.branches.contains(l.branch) and g.snapshot.any { old =>
+    old.number == l.number and old.repo == l.repo and old.branch == l.branch and old.headRepo == l.headRepo and
+      old.base == l.base and old.baseOid == l.baseOid and old.head == l.head
+  }
+}
+
 let layerCommitsChanged(s: State!, l: Layer!): Boolean! {
   let p = latestPull(s, l.branch)!
-  p.rewritten or layerBaseChanged(s, l) or (p.lastReviewedHead == "" and isOwnedPull(p)) or layerPreRebaseHead(s, l) != l.head
+  let uncovered = isOwnedPull(p) and (p.lastReviewedHead == "" or (s.lastGate != null and !gatesOf(s).any { g => coveredBy(g, l) }))
+  p.rewritten or layerBaseChanged(s, l) or uncovered or layerPreRebaseHead(s, l) != l.head
 }
 
 let gateScopeOf(s: State!): GateScope! {
@@ -291,7 +312,12 @@ let gateScopeOf(s: State!): GateScope! {
   let bottom = reviewed[0]!
   let bottomPr = latestPull(s, bottom.branch)
   if (bottomPr != null and bottomPr.assigned == true and bottomPr.ownership == "external" and !layerBaseChanged(s, bottom)) {
+    # The last attempt's head is the incremental comparison, not the
+    # assignment baseline. Keep the delta range stable through repairs.
     let pin = layerPreRebaseHead(s, bottom)
+    if (g != null and s.lastBuild.repairing == g.round and g.branches[0] == bottom.branch and g.deltaBase != "") {
+      pin = g.deltaBase
+    }
     let eff = bottom.head
     if (pin != "" and pin != eff) {
       let label = if (bottomPr != null) { pullLabel(bottomPr!) } else { bottom.branch }

@@ -80,6 +80,11 @@ func probeSpawn(ctx context.Context) error {
 			return err
 		}
 		// Its task carries what is decided in its scope, read from fab.
+		encoded, _ := json.Marshal(seed)
+		composed := string(encoded)
+		if !strings.Contains(composed, "Use the scoped push tool") || strings.Contains(composed, "there is no push") || strings.Contains(composed, "whoever harvests your commits") {
+			return fmt.Errorf("builder %s has missing or contradictory publication guidance", h)
+		}
 		task := firstUserText(seed)
 		if !strings.Contains(task, "Already decided") || !strings.Contains(task, probeDecision) {
 			return fmt.Errorf("builder %s's task lacks its scope's decisions (%q from fab's decisions fold): %s", h, probeDecision, truncate(task, 2000))

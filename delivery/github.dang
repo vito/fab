@@ -7,6 +7,7 @@ type Receipt {
   actor: String!
   target: Remote!
   sha: String! = ""
+  metadata: String! = ""
   rewrite: Boolean! = false
   observed: Remote = null
 }
@@ -57,7 +58,9 @@ let checked(expected: Remote!, actual: Remote!, exact: Boolean! = true): Remote!
 }
 
 let needsConfirmation(p: Remote!, actor: String!, kind: String!): Boolean! {
-  if (!p.createdHere and p.assigned != true) { raise "assign this PR first" }
+  if (!p.createdHere and p.assigned != true) {
+    raise `assign this PR first: have the owner verify ${p.repo}#${p.number!} and POST {"pr":"#${p.number!}"} to the workstream's /adopt endpoint before steering`
+  }
   actor == "" or p.author.toLower != actor.toLower or (kind == "close" and (!p.createdHere or !p.draft))
 }
 
@@ -104,11 +107,26 @@ let verifyRefs(c: Container!, p: Remote!): Void {
   null
 }
 
+let verifyOpen(c: Container!, prs: [Remote!]!): [Remote!]! {
+  prs.map { p =>
+    let live = checked(p, readPR(c, p.number!))
+    if (live.author != p.author or live.baseOid != p.baseOid or p.baseOid == "") { raise "stack changed before publication" }
+    verifyRefs(c, live)
+    live
+  }
+}
+
 let branchHead(c: Container!, p: Remote!): String! {
   run(c.withEnvVariable("HR", p.headRepo).withEnvVariable("BR", p.branch), '''
     set -o pipefail
     gh api "repos/$HR/git/matching-refs/heads/$BR" | jq -r '.[] | select(.ref == ("refs/heads/" + env.BR)) | .object.sha'
   ''')
+}
+
+# Only credit a lost metadata edit if the intended result can be verified.
+# A concurrent human edit isn't evidence that the tool succeeded.
+let metadataDigest(base: String!, title: String!, body: String!): String! {
+  directory.withNewFile("metadata", JSON.encode([base, title, body])).file("metadata").digest
 }
 
 let observeReceipt(c: Container!, receipt: Receipt!): Remote {
@@ -120,7 +138,9 @@ let observeReceipt(c: Container!, receipt: Receipt!): Remote {
       set -o pipefail
       gh api -X GET "repos/$REPO/pulls" -f state=all -f head="$SPEC" | jq -r '.[] | select((.body // "") | contains(env.MARKER)) | .number'
     ''')
-    if (n == "") { return null }
+    if (n == "") {
+      raise `Unresolved create on ${p.headRepo}:${p.branch}. Retry reads GitHub again; it does not create another PR. Verify any same-branch PR manually. If the original description was replaced, restore its marker <!-- draft:${receipt.key} --> only on the verified original draft.`
+    }
     p.number = n.toInt
     let found = checked(p, readPR(c, p.number!), false)
     if (found.author.toLower != receipt.actor.toLower or !found.body.contains("<!-- draft:" + receipt.key + " -->")) { raise "cannot identify created draft" }
@@ -137,8 +157,7 @@ let observeReceipt(c: Container!, receipt: Receipt!): Remote {
   live
 }
 
-let editScript = '''
-  set --
+let validateImages = '''
   for image in $IMAGES; do
     ext=$(printf '%s' "${image##*.}" | tr A-Z a-z)
     header=$(od -An -tx1 -N12 "$image" | tr -d '[:space:]')
@@ -146,8 +165,12 @@ let editScript = '''
       png:89504e470d0a1a0a*|jpg:ffd8ff*|jpeg:ffd8ff*|gif:474946383761*|gif:474946383961*|webp:52494646????????57454250) ;;
       *) echo "Not a matching image: $image" >&2; exit 1 ;;
     esac
-    set -- "$@" --attach "$image"
   done
+'''
+
+let editScript = '''
+  set --
+  for image in $IMAGES; do set -- "$@" --attach "$image"; done
   if [ "$KIND" = open ]; then
     gh pr create --draft --repo "$REPO" --head "$SPEC" --base "$BASE" --title "$TITLE" --body-file /body "$@"
   elif [ "$KIND" = close ]; then

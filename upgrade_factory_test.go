@@ -110,12 +110,20 @@ func exerciseUpgrade(t *testing.T, head, lowerState, lowerHead string) {
 			}
 			return res
 		}
+		// A historical branch alone grants no authority. Explicit adoption
+		// of the surviving PR must work even when it was already owned.
+		adopted := step(string(after), `{"kind":"adopt","pr":"#12"}`, `{}`)
+		if !strings.Contains(string(adopted.State), `"assigned":true`) || strings.Contains(string(adopted.State), `"createdHere":true`) {
+			t.Fatal("adoption must assign without inventing creation")
+		}
 		for _, event := range []string{`{"kind":"answered","question":"Q-2","answer":"Retry"}`, `{"kind":"steer","text":"The owner answered the delivery note"}`} {
-			build := step(string(after), event, `{"spawned":"new"}`)
+			build := step(string(adopted.State), event, `{"spawned":"new"}`)
 			if len(build.State.QuestionIDs()) > 0 || len(build.Waits) != 1 {
 				t.Fatalf("recovery: %s", build.State)
 			}
-			gate := step(string(build.State), `{"kind":"agent-settled","handle":"new"}`, `{"builderState":"IDLE","pulls":[{"repo":"dagger/cloud","headRepo":"dagger/cloud","branch":"`+upperBranch+`","number":12,"state":"OPEN","base":"main","baseOid":"b","head":"`+head+`"}]}`)
+			pr := `{"repo":"dagger/cloud","headRepo":"dagger/cloud","branch":"` + upperBranch + `","number":12,"state":"OPEN","base":"main","baseOid":"b","head":"` + head + `"}`
+			receipt := `{"kind":"push","key":"fixture","actor":"owner","target":` + strings.Replace(pr, head, "previous", 1) + `,"observed":` + pr + `,"sha":"` + head + `"}`
+			gate := step(string(build.State), `{"kind":"agent-settled","handle":"new","delivery":{"receipts":[`+receipt+`]}}`, `{"builderState":"IDLE"}`)
 			if !strings.Contains(string(gate.State), `"phase":"gate"`) || !strings.Contains(string(gate.State), `"number":12`) || strings.Contains(string(gate.State), `"plan":`) {
 				t.Fatalf("settled: %s", gate.State)
 			}

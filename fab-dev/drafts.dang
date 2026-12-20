@@ -10,14 +10,22 @@ let githubFixture: String! = '''
     'api repos/vito/fab/git/matching-refs/heads/fab/shots/demo')
       if [ -f pr ]; then jq '[{ref:"refs/heads/fab/shots/demo",object:{sha:.head}}]' pr; else echo '[{"ref":"refs/heads/fab/shots/demo","object":{"sha":"h1"}}]'; fi ;;
     'api repos/vito/fab/git/matching-refs/heads/main') echo '[{"ref":"refs/heads/main","object":{"sha":"b0"}}]' ;;
-    'api -X') jq -s . pr ;;
+    'api -X') if [ -e hidden ]; then echo '[]'; else jq -s . pr; fi ;;
     'api repos/vito/fab/pulls/42') cat pr ;;
+    'api repos/vito/fab/pulls/43') cat upper ;;
+    'api repos/vito/fab/git/matching-refs/heads/top')
+      jq --arg head "$(cat top-ref)" '[{ref:"refs/heads/top",object:{sha:$head}}]' upper ;;
+    'extension install') : ;;
+    'stack link') echo link >> writes ;;
     'pr create')
       test ! -e pr && test "$3" = --draft || exit 1
       test -s /work/shot.png
       jq -n --rawfile body /body '{number:42,url:"https://github.com/vito/fab/pull/42",repo:"vito/fab",headRepo:"vito/fab",author:"owner",branch:"fab/shots/demo",base:"main",baseOid:"b0",head:"h1",draft:true,state:"OPEN",title:"Draft",ci:"pending",body:($body|sub("shot.png";"https://example.org/screenshot"))}' > pr
       echo create >> writes ;;
     'pr edit')
+      if [ "$3" = 43 ]; then
+        jq --rawfile b /body '.body=$b' upper > next; mv next upper; echo upper-edit >> writes; exit 0
+      fi
       case "$*" in
         *--base*) exit 2 ;;
         *--body-file*) jq --rawfile b /body '.body=$b' pr > next ;;
@@ -26,6 +34,10 @@ let githubFixture: String! = '''
       esac
       mv next pr; echo edit >> writes ;;
     'pr ready')
+      if [ -e upper ]; then
+        file=pr; [ "$3" != 43 ] || file=upper
+        jq '.draft=false' "$file" > next; mv next "$file"; echo "ready $3" >> writes; exit 0
+      fi
       jq -e '.draft and .ci=="pending" and .head=="h2" and (.body|contains("human prose")) and (.body|contains("https://example.org/screenshot")) and (.body|contains("round 2: PASS") or contains("authorized marking ready despite BLOCK"))' pr >/dev/null
       jq '.draft=false' pr > next; mv next pr; echo ready >> writes
       echo 'lost ready response' >&2; exit 1 ;;
@@ -54,11 +66,21 @@ let checkDrafts(source: Workspace!): Void {
   assert { tool.recover(start).contains(`"number":42`) and inspect("cat writes") == "create\nedit" }
   let f = factory(ws: source)
   let build = nextState(stepOf(f, ws0, ev("created"), JSON.encode({{spawned: builderH}})))
-  let first = nextState(stepOf(f, build, settledEv(builderH), `{"builderState":"IDLE","pulls":[${edited}]}`))
+  let journal = `{"receiptSeq":7,"receipts":[${start}]}`
+  inspect("touch hidden")
+  let delayed = f.recoverWith(build, journal, remote)
+  assert(message: delayed) { delayed.contains(`"receiptSeq":0`) and delayed.contains(`"unresolvedOpens":["fab/shots/demo"]`) and delayed.contains("Unresolved create") }
+  inspect(`rm hidden; cp pr original; jq '.body="human replacement"' pr > next; mv next pr`)
+  let ambiguous = f.recoverWith(nextState(delayed), journal, remote)
+  assert { ambiguous.contains(`"prs":[]`) and ambiguous.contains(`"receiptSeq":0`) and ambiguous.contains("restore its marker") }
+  inspect("mv original pr")
+  let resolved = f.recoverWith(nextState(ambiguous), journal, remote)
+  assert(message: resolved) { resolved.contains(`"number":42`) and resolved.contains(`"receiptSeq":7`) and resolved.contains(`"unresolvedOpens":[]`) and inspect("cat writes") == "create\nedit" }
+  let first = nextState(stepOf(f, nextState(resolved), settledEv(builderH), noPlan("draft recovered", "h1")))
   let repair = nextState(stepOf(f, first, ev("tick"), gateSaid("h1", blockReport)))
   assert { phaseOf(repair) == "build" and inspect("jq .draft pr") == "true" }
   let fixed = inspect(`jq '.head="h2" | .body += " human prose"' pr > next; mv next pr; cat pr`)
-  let gate = nextState(stepOf(f, repair, settledEv(builderH), `{"builderState":"IDLE","pulls":[${fixed}]}`))
+  let gate = nextState(stepOf(f, repair, receiptEvent("push", edited, fixed, "h2"), noPlan("fixed", "h2")))
   let pass = nextState(stepOf(f, gate, ev("tick"), gateSaid("h2", passReport)))
   let footer = f.deliverWith(state: pass, gh: remote)
   assert(message: footer) { parsed(footer).again and inspect("tail -1 writes") == "edit" }
@@ -81,6 +103,11 @@ let checkDrafts(source: Workspace!): Void {
   let recovered = tool.recover(interrupted)
   assert { recovered.contains(`"draft":false`) and recovered.contains("OPEN") and tool.confirmation(recovered, "owner", "close") }
   assert { inspect("tail -1 writes") == "ready" }
+  let legacy = `{"repo":"vito/fab","headRepo":"vito/fab","branch":"prior","author":"owner","number":71,"createdBranch":true,"ownership":"owned","draft":true}`
+  let unassigned = toString(tool.confirmation(legacy, "owner", "push")) rescue { e: Error! => e.message }
+  assert(message: unassigned) { unassigned.contains("/adopt") and unassigned.contains("#71") }
+  let assigned = legacy.trimSuffix("}") + `,"assigned":true}`
+  assert { !tool.confirmation(assigned, "owner", "push") and tool.confirmation(assigned, "owner", "close") }
   let fork = `{"repo":"vito/fab","headRepo":"fork/fab","branch":"fix","author":"owner","assigned":true,"draft":false}`
   ["push", "update"].each { kind =>
     assert { !tool.confirmation(fork, "owner", kind) }
@@ -95,6 +122,9 @@ let checkDrafts(source: Workspace!): Void {
   let external = pass.replace(`"ownership":"owned"`, `"ownership":"external"`).replace(`"createdHere":true`, `"createdHere":false`).replace(`"assigned":null`, `"assigned":true`).replace(`"descriptionPolicy":"managed"`, `"descriptionPolicy":"preserve"`)
   let done = f.deliverWith(state: external, gh: remote)
   assert(message: done) { parsed(done).state.workstream.phase == "done" and inspect("jq .draft pr") == "true" }
+  let staleBase = remote.withNewFile("/usr/local/bin/gh", githubFixture.replace(`"sha":"b0"`, `"sha":"stale"`), permissions: 493)
+  let unverified = f.deliverWith(state: external, gh: staleBase)
+  assert(message: unverified) { parsed(unverified).state.workstream.phase == "failed" and inspect("jq .draft pr") == "true" }
   let adopted = nextState(stepOf(f, external, `{"kind":"adopt","pr":"#42"}`, none))
   let delivered = f.deliverWith(state: adopted, gh: remote)
   assert(message: delivered) { parsed(delivered).state.failure!.error.contains("lost ready response") and inspect("jq .draft pr") == "false" }
@@ -114,7 +144,86 @@ let checkDrafts(source: Workspace!): Void {
   inspect(`jq '.draft=true | .head="h1"' pr > next; mv next pr`)
   let closed = tool.closePullRequest(pr: "#42", reason: "Superseded")
   assert(message: closed) { closed.contains(`"retired":true`) and inspect("jq -r .state pr") == "CLOSED" }
+  # Only the upper PR blocked. Round two omits the unchanged lower PR,
+  # but first publication must give it a truthful footer before readiness.
+  let lower = inspect(`jq '.state="OPEN" | .body="lower" | .draft=true | .createdHere=true' pr > next; mv next pr; cat pr`)
+  let upper = inspect(`jq '.branch="top" | .base="fab/shots/demo" | .baseOid="h1" | .number=43 | .head="u1" | .url="https://github.com/vito/fab/pull/43"' pr > upper; cat upper`)
+  let full = nextState(stepOf(f, build, receiptEvent("open", lower, lower), `{"builderState":"IDLE","pulls":[${upper}]}`))
+  let blocked = nextState(stepOf(f, full, ev("tick"), `{"head":"u1","review":{"run":"both","complete":true,"answered":1,"body":"issue","findings":[{"layer":2,"path":"upper.go","line":1,"claim":"upper issue","worth":"impact","evidence":"bad","fix":"fix","fixKind":"change","reproduction":"","severity":"IMPORTANT","anchored":true,"causedByChange":true,"finders":["one"],"sources":[1]}]}}`))
+  let back = nextState(stepOf(f, blocked, ev("tick"), none))
+  let repaired = inspect(`jq '.head="u2"' upper > next; mv next upper; echo u2 > top-ref; cat upper`)
+  let second = nextState(stepOf(f, back, receiptEvent("push", upper, repaired, "u2"), noPlan("fixed", "u2")))
+  assert(message: f.gateScope(second)) { f.gateScope(second).contains(`"mode":"partial"`) }
+  let passed = nextState(stepOf(f, second, ev("tick"), gateSaid("u2", "PASS")))
+  let linked = nextState(f.deliverWith(passed, remote))
+  let one = nextState(f.deliverWith(linked, remote))
+  let both = nextState(f.deliverWith(one, remote))
+  let description = inspect("jq -r .body pr")
+  assert(message: description) { description.contains("partial stack") and description.contains("not re-reviewed") and !description.contains("upper.go") }
+  assert { inspect("jq -r .body upper").contains("upper.go") }
+  # Simulate drift during authorization: only the ref changes, not the PR
+  # resource. Neither a footer nor ready may reach GitHub in this case.
+  let waiting = remote.withNewFile("/usr/local/bin/gh", githubFixture.replace("echo owner", "echo moved > top-ref; echo owner"), permissions: 493)
+  let writes = inspect("cat writes")
+  [linked, both].each { before =>
+    inspect("echo u2 > top-ref")
+    let refused = f.deliverWith(before, waiting)
+    assert(message: refused) { parsed(refused).state.failure!.error.contains("Head top moved") and inspect("cat writes") == writes }
+  }
+  inspect("echo u2 > top-ref")
+  let published = nextState(f.deliverWith(nextState(f.deliverWith(both, remote)), remote))
+  assert { inspect("tail -2 writes") == "ready 42\nready 43" }
+  let synced = nextState(f.deliverWith(published, remote))
+  inspect(`jq '.state="CLOSED"' upper > next; mv next upper`)
+  let question = nextState(f.deliverWith(synced, remote))
+  let again = stepOf(f, question, answerEv("Q-1", "I've reopened it"), none)
+  assert { parsed(again).state.questions.isEmpty and parsed(again).again }
+  inspect(`jq '.state="OPEN"' upper > next; mv next upper`)
+  assert { parsed(f.deliverWith(nextState(again), remote)).state.questions.isEmpty }
   srv.stop
+  null
+}
+
+let receiptEvent(kind: String!, before: String!, after: String!, sha: String! = ""): String! {
+  `{"kind":"agent-settled","handle":"${builderH}","delivery":{"receiptSeq":1,"receipts":[{"key":"fixture","kind":"${kind}","actor":"owner","target":${before},"observed":${after},"sha":"${sha}"}]}}`
+}
+
+let pushedEvent(state: String!, sha: String!): String! {
+  let s: {{prs: [Map[Decoded!]!]!}}! = JSON.decode(state)
+  let pr = s.prs[0]!
+  let before = JSON.encode(pr)
+  receiptEvent("push", before, JSON.encode(pr.with("head", JSON.decode(JSON.encode(sha)))), sha)
+}
+
+let checkSettlement(source: Workspace!, f: Dagger.Factory!): Void {
+  let seed = `{"repo":"vito/fab","headRepo":"vito/fab","branch":"topic","base":"main","baseOid":"base","number":42,"url":"https://github.com/vito/fab/pull/42","head":"initial","state":"OPEN","assigned":true,"ownership":"external"}`
+  let start = stepOf(f, ws0.trimSuffix("}") + `,"prs":[${seed}]}`, ev("created"), JSON.encode({{spawned: builderH}}))
+  let build = nextState(start)
+  let denied = stepOf(f, build, settledEv(builderH), noPlan("push denied", "initial"))
+  let noop = stepOf(f, build, receiptEvent("update", seed, seed), noPlan("unchanged", "initial"))
+  assert { parsed(noop).state.workstream.phase == "failed" }
+  let meta = seed.trimSuffix("}") + `,"title":"changed"}`
+  let edited = receiptEvent("update", seed, meta)
+  assert { parsed(stepOf(f, build, edited, noPlan("metadata", "initial"))).state.workstream.phase == "gate" }
+  let stale = edited.replace(`"key":"fixture"`, `"key":"fixture","attempt":"0:0"`)
+  assert { parsed(stepOf(f, build, stale, noPlan("denied", "initial"))).state.workstream.phase == "failed" }
+  let failed = nextState(stepOf(f, build, edited, `{"builderState":"FAILED"}`))
+  let retry = nextState(stepOf(f, failed, answerEv("Q-1", "Retry"), `{"spawned":"replacement"}`))
+  assert { phaseOf(nextState(stepOf(f, retry, settledEv("replacement"), noPlan("verified", "initial")))) == "gate" }
+  let fresh = nextState(stepOf(f, failed, steerEv("Another update"), `{"spawned":"replacement"}`))
+  assert { phaseOf(nextState(stepOf(f, fresh, settledEv("replacement"), noPlan("denied", "initial")))) == "failed" }
+  let closed = seed.replace(`"OPEN"`, `"CLOSED","retired":true`)
+  let close = stepOf(f, build, receiptEvent("close", seed, closed), noPlan("closed", "initial"))
+  let merged = stepOf(f, build, settledEv(builderH), `{"builderState":"IDLE","pulls":[${seed.replace("OPEN", "MERGED")}]}`)
+  let journey(step: String!): String! {
+    let done = stepOf(f, nextState(step), ev("tick"), JSON.encode({{reporter: reporterH}}))
+    let reported = stepOf(f, nextState(done), settledEv(reporterH), `{"reporterState":"IDLE","reportSubmission":"reported"}`)
+    `[${start},${step},${done},${reported}]`
+  }
+  let cases = `{"closed":${journey(close)},"merged":${journey(merged)},"denied":[${start},${denied}]}`
+  print(goSource(source).withNewFile("steps.json", cases)
+    .withFile("seed_test.go", source.file("fab-dev/testdata/delivery_test.go"))
+    .withExec(["go", "test", "-count=1", "-run=^TestPRSettlement$", "."]).stdout)
   null
 }
 
@@ -123,10 +232,12 @@ let checkHandoff(f: Dagger.Factory!): Void {
   let missing = parsed(stepOf(f, start, settledEv(builderH), noPlan("no PR", "h1")))
   assert { missing.state.workstream.phase == "failed" and missing.state.prs.isEmpty and missing.sends.isEmpty }
   let low = `{"repo":"vito/fab","branch":"low","base":"main","baseOid":"b","head":"a","number":1,"state":"OPEN","createdHere":true,"lastReviewedHead":"a"}`
-  let top = `{"repo":"vito/fab","branch":"top","base":"low","baseOid":"a","head":"c","number":3,"state":"OPEN","createdHere":true}`
+  let top = `{"repo":"vito/fab","headRepo":"vito/fab","branch":"top","base":"low","baseOid":"a","head":"c","number":3,"state":"OPEN","createdHere":true}`
   let middle = `{"repo":"vito/fab","branch":"mid","base":"low","baseOid":"a","head":"b2","number":2,"state":"OPEN","createdHere":true}`
   let settle(pulls: String!): String! {
-    stepOf(f, start, settledEv(builderH), `{"builderState":"IDLE","pulls":[${pulls}]}`)
+    let topPR = JSON.encode((JSON.decode(`[${pulls}]`) :: [Map[Decoded!]!]!).find { p => (p["branch"] :: String) == "top" }!)
+    let inventory = start.replace(`"prs":[]`, `"prs":[${pulls}]`)
+    stepOf(f, inventory, receiptEvent("push", `{"branch":"top","repo":"vito/fab","head":"old"}`, topPR, "c"), noPlan("pushed", "c"))
   }
   assert { parsed(settle(`${low},${top},${middle}`)).state.workstream.phase == "failed" }
   let retargeted = top.replace(`"low"`, `"mid"`).replace(`"a"`, `"b2"`)
@@ -142,6 +253,20 @@ let checkHandoff(f: Dagger.Factory!): Void {
   let ext = rewritten.replace(`"createdHere":true`, `"assigned":true,"ownership":"external"`).replace(`"rewritten":true`, `"rewritten":false`)
   let delta = f.gateScope(nextState(settle(ext)))
   assert(message: delta) { delta.contains(`"mode":"delta"`) and delta.contains(`"baseOverride":"old"`) }
+  # A second external push repairs the first delta. A restatement not
+  # attributed to the second push must still be a blocker.
+  let first = nextState(settle(ext))
+  let defect = `{"head":"c","review":{"run":"first","forkSha":"old","complete":true,"answered":1,"body":"issue","findings":[{"path":"a","line":1,"claim":"bad input","worth":"impact","evidence":"bad","fix":"fix","fixKind":"change","reproduction":"","severity":"IMPORTANT","anchored":true,"causedByChange":true,"finders":["one"],"sources":[1]}]}}`
+  let repair = nextState(stepOf(f, first, ev("tick"), defect))
+  let answer = `{"builderState":"IDLE","answers":[{"round":1,"finding":1,"status":"FIXED","commit":"abc1234"}]}`
+  let next = nextState(stepOf(f, repair, receiptEvent("push", ext, ext.replace(`"c"`, `"fix2"`), "fix2"), answer))
+  assert { f.gateScope(next).contains(`"baseOverride":"old"`) and f.reviewTask(next).contains("abc1234") }
+  let restated = defect.replace(`"c"`, `"fix2"`).replace(`"anchored":true,"causedByChange":true`, `"anchored":false,"causedByChange":false,"restates":[1]`)
+  let still = stepOf(f, next, ev("tick"), restated)
+  assert { parsed(still).state.lastGate!.verdict == "BLOCK" and still.contains("RESTATED") }
+  assert { parsed(stepOf(f, repair, settledEv(builderH), answer)).state.workstream.phase == "failed" }
+  let decline = stepOf(f, repair, settledEv(builderH), answer.replace("FIXED", "DECLINED"))
+  assert { parsed(decline).state.workstream.phase == "gate" }
   let review = `{"workstream":{"id":"review","repo":"vito/fab","reviewOnly":true},"prs":[${ext}]}`
   let reviewGate = nextState(stepOf(f, review, ev("created"), none))
   let reviewed = parsed(stepOf(f, reviewGate, ev("tick"), gateSaid("c", blockReport)))

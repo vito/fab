@@ -88,9 +88,22 @@ the old version and preserve outstanding local work. Release old holders
 before resuming (see the single-holder procedure below). The runner refuses
 to dispatch steps to a factory without the draft-first machine capability.
 Older queued writes stay in history, not instructions for the new tools.
-Check actual PRs, branches and any unsubmitted work before using **Steer**
-to request a fresh handoff, including for a parked old delivery decision.
+Check actual PRs, branches and any unsubmitted work. Old drafts may lack
+proof of creation or assignment. Verify the author, number, head repository
+and branch on GitHub. For **each** verified surviving draft, explicitly
+assign it with `POST /v1/workstreams/{encoded-workstream}/adopt`, e.g.
+`{"pr":"#42"}`. Wait for the adoption to appear in workstream history.
+This doesn't grant branch cleanup rights or waive confirmation for closes
+or edits to another author's PR. Don't use bulk adoption for this recovery.
+Then **Steer** to request a fresh handoff, including for a parked old
+delivery decision.
 Never treat an earlier gate verdict as approval for new heads or bases.
+
+If a draft creation is **unresolved**, Retry looks up the original receipt;
+it doesn't create another PR. Check GitHub for the exact repository, author,
+branch and commit. If someone replaced the original body, restore the
+receipt marker shown in the failure only on that verified original PR.
+Don't copy it onto another PR. An empty listing isn't proof of failure.
 
 ### Finish a parked investigation or design
 

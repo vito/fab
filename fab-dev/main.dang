@@ -434,8 +434,14 @@ type FabDev {
     null
   }
 
+  factoryFooter(source: Workspace!): Void @check {
+    print(checkPublicFindings(factory(ws: source)))
+    null
+  }
+
   factoryHandoff(source: Workspace!): Void @check {
     checkHandoff(factory(ws: source))
+    checkSettlement(source, factory(ws: source))
     checkFactoryRespawns(factory(ws: source))
     null
   }

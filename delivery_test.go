@@ -83,7 +83,7 @@ func TestDeliveryJournal(t *testing.T) {
 	newer.Nonce = rand.Text()
 	post("submit", newer, 200)
 	post("submit", input, 200)
-	if !strings.Contains(post("inventory", input, 200), "number") {
+	if snapshot := post("inventory", input, 200); !strings.Contains(snapshot, "number") || strings.Count(snapshot, "2:1") != 2 {
 		t.Fatal("missing observed PR")
 	}
 	if d, err := st.delivery(ctx, ws, State(build), true); err != nil || len(d.Receipts) != 1 || d.ReceiptSeq == 0 {

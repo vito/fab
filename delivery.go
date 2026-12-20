@@ -58,6 +58,7 @@ type writeReceipt struct {
 	Actor    string          `json:"actor"`
 	Target   json.RawMessage `json:"target"`
 	SHA      string          `json:"sha"`
+	Metadata string          `json:"metadata,omitempty"`
 	Rewrite  bool            `json:"rewrite"`
 	Observed json.RawMessage `json:"observed"`
 }
@@ -65,7 +66,10 @@ type writeReceipt struct {
 func readReceipts(ctx context.Context, db interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, ws string, after int64, includeBranches bool) ([]json.RawMessage, int64, error) {
-	rows, err := db.QueryContext(ctx, `SELECT seq,payload FROM submissions WHERE seq IN (SELECT max(seq) FROM submissions WHERE ws=? AND slot LIKE 'receipt:%' GROUP BY slot) AND (seq>? OR (? AND json_extract(payload,'$.kind')='push' AND json_extract(payload,'$.target.number') IS NULL)) ORDER BY seq`, ws, after, includeBranches)
+	rows, err := db.QueryContext(ctx, `SELECT seq,json_set(payload,'$.attempt',attempt) FROM submissions
+ WHERE seq IN (SELECT max(seq) FROM submissions WHERE ws=? AND slot LIKE 'receipt:%' GROUP BY slot)
+ AND (seq>? OR (? AND json_extract(payload,'$.kind')='push' AND json_extract(payload,'$.target.number') IS NULL))
+ ORDER BY seq`, ws, after, includeBranches)
 	if err != nil {
 		return nil, after, err
 	}
