@@ -329,3 +329,106 @@ func TestDeliveryPreviewAbandonDelegatesToAbandonPreview(t *testing.T) {
 		t.Fatalf("expected abandoned after Abandon preview confirm, got phase=%q err=%v", w.Phase, err)
 	}
 }
+
+func TestDeliveryPreviewNonStagedUpdateDriftAndDisplay(t *testing.T) {
+	const (
+		ws       = "fab/delivery/preview-meta-only"
+		reviewed = "a1b2c3d4e5f60000000000000000000000000001"
+		moved    = "9999999999990000000000000000000000000099"
+	)
+	srv, r := startDemoDeliveryPreview(t, ws, "Exercise external-only delivery preview.")
+
+	// Rewrite state.pendingOps to a non-staged (from == "") title-only edit on #15509.
+	_, raw, err := r.Store.Workstream(t.Context(), ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st demoState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatal(err)
+	}
+	num := 15509
+	newTitle := "Revised external PR title"
+	st.PendingOps = []pendingOpRecord{{
+		Op:           "update",
+		ID:           "pr:vito/fab#15509",
+		Branch:       "fix-inline-receiver",
+		Repo:         "vito/fab",
+		HeadRepo:     "vito/fork-fab",
+		Number:       &num,
+		From:         "",
+		FromHead:     reviewed,
+		ExpectedHead: reviewed,
+		Title:        &newTitle,
+		Pushed:       true,
+		Cleaned:      true,
+	}}
+	patched, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Store.db.Exec(`UPDATE workstreams SET state = ? WHERE id = ?`, string(patched), ws); err != nil {
+		t.Fatal(err)
+	}
+
+	gh := &previewFakeGitHub{
+		pulls: map[string]PullDetails{
+			"vito/fab#15509": {
+				Repo:     "vito/fab",
+				HeadRepo: "vito/fork-fab",
+				Number:   15509,
+				URL:      "https://github.com/vito/fab/pull/15509",
+				Branch:   "fix-inline-receiver",
+				Base:     "main",
+				Head:     reviewed,
+				State:    "OPEN",
+				Draft:    false,
+				Title:    "Fix inline module receiver",
+				Body:     "Original body.",
+			},
+		},
+		branches: map[string]string{
+			"vito/fork-fab:fix-inline-receiver": reviewed,
+		},
+	}
+	r.GitHub = gh
+
+	// 1. Healthy metadata-only update: actions=["edit metadata"] (no fast-forward), NewSHA="", unblocked.
+	var okPreview DeliveryPreview
+	call(t, srv, "GET", wsURL(ws)+"/delivery-preview", nil, 200, &okPreview)
+	if okPreview.Blocked || len(okPreview.Ops) != 1 {
+		t.Fatalf("expected unblocked single-op preview, got %+v", okPreview)
+	}
+	op := okPreview.Ops[0]
+	if !slices.Equal(op.Actions, []string{"edit metadata"}) || op.NewSHA != "" || op.OldSHA != reviewed {
+		t.Fatalf("expected edit-metadata-only with empty NewSHA, got actions=%v old=%q new=%q", op.Actions, op.OldSHA, op.NewSHA)
+	}
+
+	// 2. BranchHead lookup error alone blocks confirmation with 409.
+	gh.mu.Lock()
+	delete(gh.branches, "vito/fork-fab:fix-inline-receiver")
+	gh.mu.Unlock()
+
+	var missingBranch struct {
+		Error   string           `json:"error"`
+		Preview *DeliveryPreview `json:"preview"`
+	}
+	call(t, srv, "POST", wsURL(ws)+"/delivery-preview", map[string]any{"token": okPreview.Token}, http.StatusConflict, &missingBranch)
+	if missingBranch.Preview == nil || !missingBranch.Preview.Blocked || !missingBranch.Preview.Ops[0].Stale {
+		t.Fatalf("expected blocked preview when BranchHead errors on non-staged op, got %+v", missingBranch)
+	}
+
+	// 3. Moved live PR head with missing branch ref marks HeadDrifted + Stale, keeps actions=["edit metadata"], and refuses 409.
+	gh.mu.Lock()
+	pr := gh.pulls["vito/fab#15509"]
+	pr.Head = moved
+	gh.pulls["vito/fab#15509"] = pr
+	gh.mu.Unlock()
+
+	var drifted DeliveryPreview
+	call(t, srv, "GET", wsURL(ws)+"/delivery-preview", nil, 200, &drifted)
+	if !drifted.Blocked || !drifted.Ops[0].HeadDrifted || !drifted.Ops[0].Stale || !slices.Equal(drifted.Ops[0].Actions, []string{"edit metadata"}) {
+		t.Fatalf("expected blocked drifted edit-metadata op without bogus fast-forward, got %+v", drifted.Ops[0])
+	}
+	call(t, srv, "POST", wsURL(ws)+"/delivery-preview", map[string]any{"token": drifted.Token}, http.StatusConflict, nil)
+}

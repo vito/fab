@@ -977,7 +977,7 @@ previewOpView op =
                 op.branch
 
         shaRow =
-            if op.oldSha /= "" && op.newSha /= "" then
+            if op.oldSha /= "" && op.newSha /= "" && (op.from /= "" || op.oldSha /= op.newSha) then
                 div [ class "dp-op-row dp-op-sha" ]
                     [ span [ class "mono", title (op.oldSha ++ " → " ++ op.newSha) ]
                         [ text (shortSha op.oldSha ++ " → " ++ shortSha op.newSha) ]
@@ -992,7 +992,10 @@ previewOpView op =
 
             else if op.oldSha /= "" then
                 div [ class "dp-op-row dp-op-sha" ]
-                    [ span [ class "mono", title op.oldSha ] [ text ("at " ++ shortSha op.oldSha) ] ]
+                    [ span [ class "mono", title op.oldSha ] [ text ("at " ++ shortSha op.oldSha) ]
+                    , Ui.when op.headDrifted
+                        (Ui.pill Red [ title ("expected " ++ op.expectedSha) ] [ text ("drifted from " ++ shortSha op.expectedSha) ])
+                    ]
 
             else
                 Ui.none

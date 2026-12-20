@@ -575,6 +575,30 @@ let checkChief(fabSvc: Service!): String! {
   let fromPr = f.startWorkstream(path: "fab/chief/from-pr", title: "Update existing PR", brief: "Follow up on PR.", prs: [prRef], adopt: false)
   assert(message: fromPr) { fromPr.contains("started fab/chief/from-pr: Update existing PR · vito/fab@main") }
 
+  # Delivery Preview questions advertise UI-only Deliver/Abandon + steer(), and
+  # answerQuestion refuses them before posting.
+  let dpStarted = f.startWorkstream(path: "fab/chief/dp", title: "Preview chief check", brief: "Exercise external-only delivery preview.", repo: "dagger/dagger")
+  assert(message: dpStarted) { dpStarted.contains("started fab/chief/dp") }
+  let dpNeeds = ""
+  [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].each { _ =>
+    if (dpNeeds == "") {
+      let cur = f.needs
+      if (cur.contains("[delivery-preview]")) {
+        dpNeeds = cur
+      } else {
+        container.from("alpine:3.22").withEnvVariable("NONCE", Random.string).withExec(["sleep", "2"]).sync
+      }
+    }
+  }
+  assert(message: dpNeeds) {
+    dpNeeds.contains("[delivery-preview]")
+      and dpNeeds.contains("Deliver / Abandon: UI only")
+      and dpNeeds.contains(`steer(workstream: "fab/chief/dp"`)
+      and !dpNeeds.contains(`answerQuestion(id: "fab/chief/dp:Q-1"`)
+  }
+  let dpRefused = f.answerQuestion(id: "fab/chief/dp:Q-1", answer: "Deliver") rescue { err: Error! => err.message }
+  assert(message: dpRefused) { dpRefused.contains("UI only") and dpRefused.contains("Delivery Preview") }
+
   checkChiefHistory()
   [ov, w, n, after.split("RECENT EVENTS")[0]!].join("\n\n────────\n\n")
 }

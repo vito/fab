@@ -919,9 +919,13 @@ type Fab {
     if (asked == null) {
       raise `No open factory question ${id}`
     }
+    let kind = str(asked, "kind")
+    if (kind == "delivery-preview") {
+      raise "UI only: ask the owner to review and confirm Delivery Preview (or Abandon) on the workstream, or use steer() to send guidance back to Build."
+    }
     let options = strs(asked, "options")
     let first = answer.trimSpace.split("\n")[0]!.trimSpace
-    if (first == "Abandon" or (str(asked, "kind") == "gate-cap" and first == "Stop")) {
+    if (first == "Abandon" or (kind == "gate-cap" and first == "Stop")) {
       raise "UI only: ask the owner to review and confirm Abandon on the workstream."
     }
     if (!options.contains(first)) {

@@ -387,7 +387,9 @@ func (r *Runner) planDeliveryPreview(ctx context.Context, w Workstream, state St
 			}
 			item.ExpectedSHA = expectedSHA
 			item.OldSHA = oldSHA
-			item.NewSHA = op.FromHead
+			if op.From != "" {
+				item.NewSHA = op.FromHead
+			}
 
 			if op.From != "" && !op.Pushed {
 				if expectedSHA != "" && hasLive && live.Head != "" && live.Head != expectedSHA {
@@ -408,16 +410,28 @@ func (r *Runner) planDeliveryPreview(ctx context.Context, w Workstream, state St
 						}
 					}
 				}
-			} else if op.From == "" && hasHeadReader && op.FromHead != "" {
-				liveBranch, err := readBranch(headRepo, op.Branch)
-				if err == nil && liveBranch != "" && liveBranch != op.FromHead {
-					item.NewSHA = liveBranch
+			} else if op.From == "" {
+				if op.FromHead != "" && hasLive && live.Head != "" && live.Head != op.FromHead {
+					item.HeadDrifted = true
 					item.Stale = true
-					item.Warnings = append(item.Warnings, fmt.Sprintf("branch %s moved from %s to %s since review", op.Branch, shortSHA(op.FromHead), shortSHA(liveBranch)))
+					item.Warnings = append(item.Warnings, fmt.Sprintf("PR #%d remote head moved from %s to %s since review — steer for a fresh review", *item.Number, shortSHA(op.FromHead), shortSHA(live.Head)))
+				}
+				if hasHeadReader && op.FromHead != "" {
+					liveBranch, err := readBranch(headRepo, op.Branch)
+					if err != nil {
+						item.Stale = true
+						item.Warnings = append(item.Warnings, fmt.Sprintf("branch %s in %s is unavailable: %v", op.Branch, headRepo, err))
+					} else if liveBranch != "" && liveBranch != op.FromHead {
+						item.HeadDrifted = true
+						item.Stale = true
+						if !hasLive || live.Head != liveBranch {
+							item.Warnings = append(item.Warnings, fmt.Sprintf("branch %s moved from %s to %s since review", op.Branch, shortSHA(op.FromHead), shortSHA(liveBranch)))
+						}
+					}
 				}
 			}
 
-			pushesCommits := op.From != "" || (item.NewSHA != "" && item.NewSHA != item.OldSHA)
+			pushesCommits := op.From != ""
 			if pushesCommits {
 				if op.Rebase {
 					item.Actions = append(item.Actions, "force-with-lease")
@@ -465,7 +479,7 @@ func (r *Runner) planDeliveryPreview(ctx context.Context, w Workstream, state St
 				item.Actions = append(item.Actions, "edit metadata")
 			}
 			if len(item.Actions) == 0 {
-				item.Actions = []string{"fast-forward"}
+				item.Actions = []string{"update"}
 			}
 
 			label := op.Branch
