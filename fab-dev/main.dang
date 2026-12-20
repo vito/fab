@@ -485,7 +485,8 @@ type FabDev {
 
   """
   Patch-style delivery ops, cross-fork external PRs, topological delivery,
-  parallel PRs, explicit close, partial-delivery resume, and PR adoption.
+  single-linear-chain enforcement, explicit close, partial-delivery resume,
+  and PR adoption.
   """
   factoryPatchOps(source: Workspace!): Void @check {
     print(checkFactoryPatchOps(factory(ws: source)))

@@ -758,10 +758,11 @@ let buildingPatchOps(r: Step!, b: AgentRef!, o: Observed!, n: Int!, reply: Strin
   resolvedOpens.each { op =>
     graphEdges += [GraphEdge(branch: op.branch, base: resolveBaseBranch(r.state, op.base ?? r.state.workstream.base))]
   }
-  let topo = topoOrderBranches(graphEdges)
-  if (!topo.cycle.isEmpty) {
-    return r.fail("build", "pull requests form a base branch cycle: " + topo.cycle.join(" -> "))
+  let chainErr = linearChainError(graphEdges)
+  if (chainErr != "") {
+    return r.fail("build", chainErr)
   }
+  let topo = topoOrderBranches(graphEdges)
 
   # Verify each new open branch has commits on top of its actual base.
   let below = o.baseHead ?? ""
@@ -841,12 +842,12 @@ let buildingPatchOps(r: Step!, b: AgentRef!, o: Observed!, n: Int!, reply: Strin
   r.state.prs = nextPRs
   r.state.pendingOps = nextOps
 
-  # Keep state.plan synchronized with the active PR graph in topological order.
-  # Only retain merged history when continuing an in-progress partially-merged
-  # multi-PR workstream (not after full merger, and not on close-only rounds).
+  # Keep state.plan synchronized with the active PR stack in topological order.
+  # Only retain mergedPrefix when continuing an in-progress partially-merged
+  # stack (not after full merger, and not on close-only rounds).
   let priorActiveBranches = activeLayers(r.state).map { l => l.branch }
   let keepPrefix = !completedStack(r.state) and !topo.order.isEmpty and topo.order.any { br => priorActiveBranches.contains(br) }
-  let prefix = if (keepPrefix) { mergedLayers(r.state) } else { [] }
+  let prefix = if (keepPrefix) { mergedPrefix(r.state) } else { [] }
   let activeLayersList: [Layer!]! = []
   topo.order.each { br, idx =>
     let layerNum = prefix.length + idx + 1
@@ -944,11 +945,7 @@ let gating(d: Step!, o: Observed!): Step! {
   if (o.plan != null or r.state.pendingOps.isEmpty) {
     r.state.plan = continuedPlan(d.state, o.plan ?? planAt(d.state, head))
   }
-  let gChains = activeLayerChains(r.state)
-  let cHeads: [BranchHead!]! = if (gChains.length > 1) {
-    activeLayers(r.state).map { l => BranchHead(repo: prHeadRepo(r.state, latestPull(r.state, l.branch)), branch: l.branch, head: l.head) }
-  } else { [] }
-  let g = LastGate(round: n, head: head, chainHeads: cHeads, verdict: verdict, report: report, boundaries: boundaries(r.state),
+  let g = LastGate(round: n, head: head, verdict: verdict, report: report, boundaries: boundaries(r.state),
     branches: activeLayers(r.state).map { l => l.branch },
     review: if (review != null) { verify(d.state, n, review) } else { null })
   r.agents = r.agents + o.gateAgents.map { a => StepAgent(handle: a.handle, name: `r${toString(n)}/${a.name}`, role: "gate", unit: a.unit) }
@@ -1607,8 +1604,8 @@ let isMergedLayer(s: State!, l: Layer!): Boolean! {
   if (p == null or p.state != "MERGED") { return false }
   let prSynced = p.lastSyncedRound ?? s.synced
   # An owner update can change the merged SHA. Never infer new work from a
-  # mismatch once this round is synced, in retired merged history, or on an external PR.
-  if (s.synced >= s.round.gate or prSynced >= s.round.gate or mergedLayers(s).any { m => m.branch == l.branch } or p.ownership == "external") {
+  # mismatch once this round is synced, in a retired prefix, or on an external PR.
+  if (s.synced >= s.round.gate or prSynced >= s.round.gate or l.layer <= mergedPrefix(s).length or p.ownership == "external") {
     return true
   }
   p.head != "" and l.head == p.head
@@ -2553,46 +2550,13 @@ let mergedPrefix(s: State!): [Layer!]! {
   ls.filter { l => l.layer < first.layer }
 }
 
-# For multi-PR plans, any layer whose numbered PR has merged is history
-# (supporting out-of-order merges across parallel PRs, not just a bottom-up
-# prefix). Single-PR plans keep their layer active so a follow-up steer can
-# still reuse the same branch.
-let mergedLayers(s: State!): [Layer!]! {
-  let ls = layersOf(s)
-  if (ls.length < 2) { return [] }
-  ls.filter { l =>
-    let p = latestPull(s, l.branch)
-    p != null and (p.number ?? 0) >= 1 and p.state == "MERGED"
-  }
-}
-
 let completedStack(s: State!): Boolean! {
   activeLayers(s).isEmpty
 }
 
 let activeLayers(s: State!): [Layer!]! {
-  let merged = mergedLayers(s).map { l => l.branch }
-  layersOf(s).reject { l => merged.contains(l.branch) }
-}
-
-let walkLayerChain(s: State!, ls: [Layer!]!, path: [Layer!]!): [[Layer!]!]! {
-  let tip = path[path.length - 1]!
-  let kids = ls.filter { c => layerBaseFor(s, c) == tip.branch and !path.any { x => x.branch == c.branch } }
-  if (kids.isEmpty) { return [path] }
-  kids.flatMap { k => walkLayerChain(s, ls, path + [k]) }
-}
-
-# Derive independent root-to-leaf chains from activeLayers using each layer's
-# resolved base branch. A linear stack yields 1 chain; parallel PRs off main
-# or branching trees yield one chain per leaf so Gate reviews every tip.
-let activeLayerChains(s: State!): [[Layer!]!]! {
-  let ls = activeLayers(s)
-  if (ls.isEmpty) { return [] }
-  if (ls.length == 1) { return [ls] }
-  let branches = ls.map { l => l.branch }
-  let roots = ls.filter { l => !branches.contains(layerBaseFor(s, l)) }
-  if (roots.isEmpty) { return [ls] }
-  roots.flatMap { r => walkLayerChain(s, ls, [r]) }
+  let n = mergedPrefix(s).length
+  layersOf(s).filter { l => l.layer > n }
 }
 
 let sameBranches(s: State!, plan: Plan!): Boolean! {
@@ -2675,7 +2639,7 @@ let replacementState(s: State!, proposed: Plan, ops: [DeliveryOp!]! = []): State
       s.pendingOps = folded.opens + folded.updates + folded.closes
       let active = orderedActivePulls(s)
       if (!active.isEmpty) {
-        let prefix = mergedLayers(s)
+        let prefix = mergedPrefix(s)
         let activeLs = active.map { p, i =>
           let priorL = if (s.plan != null) { s.plan!.layers.find { x => x.branch == p.branch } } else { null }
           Layer(
@@ -2711,13 +2675,13 @@ let replacementState(s: State!, proposed: Plan, ops: [DeliveryOp!]! = []): State
   s
 }
 
-# Only a continuation (or stack growth) inherits the old plan's merged layers.
+# Only a continuation (or stack growth) inherits the old plan's merged prefix.
 # Layer numbers alone say nothing about which heads belong to a replacement plan.
 let proposedWork(s: State!, plan: Plan!): [Layer!]! {
   if (!extendsBranches(s, plan)) { return plan.layers }
   if (completedStack(s)) { return [] }
-  let merged = mergedLayers(s).map { l => l.branch }
-  plan.layers.reject { l => merged.contains(l.branch) }
+  let n = mergedPrefix(s).length
+  plan.layers.filter { l => l.layer > n }
 }
 
 # The last journal submission may be the whole stack, a surviving suffix
@@ -2916,7 +2880,7 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
   let w = s.workstream
   let branch = branchOf(s)
   let layers = activeLayers(s)
-  let continuing = !mergedLayers(s).isEmpty
+  let continuing = !mergedPrefix(s).isEmpty
   let resumePlan = resuming and !completedStack(s)
   let checkoutRepoSlug = builderHeadRepo(s)
   let activeOrdered = orderedActivePulls(s)
@@ -2980,7 +2944,7 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     "- For behavior changes, identify the main observable guarantee the owner relies on and try to disprove it before handoff. Exercise the most plausible nearby case that could break it, not just the supplied example. Verify the result where the caller or user consumes it.",
     "  Would this check fail if the specific fault you're guarding against were still present? If so, an existing check is enough. A preview, mock or intermediate success alone doesn't prove the final result. For bug fixes, show failure before and success after where feasible.",
     if (continuing) { "- Never push to " + w.base + "." } else { "- Commit in focused commits, and push your branches; push nowhere else, never to " + w.base + "." },
-    if (continuing) { remainingWork(s) } else if (!activeSeeded.isEmpty) { "- Follow the push rule listed for each tracked PR above. To add a new PR (standalone or stacked), push a new branch (e.g. fab/" + w.wsid + "/<slug>) to " + checkoutRepoSlug + " and call openPullRequest(branch, base, title, body)." } else { "- The shape of the delivery is the brief's to decide. By default it is one pull request, on " + defaultBranch(s) + ". When the brief asks for a stack of pull requests (or several dependent ones), build the stack in layers, bottom first (e.g. fab/" + w.wsid + "/<slug> for each layer), each based on the one below (layer 1 on " + w.base + "), each a coherent change that builds and passes its checks on its own. Push every layer with push(branch: ...). If the brief is unclear about the shape, make one pull request." },
+    if (continuing) { remainingWork(s) } else if (!activeSeeded.isEmpty) { "- Follow the push rule listed for each tracked PR above. A workstream delivers one PR or one linear stack (no parallel PRs or branching trees — put independent PRs in separate workstreams). To extend or insert a prerequisite PR into the stack, push a new branch (e.g. fab/" + w.wsid + "/<slug>) to " + checkoutRepoSlug + " and call openPullRequest(branch, base, title, body) (plus updatePullRequest(pr, base:) in the same turn when inserting below an existing PR)." } else { "- A workstream delivers one PR or one linear stack (never parallel PRs off " + w.base + " or branching trees — independent PRs belong in separate workstreams). By default it is one pull request, on " + defaultBranch(s) + ". When the brief asks for a stack of pull requests, build one linear chain bottom first (e.g. fab/" + w.wsid + "/<slug> for each layer), each based on the one below (layer 1 on " + w.base + "), each a coherent change that builds and passes its checks on its own. Push every layer with push(branch: ...). If the brief is unclear about the shape, make one pull request." },
     "- Do not open pull requests with gh: fab opens drafts after PASS or explicit owner approval, and links chains automatically. After two automatic kick-backs a final BLOCK waits for the owner. Keep private notes out of the PRs.",
     "- Delivery tools are patch-style (omission means leave untouched): call openPullRequest(branch, base, title, body) for each new draft PR (withdrawPlannedPr(branch) to cancel before settling), updatePullRequest(pr, from?, base?, title?, body?, rebase?) to patch an existing PR, and closePullRequest(pr, reason) only to explicitly retire an open PR. For commit-only updates to an existing owned draft PR, pushing directly to its branch is sufficient without calling a delivery tool.",
     "- Describe the work itself in titles and bodies (what changes and why, how verified, what to look at); never quote the brief or mention fab. If revising a managed PR's body, keep published image URLs from gh pr view --json body when temporary files are missing, and omit the footer between fab:footer:start and fab:footer:end markers.",
@@ -3040,7 +3004,7 @@ let kickBackMessage(s: State!, guidance: String!, more: Boolean! = false): Strin
     `  Record one writeNote(id: ..., kind: TASK, by: AGENT, status: OPEN, labels: ["repo:${repoSlug(w.repo)}"], text: ..., evidence: [...]). Give a title, reproduction (expected vs actual), evidence (SHA and file/test) and source ${w.wsid} round ${round} #<finding>.`,
     "  If notes are unavailable, lookup is truncated or inconclusive, or the write isn't confirmed, don't risk a duplicate or invent a TASK. Answer DEFERRED with the reason and limitation, include follow-up details in your report and continue.",
   ]
-  if (!mergedLayers(s).isEmpty) { parts += [remainingWork(s)] }
+  if (!mergedPrefix(s).isEmpty) { parts += [remainingWork(s)] }
   if (activeLayers(s).length > 1) {
     parts += ["A fix belongs in the layer that owns the code: commit it there, rebase the layers above onto it, and push every layer you changed."]
   }
@@ -3081,7 +3045,7 @@ let retryMessage(s: State!, guidance: String!): String! {
   let parts = [
     `The owner asked you to try again. What went wrong: ${why}`,
     privateFinishGuide(s),
-    if (!mergedLayers(s).isEmpty) { remainingWork(s) } else { "For repository changes, continue the work, commit and push your branches (or staging branches for external/ready PRs), call openPullRequest / updatePullRequest / closePullRequest if needed, then reply with your report." },
+    if (!mergedPrefix(s).isEmpty) { remainingWork(s) } else { "For repository changes, continue the work, commit and push your branches (or staging branches for external/ready PRs), call openPullRequest / updatePullRequest / closePullRequest if needed, then reply with your report." },
   ]
   if (guidance != "") {
     parts += ["", guidance]
@@ -3095,44 +3059,21 @@ let steerMessage(s: State!, text: String!): String! {
     quoted(text),
     "",
     privateFinishGuide(s),
-    if (!mergedLayers(s).isEmpty) { remainingWork(s) } else { "For repository changes, adjust the change accordingly, commit and push your branches (or staging branches for external/ready PRs), call openPullRequest / updatePullRequest / closePullRequest only for PRs whose shape, staging branch, or metadata should change, then reply with your report." },
+    if (!mergedPrefix(s).isEmpty) { remainingWork(s) } else { "For repository changes, adjust the change accordingly, commit and push your branches (or staging branches for external/ready PRs), call openPullRequest / updatePullRequest / closePullRequest only for PRs whose shape, staging branch, or metadata should change, then reply with your report." },
   ] + pendingOpsSummary(s)).join("\n")
 }
 
 # What the gate is told about the change: the brief, the stack's layers
 # (each layer's own range, so findings can say which layer they belong to),
 # and the builder's report and answers to earlier findings.
-let gateBriefingFor(s: State!, ls: [Layer!]!, chainScoped: Boolean! = false): String! {
+let gateBriefing(s: State!): String! {
   let parts = [s.workstream.title, "", assignmentBrief(s)]
-  let tipBranch = if (!ls.isEmpty) { ls[ls.length - 1]!.branch } else { branchOf(s) }
-  if (!mergedLayers(s).isEmpty) {
-    parts += ["", `Review only the remaining change from ${s.workstream.base} to ${tipBranch}. Lower PRs already merged; verify assigned fixes in the remaining change, not by reviewing merged code.`]
+  let ls = activeLayers(s)
+  if (!mergedPrefix(s).isEmpty) {
+    parts += ["", `Review only the remaining change from ${s.workstream.base} to ${branchOf(s)}. Lower PRs already merged; verify assigned fixes in the remaining change, not by reviewing merged code.`]
   }
-  let chains = activeLayerChains(s)
-  if (chainScoped and chains.length > 1) {
-    if (ls.length == 1) {
-      let only = ls[0]!
-      let at = if (only.head == "") { "" } else { ` (head ${short(only.head)})` }
-      parts += ["", `This workstream delivers multiple independent pull requests; this gate run reviews ${only.branch}${at} (${layerBaseFor(s, only)}..${only.branch}) independently.`]
-    } else if (ls.length > 1) {
-      parts += ["", `This workstream delivers multiple independent pull request chains; this gate run reviews the ${toString(ls.length)}-PR chain ${s.workstream.base}..${tipBranch}. Each layer should stand on its own. In recordFinding, set layer to the number of the layer in this chain that introduced the problem:`]
-      parts += ls.map { l, i =>
-        let below = layerBaseFor(s, l)
-        let at = if (l.head == "") { "" } else { ` (head ${short(l.head)})` }
-        `- layer ${toString(i + 1)}: ${l.branch}${at}, its own diff ${below}..${l.branch}` + (if (l.title == "") { "" } else { `: ${l.title}` })
-      }
-    }
-  } else if (chains.length > 1) {
-    parts += ["", `The workstream delivers ${toString(chains.length)} independent pull request chains reviewed separately per tip:`]
-    chains.each { c, ci =>
-      let desc = c.map { l =>
-        let at = if (l.head == "") { "" } else { ` (${short(l.head)})` }
-        `${l.branch}${at}`
-      }.join(" -> ")
-      parts += [`- chain ${toString(ci + 1)}: ${desc}`]
-    }
-  } else if (ls.length > 1) {
-    parts += ["", `The change is a stack of ${toString(ls.length)} pull requests, reviewed here as one range (${s.workstream.base}..${tipBranch}). Each layer is its own pull request and should stand on its own (build and pass its checks without the layers above it). In recordFinding, set layer to the number of the layer that introduced the problem. Omit it for shared or uncertain findings:`]
+  if (ls.length > 1) {
+    parts += ["", `The change is a stack of ${toString(ls.length)} pull requests, reviewed here as one range (${s.workstream.base}..${ls[ls.length - 1]!.branch}). Each layer is its own pull request and should stand on its own (build and pass its checks without the layers above it). In recordFinding, set layer to the number of the layer that introduced the problem. Omit it for shared or uncertain findings:`]
     parts += ls.map { l, i =>
       let below = layerBaseFor(s, l)
       let at = if (l.head == "") { "" } else { ` (head ${short(l.head)})` }
@@ -3145,8 +3086,7 @@ let gateBriefingFor(s: State!, ls: [Layer!]!, chainScoped: Boolean! = false): St
       parts += ["", "The builder's report (the author's answers to earlier findings, if any):", "", b.reply]
     }
   }
-  let g0 = rechecks(s, s.lastGate)
-  let g = if (chainScoped and chains.length > 1) { chainPriorGate(g0, ls.map { l => l.branch }) } else { g0 }
+  let g = rechecks(s, s.lastGate)
   if (g != null) {
     let numbers = gateFindings(g).map { f => f.number }
     let mine = s.answers.filter { a => a.round == g.round and numbers.contains(a.finding) }
@@ -3161,10 +3101,6 @@ let gateBriefingFor(s: State!, ls: [Layer!]!, chainScoped: Boolean! = false): St
   }
   parts += previousFixes(s).map { a => `Fix ${reference(a.round, a.finding)} in ${a.commit}` }
   parts.join("\n").trimSpace
-}
-
-let gateBriefing(s: State!): String! {
-  gateBriefingFor(s, activeLayers(s), false)
 }
 
 let quoted(text: String!): String! {
@@ -3390,11 +3326,9 @@ let footerFor(s: State!, p: Provenance!, layer: Layer!, pr: Pull): String! {
     unsettled += (x.own + x.other).filter { f => fateOf(s, g, f).open }.map { f => historyEntry(s, g, f) }
   }
   let open = current.own.length + current.other.length + unsettled.length
-  let lgChainHead = (lg.chainHeads.find { h => h.branch == layer.branch }.head) ?? ""
-  let lgHead = if (lgChainHead != "") { lgChainHead } else { lg.head }
-  let whole = stack and lg.chainHeads.isEmpty and !(lg.branches.length == 1 and lg.branches[0] == layer.branch)
+  let whole = stack and !(lg.branches.length == 1 and lg.branches[0] == layer.branch)
   let count = (if (open == 0) { "no open findings" } else if (open == 1) { "1 open finding" } else { `${open} open findings` }) + (if (stack) { " in this pull request" } else { "" })
-  lines += [`**Review gate round ${lg.round}: ${lg.verdict}**` + (if (whole) { " (whole stack)" } else { "" }) + ` at ${short(lgHead)} · ${count}`, ""]
+  lines += [`**Review gate round ${lg.round}: ${lg.verdict}**` + (if (whole) { " (whole stack)" } else { "" }) + ` at ${short(lg.head)} · ${count}`, ""]
   if (!current.own.isEmpty) {
     lines += [current.own.map { f => currentEntry(s, lg, f) }.join("\n\n"), ""]
   }
@@ -3411,19 +3345,10 @@ let footerFor(s: State!, p: Provenance!, layer: Layer!, pr: Pull): String! {
   earlier.each { g =>
     let fs = gateFindings(g)
     let single = g.branches.length == 1 and g.branches[0] == layer.branch
-    let gChainHead = (g.chainHeads.find { h => h.branch == layer.branch }.head) ?? ""
-    let gHead = if (gChainHead != "") { gChainHead } else { g.head }
-    let x = layerFindings(g, layer, branches)
-    let scope = if (stack and !single and g.chainHeads.isEmpty) {
-      "whole stack"
-    } else if (!g.chainHeads.isEmpty) {
-      let n = x.own.length + x.other.length
-      `${n} finding` + (if (n == 1) { "" } else { "s" })
-    } else {
-      `${fs.length} finding` + (if (fs.length == 1) { "" } else { "s" })
-    }
-    let summary = `Review gate round ${g.round}: ${g.verdict} · ${scope} at ${short(gHead)}`
+    let scope = if (stack and !single) { "whole stack" } else { `${fs.length} finding` + (if (fs.length == 1) { "" } else { "s" }) }
+    let summary = `Review gate round ${g.round}: ${g.verdict} · ${scope} at ${short(g.head)}`
     lines += [`<details><summary>${escHtml(summary)}</summary>`, ""]
+    let x = layerFindings(g, layer, branches)
     lines += x.own.map { f => historyEntry(s, g, f) }
     if (!x.other.isEmpty) {
       if (!x.own.isEmpty) { lines += [""] }

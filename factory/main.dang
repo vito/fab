@@ -487,26 +487,6 @@ type Factory {
     builderTask(s, resuming, if (kickback) { s.ownerRepair.guidance ?? guidance } else { guidance }, "", kickback, checkedOutStage)
   }
 
-  """Preview independent gate chains, active/merged layers, and per-chain briefings."""
-  gateChains(state: String!): String! {
-    let s = decodeState(state)
-    let cs = activeLayerChains(s)
-    let multi = cs.length > 1
-    JSON.encode({{
-      chains: cs.map { c => c.map { l => l.branch } },
-      active: activeLayers(s).map { l => l.branch },
-      merged: mergedLayers(s).map { l => l.branch },
-      branch: branchOf(s),
-      briefings: cs.map { c => gateBriefingFor(s, c, multi) },
-    }})
-  }
-
-  """Merge per-chain gate reviews (JSON [ChainReview]) for fab-dev checks."""
-  mergeChainReviewsJson(branches: [String!]!, chainReviews: String!): String! {
-    let crs: [ChainReview!]! = JSON.decode(chainReviews)
-    JSON.encode(mergeChainReviews(branches, crs))
-  }
-
   """Exercise the failed-send path for a canned kick-back."""
   missedKickBack(step: String!): String! {
     let d: Step! = JSON.decode(step)
@@ -664,15 +644,11 @@ type Factory {
       if (active.isEmpty) { return Observed() }
       let missing = active.find { l => l.head == "" }
       if (missing != null) { raise missing.branch + " does not exist in " + builderHeadRepo(s) }
-      let chains = activeLayerChains(snapshot)
-      let multi = chains.length > 1
-      let chainIdx = if (saved != null) { saved.chainIndex } else { 0 }
-      let chain = chains[chainIdx] ?? active
-      let chainHead = chain.takeLast[0]!.head
-      let work = saved ?? GateWork(base: baseHead(snapshot), briefing: gateBriefingFor(snapshot, chain, multi), decisions: scopeDecisions(snapshot), environments: environments, multiChain: multi, chainIndex: 0)
+      let head = active.takeLast[0]!.head
+      let work = saved ?? GateWork(base: baseHead(snapshot), briefing: gateBriefing(snapshot), decisions: scopeDecisions(snapshot), environments: environments)
       self.environments = work.environments
       # One selection, at most one launch. Never wait on a model here.
-      let run = runGateForChain(snapshot, chain, chainHead, work, e.reviewGrants, multi).{{ run, review, again, screened, agents.{{ handle, name, waiting, ref, failed, reason }} }}
+      let run = runGate(snapshot, head, work, e.reviewGrants).{{ run, review, again, screened, agents.{{ handle, name, waiting, ref, failed, reason }} }}
       if (run.review == "") {
         work.run = run.run
         work.again = run.again
@@ -681,26 +657,7 @@ type Factory {
         return Observed(plan: plan, progress: work)
       }
       let review: Review! = JSON.decode(run.review)
-      let topHead = active.takeLast[0]!.head
-      if (multi) {
-        let doneAgents: [ReviewerSeat!]! = JSON.decode(JSON.encode(run.agents))
-        work.chainReviews += [ChainReview(head: chainHead, branches: chain.map { l => l.branch }, review: review)]
-        if (work.chainIndex + 1 < chains.length) {
-          doneAgents.filter { a => a.handle != "" }.each { a =>
-            let stopped = Dagger.agent(handle: a.handle).stop(kill: true).handle rescue { err: Error! => "" }
-          }
-          work.chainIndex += 1
-          work.run = ""
-          work.agents = []
-          work.screened = ""
-          work.again = true
-          work.briefing = gateBriefingFor(snapshot, chains[work.chainIndex]!, true)
-          return Observed(plan: plan, progress: work)
-        }
-        let merged = mergeChainReviews(active.map { l => l.branch }, work.chainReviews)
-        return Observed(head: topHead, plan: plan, review: merged, checkpointed: true)
-      }
-      return Observed(head: topHead, plan: plan, review: review, checkpointed: true)
+      return Observed(head: head, plan: plan, review: review, checkpointed: true)
     }
     # A committed verdict is about the pinned heads, not whatever the
     # branch names point at when the server comes back. Check the whole
@@ -1086,7 +1043,7 @@ type Factory {
     delivery
   }
 
-  let runGateForChain(s: State!, chain: [Layer!]!, head: String!, work: GateWork!, grants: String!, multi: Boolean!): Dagger.ReviewerGateRun! {
+  let runGate(s: State!, head: String!, work: GateWork!, grants: String!): Dagger.ReviewerGateRun! {
     let baseRepo = workstreamRepo(s)
     let headRepo = repoFor(s, builderHeadRepo(s))
     let tip = headRepo.ref(head)
@@ -1094,36 +1051,22 @@ type Factory {
     if (base == "") {
       raise `cannot find ${s.workstream.base} in ${repoSlug(s.workstream.repo)}`
     }
-    let chainBranches = chain.map { l => l.branch }
-    let g0 = rechecks(s, s.lastGate)
-    let g = if (multi) { chainPriorGate(g0, chainBranches) } else { g0 }
+    let g = rechecks(s, s.lastGate)
     let since: GitRef = null
     let previous = ""
     let previousFork = ""
     if (g != null) {
-      if (multi) {
-        let prevHead = if (chain.length == 1) { (g.chainHeads.find { h => h.branch == chainBranches[0]! }.head) ?? "" } else { "" }
-        if (prevHead != "") { since = headRepo.ref(prevHead) }
-      } else if (g.head != "") {
+      if (g.head != "") {
         # Even identical top trees can redistribute changes across PRs.
         if (g.boundaries == boundaries(s) and g.branches == activeLayers(s).map { l => l.branch }) { since = headRepo.ref(g.head) }
-      }
-      if (g.head != "") {
         previous = priorContext(g)
         let review = g.review
-        if (review != null) {
-          let cj = review.chainJournals.find { x => x.branches == chainBranches }
-          if (multi) {
-            previousFork = if (cj != null) { cj!.forkSha } else { "" }
-          } else {
-            previousFork = if (review.forkSha != "") { review.forkSha } else if (cj != null) { cj!.forkSha } else { "" }
-          }
-        }
+        if (review != null) { previousFork = review.forkSha }
       }
     }
     # The gate finds its sub-agents' roles by address in `source`; they work
-    # in copies of `tip`. Each independent root-to-leaf chain is reviewed as
-    # one range, base..tip; the briefing names each layer's own range.
+    # in copies of `tip`. A linear stack is reviewed as one range, base..top;
+    # the briefing names each layer's own range. maxRounds: see gateMaxRounds.
     let api = fabSvc
     if (api == null) { raise "the review gate requires the runner's journal service" }
     let fixes = previousFixes(s)
@@ -1133,7 +1076,7 @@ type Factory {
       preexistingNumbers: priorExisting(g),
       previousAdvisories: priorAdvisories(g),
       previousNumbers: if (g == null) { [] } else { gateFindings(g).map { f => f.number } },
-      previousFork: previousFork, stack: chain.length > 1,
+      previousFork: previousFork, stack: activeLayers(s).length > 1,
       previousBlockers: if (g == null) { [] } else { gateFindings(g).filter { f => f.section == "IMPORTANT" }.map { f => f.number } },
       fixed: fixes.map { a => reference(a.round, a.finding) },
       head: tip,

@@ -191,14 +191,16 @@ The sandbox permits inline styles and data images, not scripts or requests.
   reminder, fab checks the default work branch for a single PR; an unpushed
   branch fails the build. Missing or blank bodies get a neutral placeholder;
   the builder's report stays private.
-- **Chains & stacks:** Derived automatically from the PR `base` graph. fab
-  executes delivery ops in topological order (base before dependent), links
-  any chain of ≥2 PRs containing a newly created or retargeted PR with
-  `gh stack link` (exit 9 falls back to `Depends on #N` on managed PRs
-  only), and never links parallel PRs off the same base. Workstreams with
-  owned PRs finish when all owned PRs merge (polling owned PRs only);
-  external-only workstreams finish once all delivery ops succeed and heads
-  are verified.
+- **Stacks (single linear chain):** A workstream delivers one PR or one
+  linear stack — intake (`resolveSeedPRs`) and build settlement
+  (`buildingPatchOps`) enforce an acyclic single-root, non-branching chain
+  (independent parallel PRs belong in sibling workstreams under the same
+  scope). fab executes delivery ops in topological order (base before
+  dependent) and links stacks of ≥2 PRs containing a newly created or
+  retargeted PR with `gh stack link` (exit 9 falls back to `Depends on #N`
+  on managed PRs only). Workstreams with owned PRs finish when all owned PRs
+  merge (polling owned PRs only); external-only workstreams finish once all
+  delivery ops succeed and heads are verified.
 - **Footer:** On managed PRs only, isolated inside `fab:footer:start..end`:
   Cloud trace links, then each gate round's findings folded, each with how
   it was handled (`answerFinding`: fixed in commit X, declined, deferred),

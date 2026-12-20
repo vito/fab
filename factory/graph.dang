@@ -130,6 +130,50 @@ let topoOrderBranches(items: [GraphEdge!]!): TopoResult! {
   TopoResult(order: order, cycle: [])
 }
 
+# Validate that a non-empty set of active PRs forms a single linear chain:
+# distinct branches, acyclic, exactly 1 root (base outside the set), and no
+# branching fan-out (at most 1 PR targeting any PR branch in the set).
+let linearChainError(edges: [GraphEdge!]!): String! {
+  if (edges.isEmpty) { return "" }
+  if (edges.length == 1) {
+    if (edges[0]!.branch == edges[0]!.base) {
+      return `pull requests form a base branch cycle: ${edges[0]!.branch}`
+    }
+    return ""
+  }
+  let branches = edges.map { e => e.branch }
+  let seen: [String!]! = []
+  let dup = ""
+  branches.each { br =>
+    if (dup == "") {
+      if (seen.contains(br)) { dup = br } else { seen += [br] }
+    }
+  }
+  if (dup != "") {
+    return `multiple pull requests share branch ${dup}: a workstream delivers one PR or one linear stack`
+  }
+  let topo = topoOrderBranches(edges)
+  if (!topo.cycle.isEmpty) {
+    return "pull requests form a base branch cycle: " + topo.cycle.join(" -> ")
+  }
+  let roots = edges.filter { e => !branches.contains(e.base) }
+  if (roots.length > 1) {
+    let names = roots.map { e => `${e.branch} -> ${e.base}` }.join(", ")
+    return `pull requests have ${toString(roots.length)} independent roots (${names}): a workstream delivers one PR or one linear stack; stack them or use a separate workstream`
+  }
+  let branchErr = ""
+  branches.each { parent =>
+    if (branchErr == "") {
+      let kids = edges.filter { e => e.base == parent }
+      if (kids.length > 1) {
+        let names = kids.map { e => e.branch }.join(", ")
+        branchErr = `pull requests branch off ${parent} (${names}): a workstream delivers one PR or one linear stack; stack them linearly or use a separate workstream`
+      }
+    }
+  }
+  branchErr
+}
+
 let walkChain(openPulls: [Pull!]!, path: [Pull!]!): [[Pull!]!]! {
   let tip = path[path.length - 1]!
   let kids = openPulls.filter { c => c.base == tip.branch and !path.any { x => x.branch == c.branch } }
@@ -138,8 +182,8 @@ let walkChain(openPulls: [Pull!]!, path: [Pull!]!): [[Pull!]!]! {
 }
 
 # Derive root-to-leaf chains from the base graph of open PRs.
-# Parallel PRs off the same base (e.g. two PRs targeting main) each yield a
-# chain of length 1 and are never linked.
+# A single PR yields a chain of length 1 (not linked); a linear stack of ≥2 PRs
+# yields one chain linked bottom-up.
 let chainsOf(openPulls: [Pull!]!): [[Pull!]!]! {
   let branches = openPulls.map { p => p.branch }
   openPulls.filter { p => !branches.contains(p.base) }.flatMap { r => walkChain(openPulls, [r]) }

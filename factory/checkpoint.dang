@@ -31,12 +31,6 @@ let dispatchLost(s: State!, original: Event!, error: String!): Step! {
   r
 }
 
-type ChainReview {
-  head: String! = ""
-  branches: [String!]! = []
-  review: Review!
-}
-
 # No journal keys here. The runner supplies them privately for this run.
 type GateWork {
   run: String! = ""
@@ -47,9 +41,6 @@ type GateWork {
   agents: [ReviewerSeat!]! = []
   screened: String! = ""
   again: Boolean! = false
-  multiChain: Boolean! = false
-  chainIndex: Int! = 0
-  chainReviews: [ChainReview!]! = []
 }
 
 type ReviewerSeat {
@@ -88,10 +79,9 @@ let advanceReviewer(s: State!, work: GateWork!, e: Event!): Step! {
 let checkpoint(s: State!, work: GateWork!): Step! {
   s.gateWork = work
   let round = s.round.gate + 1
-  let prefix = if (work.multiChain) { `r${round}/c${work.chainIndex + 1}/` } else { `r${round}/` }
   Step(state: s, again: work.again,
     agents: work.agents.filter { a => a.handle != "" }.map { a =>
-      StepAgent(handle: a.handle, name: `${prefix}${a.name}`, role: "gate")
+      StepAgent(handle: a.handle, name: `r${round}/${a.name}`, role: "gate")
     },
     waits: work.agents.filter { a => a.waiting }.map { a => Wait(agent: a.handle) })
 }

@@ -625,10 +625,12 @@ type Fab {
   and spawns a builder. For an accepted TASK, use readNote first and keep
   its path, title and full brief unchanged.
 
-  Pass `prs` (PR URLs or `owner/repo#N`) to seed the workstream on existing
-  open pull requests (same base repository, forks allowed); `repo` and `base`
-  are inferred when omitted. Set `adopt: true` to take ownership of the
-  listed PRs (default `false` keeps them external and preserves descriptions).
+  Pass `prs` (PR URLs or `owner/repo#N`) to seed the workstream on an
+  existing open pull request or linear stack (same base repository, forks
+  allowed; independent parallel or branching PRs belong in separate
+  workstreams); `repo` and `base` are inferred when omitted. Set `adopt: true`
+  to take ownership of the listed PRs (default `false` keeps them external
+  and preserves descriptions).
   """
   startWorkstream(
     """
@@ -656,8 +658,9 @@ type Fab {
     """
     base: String = null,
     """
-    Existing open pull requests to work on: PR URLs or "owner/repo#N".
-    All must belong to one base repository (cross-fork head repos allowed).
+    Existing open pull request or linear stack to work on: PR URLs or
+    "owner/repo#N". All must belong to one base repository (cross-fork head
+    repos allowed) and form one linear chain (no parallel or branching PRs).
     """
     prs: [String!] = null,
     """

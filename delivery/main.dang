@@ -118,9 +118,13 @@ type Delivery {
 
   """
   Declare a new owned draft pull request on `branch` targeting `base`
-  (either the repository's base branch or another PR's branch). Calling
-  again for the same `branch` updates that pending draft. Pair with
-  `withdrawPlannedPr(branch)` to cancel an unsubmitted draft before settling.
+  (either the repository's base branch or another PR's branch). A workstream
+  delivers one PR or one linear stack (no parallel PRs or branching trees —
+  put independent PRs in separate workstreams; inserting a prerequisite below
+  an existing PR is valid when paired with `updatePullRequest(pr, base:)` in
+  the same turn). Calling again for the same `branch` updates that pending
+  draft. Pair with `withdrawPlannedPr(branch)` to cancel an unsubmitted draft
+  before settling.
 
   Write the title and body as a good engineer would for the pull request's
   reviewers: what changes and why, how it was verified, what to look at.
@@ -474,7 +478,11 @@ let deliveryGuide: String! = """
   Do not push or declare PRs for that outcome.
 
   Pull request delivery uses patch-style operations where omission means
-  "leave untouched":
+  "leave untouched". A workstream delivers one PR or one linear stack
+  (no parallel PRs off the same base or branching trees — independent PRs
+  belong in separate workstreams; inserting a prerequisite PR below an
+  existing PR is valid when paired with `updatePullRequest(pr, base:)` in
+  the same turn):
   - Call openPullRequest(branch, base, title, body) for each NEW owned draft
     PR (call again for the same branch to revise, or withdrawPlannedPr(branch)
     to cancel before settling).

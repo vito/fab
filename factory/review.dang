@@ -1,14 +1,5 @@
 # Review data crossing from reviewer/, then committed with the step. Journal
 # positions are 1-based. 'verifiedSources' maps editor input numbers to positions.
-type ChainJournal {
-  run: String! = ""
-  head: String! = ""
-  forkSha: String! = ""
-  branches: [String!]! = []
-  verifiedSources: [Int!]! = []
-  rulings: [ReviewRuling!]! = []
-}
-
 type Review {
   run: String!
   forkSha: String! = ""
@@ -21,10 +12,6 @@ type Review {
   rejected: [Rejection!]! = []
   missing: [String!]! = []
   rulings: [ReviewRuling!]! = []
-  # Per-chain review journals for multi-chain (parallel/branching) gate rounds;
-  # empty for single-chain rounds. Preserves each chain's run id, forkSha,
-  # verifiedSources, and editor rulings without colliding across journals.
-  chainJournals: [ChainJournal!]! = []
   note: String! = ""
   reviewers: [ReviewerRun!]! = []
   body: String! = ""
@@ -97,8 +84,6 @@ type Problem {
   number: Int! = 0
   identities: [String!]! = []
   section: String! = ""
-  # Source review journal run id for multi-chain rounds ("" for single-chain).
-  run: String! = ""
   # The finder's summary for the pull request. Screened again (publicSummary)
   # before publishing; null for older rounds and findings without one.
   public: PublicSummary = null
@@ -242,144 +227,6 @@ let gateFindings(g: LastGate!): [GateFinding!]! {
   r.findings.map { f => GateFinding(layer: f.layer, section: f.section, number: f.number, place: `${f.path}:${f.line}`, claim: f.claim, identities: f.identities, public: f.public) }
 }
 
-type NumRemap {
-  old: Int!
-  next: Int!
-}
-
-# Scope a prior LastGate to findings belonging to a single chain's branches
-# (plus shared/unattributed layer: 0 findings) when re-reviewing a multi-chain
-# (parallel/branching) PR graph.
-let chainPriorGate(prior: LastGate, chainBranches: [String!]!): LastGate {
-  if (prior == null) { return null }
-  let r = prior.review
-  if (r == null) { return prior }
-  let scoped = prior
-  let rev = r
-  rev.findings = r.findings.filter { f =>
-    let br = findingBranch(prior, f.layer)
-    br == "" or chainBranches.contains(br)
-  }
-  scoped.review = rev
-  scoped
-}
-
-# Combine per-chain gate Reviews into one Review, mapping each finding's layer
-# to its 1-based position in `activeBranches`, renumbering findings sequentially
-# across chains, and preserving each chain's exact run/forkSha/verifiedSources/
-# rulings in `chainJournals` for findings.go and per-chain delta scoping.
-let mergeChainReviews(activeBranches: [String!]!, results: [ChainReview!]!): Review! {
-  if (results.isEmpty) {
-    return Review(run: "empty", complete: true, answered: 0, emptyRange: true, findings: [])
-  }
-  if (results.length == 1) {
-    return results[0]!.review
-  }
-  let findings: [Problem!]! = []
-  let chainJournals: [ChainJournal!]! = []
-  let verification: [Verification!]! = []
-  let reviewers: [ReviewerRun!]! = []
-  let missing: [String!]! = []
-  let rejected: [Rejection!]! = []
-  let bodies: [String!]! = []
-  let notes: [String!]! = []
-  let attentions: [String!]! = []
-  let nextNum = 1
-  let anyFailed = false
-  let layerIdx(branch: String!): Int! {
-    let found = 0
-    activeBranches.each { b, i =>
-      if (found == 0 and b == branch) { found = i + 1 }
-    }
-    found
-  }
-  results.each { cr =>
-    let rev = cr.review
-    let label = cr.branches.join(" -> ")
-    let tag = cr.branches.takeLast[0] ?? label
-    if (rev.answered == 0 and !rev.emptyRange) { anyFailed = true }
-    chainJournals += [ChainJournal(
-      run: rev.run,
-      head: cr.head,
-      forkSha: rev.forkSha,
-      branches: cr.branches,
-      verifiedSources: rev.verifiedSources,
-      rulings: rev.rulings,
-    )]
-    let remaps: [NumRemap!]! = []
-    let startNum = nextNum
-    rev.findings.each { p =>
-      let f = p
-      let targetBr = if (cr.branches.length == 1) {
-        cr.branches[0]!
-      } else if (p.layer >= 1 and p.layer <= cr.branches.length) {
-        cr.branches[p.layer - 1]!
-      } else {
-        cr.branches.takeLast[0] ?? ""
-      }
-      let gLayer = layerIdx(targetBr)
-      let oldNum = if (p.number > 0) { p.number } else { remaps.length + 1 }
-      remaps += [NumRemap(old: oldNum, next: nextNum)]
-      f.layer = gLayer
-      f.number = nextNum
-      if (rev.run != "") { f.run = rev.run }
-      nextNum += 1
-      findings += [f]
-    }
-    let mapNum(n: Int!): Int! {
-      let m = remaps.find { x => x.old == n }
-      if (m != null) { m!.next } else { n }
-    }
-    rev.verification.each { v =>
-      let copy = v
-      copy.restatedAs = v.restatedAs.map { n => mapNum(n) }
-      verification += [copy]
-    }
-    rev.reviewers.each { a =>
-      let copy = a
-      copy.name = `${tag}/${a.name}`
-      reviewers += [copy]
-    }
-    rev.missing.each { m => missing += [`${tag}: ${m}`] }
-    rejected += rev.rejected
-    if (rev.note.trimSpace != "") { notes += [`${tag}: ${rev.note.trimSpace}`] }
-    if (rev.attention.trimSpace != "") { attentions += [rev.attention.trimSpace] }
-    let bodyText = rev.body.trimSpace
-    if (bodyText != "") {
-      remaps.reverse.each { rm =>
-        if (rm.old != rm.next) {
-          bodyText = bodyText.replace(`- #${rm.old} `, `- #${rm.next} `)
-        }
-      }
-      let rangeNote = if (nextNum > startNum) {
-        if (nextNum == startNum + 1) { ` (finding #${startNum})` } else { ` (findings #${startNum}..#${nextNum - 1})` }
-      } else { "" }
-      bodies += [`### ${label}${rangeNote}\n\n${bodyText}`]
-    }
-  }
-  let totalAnswered = if (anyFailed) { 0 } else { results.map { cr => cr.review.answered }.sum }
-  let allEmpty = !anyFailed and results.all { cr => cr.review.emptyRange }
-  let allComplete = !anyFailed and results.all { cr => cr.review.complete }
-  let firstMode = results.find { cr => cr.review.mode != "" and cr.review.mode != "none" }
-  Review(
-    run: results.map { cr => cr.review.run }.filter { x => x != "" }.join("+"),
-    forkSha: "",
-    complete: allComplete,
-    answered: totalAnswered,
-    emptyRange: allEmpty,
-    mode: if (firstMode != null) { firstMode!.review.mode } else { "none" },
-    findings: findings,
-    rejected: rejected,
-    missing: missing,
-    chainJournals: chainJournals,
-    note: notes.join("; "),
-    reviewers: reviewers,
-    body: bodies.join("\n\n"),
-    verification: verification,
-    attention: attentions.join("\n\n"),
-  )
-}
-
 # ------------------------------------------------------------------ public
 
 # What a pull request shows of a finding: an identifier GitHub doesn't link
@@ -460,35 +307,21 @@ let statusOf(s: State!, g: LastGate!, f: GateFinding!): String! {
   fateOf(s, g, f).text + (if (earlier.isEmpty) { "" } else { " · first reported as " + earlier.join(", ") })
 }
 
-# The commit SHA that a finding's location lives at: for multi-chain reviews,
-# look up the finding's own reviewed branch in g.chainHeads; else g.head.
-let findingHead(g: LastGate!, f: GateFinding!): String! {
-  if (!g.chainHeads.isEmpty) {
-    let br = findingBranch(g, f.layer)
-    if (br != "") {
-      let ch = g.chainHeads.find { h => h.branch == br }
-      if (ch != null and ch!.head != "") { return ch!.head }
-    }
-  }
-  g.head
-}
-
 # The location, linked to the file at the reviewed commit when there is one.
-let publicPlace(s: State!, g: LastGate!, place: String!, commit: String! = ""): String! {
+let publicPlace(s: State!, g: LastGate!, place: String!): String! {
   if (!place.containsMatch(`^[a-zA-Z0-9_./ -]+:[0-9]+$`)) { return "location not recorded" }
   let code = "`" + place + "`"
   let m = place.match(`^(.+):([0-9]+)$`)
-  let sha = if (commit != "") { commit } else { g.head }
-  if (m == null or place.contains("..") or place.hasPrefix("/") or !sha.containsMatch(`^[0-9a-f]{7,40}$`)) { return code }
+  if (m == null or place.contains("..") or place.hasPrefix("/") or !g.head.containsMatch(`^[0-9a-f]{7,40}$`)) { return code }
   let path = (m.captures[0] ?? "").replace(" ", "%20")
-  "[" + code + "](" + repoUrl(s.workstream.repo) + "/blob/" + sha + "/" + path + "#L" + (m.captures[1] ?? "") + ")"
+  "[" + code + "](" + repoUrl(s.workstream.repo) + "/blob/" + g.head + "/" + path + "#L" + (m.captures[1] ?? "") + ")"
 }
 
 # A finding of the latest verdict in full: what, why it matters, how it
 # shows, and its status.
 let currentEntry(s: State!, g: LastGate!, f: GateFinding!): String! {
   let p = publicSummary(s, f.public)
-  let lines = [`- **${findingId(g.round, f.number)} · ${f.section}** · ${publicPlace(s, g, f.place, findingHead(g, f))}`]
+  let lines = [`- **${findingId(g.round, f.number)} · ${f.section}** · ${publicPlace(s, g, f.place)}`]
   if (p == null) {
     lines += ["  No public summary is available for this finding."]
   } else {
@@ -505,7 +338,7 @@ let currentEntry(s: State!, g: LastGate!, f: GateFinding!): String! {
 let historyEntry(s: State!, g: LastGate!, f: GateFinding!): String! {
   let p = publicSummary(s, f.public)
   let what = if (p == null) { "" } else { " — " + p.claim }
-  `- **${findingId(g.round, f.number)} · ${f.section}** · ${publicPlace(s, g, f.place, findingHead(g, f))}${what}` + "\n  Status: " + statusOf(s, g, f)
+  `- **${findingId(g.round, f.number)} · ${f.section}** · ${publicPlace(s, g, f.place)}${what}` + "\n  Status: " + statusOf(s, g, f)
 }
 
 let maxPublicChars: Int! = 400
