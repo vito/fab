@@ -79,6 +79,7 @@ func (s *Store) delivery(ctx context.Context, ws string, state State, private bo
 	}
 	defer rows.Close()
 	buildPrefix := fmt.Sprintf("op:%d:", cur.Round.Build)
+	curAttempt := cur.attempt()
 	for rows.Next() {
 		var slot, h, attempt, nonce string
 		var payload []byte
@@ -100,6 +101,11 @@ func (s *Store) delivery(ctx context.Context, ws string, state State, private bo
 				var op deliveryOp
 				if err := json.Unmarshal(payload, &op); err != nil {
 					return out, err
+				}
+				// Drop destructive close ops from earlier attempts in the same
+				// build round (e.g. after a mid-build steer increments assignment).
+				if op.Op == "close" && attempt != curAttempt {
+					continue
 				}
 				out.Ops = append(out.Ops, op)
 			}

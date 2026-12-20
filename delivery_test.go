@@ -297,9 +297,10 @@ func TestDeliveryPatchOps(t *testing.T) {
 		Op: "close", PR: "#15509", Reason: "   ",
 	}}, 400)
 	// Explicit close on #15509 succeeds.
-	post("submit", deliveryInput{Token: ev.writer, Attempt: "1:0", Nonce: rand.Text(), Op: &deliveryOp{
+	close1 := deliveryInput{Token: ev.writer, Attempt: "1:0", Nonce: rand.Text(), Op: &deliveryOp{
 		Op: "close", PR: "#15509", Reason: "Superseded.",
-	}}, 200)
+	}}
+	post("submit", close1, 200)
 
 	// Delivery snapshot for build round 1 returns all 5 ops in order, with
 	// per-PR image nonce set only on open1.
@@ -312,6 +313,47 @@ func TestDeliveryPatchOps(t *testing.T) {
 	}
 	if snap.Ops[0].Images != open1.Nonce || snap.Ops[3].Images != "" {
 		t.Fatalf("per-PR image scoping broken: open1=%q update=%q", snap.Ops[0].Images, snap.Ops[3].Images)
+	}
+
+	// Mid-build steer increments assignment (attempt "1:0" -> "1:0:1") within
+	// the same build round: Store.delivery keeps non-close ops and drops
+	// destructive close ops from earlier attempts.
+	build1Steered := strings.Replace(build1, `"gate":0`, `"gate":0,"assignment":1`, 1)
+	if _, err := st.db.Exec(`UPDATE workstreams SET state=? WHERE id=?`, build1Steered, ws); err != nil {
+		t.Fatal(err)
+	}
+	snapSteered, err := st.delivery(ctx, ws, State(build1Steered), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapSteered.Ops) != 4 {
+		t.Fatalf("mid-build steer should drop prior-attempt close op, got %d ops: %+v", len(snapSteered.Ops), snapSteered.Ops)
+	}
+	for _, op := range snapSteered.Ops {
+		if op.Op == "close" {
+			t.Fatalf("mid-build steer leaked prior-attempt close op: %+v", op)
+		}
+	}
+	// Exact transport replay of the pre-steer close stays idempotent without
+	// reviving it in the new assignment.
+	post("submit", close1, 200)
+	snapSteeredReplay, err := st.delivery(ctx, ws, State(build1Steered), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapSteeredReplay.Ops) != 4 {
+		t.Fatalf("replayed prior close leaked into steered assignment: %+v", snapSteeredReplay.Ops)
+	}
+	// A fresh close submitted under the new attempt ("1:0:1") IS included.
+	post("submit", deliveryInput{Token: ev.writer, Attempt: "1:0:1", Nonce: rand.Text(), Op: &deliveryOp{
+		Op: "close", PR: "#15509", Reason: "Confirmed close.",
+	}}, 200)
+	snapNewClose, err := st.delivery(ctx, ws, State(build1Steered), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapNewClose.Ops) != 5 || snapNewClose.Ops[4].Op != "close" || snapNewClose.Ops[4].Reason != "Confirmed close." {
+		t.Fatalf("current-attempt close op missing after steer: %+v", snapNewClose.Ops)
 	}
 
 	// Build round 2 sees zero stale ops from round 1, while round 1 transport
