@@ -54,6 +54,7 @@ type trackedPull struct {
 	Branch            string `json:"branch"`
 	Base              string `json:"base,omitempty"`
 	Title             string `json:"title,omitempty"`
+	Body              string `json:"body,omitempty"`
 	Number            *int   `json:"number"`
 	URL               string `json:"url"`
 	State             string `json:"state"`
@@ -63,11 +64,22 @@ type trackedPull struct {
 	Ownership         string `json:"ownership,omitempty"`
 	DescriptionPolicy string `json:"descriptionPolicy,omitempty"`
 	CreatedBranch     *bool  `json:"createdBranch,omitempty"`
+	Assigned          *bool  `json:"assigned,omitempty"`
 	Retired           bool   `json:"retired,omitempty"`
 	LastReviewedHead  string `json:"lastReviewedHead,omitempty"`
 	LastSyncedHead    string `json:"lastSyncedHead,omitempty"`
 	LastSyncedRound   *int   `json:"lastSyncedRound,omitempty"`
 	Images            string `json:"images,omitempty"`
+}
+
+func (t trackedPull) isAssignedOrCreated(ws string) bool {
+	if t.isCreatedBranch(ws) {
+		return true
+	}
+	if t.Assigned != nil {
+		return *t.Assigned
+	}
+	return true
 }
 
 // isOwned reports whether fab owns this pull request. Legacy schema-1 records

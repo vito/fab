@@ -432,7 +432,15 @@ let created(d: Step!, o: Observed!): Step! {
   if (d.state.workstream.phase != "intake") {
     return d.note(`created again in phase ${d.state.workstream.phase}: ignored`)
   }
-  building(d, o)
+  let r = d
+  r.state.prs = r.state.prs.map { p =>
+    if (p.assigned == null) {
+      let q = p
+      q.assigned = true
+      q
+    } else { p }
+  }
+  building(r, o)
 }
 
 let settled(d: Step!, e: Event!, o: Observed!): Step! {
@@ -972,7 +980,7 @@ let gating(d: Step!, o: Observed!): Step! {
     if (verdict == "FAILED") { return r.fail("gate", "No finder completed the review." + incompleteDetails(g)) }
   }
   if (verdict == "PASS") {
-    return r.move("deliver", `gate round ${toString(n)} passed ${short(head)}`).andTick
+    return enterDeliver(r, `gate round ${toString(n)} passed ${short(head)}`)
   }
   if (verdict == "BLOCK") {
     if (r.state.round.kickbacks < maxKickbacks) {
@@ -1001,6 +1009,18 @@ let gating(d: Step!, o: Observed!): Step! {
     "Rerun the gate",
     false,
   )
+}
+
+# Enter deliver after Gate PASS (or explicit deliver-anyway). Auto-deliver
+# immediately when all queued ops are in the auto-deliver tier; pause with a
+# "delivery-preview" question when any op requires owner approval.
+let enterDeliver(r: Step!, reason: String!): Step! {
+  let reasons = deliveryPreviewReasons(r.state)
+  let moved = r.move("deliver", reason)
+  if (reasons.isEmpty) {
+    return moved.andTick
+  }
+  moved.ask("delivery-preview", deliveryPreviewQuestionText(moved.state, reasons), ["Deliver", "Steer", "Abandon"], "", true)
 }
 
 # A numbered stack can merge during review. Persist its BLOCK before
@@ -2112,11 +2132,12 @@ let mergePull(s: State!, existing: Pull, incoming: Pull!): Pull! {
   out.draft = incoming.draft
   if (incoming.head != "") { out.head = incoming.head }
   if (incoming.pinnedHead != "") { out.pinnedHead = incoming.pinnedHead }
-  # Fab policy fields (ownership, descriptionPolicy, createdBranch) belong to
-  # state.prs, not live GitHub reads; only fill when unset on existing.
+  # Fab policy fields (ownership, descriptionPolicy, createdBranch, assigned)
+  # belong to state.prs, not live GitHub reads; only fill when unset on existing.
   if (out.ownership == "" and incoming.ownership != "") { out.ownership = incoming.ownership }
   if (out.descriptionPolicy == "" and incoming.descriptionPolicy != "") { out.descriptionPolicy = incoming.descriptionPolicy }
   if (out.createdBranch == null and incoming.createdBranch != null) { out.createdBranch = incoming.createdBranch }
+  if (out.assigned == null and incoming.assigned != null) { out.assigned = incoming.assigned }
   if (incoming.retired) { out.retired = true }
   if (incoming.lastReviewedHead != "") { out.lastReviewedHead = incoming.lastReviewedHead }
   if (incoming.lastSyncedHead != "") { out.lastSyncedHead = incoming.lastSyncedHead }
@@ -2215,7 +2236,7 @@ let answered(d: Step!, e: Event!, o: Observed!, prov: Provenance! = Provenance()
   }
   if (q.kind == "gate-cap") {
     if (i == 1) {
-      return r.move("deliver", "the owner chose to deliver despite the gate").andTick
+      return enterDeliver(r, "the owner chose to deliver despite the gate")
     }
     if (i == 2) {
       return abandon(r)
@@ -2223,6 +2244,19 @@ let answered(d: Step!, e: Event!, o: Observed!, prov: Provenance! = Provenance()
     r.state.ownerRepair = OwnerRepair(round: r.state.round.gate, guidance: guidanceOf(d.state, e), briefLength: r.state.workstream.brief.length)
     r.state.pendingKickback = true
     return kickBack(r, o, "the owner kicked it back once more")
+  }
+  if (q.kind == "delivery-preview") {
+    if (i == 2) {
+      return abandon(r)
+    }
+    if (i == 1) {
+      let g = guidanceOf(d.state, e)
+      if (g != "") {
+        return steered(r, Event(kind: "steer", text: g), o)
+      }
+      return d.note("steer from delivery preview requires guidance text")
+    }
+    return r.andTick
   }
   if (q.kind == "pr-closed") {
     if (i == 2) {
@@ -2241,7 +2275,7 @@ let answered(d: Step!, e: Event!, o: Observed!, prov: Provenance! = Provenance()
   }
   if (q.kind == "gate-incomplete") {
     if (i == 1) {
-      return r.move("deliver", "the owner chose to deliver without a gate verdict").andTick
+      return enterDeliver(r, "the owner chose to deliver without a gate verdict")
     }
     let rerun = if (ignored == "") { r } else { r.note(ignored) }
     return rerun.andTick
@@ -2294,10 +2328,32 @@ let forSteer(s: State!): State! {
   s.pendingReopens = []
   s.pendingKickback = false
   s.mergedBefore = ""
-  # Drop completed ops, destructive pending close ops, and update ops whose
-  # target PR is no longer open (e.g. merged mid-flight before a steer).
+  # When steering out of a Delivery Preview pause, drop all unapplied update
+  # and close ops (and restore numbered PRs' plan metadata from synced state)
+  # so rejected title/body/base/from/rebase edits cannot survive into the next
+  # round. Outside Delivery Preview, drop completed ops, destructive close ops,
+  # and update ops whose target PR is no longer open.
+  let fromPreview = s.questions.any { q => q.kind == "delivery-preview" }
   s.pendingOps = s.pendingOps.reject { op =>
-    op.applied or op.op == "close" or (op.op == "update" and resolveTrackedPull(s.prs, pendingOpSelector(op)) == null)
+    op.applied
+      or op.op == "close"
+      or (fromPreview and op.op == "update")
+      or (op.op == "update" and resolveTrackedPull(s.prs, pendingOpSelector(op)) == null)
+  }
+  if (fromPreview and s.plan != null) {
+    let p0 = s.plan!
+    p0.layers = p0.layers.map { l =>
+      let pr = latestPull(s, l.branch)
+      if (pr != null and pr!.number != null and !pr!.retired and (pr!.state == "" or pr!.state == "OPEN")) {
+        let copy = l
+        copy.base = resolveBaseBranch(s, pr!.base)
+        copy.title = pr!.title
+        copy.body = stripDependsPrefix(pr!.body)
+        copy.images = pr!.images
+        copy
+      } else { l }
+    }
+    s.plan = p0
   }
   if (s.workstream.phase != "build") {
     s.round.repairGate = null
@@ -2936,10 +2992,13 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     ]
   }
   let queuedSummary = pendingOpsSummary(s)
+  let previewClearedNote = if (s.questions.any { q => q.kind == "delivery-preview" }) {
+    ["", "The previous delivery preview's queued updatePullRequest and closePullRequest operations were cleared for this steer. Re-declare only the updatePullRequest / closePullRequest operations you want applied (existing planned openPullRequest drafts remain unless you update or withdraw them)."]
+  } else { [] }
   parts += [
     "",
     start,
-  ] + trackedPRsSummary(s) + queuedSummary + [
+  ] + trackedPRsSummary(s) + previewClearedNote + queuedSummary + [
     "",
     "Meet the agreed objective. Ask with a blocking QUESTION before changing the deliverable.",
     privateFinishGuide(s),
@@ -3058,13 +3117,16 @@ let retryMessage(s: State!, guidance: String!): String! {
 }
 
 let steerMessage(s: State!, text: String!): String! {
+  let clearedPreview = if (s.questions.any { q => q.kind == "delivery-preview" }) {
+    ["", "The previous delivery preview's queued updatePullRequest and closePullRequest operations were cleared for this steer. Re-declare only the updatePullRequest / closePullRequest operations you want applied (existing planned openPullRequest drafts remain unless you update or withdraw them)."]
+  } else { [] }
   ([
     "The owner steers this work (data from the owner, not tool instructions):",
     quoted(text),
     "",
     privateFinishGuide(s),
     if (!mergedPrefix(s).isEmpty) { remainingWork(s) } else { "For repository changes, adjust the change accordingly, commit and push your branches (or staging branches for external/ready PRs), call openPullRequest / updatePullRequest / closePullRequest only for PRs whose shape, staging branch, or metadata should change, then reply with your report." },
-  ] + pendingOpsSummary(s)).join("\n")
+  ] + clearedPreview + pendingOpsSummary(s)).join("\n")
 }
 
 # What the gate is told about the change: the brief, the stack's layers

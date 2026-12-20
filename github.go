@@ -37,7 +37,7 @@ type GitHubPull struct {
 	HeadRepo string `json:"headRepo,omitempty"`
 }
 
-// PullDetails is the full PR metadata resolved at workstream intake.
+// PullDetails is the full PR metadata resolved at workstream intake and delivery preview.
 type PullDetails struct {
 	Repo     string `json:"repo"`     // base PR repository ("owner/name")
 	HeadRepo string `json:"headRepo"` // push repository ("owner/name"), fork or same as Repo
@@ -49,12 +49,19 @@ type PullDetails struct {
 	State    string `json:"state"` // OPEN, CLOSED or MERGED
 	Draft    bool   `json:"draft"`
 	Title    string `json:"title"`
+	Body     string `json:"body,omitempty"`
 }
 
 // PullResolver resolves a single pull request's metadata from GitHub.
 // Optional on Runner.GitHub (implemented by GHPulls and DemoGitHub).
 type PullResolver interface {
 	PullDetails(ctx context.Context, repo string, number int) (PullDetails, error)
+}
+
+// BranchHeadReader resolves a single branch's live commit SHA from GitHub.
+// Optional on Runner.GitHub (implemented by GHPulls and DemoGitHub).
+type BranchHeadReader interface {
+	BranchHead(ctx context.Context, repo, branch string) (string, error)
 }
 
 // gh runs the host's gh, with what gh said on stderr in its error.
@@ -168,7 +175,7 @@ func (g GHPulls) DeleteBranch(ctx context.Context, repo, branch string) error {
 
 func (g GHPulls) PullDetails(ctx context.Context, repo string, number int) (PullDetails, error) {
 	out, err := g.gh(ctx, "pr", "view", fmt.Sprint(number), "--repo", repo,
-		"--json", "number,url,state,isDraft,title,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner")
+		"--json", "number,url,state,isDraft,title,body,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner")
 	if err != nil {
 		return PullDetails{}, err
 	}
@@ -178,6 +185,7 @@ func (g GHPulls) PullDetails(ctx context.Context, repo string, number int) (Pull
 		State               string `json:"state"`
 		IsDraft             bool   `json:"isDraft"`
 		Title               string `json:"title"`
+		Body                string `json:"body"`
 		BaseRefName         string `json:"baseRefName"`
 		HeadRefName         string `json:"headRefName"`
 		HeadRefOid          string `json:"headRefOid"`
@@ -214,6 +222,7 @@ func (g GHPulls) PullDetails(ctx context.Context, repo string, number int) (Pull
 		State:    strings.ToUpper(pr.State),
 		Draft:    pr.IsDraft,
 		Title:    pr.Title,
+		Body:     pr.Body,
 	}, nil
 }
 
@@ -234,8 +243,14 @@ func (d *DemoGitHub) demoPRs(ctx context.Context) ([]trackedPull, error) {
 	if err != nil {
 		return nil, err
 	}
+	keys := make([]string, 0, len(states))
+	for k := range states {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
 	var out []trackedPull
-	for _, st := range states {
+	for _, k := range keys {
+		st := states[k]
 		var f struct {
 			Workstream struct{ Repo string } `json:"workstream"`
 			PRs        []trackedPull         `json:"prs"`
@@ -368,7 +383,70 @@ func (d *DemoGitHub) PullDetails(ctx context.Context, repo string, number int) (
 			State:    st,
 			Draft:    p.Draft,
 			Title:    p.Title,
+			Body:     p.Body,
 		}, nil
 	}
 	return PullDetails{}, fmt.Errorf("pull request %s#%d not found", repo, number)
+}
+
+func (d *DemoGitHub) BranchHead(ctx context.Context, repo, branch string) (string, error) {
+	repo = deliveryRepo(repo)
+	d.mu.Lock()
+	deleted := d.deleted[repo+":"+branch]
+	d.mu.Unlock()
+	if deleted {
+		return "", fmt.Errorf("branch %s not found in %s", branch, repo)
+	}
+	states, err := d.Store.States(ctx)
+	if err != nil {
+		return "", err
+	}
+	keys := make([]string, 0, len(states))
+	for k := range states {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		st := states[k]
+		var f struct {
+			Workstream struct{ Repo string } `json:"workstream"`
+			PRs        []trackedPull         `json:"prs"`
+			PendingOps []pendingOpRecord     `json:"pendingOps"`
+		}
+		if json.Unmarshal(st, &f) != nil {
+			continue
+		}
+		wsRepo := deliveryRepo(f.Workstream.Repo)
+		for _, op := range f.PendingOps {
+			hr := deliveryRepo(op.HeadRepo)
+			if hr == "" {
+				hr = deliveryRepo(op.Repo)
+			}
+			if hr == "" {
+				hr = wsRepo
+			}
+			if !strings.EqualFold(hr, repo) {
+				continue
+			}
+			if op.From == branch && op.FromHead != "" {
+				return op.FromHead, nil
+			}
+			if op.Branch == branch && op.FromHead != "" {
+				return op.FromHead, nil
+			}
+		}
+		for _, p := range f.PRs {
+			hr := deliveryRepo(p.HeadRepo)
+			if hr == "" {
+				hr = deliveryRepo(p.Repo)
+			}
+			if hr == "" {
+				hr = wsRepo
+			}
+			if strings.EqualFold(hr, repo) && p.Branch == branch && p.Head != "" {
+				return p.Head, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("branch %s not found in %s", branch, repo)
 }

@@ -1081,6 +1081,7 @@ func (r *Runner) resolveSeedPRs(ctx context.Context, w *Workstream) error {
 		ownership = "owned"
 	}
 	created := false
+	assigned := true
 	zero := 0
 	w.seedPulls = make([]trackedPull, 0, len(ordered))
 	for _, d := range ordered {
@@ -1092,6 +1093,7 @@ func (r *Runner) resolveSeedPRs(ctx context.Context, w *Workstream) error {
 			Branch:            d.Branch,
 			Base:              d.Base,
 			Title:             d.Title,
+			Body:              d.Body,
 			Number:            &num,
 			URL:               d.URL,
 			State:             "OPEN",
@@ -1101,6 +1103,7 @@ func (r *Runner) resolveSeedPRs(ctx context.Context, w *Workstream) error {
 			Ownership:         ownership,
 			DescriptionPolicy: "preserve",
 			CreatedBranch:     &created,
+			Assigned:          &assigned,
 			LastReviewedHead:  d.Head,
 			LastSyncedHead:    d.Head,
 			LastSyncedRound:   &zero,

@@ -218,12 +218,15 @@ update shared msg model =
 
         GotNeeds result ->
             let
-                cards =
+                ( cards, previewCmd ) =
                     case result of
-                        Ok ns -> Needs.sync ns model.cards
-                        Err _ -> model.cards
+                        Ok ns ->
+                            Needs.sync ns model.cards |> Needs.loadPreviews ns
+
+                        Err _ ->
+                            ( model.cards, Cmd.none )
             in
-            ( { model | needs = queueResult result model.needs, cards = cards }, Cmd.none )
+            ( { model | needs = queueResult result model.needs, cards = cards }, Cmd.map NeedsMsg previewCmd )
 
         GotReady result ->
             ( { model | ready = queueResult result model.ready }, Cmd.none )

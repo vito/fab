@@ -467,3 +467,75 @@ let pendingOpForPull(s: State!, p: Pull!): PendingOp {
   let pid = pullId(p, repoSlug(s.workstream.repo))
   s.pendingOps.find { op => (op.pid != "" and op.pid == pid) or (p.number != null and op.number == p.number) or (op.op == "open" and op.branch == p.branch) }
 }
+
+let isAssignedOrCreated(p: Pull!): Boolean! {
+  if (isCreatedBranchPull(p)) { return true }
+  if (p.assigned != null) { return p.assigned! }
+  true
+}
+
+# Classify a single PendingOp against the post-gate Delivery Preview policy.
+# Returns non-empty human-readable reasons if owner confirmation is required,
+# or [] when eligible for immediate auto-delivery.
+let opApprovalReasons(s: State!, op: PendingOp!): [String!]! {
+  if (op.applied) { return [] }
+  if (op.op == "open") { return [] }
+  let pr = s.prs.find { x => (op.number != null and x.number == op.number) or (op.pid != "" and x.pid == op.pid) } ?? latestPull(s, op.branch)
+  let label = if (pr != null) { pullLabel(pr!) } else if (op.number != null) { `#${toString(op.number!)}` } else { op.branch }
+  let isExt = pr != null and pr!.ownership == "external"
+  let isReady = pr != null and !pr!.draft
+  let isPreserve = pr != null and (pr!.descriptionPolicy == "preserve" or (pr!.descriptionPolicy == "" and isExt))
+  let unassigned = pr != null and !isAssignedOrCreated(pr!)
+  let reasons: [String!]! = []
+
+  if (op.op == "close") {
+    if (isExt) {
+      reasons += [`close external PR ${label}`]
+    } else if (isReady) {
+      reasons += [`close ready (non-draft) PR ${label}`]
+    }
+    if (unassigned) {
+      reasons += [`close PR ${label} not in initial assignment`]
+    }
+    return reasons
+  }
+
+  if (op.op == "update") {
+    if (op.rebase and (isExt or isReady)) {
+      let kind = if (isExt) { "external" } else { "ready (non-draft)" }
+      reasons += [`force-push (rebase) on ${kind} PR ${label}`]
+    }
+    if (op.base != null) {
+      let curBase = if (pr != null and pr!.base != "") { pr!.base } else { s.workstream.base }
+      let targetBase = resolveBaseBranch(s, op.base!)
+      if (targetBase != curBase and isExt) {
+        reasons += [`retarget external PR ${label} (${curBase} -> ${targetBase})`]
+      }
+    }
+    if ((op.title != null or op.body != null) and (isExt or isPreserve)) {
+      let kind = if (isExt) { "external" } else { "preserve" }
+      let fields = if (op.title != null and op.body != null) { "title and body" } else if (op.title != null) { "title" } else { "body" }
+      reasons += [`edit ${fields} on ${kind} PR ${label}`]
+    }
+    if (unassigned) {
+      reasons += [`mutate PR ${label} not in initial assignment`]
+    }
+    return reasons
+  }
+
+  reasons
+}
+
+let deliveryPreviewReasons(s: State!): [String!]! {
+  s.pendingOps.flatMap { op => opApprovalReasons(s, op) }
+}
+
+let deliveryPreviewQuestionText(s: State!, reasons: [String!]!): String! {
+  let count = s.pendingOps.filter { op => !op.applied }.length
+  let header = if (count == 1) {
+    "Delivery preview: confirm 1 pull request operation before applying."
+  } else {
+    `Delivery preview: confirm ${toString(count)} pull request operations before applying.`
+  }
+  header + "\n\nRequires approval:\n" + reasons.map { r => "- " + r }.join("\n")
+}

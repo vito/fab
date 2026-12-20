@@ -117,6 +117,13 @@ module Api exposing
     , AbandonPreview
     , previewAbandon
     , abandon
+    , DeliveryPreview
+    , DeliveryPreviewQuestion
+    , DeliveryPreviewOp
+    , getDeliveryPreview
+    , confirmDeliveryPreview
+    , steerDeliveryPreview
+    , changedDeliveryPreview
     , tick
     , upgradeSession
     , wsHref
@@ -2194,6 +2201,151 @@ carries: what would go now.
 changedPreview : Error -> Maybe DeletePreview
 changedPreview e =
     D.decodeString (D.field "preview" deletePreviewDecoder) e.body |> Result.toMaybe
+
+
+-- DELIVERY PREVIEW
+
+
+type alias DeliveryPreviewQuestion =
+    { id : String
+    , key : String
+    , instance : Int
+    }
+
+
+type alias DeliveryPreviewOp =
+    { id : String
+    , op : String
+    , actions : List String
+    , requiresApproval : Bool
+    , reasons : List String
+    , repo : String
+    , headRepo : String
+    , number : Int
+    , url : String
+    , branch : String
+    , from : String
+    , ownership : String
+    , draft : Bool
+    , state : String
+    , descriptionPolicy : String
+    , oldSha : String
+    , expectedSha : String
+    , newSha : String
+    , rebase : Bool
+    , headDrifted : Bool
+    , oldBase : String
+    , newBase : String
+    , baseChanged : Bool
+    , oldTitle : String
+    , newTitle : String
+    , titleChanged : Bool
+    , oldBody : String
+    , newBody : String
+    , bodyChanged : Bool
+    , reason : String
+    , stale : Bool
+    , warnings : List String
+    }
+
+
+type alias DeliveryPreview =
+    { ws : String
+    , token : String
+    , question : DeliveryPreviewQuestion
+    , round : Int
+    , blocked : Bool
+    , warnings : List String
+    , reasons : List String
+    , ops : List DeliveryPreviewOp
+    }
+
+
+deliveryPreviewOpDecoder : Decoder DeliveryPreviewOp
+deliveryPreviewOpDecoder =
+    D.succeed DeliveryPreviewOp
+        |> andMap (str "id")
+        |> andMap (str "op")
+        |> andMap (strs "actions")
+        |> andMap (bool "requiresApproval")
+        |> andMap (strs "reasons")
+        |> andMap (str "repo")
+        |> andMap (str "headRepo")
+        |> andMap (int "number")
+        |> andMap (str "url")
+        |> andMap (str "branch")
+        |> andMap (str "from")
+        |> andMap (str "ownership")
+        |> andMap (bool "draft")
+        |> andMap (str "state")
+        |> andMap (str "descriptionPolicy")
+        |> andMap (str "oldSha")
+        |> andMap (str "expectedSha")
+        |> andMap (str "newSha")
+        |> andMap (bool "rebase")
+        |> andMap (bool "headDrifted")
+        |> andMap (str "oldBase")
+        |> andMap (str "newBase")
+        |> andMap (bool "baseChanged")
+        |> andMap (str "oldTitle")
+        |> andMap (str "newTitle")
+        |> andMap (bool "titleChanged")
+        |> andMap (str "oldBody")
+        |> andMap (str "newBody")
+        |> andMap (bool "bodyChanged")
+        |> andMap (str "reason")
+        |> andMap (bool "stale")
+        |> andMap (strs "warnings")
+
+
+deliveryPreviewDecoder : Decoder DeliveryPreview
+deliveryPreviewDecoder =
+    D.succeed DeliveryPreview
+        |> andMap (str "ws")
+        |> andMap (str "token")
+        |> andMap
+            (opt "question"
+                (D.map3 DeliveryPreviewQuestion (str "id") (str "key") (int "instance"))
+                { id = "", key = "", instance = 0 }
+            )
+        |> andMap (int "round")
+        |> andMap (bool "blocked")
+        |> andMap (strs "warnings")
+        |> andMap (strs "reasons")
+        |> andMap (opt "ops" (D.list deliveryPreviewOpDecoder) [])
+
+
+changedDeliveryPreview : Error -> Maybe DeliveryPreview
+changedDeliveryPreview e =
+    D.decodeString (D.field "preview" deliveryPreviewDecoder) e.body |> Result.toMaybe
+
+
+getDeliveryPreview : String -> (Result Error DeliveryPreview -> msg) -> Cmd msg
+getDeliveryPreview ws =
+    get ("/v1/workstreams/" ++ escape ws ++ "/delivery-preview") deliveryPreviewDecoder
+
+
+confirmDeliveryPreview : String -> DeliveryPreview -> (Result Error () -> msg) -> Cmd msg
+confirmDeliveryPreview ws p =
+    post ("/v1/workstreams/" ++ escape ws ++ "/delivery-preview")
+        (E.object
+            [ ( "action", E.string "deliver" )
+            , ( "token", E.string p.token )
+            , ( "expected", E.int p.question.instance )
+            ]
+        )
+        (D.succeed ())
+
+
+steerDeliveryPreview : String -> String -> (Result Error () -> msg) -> Cmd msg
+steerDeliveryPreview ws text =
+    post ("/v1/workstreams/" ++ escape ws ++ "/delivery-preview")
+        (E.object
+            [ ( "action", E.string "steer" )
+            , ( "text", E.string text )
+            ]
+        )
+        (D.succeed ())
 
 
 deletePreview : String -> String -> (Result Error DeletePreview -> msg) -> Cmd msg

@@ -140,6 +140,11 @@ let questionLines(q: Map[Decoded!]!, pad: String!): [String!]! {
     [pad + "answered: " + answered]
   } else if (str(q, "closedAt") != "") {
     [pad + "closed"]
+  } else if (k == "delivery-preview") {
+    [
+      pad + "Deliver / Abandon: UI only. Ask the owner to review and confirm Delivery Preview on the workstream.",
+      pad + `Steer (when the owner says): steer(workstream: "${str(q, "ws")}", text: …)`,
+    ]
   } else {
     let retirement = strs(q, "options").filter { option => option == "Abandon" or (k == "gate-cap" and option == "Stop") }
     let warning = if (retirement.isEmpty) { [] } else {

@@ -886,6 +886,7 @@ let stackPulls(s1: String!, s2: String!, link: String!): String! {
         number: 11,
         url: "https://github.com/vito/fab/pull/11",
         state: s1,
+        draft: s1 == "OPEN",
         head: "s1"
       }},
       {{
@@ -896,6 +897,7 @@ let stackPulls(s1: String!, s2: String!, link: String!): String! {
         number: 12,
         url: "https://github.com/vito/fab/pull/12",
         state: s2,
+        draft: s2 == "OPEN",
         head: "s2"
       }},
     ],
@@ -4874,7 +4876,22 @@ let checkFactoryPatchOps(f: Dagger.Factory!): String! {
        {"repo":"vito/fab","branch":"fab/ins/stage-1","head":"e2"}
      ]}
   '''))
-  let insertDeliver = nextState(stepOf(f, insertBuilt, ev("tick"), reviewPass("e2")))
+  let insertPreviewStep = stepOf(f, insertBuilt, ev("tick"), reviewPass("e2"))
+  let insertPreview = parsed(insertPreviewStep)
+  assert(message: insertPreviewStep) {
+    insertPreview.state.workstream.phase == "deliver"
+      and !insertPreview.again
+      and insertPreview.questions.length == 1
+      and insertPreview.questions[0]!.kind == "delivery-preview"
+      and insertPreview.questions[0]!.design
+      and insertPreview.questions[0]!.options == ["Deliver", "Steer", "Abandon"]
+  }
+  # Confirming Deliver closes the delivery-preview question and sets again=true.
+  let insertApprovedStep = stepOf(f, nextState(insertPreviewStep), answerEv("Q-1", "Deliver"), none)
+  assert(message: insertApprovedStep) {
+    parsed(insertApprovedStep).again and parsed(insertApprovedStep).state.questions.isEmpty
+  }
+  let insertDeliver = nextState(insertApprovedStep)
   let insertPlan = deliverPlanOf(f, insertDeliver, "")
   assert(message: toString(insertPlan.map { a => [a.branch, a.base, a.action] })) {
     insertPlan.map { a => [a.branch, a.base, a.action] } == [
@@ -6594,4 +6611,281 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
 
   server.stop
   "leased-push: real GitRef.push fast-forward, stale lease rejection, non-FF refusal, rebase force-with-lease, BLOCK draft-only guard, and MERGED pre-push guard verified against bare Git HTTP fixture"
+}
+
+# Slice 3a verification suite: post-gate Delivery Preview policy classification,
+# confirmation, steer back to build, and abandon across every op type.
+let checkFactoryDeliveryPreview(f: Dagger.Factory!): String! {
+  let reviewPass(head: String!): String! {
+    `{"head":"${head}","review":{"run":"${head}","answered":2,"complete":true,"body":"ok","findings":[]}}`
+  }
+
+  let mkState(prJson: String!, opJson: String!): String! {
+    `{"schema":1,"workstream":{"id":"dp","title":"Delivery preview","brief":"Test policy.","repo":"vito/fab","base":"main","phase":"gate"},"agents":[{"handle":"${builderH}","role":"builder","unit":"U1"}],"round":{"build":1,"gate":0,"kickbacks":0},"prs":[${prJson}],"pendingOps":[${opJson}]}`
+  }
+
+  let extReadyAssigned = `{"id":"pr:vito/fab#10","repo":"vito/fab","headRepo":"vito/fork-fab","branch":"feat-ext","base":"main","title":"Ext PR","number":10,"url":"u10","state":"OPEN","draft":false,"head":"h1","pinnedHead":"h1","ownership":"external","descriptionPolicy":"preserve","createdBranch":false,"assigned":true}`
+  let extDraftAssigned = extReadyAssigned.replace(`"draft":false`, `"draft":true`)
+  let extUnassigned = extReadyAssigned.replace(`"assigned":true`, `"assigned":false`)
+  let ownedDraft = `{"id":"pr:vito/fab#11","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/dp/1-draft","base":"main","title":"Draft PR","body":"Old body","number":11,"url":"u11","state":"OPEN","draft":true,"head":"h1","pinnedHead":"h1","ownership":"owned","descriptionPolicy":"managed","createdBranch":true}`
+  let ownedReady = ownedDraft.replace(`"draft":true`, `"draft":false`)
+  let ownedPreserve = ownedDraft.replace(`"descriptionPolicy":"managed"`, `"descriptionPolicy":"preserve"`).replace(`"createdBranch":true`, `"createdBranch":false,"assigned":true`)
+
+  let gatePass(st: String!, head: String! = "h2"): String! {
+    stepOf(f, st, ev("tick"), reviewPass(head))
+  }
+
+  # --- AUTO-DELIVER TIER (no delivery-preview question, again: true) ---
+
+  # 1. Opening a new owned draft PR auto-delivers immediately.
+  let openNew = parsed(gatePass(mkState(
+    `{"id":"new:fab/dp/new","repo":"vito/fab","headRepo":"vito/fab","branch":"fab/dp/new","base":"main","ownership":"owned","descriptionPolicy":"managed","createdBranch":true}`,
+    `{"op":"open","id":"new:fab/dp/new","branch":"fab/dp/new","repo":"vito/fab","headRepo":"vito/fab","base":"main","title":"feat: new","body":"Body.","fromHead":"h2","pushed":true,"cleaned":true}`,
+  )))
+  assert(message: "open new owned draft should auto-deliver") {
+    openNew.state.workstream.phase == "deliver" and openNew.again and openNew.questions.isEmpty
+  }
+
+  # 2. Updating an owned draft PR (including title, body, base, and rebase: true) auto-delivers.
+  let updOwnedDraft = parsed(gatePass(mkState(
+    ownedDraft,
+    `{"op":"update","id":"pr:vito/fab#11","branch":"fab/dp/1-draft","repo":"vito/fab","headRepo":"vito/fab","number":11,"from":"fab/dp/stage-1","fromHead":"h2","expectedHead":"h1","rebase":true,"base":"dev","title":"New title","body":"New body"}`,
+  )))
+  assert(message: "updating owned draft (even with rebase/title/body) should auto-deliver") {
+    updOwnedDraft.state.workstream.phase == "deliver" and updOwnedDraft.again and updOwnedDraft.questions.isEmpty
+  }
+
+  # 3. Fast-forwarding (rebase: false) an assigned external PR auto-delivers.
+  let ffExt = parsed(gatePass(mkState(
+    extReadyAssigned,
+    `{"op":"update","id":"pr:vito/fab#10","branch":"feat-ext","repo":"vito/fab","headRepo":"vito/fork-fab","number":10,"from":"fab/dp/stage-1","fromHead":"h2","expectedHead":"h1","rebase":false}`,
+  )))
+  assert(message: "fast-forwarding assigned external PR should auto-deliver") {
+    ffExt.state.workstream.phase == "deliver" and ffExt.again and ffExt.questions.isEmpty
+  }
+
+  # 4. Closing an owned draft PR created by this workstream auto-delivers.
+  let closeOwnedDraft = parsed(gatePass(mkState(
+    ownedDraft,
+    `{"op":"close","id":"pr:vito/fab#11","branch":"fab/dp/1-draft","repo":"vito/fab","headRepo":"vito/fab","number":11,"reason":"Superseded","pushed":true,"cleaned":true}`,
+  ), ""))
+  assert(message: "closing owned draft PR should auto-deliver") {
+    closeOwnedDraft.state.workstream.phase == "deliver" and closeOwnedDraft.again and closeOwnedDraft.questions.isEmpty
+  }
+
+  # 5. Fast-forwarding (rebase: false) an owned ready managed PR created by this workstream auto-delivers.
+  let ffOwnedReady = parsed(gatePass(mkState(
+    ownedReady,
+    `{"op":"update","id":"pr:vito/fab#11","branch":"fab/dp/1-draft","repo":"vito/fab","headRepo":"vito/fab","number":11,"from":"fab/dp/stage-1","fromHead":"h2","expectedHead":"h1","rebase":false}`,
+  )))
+  assert(message: "fast-forwarding owned ready PR should auto-deliver") {
+    ffOwnedReady.state.workstream.phase == "deliver" and ffOwnedReady.again and ffOwnedReady.questions.isEmpty
+  }
+
+  # --- PAUSE FOR DELIVERY PREVIEW TIER (delivery-preview question, again: false) ---
+
+  let expectPreview(label: String!, raw: String!, wantReason: String!): Void {
+    let r = parsed(raw)
+    assert(message: `${label}: expected delivery-preview pause with "${wantReason}", got ${raw}`) {
+      r.state.workstream.phase == "deliver"
+        and !r.again
+        and r.questions.length == 1
+        and r.questions[0]!.kind == "delivery-preview"
+        and r.questions[0]!.design
+        and r.questions[0]!.options == ["Deliver", "Steer", "Abandon"]
+        and r.questions[0]!.text.contains(wantReason)
+    }
+    null
+  }
+
+  # 6. Force-push / rebase: true on external PR (ready and draft).
+  let rebaseExtReady = gatePass(mkState(
+    extReadyAssigned,
+    `{"op":"update","id":"pr:vito/fab#10","branch":"feat-ext","repo":"vito/fab","headRepo":"vito/fork-fab","number":10,"from":"fab/dp/stage-1","fromHead":"h2","expectedHead":"h1","rebase":true}`,
+  ))
+  expectPreview("rebase external ready", rebaseExtReady, "force-push (rebase) on external PR #10")
+
+  let rebaseExtDraft = gatePass(mkState(
+    extDraftAssigned,
+    `{"op":"update","id":"pr:vito/fab#10","branch":"feat-ext","repo":"vito/fab","headRepo":"vito/fork-fab","number":10,"from":"fab/dp/stage-1","fromHead":"h2","expectedHead":"h1","rebase":true}`,
+  ))
+  expectPreview("rebase external draft", rebaseExtDraft, "force-push (rebase) on external PR #10")
+
+  # 7. Force-push / rebase: true on owned non-draft (ready) PR.
+  let rebaseOwnedReady = gatePass(mkState(
+    ownedReady,
+    `{"op":"update","id":"pr:vito/fab#11","branch":"fab/dp/1-draft","repo":"vito/fab","headRepo":"vito/fab","number":11,"from":"fab/dp/stage-1","fromHead":"h2","expectedHead":"h1","rebase":true}`,
+  ))
+  expectPreview("rebase owned ready", rebaseOwnedReady, "force-push (rebase) on ready (non-draft) PR #11")
+
+  # 8. Retargeting (base change) on an external PR (even with rebase: false).
+  let retargetExt = gatePass(mkState(
+    extReadyAssigned,
+    `{"op":"update","id":"pr:vito/fab#10","branch":"feat-ext","repo":"vito/fab","headRepo":"vito/fork-fab","number":10,"base":"release-1","rebase":false}`,
+  ))
+  expectPreview("retarget external", retargetExt, "retarget external PR #10 (main -> release-1)")
+
+  # 9. Editing title or body on an external (preserve) PR, or an owned preserve PR.
+  let editExtTitle = gatePass(mkState(
+    extReadyAssigned,
+    `{"op":"update","id":"pr:vito/fab#10","branch":"feat-ext","repo":"vito/fab","headRepo":"vito/fork-fab","number":10,"title":"Revised external title"}`,
+  ))
+  expectPreview("edit title on external", editExtTitle, "edit title on external PR #10")
+
+  let editExtBody = gatePass(mkState(
+    extReadyAssigned,
+    `{"op":"update","id":"pr:vito/fab#10","branch":"feat-ext","repo":"vito/fab","headRepo":"vito/fork-fab","number":10,"body":"Revised external body"}`,
+  ))
+  expectPreview("edit body on external", editExtBody, "edit body on external PR #10")
+
+  let editPreserve = gatePass(mkState(
+    ownedPreserve,
+    `{"op":"update","id":"pr:vito/fab#11","branch":"fab/dp/1-draft","repo":"vito/fab","headRepo":"vito/fab","number":11,"title":"Changed preserve title"}`,
+  ))
+  expectPreview("edit title on preserve owned PR", editPreserve, "edit title on preserve PR #11")
+
+  # 10. Closing any external PR (ready or draft) or any non-draft (ready) owned PR.
+  let closeExtReady = gatePass(mkState(
+    extReadyAssigned,
+    `{"op":"close","id":"pr:vito/fab#10","branch":"feat-ext","repo":"vito/fab","headRepo":"vito/fork-fab","number":10,"reason":"Superseded","pushed":true,"cleaned":true}`,
+  ), "")
+  expectPreview("close external ready", closeExtReady, "close external PR #10")
+
+  let closeExtDraft = gatePass(mkState(
+    extDraftAssigned,
+    `{"op":"close","id":"pr:vito/fab#10","branch":"feat-ext","repo":"vito/fab","headRepo":"vito/fork-fab","number":10,"reason":"Superseded","pushed":true,"cleaned":true}`,
+  ), "")
+  expectPreview("close external draft", closeExtDraft, "close external PR #10")
+
+  let closeOwnedReady = gatePass(mkState(
+    ownedReady,
+    `{"op":"close","id":"pr:vito/fab#11","branch":"fab/dp/1-draft","repo":"vito/fab","headRepo":"vito/fab","number":11,"reason":"Superseded","pushed":true,"cleaned":true}`,
+  ), "")
+  expectPreview("close owned ready", closeOwnedReady, "close ready (non-draft) PR #11")
+
+  # 11. Mutating (even fast-forwarding) a PR not in the workstream's initial assignment.
+  let mutateUnassigned = gatePass(mkState(
+    extUnassigned,
+    `{"op":"update","id":"pr:vito/fab#10","branch":"feat-ext","repo":"vito/fab","headRepo":"vito/fork-fab","number":10,"from":"fab/dp/stage-1","fromHead":"h2","expectedHead":"h1","rebase":false}`,
+  ))
+  expectPreview("mutate unassigned PR", mutateUnassigned, "mutate PR #10 not in initial assignment")
+
+  # --- LIFECYCLE FROM DELIVERY PREVIEW ---
+
+  # 12. Tick while delivery-preview is open does nothing (stays paused).
+  let paused = nextState(rebaseExtReady)
+  let tickedPaused = parsed(stepOf(f, paused, ev("tick"), none))
+  assert { tickedPaused.transitions.isEmpty and !tickedPaused.again and tickedPaused.state.questions.length == 1 }
+
+  # 13. Confirming Deliver clears the question, sets again=true, and executes to done (external-only).
+  let confirmed = stepOf(f, paused, answerEv("Q-1", "Deliver"), none)
+  assert { parsed(confirmed).again and parsed(confirmed).state.questions.isEmpty }
+  let deliveredExt = parsed(stepOf(f, nextState(confirmed), ev("tick"), '''
+    {"pulls":[{"repo":"vito/fab","headRepo":"vito/fork-fab","branch":"feat-ext","base":"main","number":10,"url":"u10","state":"OPEN","draft":false,"head":"h2"}],
+     "opProgress":[{"op":"update","id":"pr:vito/fab#10","branch":"feat-ext","repo":"vito/fab","headRepo":"vito/fork-fab","number":10,"from":"fab/dp/stage-1","fromHead":"h2","expectedHead":"h1","rebase":true,"pushed":true,"applied":true,"cleaned":true}]}
+  '''))
+  assert(message: "external-only delivery should complete to done") {
+    deliveredExt.transitions.map { t => [t.from, t.to] } == [["deliver", "done"]]
+  }
+
+  # 14. Steering from Delivery Preview pauses delivery, closes the preview question,
+  #     drops destructive close ops, and returns cleanly to Build.
+  let pausedClose = nextState(closeExtReady)
+  let steeredBack = stepOf(f, pausedClose, steerEv("Keep #10 open and push a fix instead."), none)
+  let steeredParsed = parsed(steeredBack)
+  let steeredOps: {{pendingOps: [{{op: String!}}!]!}}! = JSON.decode(nextState(steeredBack))
+  assert(message: steeredBack) {
+    steeredParsed.transitions.map { t => [t.from, t.to] } == [["deliver", "build"]]
+      and steeredParsed.state.questions.isEmpty
+      and steeredOps.pendingOps.isEmpty
+      and steeredParsed.sends.length == 1
+  }
+
+  # 15. Abandoning from Delivery Preview transitions cleanly to abandoned.
+  let abandoned = parsed(stepOf(f, paused, ev("abandon"), none))
+  assert { abandoned.transitions.map { t => [t.from, t.to] } == [["deliver", "abandoned"]] }
+
+  # 16. R1-#1a: Owned draft PR marked Ready on GitHub before Gate PASS (including
+  #     when completing a checkpointed gate with gateWork != null) refreshes live
+  #     draft=false and pauses with delivery-preview instead of auto-delivering.
+  let readyOnGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'pr view 11 '*headRefOid*) printf '11\tu11\tOPEN\tfalse\th1\tmain\n' ;;
+      *) echo "unexpected gh call: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let checkpointedOwnedRebase = mkState(
+    ownedDraft,
+    `{"op":"update","id":"pr:vito/fab#11","branch":"fab/dp/1-draft","repo":"vito/fab","headRepo":"vito/fab","number":11,"from":"fab/dp/stage-1","fromHead":"h2","expectedHead":"h1","rebase":true}`,
+  ).replace(`"phase":"gate"}`, `"phase":"gate"},"gateWork":{"run":"r1","base":"b0","briefing":"b","decisions":"","environments":{},"again":true}`)
+  let refreshedReady = f.refreshWith(state: checkpointedOwnedRebase, event: ev("tick"), gh: readyOnGh)
+  let refreshedReadyCheck: {{prs: [{{draft: Boolean!}}!]!}}! = JSON.decode(refreshedReady)
+  assert(message: refreshedReady) { !refreshedReadyCheck.prs[0]!.draft }
+  expectPreview("owned draft promoted to ready on GitHub", gatePass(refreshedReady), "force-push (rebase) on ready (non-draft) PR #11")
+
+  # 17. R1-#1b: External PR retargeted on GitHub to release-1 while op sets base="main"
+  #     refreshes live base="release-1" and pauses with delivery-preview.
+  let retargetedOnGh = directory.withNewFile("gh", '''
+    #!/bin/sh
+    case "$*" in
+      'pr view 10 '*headRefOid*) printf '10\tu10\tOPEN\tfalse\th1\trelease-1\n' ;;
+      *) echo "unexpected gh call: $*" >&2; exit 1 ;;
+    esac
+  ''').file("gh")
+  let extBaseMain = mkState(
+    extReadyAssigned,
+    `{"op":"update","id":"pr:vito/fab#10","branch":"feat-ext","repo":"vito/fab","headRepo":"vito/fork-fab","number":10,"base":"main","rebase":false}`,
+  )
+  let refreshedBase = f.refreshWith(state: extBaseMain, event: ev("tick"), gh: retargetedOnGh)
+  let refreshedBaseCheck: {{prs: [{{base: String!}}!]!}}! = JSON.decode(refreshedBase)
+  assert(message: refreshedBase) { refreshedBaseCheck.prs[0]!.base == "release-1" }
+  expectPreview("external PR base drifted on GitHub", gatePass(refreshedBase), "retarget external PR #10 (release-1 -> main)")
+
+  # 18. R1-#1c: gate-cap "Accept risk and deliver a draft" refreshes live draft state
+  #     before enterDeliver so a newly Ready PR still pauses with delivery-preview.
+  let capOwnedRebase = mkState(
+    ownedDraft,
+    `{"op":"update","id":"pr:vito/fab#11","branch":"fab/dp/1-draft","repo":"vito/fab","headRepo":"vito/fab","number":11,"from":"fab/dp/stage-1","fromHead":"h2","expectedHead":"h1","rebase":true}`,
+  ).replace(`"round":{"build":1,"gate":0,"kickbacks":0}`, `"round":{"build":1,"gate":3,"kickbacks":2},"questions":[{"id":"Q-1","kind":"gate-cap","text":"Blocked","options":["Kick back once more","Accept risk and deliver a draft","Stop"],"recommended":"Kick back once more","design":true}]`)
+  let capEv = answerEv("Q-1", "Accept risk and deliver a draft")
+  let capRefreshed = f.refreshWith(state: capOwnedRebase, event: capEv, gh: readyOnGh)
+  expectPreview("gate-cap deliver refreshes live ready state", stepOf(f, capRefreshed, capEv, none), "force-push (rebase) on ready (non-draft) PR #11")
+
+  # 19. R1-#2: Steering from a Delivery Preview pause clears rejected update ops
+  #     (and resets numbered PR plan metadata) so the builder can drop rejected
+  #     title/body/base/rebase edits and auto-deliver a clean fast-forward.
+  let unwantedMeta = gatePass(mkState(
+    extReadyAssigned,
+    `{"op":"update","id":"pr:vito/fab#10","branch":"feat-ext","repo":"vito/fab","headRepo":"vito/fork-fab","number":10,"from":"fab/dp/stage-1","fromHead":"h2","expectedHead":"h1","rebase":true,"title":"Unwanted title","body":"Unwanted body"}`,
+  ))
+  expectPreview("unwanted metadata edit", unwantedMeta, "edit title and body on external PR #10")
+  let steeredMeta = stepOf(f, nextState(unwantedMeta), steerEv("Keep #10 original description and just fast-forward."), none)
+  let steeredMetaParsed = parsed(steeredMeta)
+  assert(message: steeredMeta) {
+    steeredMetaParsed.transitions.map { t => [t.from, t.to] } == [["deliver", "build"]]
+      and steeredMetaParsed.sends.length == 1
+      and steeredMetaParsed.sends[0]!.message.contains("queued updatePullRequest and closePullRequest operations were cleared")
+  }
+  let clearedStateCheck: {{pendingOps: [{{op: String!}}!]!}}! = JSON.decode(nextState(steeredMeta))
+  assert(message: nextState(steeredMeta)) { clearedStateCheck.pendingOps.isEmpty }
+  let rebuiltFF = nextState(stepOf(f, nextState(steeredMeta), settledEv(builderH), '''
+    {"builderState":"IDLE","builderReply":"Fast-forward only without metadata edits.","baseHead":"b0",
+     "ops":[{"op":"update","pr":"#10","from":"fab/dp/stage-2","rebase":false}],
+     "branchHeads":[{"repo":"vito/fork-fab","branch":"fab/dp/stage-2","head":"h3"}]}
+  '''))
+  let rebuiltCheck: {{pendingOps: [{{op: String!, from: String!, rebase: Boolean!, title: String, body: String}}!]!}}! = JSON.decode(rebuiltFF)
+  assert(message: rebuiltFF) {
+    rebuiltCheck.pendingOps.length == 1
+      and rebuiltCheck.pendingOps[0]!.from == "fab/dp/stage-2"
+      and !rebuiltCheck.pendingOps[0]!.rebase
+      and rebuiltCheck.pendingOps[0]!.title == null
+      and rebuiltCheck.pendingOps[0]!.body == null
+  }
+  let rebuiltPass = parsed(gatePass(rebuiltFF, "h3"))
+  assert(message: "clean fast-forward after delivery-preview steer should auto-deliver") {
+    rebuiltPass.state.workstream.phase == "deliver" and rebuiltPass.again and rebuiltPass.questions.isEmpty
+  }
+
+  "delivery-preview: auto-deliver vs approval-required classification (all op types, owned/external, draft/ready, preserve, unassigned), live draft/base refresh, steer clearing rejected updates, tick pause, confirm Deliver -> done, and Abandon"
 }
