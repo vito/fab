@@ -27,7 +27,7 @@ import (
 // plus writeNote, openPullRequest and a final reply, is the recording a
 // second workstream names as its model (state.workstream.model), in a session
 // whose default is still the empty one. Only the workstream's model calls
-// the real tools. Check the note in the ledger and the plan via HTTP.
+// the real tools. Check the note in the ledger and a scoped tool refusal.
 func probeSpawn(ctx context.Context) error {
 	dir, err := os.Getwd()
 	if err != nil {
@@ -62,7 +62,7 @@ func probeSpawn(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		for _, want := range []string{"openPullRequest", "withdrawPlannedPr", "updatePullRequest", "closePullRequest", "answerFinding", "finishWithResults", "writeNote", "brief", "readNote", "noteFile"} {
+		for _, want := range []string{"openPullRequest", "push", "updatePullRequest", "closePullRequest", "answerFinding", "finishWithResults", "writeNote", "brief", "readNote", "noteFile"} {
 			if toolNamed(tools, want) == "" {
 				return fmt.Errorf("builder %s has no %s tool; its tools: %s", h, want, strings.Join(tools, ", "))
 			}
@@ -96,7 +96,7 @@ func probeSpawn(ctx context.Context) error {
 
 	// 2. That conversation, then writeNote, openPullRequest and a reply.
 	branch := "fab/" + spawnWS + "/spawn-probe"
-	args, _ := json.Marshal(map[string]any{"branch": branch, "base": "main", "title": "probe: nothing", "body": "Nothing changes."})
+	args, _ := json.Marshal(map[string]any{"branch": "main", "base": "main", "title": "probe: nothing", "body": "Nothing changes."})
 	message := func(role string, block map[string]any) {
 		raw, _ := json.Marshal(map[string]any{"role": role, "content": []map[string]any{block}})
 		seed = append(seed, raw)
@@ -109,7 +109,7 @@ func probeSpawn(ctx context.Context) error {
 	call("outside", writeNote, `{"id":"/other/choice","kind":"DECISION","text":"Not here"}`)
 	call("probe-note", writeNote, `{"id":"check","kind":"DECISION","text":"Test the builder"}`)
 	call("probe-1", tool, string(args))
-	message("ASSISTANT", map[string]any{"kind": "TEXT", "text": "Planned one pull request."})
+	message("ASSISTANT", map[string]any{"kind": "TEXT", "text": "Refused the base branch."})
 	recording, _ := json.Marshal(seed)
 	// The model chosen for the workstream replays it: the session's
 	// default is still the empty recording, under which the builder would
@@ -170,23 +170,9 @@ func probeSpawn(ctx context.Context) error {
 			return fmt.Errorf("builder %s: expected one scoped %s on %s, got %+v: %v (%s)", h, writeNote, branch, n, err, refused["probe-note"])
 		}
 		fmt.Printf("✔ builder %s rejected owner attribution and outside decisions, recorded one local AGENT decision\n", h)
-		resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/v1/workstreams/%s", port, spawnWS))
-		if err != nil {
-			return err
+		if !strings.Contains(refused["probe-1"], "cannot deliver on base branch") {
+			return fmt.Errorf("builder %s: missing scoped PR refusal: %v", h, refused)
 		}
-		defer resp.Body.Close()
-		var got struct {
-			Delivery struct {
-				Ops []struct{ Op, Branch string }
-			}
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
-			return err
-		}
-		if ops := got.Delivery.Ops; len(ops) != 1 || ops[0].Op != "open" || ops[0].Branch != branch {
-			return fmt.Errorf("builder %s called %s, but no open op for %s: %+v", h, tool, branch, ops)
-		}
-		fmt.Printf("✔ builder %s submitted %s through %s\n", h, branch, tool)
 		return nil
 	})
 }

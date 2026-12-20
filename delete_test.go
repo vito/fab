@@ -1095,7 +1095,7 @@ func TestDeleteCrossForkOwnedPR(t *testing.T) {
 	g := &fakeGitHub{
 		branches: map[string]bool{
 			"vito/dagger:fab/xfork/prereq":              true,
-			"vito/dagger:fab/xfork/stage-1":             true,
+			"vito/dagger:fab/xfork/unused":             true,
 			"vito/dagger:fix-inline-module-receiver":    true,
 			"other/dagger:fab/xfork/prereq":             true,
 		},
@@ -1129,21 +1129,21 @@ func TestDeleteCrossForkOwnedPR(t *testing.T) {
 		bNames = append(bNames, b.Name)
 	}
 	slices.Sort(bNames)
-	if !slices.Equal(bNames, []string{"fab/xfork/prereq", "fab/xfork/stage-1"}) {
-		t.Fatalf("delete preview branches = %v, want owned prereq and orphaned fork staging branch", bNames)
+	if !slices.Equal(bNames, []string{"fab/xfork/prereq", "fab/xfork/unused"}) {
+		t.Fatalf("delete preview branches = %v, want owned prereq and orphaned fork branch", bNames)
 	}
 	res, err := r.Delete(ctx, "workstream", w.ID, DeleteOptions{Token: p.Token, CloseDraftPRs: true, DeleteBranches: true})
 	if err != nil || len(res.Errors) != 0 {
 		t.Fatalf("delete failed: %v %+v", err, res.Errors)
 	}
-	if g.branches["vito/dagger:fab/xfork/prereq"] || g.branches["vito/dagger:fab/xfork/stage-1"] {
-		t.Fatalf("owned/staging fork branches were not deleted from vito/dagger: %+v", g.branches)
+	if g.branches["vito/dagger:fab/xfork/prereq"] || g.branches["vito/dagger:fab/xfork/unused"] {
+		t.Fatalf("owned fork branches were not deleted from vito/dagger: %+v", g.branches)
 	}
 	if !g.branches["vito/dagger:fix-inline-module-receiver"] || !g.branches["other/dagger:fab/xfork/prereq"] {
 		t.Fatalf("unrelated or external fork branch was deleted: %+v", g.branches)
 	}
 	slices.Sort(g.calls)
-	if !slices.Equal(g.calls, []string{"close dagger/dagger#15600", "delete fab/xfork/prereq", "delete fab/xfork/stage-1"}) {
+	if !slices.Equal(g.calls, []string{"close dagger/dagger#15600", "delete fab/xfork/prereq", "delete fab/xfork/unused"}) {
 		t.Fatalf("unexpected github calls: %v", g.calls)
 	}
 }
@@ -1196,25 +1196,10 @@ func TestAgentsCannotDelete(t *testing.T) {
 		t.Fatalf("no notes module to read (%v)", files)
 	}
 	method := regexp.MustCompile(`(?i)\bdelete\b|-X\s*"?DELETE|/v1/scopes/`)
-	// factory/main.dang may clean up throwaway GitHub staging refs
-	// (repos/$HEAD_REPO/git/refs/heads/$FROM_BRANCH), never fab's own /v1 API.
-	ghStagingDelete := regexp.MustCompile(`gh api -X DELETE "repos/\$HEAD_REPO/git/refs/heads/\$FROM_BRANCH"`)
-	fabDelete := regexp.MustCompile(`(?i)(DELETE\s+/v1/|/v1/scopes/|callback\.request[^\n]*DELETE)`)
 	for _, f := range files {
 		src, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
-		}
-		if f == filepath.Join("factory", "main.dang") {
-			if m := fabDelete.Find(src); m != nil {
-				t.Errorf("%s says %q: factory must not delete fab resources", f, m)
-			}
-			// Any -X DELETE in factory/main.dang must only be the staging ref cleanup.
-			scrubbed := ghStagingDelete.ReplaceAll(src, nil)
-			if m := regexp.MustCompile(`(?i)-X\s*"?DELETE`).Find(scrubbed); m != nil {
-				t.Errorf("%s has unexpected %q outside staging branch cleanup", f, m)
-			}
-			continue
 		}
 		if m := method.Find(src); m != nil {
 			t.Errorf("%s says %q: agents must not delete", f, m)

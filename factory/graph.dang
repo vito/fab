@@ -1,10 +1,60 @@
-# PR graph, patch-op folding, topological ordering, chain derivation, and
-# cross-fork repository resolution. Pure helpers shared by rules.dang and
-# main.dang.
+# Derive a read-only review scope from the observed PR inventory.
 
 type PRRef {
   repo: String! = ""
   number: Int! = 0
+}
+
+let sameIdentity(p: Pull!, live: Pull!): Boolean! {
+  p.number != null and p.number == live.number and p.repo.toLower == live.repo.toLower and
+    p.headRepo.toLower == live.headRepo.toLower and p.branch == live.branch
+}
+
+# Only GitHub facts change on refresh. A receipt never confers adoption,
+# rewrites review history or transfers provenance to another PR number.
+let withPulls(s: State!, pulls: [Pull!]!): State! {
+  pulls.each { p =>
+    let old = s.prs.find { x => x.number == p.number }
+    if (old != null) {
+      if (!sameIdentity(old, p)) { raise "PR identity changed" }
+      p.ownership = old.ownership
+      p.descriptionPolicy = old.descriptionPolicy
+      p.assigned = old.assigned
+      p.createdHere = old.createdHere
+      p.createdBranch = old.createdBranch
+      p.retired = old.retired or p.retired
+      p.rewritten = old.rewritten or p.rewritten
+      p.pinnedHead = old.pinnedHead
+      p.priorBase = old.priorBase
+      p.lastReviewedHead = old.lastReviewedHead
+      p.lastSyncedRound = p.lastSyncedRound ?? old.lastSyncedRound
+      if (p.lastSyncedHead == "") { p.lastSyncedHead = old.lastSyncedHead }
+    }
+    s.prs = s.prs.reject { x => x.number == p.number } + [p]
+  }
+  s = migrateState(s)
+  let ordered = orderedActivePulls(s)
+  let history = s.prs.reject { x => ordered.any { p => p.number == x.number } }
+  s.prs = history + ordered.map { p, i => p.layer = i + 1; p }
+  s
+}
+
+# Once published, ordinary merge polls must tolerate owner changes. Until
+# then check every PR (not just the tip) before even the first footer edit.
+let drift(s: State!, live: [Pull!]!): String! {
+  if (s.synced >= s.round.gate or s.mergedBefore != "") { return "" }
+  let g = s.lastGate
+  if (g == null or g.round != s.round.gate or g.snapshot.isEmpty or (g.verdict != "PASS" and !(g.verdict == "BLOCK" and ["Mark ready anyway", "Leave as draft"].contains(s.publication)))) {
+    return "No current review snapshot. Steer to review the live PRs."
+  }
+  let mismatch = g.snapshot.find { layer =>
+    let p = live.find { x => x.number == layer.number } ?? s.prs.find { x => x.number == layer.number and x.state == "MERGED" }
+    p == null or p.repo.toLower != layer.repo.toLower or p.headRepo.toLower != layer.headRepo.toLower or p.branch != layer.branch or p.head != layer.head or p.base != layer.base or (p.state == "OPEN" and (layer.baseOid == "" or p.baseOid != layer.baseOid))
+  }
+  if (mismatch != null or live.any { p => !g.snapshot.any { l => l.number == p.number } }) {
+    return "PR identity, head or base moved since Gate. Steer for a new review."
+  }
+  ""
 }
 
 type GraphEdge {
@@ -15,14 +65,6 @@ type GraphEdge {
 type TopoResult {
   order: [String!]! = []
   cycle: [String!]! = []
-}
-
-type FoldedOps {
-  opens: [PendingOp!]! = []
-  updates: [PendingOp!]! = []
-  closes: [PendingOp!]! = []
-  withdrawn: [String!]! = []
-  error: String! = ""
 }
 
 let parsePRRef(selector: String!): PRRef {
@@ -68,48 +110,8 @@ let prRepo(s: State!, p: Pull): String! {
   if (p != null and p.repo != "") { repoSlug(p.repo) } else { repoSlug(s.workstream.repo) }
 }
 
-let ghHeadSpec(repo: String!, headRepo: String!, branch: String!): String! {
-  let r = repoSlug(repo)
-  let hr = if (headRepo == "") { r } else { repoSlug(headRepo) }
-  if (hr.toLower == r.toLower) { return branch }
-  let owner = (hr.split("/")[0] ?? "").trimSpace
-  if (owner == "") { branch } else { owner + ":" + branch }
-}
-
-# Active (non-retired, non-merged, non-closed) latest PRs per branch.
 let activeOpenPulls(s: State!): [Pull!]! {
-  let out: [Pull!]! = []
-  s.prs.each { p =>
-    if (!p.retired and (p.state == "" or p.state == "OPEN")) {
-      out = out.reject { q => q.branch == p.branch and (q.number == null or q.number == p.number) } + [p]
-    }
-  }
-  # Drop unnumbered placeholders if a numbered PR already exists for the branch.
-  let numbered = out.filter { p => p.number != null }.map { p => p.branch }
-  out.filter { p => p.number != null or !numbered.contains(p.branch) }
-}
-
-# True when the workstream tracks any non-retired owned PR (or pending open).
-let hasOwnedPull(s: State!): Boolean! {
-  s.prs.any { p => !p.retired and isOwnedPull(p) } or
-    s.pendingOps.any { op => op.op == "open" }
-}
-
-# True when the workstream only tracks external PRs (no owned PRs, no pending opens).
-let isExternalOnly(s: State!): Boolean! {
-  !hasOwnedPull(s) and s.prs.any { p => !p.retired and p.ownership == "external" }
-}
-
-# Effective target base for a PR branch: if its declared base was a PR branch
-# that has since merged (and has no open PR), fall back to workstream.base.
-let resolveBaseBranch(s: State!, rawBase: String!): String! {
-  let b = rawBase.trimSpace
-  if (b == "") { return s.workstream.base }
-  let open = activeOpenPulls(s)
-  if (open.any { p => p.branch == b }) { return b }
-  let prev = latestPull(s, b)
-  if (prev != null and prev.state == "MERGED") { return s.workstream.base }
-  b
+  s.prs.filter { p => p.number != null and !p.retired and p.state == "OPEN" }
 }
 
 # Deterministic topological sort (Kahn's algorithm): base before dependent,
@@ -174,26 +176,11 @@ let linearChainError(edges: [GraphEdge!]!): String! {
   branchErr
 }
 
-let walkChain(openPulls: [Pull!]!, path: [Pull!]!): [[Pull!]!]! {
-  let tip = path[path.length - 1]!
-  let kids = openPulls.filter { c => c.base == tip.branch and !path.any { x => x.branch == c.branch } }
-  if (kids.isEmpty) { return [path] }
-  kids.flatMap { k => walkChain(openPulls, path + [k]) }
-}
-
-# Derive root-to-leaf chains from the base graph of open PRs.
-# A single PR yields a chain of length 1 (not linked); a linear stack of ≥2 PRs
-# yields one chain linked bottom-up.
-let chainsOf(openPulls: [Pull!]!): [[Pull!]!]! {
-  let branches = openPulls.map { p => p.branch }
-  openPulls.filter { p => !branches.contains(p.base) }.flatMap { r => walkChain(openPulls, [r]) }
-}
-
 # Active open PRs ordered bottom-up in topological order.
 let orderedActivePulls(s: State!): [Pull!]! {
   let open = activeOpenPulls(s)
   if (open.length <= 1) { return open }
-  let edges = open.map { p => GraphEdge(branch: p.branch, base: resolveBaseBranch(s, p.base)) }
+  let edges = open.map { p => GraphEdge(branch: p.branch, base: p.base) }
   let sorted = topoOrderBranches(edges)
   if (!sorted.cycle.isEmpty) { return open }
   sorted.order.map { br => open.find { p => p.branch == br } }.filter { p => p != null }.map { p => p! }
@@ -215,409 +202,24 @@ let builderHeadRepo(s: State!): String! {
   repoSlug(s.workstream.repo)
 }
 
-let lookupBranchHead(heads: [BranchHead!]!, repo: String!, branch: String!): String {
-  let slug = repoSlug(repo).toLower
-  let exact = heads.find { h => h.branch == branch and h.repo != "" and repoSlug(h.repo).toLower == slug }
-  if (exact != null) { return exact!.head }
-  let loose = heads.find { h => h.branch == branch and h.repo == "" }
-  if (loose != null) { return loose!.head }
-  null
-}
 
-let stripDependsPrefix(body: String!): String! {
-  body.replaceMatches(`^Depends on #[0-9]+\r?\n+`, with: "")
-}
-
-# Fold a build round's chronological DeliveryOps against state.prs into
-# pending opens, merged updates, explicit closes, and withdrawals.
-let foldDeliveryOps(s: State!, ops: [DeliveryOp!]!): FoldedOps! {
-  let wsRepo = repoSlug(s.workstream.repo)
-  let newHeadRepo = builderHeadRepo(s)
-  let opens: [PendingOp!]! = []
-  let updates: [PendingOp!]! = []
-  let closes: [PendingOp!]! = []
-  let withdrawn: [String!]! = []
-
-  # Preserve unsubmitted (number == null) planned drafts from earlier rounds
-  # unless already opened as a numbered PR, explicitly withdrawn, or superseded
-  # by openPullRequest on the same branch.
-  let openNumberedBranches = s.prs.filter { p => p.number != null and !p.retired and (p.state == "" or p.state == "OPEN") }.map { p => p.branch }
-  s.prs.filter { p => p.number == null and !p.retired and p.branch != "" and !openNumberedBranches.contains(p.branch) }.each { p =>
-    let l = if (s.plan != null) { s.plan!.layers.find { x => x.branch == p.branch } } else { null }
-    let title: String = if (p.title != "") { p.title } else if (l != null and l.title != "") { l.title } else { null }
-    let body: String = if (l != null and l.body != "") { l.body } else { stripDependsPrefix(p.body) }
-    let base: String = if (p.base != "") { p.base } else if (l != null and l.base != "") { l.base } else { s.workstream.base }
-    let imgs = if (p.images != "") { p.images } else if (l != null and l.images != "") { l.images } else if (l != null) { layerImages(s, l) } else { "" }
-    opens += [PendingOp(
-      op: "open",
-      pid: `new:${p.branch}`,
-      branch: p.branch,
-      repo: prRepo(s, p),
-      headRepo: prHeadRepo(s, p),
-      base: base,
-      title: title,
-      body: body,
-      images: imgs,
-      pushed: true,
-      cleaned: true,
-    )]
-  }
-
-  # Carry forward any undelivered update and close ops from s.pendingOps across
-  # kick-backs, steers, and retries so observeBuilder refreshes their staging
-  # branches and new ops merge onto them rather than dropping them.
-  s.pendingOps.each { op =>
-    if (!op.applied) {
-      if (op.op == "update") {
-        let pr = resolveTrackedPull(s.prs, pendingOpSelector(op))
-        if (pr != null) {
-          let carried = op
-          carried.expectedHead = if (pr!.pinnedHead != "") { pr!.pinnedHead } else { pr!.head }
-          carried.pushed = op.from == "" or op.pushed
-          carried.applied = false
-          carried.cleaned = op.from == "" or op.cleaned
-          updates += [carried]
-        }
-      } else if (op.op == "close" and s.round.repairGate != null) {
-        let pr = resolveTrackedPull(s.prs, pendingOpSelector(op))
-        if (pr != null) {
-          closes += [op]
-        }
-      }
-    }
-  }
-
-  let err = ""
-  ops.each { op =>
-    if (err == "") {
-      if (op.op == "open") {
-        let br = op.branch.trimSpace
-        let bs = (op.base ?? "").trimSpace
-        let ti = (op.title ?? "").trimSpace
-        let bo = op.body ?? ""
-        let existingOpen = resolveTrackedPull(s.prs, br)
-        if (existingOpen != null and existingOpen.branch == br) {
-          err = `openPullRequest: branch ${br} already has open pull request #${toString(existingOpen.number!)}; use updatePullRequest instead`
-        } else {
-          let latest = latestPull(s, br)
-          if (latest != null and latest.state == "MERGED") {
-            err = `openPullRequest: branch ${br} already merged; use a fresh branch name`
-          } else {
-            withdrawn = withdrawn.reject { b => b == br }
-            let next = PendingOp(
-              op: "open",
-              pid: `new:${br}`,
-              branch: br,
-              repo: wsRepo,
-              headRepo: newHeadRepo,
-              base: bs,
-              title: ti,
-              body: bo,
-              images: op.images,
-              pushed: true,
-              cleaned: true,
-            )
-            if (opens.any { x => x.branch == br }) {
-              opens = opens.map { x => if (x.branch == br) { next } else { x } }
-            } else {
-              opens += [next]
-            }
-          }
-        }
-      } else if (op.op == "withdraw") {
-        let br = op.branch.trimSpace
-        let existingOpen = resolveTrackedPull(s.prs, br)
-        if (existingOpen != null and existingOpen.branch == br) {
-          err = `withdrawPlannedPr: branch ${br} is already open as #${toString(existingOpen.number!)}; use closePullRequest instead`
-        } else if (!opens.any { x => x.branch == br }) {
-          err = `withdrawPlannedPr: no pending planned pull request for branch ${br}`
-        } else {
-          opens = opens.reject { x => x.branch == br }
-          if (!withdrawn.contains(br)) { withdrawn += [br] }
-        }
-      } else if (op.op == "update") {
-        let pr = resolveTrackedPull(s.prs, op.pr)
-        if (pr == null) {
-          let br = op.pr.trimSpace.trimPrefix("new:")
-          let draft = opens.find { x => x.branch == br }
-          if (draft == null) {
-            err = `updatePullRequest: no active tracked pull request matching "${op.pr}"`
-          } else if (op.from != null) {
-            err = `updatePullRequest: from is only for existing pull requests; push directly to ${br} for a new draft`
-          } else if (op.base != null and op.base!.trimSpace == br) {
-            err = `updatePullRequest: cannot retarget ${br} onto its own branch`
-          } else {
-            opens = opens.map { x =>
-              if (x.branch == br) {
-                let q = x
-                if (op.base != null) { q.base = op.base!.trimSpace }
-                if (op.title != null) { q.title = op.title!.trimSpace }
-                if (op.body != null) { q.body = op.body; q.images = op.images }
-                q
-              } else { x }
-            }
-          }
-        } else {
-          let target = pr!
-          let bs: String = if (op.base != null) { op.base!.trimSpace } else { null }
-          let fr: String = if (op.from != null) { op.from!.trimSpace } else { null }
-          if (bs != null and bs! == target.branch) {
-            err = `updatePullRequest: cannot retarget ${target.branch} onto its own branch`
-          } else if (fr != null and fr! == target.branch) {
-            err = `updatePullRequest: from staging branch must differ from ${target.branch}`
-          } else {
-            let pid = pullId(target, wsRepo)
-            closes = closes.reject { c => c.pid == pid }
-            let existing = updates.find { u => u.pid == pid }
-            let merged = existing ?? PendingOp(
-              op: "update",
-              pid: pid,
-              branch: target.branch,
-              repo: prRepo(s, target),
-              headRepo: prHeadRepo(s, target),
-              number: target.number,
-              expectedHead: if (target.pinnedHead != "") { target.pinnedHead } else { target.head },
-            )
-            if (fr != null) {
-              merged.from = fr!
-              if (fr! != "") {
-                merged.pushed = false
-                merged.cleaned = false
-              }
-            }
-            if (bs != null) { merged.base = bs }
-            if (op.title != null) { merged.title = op.title!.trimSpace }
-            if (op.body != null) { merged.body = op.body; merged.images = op.images }
-            if (op.rebase != null) { merged.rebase = op.rebase! }
-            if (existing != null) {
-              updates = updates.map { u => if (u.pid == pid) { merged } else { u } }
-            } else {
-              updates += [merged]
-            }
-          }
-        }
-      } else if (op.op == "close") {
-        let pr = resolveTrackedPull(s.prs, op.pr)
-        if (pr == null) {
-          let br = op.pr.trimSpace.trimPrefix("new:")
-          if (opens.any { x => x.branch == br }) {
-            err = `closePullRequest: ${br} has not been opened yet; use withdrawPlannedPr instead`
-          } else {
-            err = `closePullRequest: no open tracked pull request matching "${op.pr}"`
-          }
-        } else {
-          let target = pr!
-          let pid = pullId(target, wsRepo)
-          updates = updates.reject { u => u.pid == pid }
-          let item = PendingOp(
-            op: "close",
-            pid: pid,
-            branch: target.branch,
-            repo: prRepo(s, target),
-            headRepo: prHeadRepo(s, target),
-            number: target.number,
-            reason: op.reason.trimSpace,
-            pushed: true,
-            cleaned: true,
-          )
-          if (closes.any { c => c.pid == pid }) {
-            closes = closes.map { c => if (c.pid == pid) { item } else { c } }
-          } else {
-            closes += [item]
-          }
-        }
-      } else {
-        err = `unknown delivery op "${op.op}"`
-      }
-    }
-  }
-  FoldedOps(opens: opens, updates: updates, closes: closes, withdrawn: withdrawn, error: err)
-}
-
-# Whether an open tracked PR requires staged updates (external or non-draft ready).
-let requiresStaging(p: Pull!): Boolean! {
-  p.ownership == "external" or !p.draft
-}
-
-# Validate all PRs/ops form an acyclic graph and materialize PendingOps in
-# topological order (base before dependent, closes last).
-let pendingOpForBranch(s: State!, branch: String!): PendingOp {
-  s.pendingOps.find { op => op.branch == branch and op.op != "close" }
-}
-
-let pendingOpSelector(op: PendingOp!): String! {
-  if (op.pid != "") { op.pid } else if (op.number != null) { `#${toString(op.number!)}` } else { op.branch }
-}
-
-let opTargetsPull(wsRepo: String!, op: PendingOp!, p: Pull!): Boolean! {
-  let pid = pullId(p, wsRepo)
-  if (op.pid != "") { return op.pid == pid }
-  if (op.number != null and p.number != null) { return op.number == p.number }
-  op.branch != "" and op.branch == p.branch
-}
-
-let stagedFallbackOp(s: State!, activeOrdered: [Pull!]!): PendingOp {
-  let wsRepo = repoSlug(s.workstream.repo)
-  s.pendingOps.filter { op =>
-    !op.applied and op.from != "" and activeOrdered.any { p => opTargetsPull(wsRepo, op, p) }
-  }.takeLast[0]
-}
-
-let pendingOpForPull(s: State!, p: Pull!): PendingOp {
-  let pid = pullId(p, repoSlug(s.workstream.repo))
-  s.pendingOps.find { op => (op.pid != "" and op.pid == pid) or (p.number != null and op.number == p.number) or (op.op == "open" and op.branch == p.branch) }
-}
-
-let isAssignedOrCreated(p: Pull!): Boolean! {
-  if (isCreatedBranchPull(p)) { return true }
-  if (p.assigned != null) { return p.assigned! }
-  true
-}
-
-# Classify a single PendingOp against the post-gate Delivery Preview policy.
-# Returns non-empty human-readable reasons if owner confirmation is required,
-# or [] when eligible for immediate auto-delivery.
-let opApprovalReasons(s: State!, op: PendingOp!): [String!]! {
-  if (op.applied) { return [] }
-  if (op.op == "open") { return [] }
-  let pr = s.prs.find { x => (op.number != null and x.number == op.number) or (op.pid != "" and x.pid == op.pid) } ?? latestPull(s, op.branch)
-  let label = if (pr != null) { pullLabel(pr!) } else if (op.number != null) { `#${toString(op.number!)}` } else { op.branch }
-  let isExt = pr != null and pr!.ownership == "external"
-  let isReady = pr != null and !pr!.draft
-  let isPreserve = pr != null and (pr!.descriptionPolicy == "preserve" or (pr!.descriptionPolicy == "" and isExt))
-  let unassigned = pr != null and !isAssignedOrCreated(pr!)
-  let reasons: [String!]! = []
-
-  if (op.op == "close") {
-    if (isExt) {
-      reasons += [`close external PR ${label}`]
-    } else if (isReady) {
-      reasons += [`close ready (non-draft) PR ${label}`]
-    }
-    if (unassigned) {
-      reasons += [`close PR ${label} not in initial assignment`]
-    }
-    return reasons
-  }
-
-  if (op.op == "update") {
-    if (op.rebase and (isExt or isReady)) {
-      let kind = if (isExt) { "external" } else { "ready (non-draft)" }
-      reasons += [`force-push (rebase) on ${kind} PR ${label}`]
-    }
-    if (op.base != null) {
-      let curBase = if (pr != null and pr!.base != "") { pr!.base } else { s.workstream.base }
-      let targetBase = resolveBaseBranch(s, op.base!)
-      if (targetBase != curBase and isExt) {
-        reasons += [`retarget external PR ${label} (${curBase} -> ${targetBase})`]
-      }
-    }
-    if ((op.title != null or op.body != null) and (isExt or isPreserve)) {
-      let kind = if (isExt) { "external" } else { "preserve" }
-      let fields = if (op.title != null and op.body != null) { "title and body" } else if (op.title != null) { "title" } else { "body" }
-      reasons += [`edit ${fields} on ${kind} PR ${label}`]
-    }
-    if (unassigned) {
-      reasons += [`mutate PR ${label} not in initial assignment`]
-    }
-    return reasons
-  }
-
-  reasons
-}
-
-let deliveryPreviewReasons(s: State!): [String!]! {
-  s.pendingOps.flatMap { op => opApprovalReasons(s, op) }
-}
-
-let deliveryPreviewQuestionText(s: State!, reasons: [String!]!): String! {
-  let count = s.pendingOps.filter { op => !op.applied }.length
-  let header = if (count == 1) {
-    "Delivery preview: confirm 1 pull request operation before applying."
-  } else {
-    `Delivery preview: confirm ${toString(count)} pull request operations before applying.`
-  }
-  header + "\n\nRequires approval:\n" + reasons.map { r => "- " + r }.join("\n")
-}
-
-# ------------------------------------------------------------------ gate scoping
-
-let layerEffectiveHead(s: State!, l: Layer!): String! {
-  let op = pendingOpForBranch(s, l.branch)
-  if (op != null and op!.fromHead != "") { return op!.fromHead }
-  if (l.head != "") { return l.head }
-  let pr = latestPull(s, l.branch)
-  if (pr != null) { pr!.head } else { "" }
-}
+let layerEffectiveHead(s: State!, l: Layer!): String! { l.head }
 
 let layerPreRebaseHead(s: State!, l: Layer!): String! {
-  let op = pendingOpForBranch(s, l.branch)
-  let pr = latestPull(s, l.branch)
-  if (op != null and op!.expectedHead != "") { return op!.expectedHead }
-  if (pr != null and pr!.pinnedHead != "") { return pr!.pinnedHead }
-  if (pr != null and pr!.lastReviewedHead != "") { return pr!.lastReviewedHead }
-  if (pr != null) { pr!.head } else { "" }
+  let p = latestPull(s, l.branch)!
+  if (p.lastReviewedHead != "") { p.lastReviewedHead } else { p.pinnedHead }
 }
 
 let layerBaseChanged(s: State!, l: Layer!): Boolean! {
-  let op = pendingOpForBranch(s, l.branch)
-  if (op == null or op!.op != "update" or op!.base == null) { return false }
-  let pr = latestPull(s, l.branch)
-  let curBase = if (pr != null and pr!.base != "") { pr!.base } else { s.workstream.base }
-  resolveBaseBranch(s, op!.base!) != curBase
+  let p = latestPull(s, l.branch)!
+  p.priorBase != "" and p.priorBase != p.base
 }
 
 let layerCommitsChanged(s: State!, l: Layer!): Boolean! {
-  let op = pendingOpForBranch(s, l.branch)
-  let pr = latestPull(s, l.branch)
-  let effHead = layerEffectiveHead(s, l)
-  if (op != null) {
-    if (op!.op == "open") {
-      if (pr != null and pr!.lastReviewedHead != "" and effHead != "" and effHead == pr!.lastReviewedHead) {
-        return false
-      }
-      return true
-    }
-    if (op!.op == "update") {
-      if (op!.rebase) { return true }
-      if (layerBaseChanged(s, l)) { return true }
-      let baseline = if (pr != null and pr!.lastReviewedHead != "") {
-        pr!.lastReviewedHead
-      } else if (op!.expectedHead != "") {
-        op!.expectedHead
-      } else if (pr != null and pr!.pinnedHead != "") {
-        pr!.pinnedHead
-      } else if (pr != null) {
-        pr!.head
-      } else { "" }
-      if (op!.from != "") {
-        return baseline == "" or effHead == "" or effHead != baseline
-      }
-      return baseline == "" or (effHead != "" and effHead != baseline)
-    }
-  }
-  if (pr == null) {
-    return true
-  }
-  let baseline = if (pr!.lastReviewedHead != "") {
-    pr!.lastReviewedHead
-  } else if (pr!.ownership == "external" and pr!.pinnedHead != "") {
-    pr!.pinnedHead
-  } else { "" }
-  baseline == "" or (effHead != "" and effHead != baseline)
+  let p = latestPull(s, l.branch)!
+  p.rewritten or layerBaseChanged(s, l) or (p.lastReviewedHead == "" and isOwnedPull(p)) or layerPreRebaseHead(s, l) != l.head
 }
 
-# Derive the operation-aware review gate scope for this round over the single
-# linear PR chain:
-# - review-only workstream (before any build): full PR/stack diff base..top;
-# - close-only: no code changes;
-# - metadata-only (no commit changes and no prior BLOCK findings): skip finders
-#   straight to Delivery Preview / Deliver;
-# - rebase: true update: supply git range-diff against pre-rebase commits
-#   (composing with unchanged lower stack omission when applicable);
-# - partial stack edit: diff unchangedBelowHead..top, omitting untouched lower layers;
-# - incremental fix on an external/seeded PR (rebase: false): diff pinnedHead..stagedHead;
-# - new PR or full stack: diff base..top.
 let gateScopeOf(s: State!): GateScope! {
   let ls = activeLayers(s)
   if (s.workstream.reviewOnly and s.round.build == 0) {
@@ -629,16 +231,11 @@ let gateScopeOf(s: State!): GateScope! {
       summary: `Review-only pass over ${range}.`,
     )
   }
-  let closeOnly = !s.pendingOps.isEmpty and s.pendingOps.all { op => op.op == "close" } and (s.plan == null or ls.all { l => s.pendingOps.any { op => op.op == "close" and op.branch == l.branch } })
-  if (closeOnly) {
-    return GateScope(mode: "close-only", summary: "Explicit PR close only; no code changes.")
-  }
   if (ls.isEmpty) {
     return GateScope(mode: "full", layers: ls)
   }
 
   let g = rechecks(s, s.lastGate)
-  let hasPriorBlock = (g != null and g.verdict == "BLOCK") or s.round.repairGate != null or s.ownerRepair != null
   let priorUnattributed = g != null and g.verdict == "BLOCK" and gateFindings(g).any { f => findingBranch(g, f.layer) == "" }
   let priorFindingBranches = if (g != null and g.verdict == "BLOCK") {
     gateFindings(g).map { f => findingBranch(g, f.layer) }.filter { b => b != "" }.uniq
@@ -656,13 +253,6 @@ let gateScopeOf(s: State!): GateScope! {
   }
 
   if (firstChanged == null) {
-    if (!hasPriorBlock and !s.pendingOps.isEmpty) {
-      return GateScope(
-        mode: "metadata-only",
-        layers: ls,
-        summary: "Metadata-only PR edit (no commit changes); skipped code review finders.",
-      )
-    }
     return GateScope(mode: "full", layers: ls)
   }
 
@@ -677,15 +267,10 @@ let gateScopeOf(s: State!): GateScope! {
   }
 
   let rebasedLayer: Layer = null
-  let rebasedOp: PendingOp = null
   reviewed.each { l =>
-    let op = pendingOpForBranch(s, l.branch)
-    if (op != null and op!.op == "update" and op!.rebase) {
-      rebasedLayer = l
-      rebasedOp = op
-    }
+    if (latestPull(s, l.branch).rewritten == true) { rebasedLayer = l }
   }
-  if (rebasedLayer != null and rebasedOp != null) {
+  if (rebasedLayer != null) {
     let oldHead = layerPreRebaseHead(s, rebasedLayer!)
     let newHead = layerEffectiveHead(s, rebasedLayer!)
     let baseOv = if (belowHead != "") { belowHead } else { "" }
@@ -699,29 +284,16 @@ let gateScopeOf(s: State!): GateScope! {
       rebaseOldHead: oldHead,
       rebaseNewHead: newHead,
       rebaseBranch: rebasedLayer!.branch,
-      rebaseBaseBranch: layerBaseFor(s, rebasedLayer!),
+      rebaseBaseBranch: rebasedLayer!.base,
       summary: `Rebase update on ${rebasedLayer!.branch} (${short(oldHead)} -> ${short(newHead)}); range-diff supplied against pre-rebase commits.`,
     )
   }
-
-  # Check incremental delta on reviewed[0] BEFORE returning partial: on an upper
-  # external/seeded stack PR receiving a rebase: false commit addition (with no
-  # base retarget), narrow the diff to pinnedHead..stagedHead while preserving
-  # any omitted untouched lower layers.
   let bottom = reviewed[0]!
   let bottomPr = latestPull(s, bottom.branch)
-  let bottomOp = pendingOpForBranch(s, bottom.branch)
-  if (bottomOp != null and bottomOp!.op == "update" and !bottomOp!.rebase and bottomOp!.from != "" and !layerBaseChanged(s, bottom)) {
-    let pin = if (bottomOp!.expectedHead != "") {
-      bottomOp!.expectedHead
-    } else if (bottomPr != null and bottomPr!.pinnedHead != "") {
-      bottomPr!.pinnedHead
-    } else if (bottomPr != null) {
-      bottomPr!.head
-    } else { "" }
-    let eff = layerEffectiveHead(s, bottom)
-    let isExtOrSeeded = bottomPr == null or bottomPr!.ownership == "external" or (bottomPr!.number != null and !isCreatedBranchPull(bottomPr!))
-    if (isExtOrSeeded and pin != "" and eff != "" and pin != eff) {
+  if (bottomPr != null and bottomPr.assigned == true and bottomPr.ownership == "external" and !layerBaseChanged(s, bottom)) {
+    let pin = layerPreRebaseHead(s, bottom)
+    let eff = bottom.head
+    if (pin != "" and pin != eff) {
       let label = if (bottomPr != null) { pullLabel(bottomPr!) } else { bottom.branch }
       return GateScope(
         mode: "delta",
@@ -755,7 +327,7 @@ let effectiveBaseBranch(s: State!, scope: GateScope!): String! {
   if (scope.baseOverride != "") { return "" }
   let ls = if (scope.layers.isEmpty) { activeLayers(s) } else { scope.layers }
   if (ls.isEmpty) { return s.workstream.base }
-  let b = layerBaseFor(s, ls[0]!)
+  let b = ls[0]!.base
   if (b != "") { b } else { s.workstream.base }
 }
 

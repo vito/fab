@@ -72,8 +72,6 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("POST /v1/workstreams/{ws}/steer/images", s.needRunner(s.steer))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/tick", s.needRunner(s.tick))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/adopt", s.needRunner(s.adopt))
-	mux.HandleFunc("GET /v1/workstreams/{ws}/delivery-preview", s.needRunner(s.deliveryPreview))
-	mux.HandleFunc("POST /v1/workstreams/{ws}/delivery-preview", s.needRunner(s.deliveryPreview))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/abandon", s.needRunner(s.abandon))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/abandon", s.needRunner(s.abandon))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/upgrade", s.needRunner(s.previewUpgrade))
@@ -282,7 +280,7 @@ func storeError(w http.ResponseWriter, err error) {
 		httpError(w, http.StatusNotFound, err)
 	case errors.Is(err, errDispatchChoice):
 		httpError(w, http.StatusBadRequest, err)
-	case errors.Is(err, ErrAnswered), errors.Is(err, errQuestionChanged), errors.Is(err, errAbandoned), errors.Is(err, errPreviewAbandon), errors.Is(err, errPreviewDelivery):
+	case errors.Is(err, ErrAnswered), errors.Is(err, errQuestionChanged), errors.Is(err, errAbandoned), errors.Is(err, errPreviewAbandon):
 		httpError(w, http.StatusConflict, err)
 	default:
 		log.Printf("api: %v", err)

@@ -72,16 +72,6 @@ type trackedPull struct {
 	Images            string `json:"images,omitempty"`
 }
 
-func (t trackedPull) isAssignedOrCreated(ws string) bool {
-	if t.isCreatedBranch(ws) {
-		return true
-	}
-	if t.Assigned != nil {
-		return *t.Assigned
-	}
-	return true
-}
-
 // isOwned reports whether fab owns this pull request. Legacy schema-1 records
 // without an explicit ownership field fall back to the fab/<ws>/<N>-<slug> prefix.
 func (t trackedPull) isOwned(ws string) bool {
@@ -123,12 +113,11 @@ func (r *Runner) mergePollUnchanged(ctx context.Context, w Workstream) bool {
 	var st struct {
 		Workstream struct{ Repo string } `json:"workstream"`
 		PRs        []trackedPull         `json:"prs"`
-		PendingOps []json.RawMessage     `json:"pendingOps"`
 		// PollErrors counts the factory's failed reads in a row; only its
 		// next good read resets it, so that one must reach the factory.
 		PollErrors int `json:"pollErrors"`
 	}
-	if json.Unmarshal(raw, &st) != nil || len(st.PRs) == 0 || len(st.PendingOps) > 0 || st.PollErrors > 0 {
+	if json.Unmarshal(raw, &st) != nil || len(st.PRs) == 0 || st.PollErrors > 0 {
 		return false
 	}
 	polled := 0

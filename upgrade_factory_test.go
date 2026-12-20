@@ -115,8 +115,8 @@ func exerciseUpgrade(t *testing.T, head, lowerState, lowerHead string) {
 			if len(build.State.QuestionIDs()) > 0 || len(build.Waits) != 1 {
 				t.Fatalf("recovery: %s", build.State)
 			}
-			gate := step(string(build.State), `{"kind":"agent-settled","handle":"new"}`, `{"builderState":"IDLE","head":"`+head+`"}`)
-			if !strings.Contains(string(gate.State), `"phase":"gate"`) || !strings.Contains(string(gate.State), `"images":"keep"`) {
+			gate := step(string(build.State), `{"kind":"agent-settled","handle":"new"}`, `{"builderState":"IDLE","pulls":[{"repo":"dagger/cloud","headRepo":"dagger/cloud","branch":"`+upperBranch+`","number":12,"state":"OPEN","base":"main","baseOid":"b","head":"`+head+`"}]}`)
+			if !strings.Contains(string(gate.State), `"phase":"gate"`) || !strings.Contains(string(gate.State), `"number":12`) || strings.Contains(string(gate.State), `"plan":`) {
 				t.Fatalf("settled: %s", gate.State)
 			}
 		}
@@ -136,18 +136,18 @@ func exerciseUpgrade(t *testing.T, head, lowerState, lowerHead string) {
 	// Stop at the gate tick: no real review or GitHub requests.
 	w, raw, _ := r.Store.Workstream(ctx, upgradeWS)
 	var s struct {
-		Plan  struct{ Layers []struct{ Head string } }
+		PRs   []trackedPull
 		Round struct{ Build int }
 	}
 	if err := json.Unmarshal(raw, &s); err != nil {
 		t.Fatal(err)
 	}
 	evs, _ = r.Store.PendingEvents(ctx, upgradeWS)
-	tip := 0
+	expected := 0
 	if lowerState == "OPEN" {
-		tip = 1
+		expected = 2
 	}
-	if w.Phase != "gate" || len(s.Plan.Layers) != tip+1 || s.Plan.Layers[tip].Head != head || s.Round.Build != 1 || len(evs) != 1 || evs[0].Kind != "tick" || r.waitsOn(ctx, upgradeWS) {
+	if w.Phase != "gate" || len(s.PRs) != expected || strings.Contains(string(raw), `"plan":`) || s.Round.Build != 1 || len(evs) != 1 || evs[0].Kind != "tick" || r.waitsOn(ctx, upgradeWS) {
 		t.Fatalf("Retry: %+v %s, pending: %+v", w, raw, evs)
 	}
 	t.Logf("holders %d → %d; separate Retry resumed gate on %s (build 1)", first.PID, next.PID, head)

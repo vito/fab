@@ -9,45 +9,6 @@ import (
 	"testing"
 )
 
-func TestStackContinuation(t *testing.T) {
-	var cur deliveryState
-	if err := json.Unmarshal([]byte(`{"plan":{"layers":[{"branch":"1-a"},{"branch":"2-b"}]},"prs":[
-		{"branch":"1-a","number":1,"state":"MERGED"},{"branch":"2-b","number":2,"state":"OPEN"}]}`), &cur); err != nil {
-		t.Fatal(err)
-	}
-	upper := []proposedLayer{{Layer: 2, Branch: "2-b"}}
-	upperAt1 := []proposedLayer{{Layer: 1, Branch: "2-b"}}
-	grown := []proposedLayer{{Layer: 1, Branch: "2-b"}, {Layer: 2, Branch: "feature/c"}}
-	grownFull := []proposedLayer{{Layer: 1, Branch: "1-a"}, {Layer: 2, Branch: "2-b"}, {Layer: 3, Branch: "feature/c"}}
-	reusedAppend := []proposedLayer{{Layer: 1, Branch: "2-b"}, {Layer: 2, Branch: "1-a"}}
-	fresh := []proposedLayer{{Layer: 1, Branch: "1-new"}}
-	if !cur.acceptsPlan(upper) || !cur.acceptsPlan(upperAt1) || cur.acceptsPlan(fresh) {
-		t.Fatal("must continue the surviving stack")
-	}
-	if !cur.acceptsPlan(grown) || !cur.acceptsPlan(grownFull) {
-		t.Fatal("partially merged stack must allow appending new layers on top of surviving PRs")
-	}
-	if cur.acceptsPlan(reusedAppend) {
-		t.Fatal("must refuse reusing an already-merged branch name for an appended layer")
-	}
-	overflow := []proposedLayer{
-		{Layer: 1, Branch: "2-b"}, {Layer: 2, Branch: "c"}, {Layer: 3, Branch: "d"}, {Layer: 4, Branch: "e"},
-		{Layer: 5, Branch: "f"}, {Layer: 6, Branch: "g"}, {Layer: 7, Branch: "h"}, {Layer: 8, Branch: "i"},
-	}
-	if cur.acceptsPlan(overflow) {
-		t.Fatal("must refuse growing a partially merged stack past 8 total layers")
-	}
-	cur.PRs[1].State = "MERGED"
-	if cur.acceptsPlan(upper) || !cur.acceptsPlan(fresh) {
-		t.Fatal("no survivors: start at 1")
-	}
-	cur.Plan.Layers = cur.Plan.Layers[:1]
-	reused := []proposedLayer{{Layer: 1, Branch: "1-a"}, {Layer: 2, Branch: "2-new"}}
-	if cur.acceptsPlan(reused) || !cur.acceptsPlan(reused[:1]) {
-		t.Fatal("a merged single PR cannot become the retired base of a new stack")
-	}
-}
-
 func TestDeliveryBranchValidation(t *testing.T) {
 	for _, ok := range []string{"fab/ws/fix", "fab/ws/1-fix", "feature/my-branch", "fix_1.2"} {
 		if !validPlanBranch(ok, "main") {
@@ -89,7 +50,7 @@ func TestDeliveryJournal(t *testing.T) {
 	if _, err = st.deliveryEvent(ctx, &ev, State(build), ev.Body); err != nil {
 		t.Fatal(err)
 	}
-	input := deliveryInput{Token: ev.writer, Nonce: rand.Text(), Attempt: "2:1", Layers: []proposedLayer{{1, "fab/test/build/1-one", "first", "description"}}}
+	input := deliveryInput{Token: ev.writer, Nonce: rand.Text(), Attempt: "2:1", Receipt: &writeReceipt{Key: rand.Text(), Kind: "open", Actor: "operator", Target: json.RawMessage(`{"branch":"topic"}`)}}
 	post := func(op string, in deliveryInput, status int) string {
 		t.Helper()
 		body, _ := json.Marshal(in)
@@ -115,27 +76,19 @@ func TestDeliveryJournal(t *testing.T) {
 	open() // lost response
 	post("submit", input, 200)
 	newer := input
-	newer.Layers = []proposedLayer{{1, "fab/test/build/1-one", "revision", "new body"}}
+	confirmed := *input.Receipt
+	confirmed.Observed = json.RawMessage(`{"number":7}`)
+	newer.Receipt = &confirmed
 	post("submit", newer, 409)
 	newer.Nonce = rand.Text()
 	post("submit", newer, 200)
 	post("submit", input, 200)
-	// A merge invalidated this proposal at settlement. Neither Retry nor
-	// replacement should see it, even after a transport replay. A new
-	// submission (including one with the same text) supersedes the rejection.
-	rejected := State(`{"rejectedPlan":"` + newer.Nonce + `"}`)
-	post("submit", newer, 200)
-	if d, err := st.delivery(ctx, ws, rejected, true); err != nil || d.Plan != nil {
-		t.Fatalf("rejected proposal returned: %s, %v", d.Plan, err)
+	if !strings.Contains(post("inventory", input, 200), "number") {
+		t.Fatal("missing observed PR")
 	}
-	newer.Nonce = rand.Text()
-	post("submit", newer, 200)
-	if d, err := st.delivery(ctx, ws, rejected, true); err != nil || !strings.Contains(string(d.Plan), newer.Nonce) {
-		t.Fatalf("missing replacement: %s, %v", d.Plan, err)
+	if d, err := st.delivery(ctx, ws, State(build), true); err != nil || len(d.Receipts) != 1 || d.ReceiptSeq == 0 {
+		t.Fatalf("journal: %+v %v", d, err)
 	}
-	newer.Nonce = rand.Text()
-	newer.Layers[0].Title = ""
-	post("submit", newer, 400)
 	answer := deliveryInput{Token: input.Token, Attempt: "2:1", Nonce: rand.Text(), Answer: &disposition{Round: 1, Finding: 2, Status: "FIXED", Commit: "abc1234"}}
 	post("submit", answer, 409)
 	answer.Answer.Finding = 1
@@ -199,13 +152,21 @@ func TestDeliveryJournal(t *testing.T) {
 	post("submit", report, 400)
 	for _, private := range []bool{true, false} {
 		d, err := st.delivery(ctx, ws, State(reporting), private)
-		if err != nil || !d.Submitted || !strings.Contains(string(d.Plan), "revision") || len(d.Answers) != 1 || (d.HTML == "<html>private") != private {
+		if err != nil || !d.Submitted || (len(d.Receipts) == 1) != private || len(d.Answers) != 1 || (d.HTML == "<html>private") != private {
 			t.Fatalf("snapshot: %+v %v", d, err)
 		}
 	}
 	var count int
-	if err := st.db.QueryRow(`SELECT count(*) FROM feed WHERE type LIKE 'delivery.%'`).Scan(&count); err != nil || count != 6 {
+	if err := st.db.QueryRow(`SELECT count(*) FROM feed WHERE type LIKE 'delivery.%'`).Scan(&count); err != nil || count != 5 {
 		t.Fatal(count, err)
+	}
+	// A pre-cutover close was queued while #7 was a draft. A later Retry
+	// sees the actual ready PR, never an instruction to close it.
+	exec(`INSERT INTO submissions(ws,handle,attempt,nonce,slot,payload) VALUES(?,?,?,?,?,?)`, ws, "B", "2:1", rand.Text(), "op:2:old", `{"op":"close","pr":"#7","reason":"old decision"}`)
+	retry := State(`{"workstream":{"phase":"build"},"round":{"build":2,"gate":1,"assignment":1},"prs":[{"number":7,"state":"OPEN","draft":false}]}`)
+	body, err := st.deliveryEvent(ctx, &ev, retry, json.RawMessage(`{"kind":"tick"}`))
+	if err != nil || strings.Contains(string(body), "old decision") || strings.Contains(string(body), `"ops"`) {
+		t.Fatal("inherited a queued mutation on Retry", err)
 	}
 	exec(`DROP TABLE submissions`)
 	if _, err := st.deliveryEvent(ctx, &ev, State(build), ev.Body); err == nil {
@@ -215,178 +176,3 @@ func TestDeliveryJournal(t *testing.T) {
 
 func strPtr(s string) *string { return &s }
 func boolPtr(b bool) *bool    { return &b }
-
-func TestDeliveryPatchOps(t *testing.T) {
-	ctx := t.Context()
-	st, err := OpenStore(filepath.Join(t.TempDir(), "fab.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	const ws = "dagger/fix"
-	_, ev, err := st.CreateWorkstream(ctx, Workstream{ID: ws, Title: "Fix receiver", Repo: "dagger/dagger", Base: "main"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	const build1 = `{"workstream":{"id":"dagger/fix","phase":"build","repo":"dagger/dagger","base":"main"},"agents":[{"role":"builder","handle":"B"}],"round":{"build":1,"gate":0},"prs":[{"id":"pr:dagger/dagger#15509","repo":"dagger/dagger","headRepo":"vito/dagger","branch":"fix-inline-module-receiver","base":"main","number":15509,"url":"https://github.com/dagger/dagger/pull/15509","state":"OPEN","draft":false,"head":"aaa1111","pinnedHead":"aaa1111","ownership":"external","descriptionPolicy":"preserve","createdBranch":false}]}`
-	ev.writer = rand.Text()
-	if err := st.ApplyStep(ctx, ev, []byte(`{}`), StepResult{State: State(build1)}, nil); err != nil {
-		t.Fatal(err)
-	}
-	post := func(op string, in deliveryInput, status int) string {
-		t.Helper()
-		body, _ := json.Marshal(in)
-		req := httptest.NewRequest("POST", "/v1/workstreams/dagger%2Ffix/delivery/"+op, strings.NewReader(string(body)))
-		req.Header.Set("Content-Type", "application/json")
-		req.Host = "localhost"
-		w := httptest.NewRecorder()
-		Handler(st, &Runner{Store: st}).ServeHTTP(w, req)
-		if w.Code != status {
-			t.Fatalf("op=%s want %d got %d: %s", op, status, w.Code, w.Body)
-		}
-		return w.Body.String()
-	}
-
-	// Open a prerequisite PR, revise it, withdraw another, update external PR
-	// by URL / #N / branch, and verify replay + validation rules.
-	open1 := deliveryInput{Token: ev.writer, Attempt: "1:0", Nonce: rand.Text(), Op: &deliveryOp{
-		Op: "open", Branch: "fab/dagger/fix/prereq", Base: strPtr("main"), Title: strPtr("prereq: helper"), Body: strPtr("Helper.\n![shot](tmp/a.png)"),
-	}}
-	post("submit", open1, 200)
-	// Exact transport replay succeeds without duplicating.
-	post("submit", open1, 200)
-	// Different payload with same nonce is rejected (409).
-	badReplay := open1
-	badReplay.Op = &deliveryOp{Op: "open", Branch: "fab/dagger/fix/prereq", Base: strPtr("main"), Title: strPtr("different"), Body: strPtr("x")}
-	post("submit", badReplay, 409)
-
-	// Open then withdraw a second draft.
-	post("submit", deliveryInput{Token: ev.writer, Attempt: "1:0", Nonce: rand.Text(), Op: &deliveryOp{
-		Op: "open", Branch: "fab/dagger/fix/temp", Base: strPtr("main"), Title: strPtr("temp"), Body: strPtr("tmp"),
-	}}, 200)
-	post("submit", deliveryInput{Token: ev.writer, Attempt: "1:0", Nonce: rand.Text(), Op: &deliveryOp{
-		Op: "withdraw", Branch: "fab/dagger/fix/temp",
-	}}, 200)
-	// Withdrawing again or withdrawing an already-open PR fails (400).
-	post("submit", deliveryInput{Token: ev.writer, Attempt: "1:0", Nonce: rand.Text(), Op: &deliveryOp{
-		Op: "withdraw", Branch: "fab/dagger/fix/temp",
-	}}, 400)
-	post("submit", deliveryInput{Token: ev.writer, Attempt: "1:0", Nonce: rand.Text(), Op: &deliveryOp{
-		Op: "withdraw", Branch: "fix-inline-module-receiver",
-	}}, 400)
-
-	// Update external PR with staging branch + base retarget + rebase.
-	post("submit", deliveryInput{Token: ev.writer, Attempt: "1:0", Nonce: rand.Text(), Op: &deliveryOp{
-		Op: "update", PR: "https://github.com/dagger/dagger/pull/15509", From: strPtr("fab/dagger/fix/stage-1"), Base: strPtr("fab/dagger/fix/prereq"), Rebase: boolPtr(true),
-	}}, 200)
-	// Empty update (no patch fields) is refused (400); self-retarget refused; unknown PR refused.
-	post("submit", deliveryInput{Token: ev.writer, Attempt: "1:0", Nonce: rand.Text(), Op: &deliveryOp{
-		Op: "update", PR: "#15509",
-	}}, 400)
-	post("submit", deliveryInput{Token: ev.writer, Attempt: "1:0", Nonce: rand.Text(), Op: &deliveryOp{
-		Op: "update", PR: "#15509", Base: strPtr("fix-inline-module-receiver"),
-	}}, 400)
-	post("submit", deliveryInput{Token: ev.writer, Attempt: "1:0", Nonce: rand.Text(), Op: &deliveryOp{
-		Op: "update", PR: "#99999", Title: strPtr("nope"),
-	}}, 400)
-	// Closing an unsubmitted draft is refused (points to withdrawPlannedPr); closing #15509 without reason is refused.
-	post("submit", deliveryInput{Token: ev.writer, Attempt: "1:0", Nonce: rand.Text(), Op: &deliveryOp{
-		Op: "close", PR: "fab/dagger/fix/prereq", Reason: "changed mind",
-	}}, 400)
-	post("submit", deliveryInput{Token: ev.writer, Attempt: "1:0", Nonce: rand.Text(), Op: &deliveryOp{
-		Op: "close", PR: "#15509", Reason: "   ",
-	}}, 400)
-	// Explicit close on #15509 succeeds.
-	close1 := deliveryInput{Token: ev.writer, Attempt: "1:0", Nonce: rand.Text(), Op: &deliveryOp{
-		Op: "close", PR: "#15509", Reason: "Superseded.",
-	}}
-	post("submit", close1, 200)
-
-	// Delivery snapshot for build round 1 returns all 5 ops in order, with
-	// per-PR image nonce set only on open1.
-	snap, err := st.delivery(ctx, ws, State(build1), true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(snap.Ops) != 5 {
-		t.Fatalf("got %d ops: %+v", len(snap.Ops), snap.Ops)
-	}
-	if snap.Ops[0].Images != open1.Nonce || snap.Ops[3].Images != "" {
-		t.Fatalf("per-PR image scoping broken: open1=%q update=%q", snap.Ops[0].Images, snap.Ops[3].Images)
-	}
-
-	// A retry advances assignment without invalidating accepted closes. A
-	// steer at the same assignment fences them out, even on later retries.
-	checkRetry := func(state string, wantClose string) {
-		t.Helper()
-		snap, err := st.delivery(ctx, ws, State(state), true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if wantClose == "" && len(snap.Ops) == 4 {
-			return
-		}
-		if len(snap.Ops) != 5 || snap.Ops[4].Op != "close" || snap.Ops[4].Reason != wantClose {
-			t.Fatalf("retry: want close %q, got %+v", wantClose, snap.Ops)
-		}
-	}
-	checkRetry(strings.Replace(build1, `"gate":0`, `"gate":0,"assignment":1,"closeFloor":0`, 1), "Superseded.")
-	build1Steered := strings.Replace(build1, `"gate":0`, `"gate":0,"assignment":1,"closeFloor":1`, 1)
-	retryAfterSteer := strings.Replace(build1Steered, `"assignment":1`, `"assignment":2`, 1)
-	checkRetry(retryAfterSteer, "")
-	checkRetry(strings.Replace(build1Steered, `,"closeFloor":1`, "", 1), "") // older factory
-	if _, err := st.db.Exec(`UPDATE workstreams SET state=? WHERE id=?`, build1Steered, ws); err != nil {
-		t.Fatal(err)
-	}
-	snapSteered, err := st.delivery(ctx, ws, State(build1Steered), true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(snapSteered.Ops) != 4 {
-		t.Fatalf("mid-build steer should drop prior-attempt close op, got %d ops: %+v", len(snapSteered.Ops), snapSteered.Ops)
-	}
-	for _, op := range snapSteered.Ops {
-		if op.Op == "close" {
-			t.Fatalf("mid-build steer leaked prior-attempt close op: %+v", op)
-		}
-	}
-	// Exact transport replay of the pre-steer close stays idempotent without
-	// reviving it in the new assignment.
-	post("submit", close1, 200)
-	snapSteeredReplay, err := st.delivery(ctx, ws, State(build1Steered), true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(snapSteeredReplay.Ops) != 4 {
-		t.Fatalf("replayed prior close leaked into steered assignment: %+v", snapSteeredReplay.Ops)
-	}
-	// A fresh close submitted under the new attempt ("1:0:1") IS included.
-	post("submit", deliveryInput{Token: ev.writer, Attempt: "1:0:1", Nonce: rand.Text(), Op: &deliveryOp{
-		Op: "close", PR: "#15509", Reason: "Confirmed close.",
-	}}, 200)
-	snapNewClose, err := st.delivery(ctx, ws, State(build1Steered), true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(snapNewClose.Ops) != 5 || snapNewClose.Ops[4].Op != "close" || snapNewClose.Ops[4].Reason != "Confirmed close." {
-		t.Fatalf("current-attempt close op missing after steer: %+v", snapNewClose.Ops)
-	}
-
-	checkRetry(retryAfterSteer, "Confirmed close.")
-	checkRetry(strings.Replace(retryAfterSteer, `"closeFloor":1`, `"closeFloor":2`, 1), "")
-
-	// Build round 2 sees zero stale ops from round 1, while round 1 transport
-	// replays still succeed idempotently!
-	build2 := strings.Replace(build1, `"build":1`, `"build":2`, 1)
-	if _, err := st.db.Exec(`UPDATE workstreams SET state=? WHERE id=?`, build2, ws); err != nil {
-		t.Fatal(err)
-	}
-	snap2, err := st.delivery(ctx, ws, State(build2), true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(snap2.Ops) != 0 {
-		t.Fatalf("round 2 leaked round 1 ops: %+v", snap2.Ops)
-	}
-	post("submit", open1, 200) // transport replay from round 1 still accepted without duplicating
-}

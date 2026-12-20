@@ -10,13 +10,7 @@ let dispatchLost(s: State!, original: Event!, error: String!): Step! {
   } else if (s.workstream.phase == "failed") {
     retryFailed(d, error, s.failure, "")
   } else if (s.workstream.phase == "deliver") {
-    let lost = delivering(d, failure)
-    if (workFor(s, original) == "reopen") {
-      lost.state.pendingReopens = currentPulls(s).filter { p => p.state == "CLOSED" }.map { p => p.number! }
-    } else if (original.kind != "answered") {
-      lost.state.pendingReopens = s.pendingReopens
-    }
-    lost
+    delivering(d, failure)
   } else if (original.kind == "answered" and kicksBack(s, original)) {
     answered(d, original, failure)
   } else {

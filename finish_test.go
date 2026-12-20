@@ -100,7 +100,7 @@ func TestFinishWithResults(t *testing.T) {
 			result := put(NoteInput{ID: ws + "/coverage", Kind: "RESULT", Text: "CSV excludes a $12 refund"})
 			in.Evidence = []string{result.Citation, "fixture order 17"}
 			blocked(true)
-			plan := deliveryInput{Token: in.Token, Nonce: rand.Text(), Attempt: in.Attempt, Layers: []proposedLayer{{Layer: 1, Branch: "fab/" + ws + "/1-orders", Title: "Orders"}}}
+			plan := deliveryInput{Token: in.Token, Nonce: rand.Text(), Attempt: in.Attempt, Receipt: &writeReceipt{Key: rand.Text(), Kind: "push", Actor: "operator", Target: json.RawMessage(`{}`)}}
 			if journey == "steer" {
 				// A callback that started before the owner requested a PR
 				// retries the identical submission, not a new attempt lookup.

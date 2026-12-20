@@ -264,7 +264,7 @@ func (e *fakeGQL) answer(ctx context.Context, session, q string, vars map[string
 				edges = append(edges, Transition{From: from, To: to})
 			}
 		}
-		raw, _ := json.Marshal(map[string]any{"phases": mach.Phases, "transitions": edges})
+		raw, _ := json.Marshal(map[string]any{"phases": mach.Phases, "transitions": edges, "draftFirst": mach.DraftFirst})
 		return map[string]any{"factory": map[string]any{"machine": string(raw)}}, nil
 	case strings.Contains(q, "preflight("):
 		return map[string]any{"factory": map[string]any{"preflight": `{"repo":"o/r"}`}}, nil

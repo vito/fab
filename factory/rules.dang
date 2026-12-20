@@ -1,9 +1,5 @@
 # The rules: pure functions from (state, event, observations) to a Step.
-# Nothing here touches a model or GitHub; effects live in main.dang (observe
-# before deciding, deliver sends after). The one engine call is pure too:
-# the plan rules are the delivery module's (Delivery.planProblems), so the
-# builder's tool and these rules refuse the same plans, canned ones included.
-
+# Nothing here touches a model or GitHub; effects live in main.dang.
 let phases: [String!]! = ["intake", "build", "gate", "deliver", "done", "failed", "abandoned"]
 
 # Every transition decide can emit. fab-dev's factory checks assert that
@@ -189,13 +185,8 @@ type Step {
     d
   }
 
-  # Record `handle` as the builder, replacing any earlier one, and the
-  # planned branches as the workstream's pull requests (not opened yet).
   let withBuilder(handle: String!): Step! {
     state.agents = state.agents.reject { a => a.role == "builder" } + [AgentRef(handle: handle, role: "builder", unit: "U1")]
-    # A default branch is not a plan. Don't show a PR before the builder
-    # has chosen the deliverable (or we have fallen back to a PR).
-    if (state.plan != null) { state.prs = placeholders(state) }
     self
   }
 }
@@ -203,9 +194,9 @@ type Step {
 # ------------------------------------------------------------------ routing
 
 # What `step` must observe before deciding, by (phase, event): "builder"
-# (spawn one, or read the live one, its plan and the branches), "gate" (run
-# the gate), "deliver" (open, rewrite or read the pull requests), "reopen"
-# (reopen the closed ones), "reporter" (read the reporter and its report),
+# (spawn one, or read the live one, its receipts and PRs), "gate" (run
+# the gate), "deliver" (verify and publish the reviewed PRs),
+# "reporter" (read the reporter and its report),
 # "kickback", "liveness", or "" (nothing).
 let workFor(s: State!, e: Event!): String! {
   let phase = s.workstream.phase
@@ -238,13 +229,6 @@ let workFor(s: State!, e: Event!): String! {
   if (e.kind == "answered") {
     if (kicksBack(s, e)) {
       return "kickback"
-    }
-    let q = questionOf(s, e.question ?? "")
-    if (q != null) {
-      if (q.kind == "pr-closed") {
-        let i = optionIndex(q, e.answer ?? "")
-        return if (i == 1) { "deliver" } else if (i == 2) { "" } else { "reopen" }
-      }
     }
     return if (retriesBuilder(s, e)) { "builder" } else { "" }
   }
@@ -288,7 +272,7 @@ let kicksBack(s: State!, e: Event!): Boolean! {
     return false
   }
   let i = optionIndex(q, e.answer ?? "")
-  i != 1 and i != 2
+  i == null or i == 0
 }
 
 # Free text that answers a question with none of its options, or follows
@@ -338,11 +322,6 @@ let decide(s: State!, e: Event!, o: Observed!, prov: Provenance! = Provenance())
     if (rep.status == "writing" and rep.handle != "" and (s.workstream.phase == "deliver" or s.workstream.phase == "done")) {
       waiting += [Wait(agent: rep.handle)]
     }
-  }
-  # Commit the replacement's rejection alongside its handle. Do not move
-  # the settled heads until the builder actually finishes.
-  if (o.spawned != null) {
-    s.rejectedPlan = replacementState(s, e.delivery.plan).rejectedPlan
   }
   let d = Step(state: s, notes: o.notes, waits: waiting)
   let phase = s.workstream.phase
@@ -413,6 +392,7 @@ let adopted(d: Step!, e: Event!): Step! {
     if (match) {
       let q = p
       q.ownership = "owned"
+      q.assigned = true
       if (e.manageDescription) {
         q.descriptionPolicy = "managed"
       } else if (q.descriptionPolicy == "") {
@@ -523,17 +503,11 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
     if (finish.problem != "") { return d.fail("build", finish.problem) }
     let s = d.state
     let review = s.round.gate != 0 or s.round.repairGate != null or s.lastGate != null
-    let hasOps = !o.ops.isEmpty and {
-      let f = foldDeliveryOps(s, o.ops)
-      !f.opens.isEmpty or !f.updates.isEmpty or !f.closes.isEmpty
-    }
-    let planned = s.prs.any { p => p.number != null } or s.plan.byBuilder == true or o.plan.byBuilder == true or hasOps
-    if (finish.submission == "" or finish.evidence.isEmpty or !s.questions.isEmpty or review or planned) {
+    let hasPRWork = !s.prs.isEmpty or s.receiptSeq != 0
+    if (finish.submission == "" or finish.evidence.isEmpty or !s.questions.isEmpty or review or hasPRWork) {
       return d.fail("build", "Invalid result finish or outstanding PR delivery")
     }
     d.state.prs = []
-    d.state.plan = null
-    d.state.pendingOps = []
     d.state.resultEvidence = finish.evidence
     d.state.report = ReportRun(status: "done", round: 0)
     return d.report("report.html", finish.submission).move("done", "Objective met with saved results and a private report")
@@ -545,394 +519,32 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
   let reply = o.builderReply ?? ""
   let r = d
   r.state.answers = mergeAnswers(r.state.answers, o.answers)
-  # Patch-style delivery ops (or direct-push / external-PR workstreams without
-  # a legacy wholesale plan submission).
-  let hasActiveTracked = !activeOpenPulls(r.state).isEmpty
-  let hasCarriedOps = !r.state.pendingOps.isEmpty
-  let usesPatchOps = !o.ops.isEmpty or (o.plan == null and ((hasActiveTracked and (r.state.plan == null or !o.branchHeads.isEmpty or isExternalOnly(r.state))) or hasCarriedOps))
-  if (usesPatchOps) {
-    return buildingPatchOps(r, b, o, n, reply, waitingOn)
-  }
-  # Legacy wholesale plan path (kept for historical journal replay, existing
-  # canned plan tests, and fresh-build fallback).
-  let plan = continuedPlan(r.state, o.plan ?? planAt(r.state, o.head ?? ""))
-  let changed = !sameBranches(r.state, plan)
-  let complete = completedStack(r.state)
-  # With no survivors the carried journal is history, not a proposal.
-  # A builder asking a question need not have started the new plan yet.
-  if (complete and !changed and !waitingOn.isEmpty) { return d.park(waitingOn) }
-  let conflict = planConflict(r.state, plan)
-  if (conflict != "") {
-    # Every journaled plan has its submission nonce as the attachment
-    # revision, even without images. Reject this proposal, not its base.
-    if (changed) { r.state.rejectedPlan = plan.images }
-    return r.fail("build", conflict)
-  }
-  # The plan rules are the delivery tools' (delivery/), so the tool refuses
-  # what this would.
-  if (!plan.layers.map { l, i => l.layer == i + 1 }.all { ok => ok }) {
-    return r.fail("build", "the builder's pull request plan is unusable: invalid layer numbers")
-  }
-  let problems = Dagger.delivery(workstream: r.state.workstream.wsid, base: r.state.workstream.base).planProblems(branches: plan.layers.map { l => l.branch }, titles: plan.layers.map { l => l.title }, bodies: plan.layers.map { l => l.body }, byBuilder: plan.byBuilder, base: r.state.workstream.base)
-  if (!problems.isEmpty) {
-    return r.fail("build", "the builder's pull request plan is unusable: " + problems.join("; "))
-  }
-  # Before recording a completed build: keep an interrupted kick-back
-  # active for a replacement builder. A partial push still needs checking.
-  if (!waitingOn.isEmpty) {
-    let previous = activeLayers(d.state)
-    let proposed = proposedWork(d.state, plan)
-    let unchanged = proposed.length == previous.length and proposed.all { l => previous.any { p => p.branch == l.branch and p.head == l.head } }
-    if (unchanged or proposed.all { l => l.head == "" }) {
-      return d.park(waitingOn)
+  if (!waitingOn.isEmpty) { return r.park(waitingOn) }
+  r.state = withPulls(r.state, o.pulls)
+  let open = activeOpenPulls(r.state)
+  if (open.isEmpty) {
+    let finished = !r.state.prs.isEmpty and r.state.prs.all { p => p.retired or p.state == "MERGED" }
+    if (finished and (r.state.lastBuild == null or r.state.prs.any { p => p.retired })) {
+      return r.move("done", "all assigned PRs merged or explicitly closed")
     }
+    return r.fail("build", "Missing handoff: push a coherent change and open a real draft with openPullRequest. It said: " + `"${excerpt(reply, 300)}"`)
   }
-  # A question takes precedence. Otherwise ask before checking the default
-  # branch: the builder may have pushed entirely different branches.
-  if (!plan.byBuilder and r.state.round.planReminder != n) {
-    r.state.round.planReminder = n
-    return r.send(b.handle, "No pull request delivery action received. For repository changes push your branch and call openPullRequest(branch, base, title, body) (or updatePullRequest / closePullRequest for existing PRs), then reply with your report. For an agreed private outcome use finishWithResults with the latest assignment ID.").waitOn(b.handle)
+  if (r.state.prs.any { p => !p.retired and p.state == "CLOSED" }) {
+    return r.fail("build", "A tracked PR closed outside this build. Verify it on GitHub before Retry.")
   }
-  let top = plan.layers[plan.layers.length - 1]!
+  let errChain = linearChainError(open.map { p => GraphEdge(branch: p.branch, base: p.base) })
+  if (errChain != "") { return r.fail("build", errChain) }
+  let empty = open.find { p => p.head != "" and p.head == p.baseOid }
+  if (empty != null) { return r.fail("build", `${empty.branch} has no commits on top of ${empty.base}`) }
+  if (open.length > 8 or open.any { p => p.head == "" or p.base == "" or p.baseOid == "" }) {
+    return r.fail("build", "Expected at most eight PRs with distinct changes and observed heads and bases. It said: " + `"${excerpt(reply, 300)}"`)
+  }
+  r.state.publication = ""
+  if ((r.state.lastGate.snapshot ?? []).map { l => l.number } != orderedActivePulls(r.state).map { p => p.number }) { r.state.stack = "" }
+  r.state.round.repairGate = null
+  let top = tipPull(r.state)!
   r.state.lastBuild = LastBuild(round: n, reply: reply, head: top.head)
-  r.state.plan = plan
-  r.state.pendingOps = []
-  r.state.prs = placeholders(r.state)
-  let said = excerpt(reply, 300)
-  let active = activeLayers(r.state)
-  let unpushed = active.find { l => l.head == "" }
-  if (unpushed != null) {
-    return r.fail("build", `the builder finished without pushing to ${unpushed.branch}` + (if (said == "") { "" } else { `. It said: "${said}"` }))
-  }
-  let below = o.baseHead ?? ""
-  let empty = active.find { l =>
-    let under = if (l.base != "") {
-      let parent = active.find { x => x.branch == resolveBaseBranch(r.state, l.base) }
-      if (parent != null) { parent!.head } else { below }
-    } else if (l.layer == active[0]!.layer) { below } else { (plan.layers[l.layer - 2] ?? Layer(branch: "")).head }
-    l.head == under
-  }
-  if (empty != null) {
-    let under = layerBaseFor(r.state, empty)
-    return r.fail("build", `${empty.branch} has no commits on top of ${under}`)
-  }
-  r.state.round.repairGate = null
-  let shape = if (active.length == 1) { top.branch } else { `a stack of ${toString(active.length)} (${active.map { l => l.branch }.join(", ")})` }
-  let noted = if (plan.byBuilder) { r } else { r.note("still no delivery action after a reminder: falling back to one pull request with the workstream's title and a placeholder description") }
-  noted.move("gate", `the builder settled with ${shape} at ${short(top.head)}`).andTick
-}
-
-# Build settlement for patch-style delivery operations (openPullRequest,
-# withdrawPlannedPR, updatePullRequest, closePullRequest) and direct-push
-# updates to existing owned draft PRs without tool calls.
-let buildingPatchOps(r: Step!, b: AgentRef!, o: Observed!, n: Int!, reply: String!, waitingOn: [String!]!): Step! {
-  let wsRepo = repoSlug(r.state.workstream.repo)
-  let folded = foldDeliveryOps(r.state, o.ops)
-  if (folded.error != "") {
-    return r.fail("build", folded.error)
-  }
-  let said = excerpt(reply, 300)
-  let openTracked = activeOpenPulls(r.state).filter { p => p.number != null }
-  let closingIds = folded.closes.map { c => c.pid }
-  let surviving = openTracked.filter { p => !closingIds.contains(pullId(p, wsRepo)) }
-
-  # If the builder withdrew every planned draft and has no tracked PRs or ops,
-  # handle waiting / no-delivery reminder cleanly.
-  let hasAnyOp = !folded.opens.isEmpty or !folded.updates.isEmpty or !folded.closes.isEmpty
-  if (surviving.isEmpty and !hasAnyOp) {
-    if (!waitingOn.isEmpty) { return r.park(waitingOn) }
-    if (r.state.round.planReminder != n) {
-      r.state.round.planReminder = n
-      return r.send(b.handle, "No pull request delivery action received. For repository changes push your branch and call openPullRequest(branch, base, title, body) (or updatePullRequest / closePullRequest for existing PRs), then reply with your report. For an agreed private outcome use finishWithResults with the latest assignment ID.").waitOn(b.handle)
-    }
-    return r.fail("build", "the builder finished with no pull request delivery actions")
-  }
-
-  # Resolve live heads for pending opens and updates, and detect direct pushes
-  # to existing owned draft PRs when no delivery tool was called.
-  let directMoved: [String!]! = []
-  let survivingHeads: [BranchHead!]! = []
-  let stageErr = ""
-  let resolvedUpdates: [PendingOp!]! = []
-
-  surviving.each { p =>
-    if (stageErr == "") {
-      let pid = pullId(p, wsRepo)
-      let hr = prHeadRepo(r.state, p)
-      let u = folded.updates.find { x => x.pid == pid }
-      if (u != null) {
-        let up = u!
-        if (up.from != "") {
-          let fHead = lookupBranchHead(o.branchHeads, hr, up.from) ?? ""
-          if (fHead == "") {
-            stageErr = `the builder finished without pushing staging branch ${up.from} to ${hr}` + (if (said == "") { "" } else { `. It said: "${said}"` })
-          } else {
-            if (up.pushed and up.fromHead != "" and fHead != up.fromHead) {
-              up.pushed = false
-              up.cleaned = false
-            }
-            up.fromHead = fHead
-            if (up.expectedHead == "") {
-              up.expectedHead = if (p.pinnedHead != "") { p.pinnedHead } else { p.head }
-            }
-            if (!up.pushed and up.fromHead == up.expectedHead and up.base == null and up.title == null and up.body == null) {
-              stageErr = `staging branch ${up.from} has no new commits on top of ${p.branch} (${short(up.expectedHead)})`
-            } else {
-              resolvedUpdates += [up]
-              survivingHeads += [BranchHead(repo: hr, branch: p.branch, head: fHead)]
-            }
-          }
-        } else {
-          if (up.rebase and requiresStaging(p)) {
-            stageErr = `external or ready PR ${pullLabel(p)} must push to a staging branch (e.g. fab/${r.state.workstream.wsid}/stage-1) and pass from:`
-          } else {
-            let live = lookupBranchHead(o.branchHeads, hr, p.branch) ?? (if (surviving.length == 1 and folded.opens.isEmpty and (o.head ?? "") != "") { o.head! } else { p.head })
-            up.fromHead = live
-            up.pushed = true
-            up.cleaned = true
-            resolvedUpdates += [up]
-            survivingHeads += [BranchHead(repo: hr, branch: p.branch, head: live)]
-            if (isOwnedPull(p) and p.draft and live != "" and live != p.lastReviewedHead) {
-              directMoved += [p.branch]
-            }
-          }
-        }
-      } else if (isOwnedPull(p) and p.draft) {
-        let live = lookupBranchHead(o.branchHeads, hr, p.branch) ?? (if (surviving.length == 1 and folded.opens.isEmpty and (o.head ?? "") != "") { o.head! } else { p.head })
-        if (live == "") {
-          stageErr = `the builder finished without pushing to ${p.branch}` + (if (said == "") { "" } else { `. It said: "${said}"` })
-        } else {
-          survivingHeads += [BranchHead(repo: hr, branch: p.branch, head: live)]
-          if (live != p.lastReviewedHead) {
-            directMoved += [p.branch]
-          }
-        }
-      } else {
-        # Untouched external or non-draft PR: keep pinned/existing head.
-        survivingHeads += [BranchHead(repo: hr, branch: p.branch, head: p.head)]
-      }
-    }
-  }
-  if (stageErr != "") {
-    return r.fail("build", stageErr)
-  }
-
-  let resolvedOpens: [PendingOp!]! = []
-  let openErr = ""
-  folded.opens.each { op =>
-    if (openErr == "") {
-      let hr = if (op.headRepo != "") { op.headRepo } else { builderHeadRepo(r.state) }
-      let h = lookupBranchHead(o.branchHeads, hr, op.branch) ?? (if (folded.opens.length == 1 and surviving.isEmpty) { o.head ?? "" } else { "" })
-      let next = op
-      next.headRepo = hr
-      next.fromHead = h
-      if (next.base == null or next.base!.trimSpace == "") {
-        next.base = r.state.workstream.base
-      }
-      resolvedOpens += [next]
-    }
-  }
-  if (surviving.length + resolvedOpens.length > 8) {
-    return r.fail("build", "at most 8 active pull requests per workstream")
-  }
-
-  # If waiting on blocking notes and nothing was pushed or declared, park.
-  if (!waitingOn.isEmpty) {
-    let anyWork = !o.ops.isEmpty or !directMoved.isEmpty
-    let allEmpty = resolvedOpens.all { op => op.fromHead == "" } and resolvedUpdates.all { op => op.fromHead == "" }
-    if (!anyWork or (directMoved.isEmpty and allEmpty)) {
-      return r.park(waitingOn)
-    }
-  }
-
-  # External-only / ready-PR workstream where the builder neither called any
-  # delivery tool nor has carried-over pendingOps from a kick-back: remind once.
-  if (o.ops.isEmpty and directMoved.isEmpty and resolvedOpens.isEmpty and resolvedUpdates.isEmpty and folded.closes.isEmpty) {
-    let hasOwnedDraft = surviving.any { p => isOwnedPull(p) and p.draft }
-    if (!hasOwnedDraft and r.state.round.repairGate == null and r.state.pendingOps.isEmpty) {
-      if (r.state.round.planReminder != n) {
-        r.state.round.planReminder = n
-        return r.send(b.handle, `No pull request delivery action received. Push your commits to a staging branch (e.g. fab/${r.state.workstream.wsid}/stage-1) and call updatePullRequest(pr: ..., from: ...) — or openPullRequest / closePullRequest / finishWithResults — then reply with your report.`).waitOn(b.handle)
-      }
-      return r.fail("build", "the builder finished without submitting any delivery actions (updatePullRequest, openPullRequest, closePullRequest, or finishWithResults)")
-    }
-  }
-
-  # Verify every new open branch was pushed.
-  let unpushedOpen = resolvedOpens.find { op => op.fromHead == "" }
-  if (unpushedOpen != null) {
-    return r.fail("build", `the builder finished without pushing to ${unpushedOpen.branch}` + (if (said == "") { "" } else { `. It said: "${said}"` }))
-  }
-
-  # Validate graph acyclicity and compute bottom-up topological order across
-  # all active PRs (surviving open PRs + pending opens).
-  let graphEdges: [GraphEdge!]! = []
-  surviving.each { p =>
-    let pid = pullId(p, wsRepo)
-    let u = resolvedUpdates.find { x => x.pid == pid }
-    let rawBase = if (u != null and u.base != null) { u.base! } else { p.base }
-    graphEdges += [GraphEdge(branch: p.branch, base: resolveBaseBranch(r.state, rawBase))]
-  }
-  resolvedOpens.each { op =>
-    graphEdges += [GraphEdge(branch: op.branch, base: resolveBaseBranch(r.state, op.base ?? r.state.workstream.base))]
-  }
-  let chainErr = linearChainError(graphEdges)
-  if (chainErr != "") {
-    return r.fail("build", chainErr)
-  }
-  let topo = topoOrderBranches(graphEdges)
-
-  # Verify each new open branch has commits on top of its actual base.
-  let below = o.baseHead ?? ""
-  let headOfBranch(br: String!): String! {
-    let op = resolvedOpens.find { x => x.branch == br }
-    if (op != null) { return op!.fromHead }
-    let sh = survivingHeads.find { x => x.branch == br }
-    if (sh != null) { return sh!.head }
-    if (br == r.state.workstream.base) { return below }
-    lookupBranchHead(o.branchHeads, wsRepo, br) ?? ""
-  }
-  let emptyOpen = resolvedOpens.find { op =>
-    let baseBr = resolveBaseBranch(r.state, op.base ?? r.state.workstream.base)
-    let under = headOfBranch(baseBr)
-    under != "" and op.fromHead == under
-  }
-  if (emptyOpen != null) {
-    let baseBr = resolveBaseBranch(r.state, emptyOpen.base ?? r.state.workstream.base)
-    return r.fail("build", `${emptyOpen.branch} has no commits on top of ${baseBr}`)
-  }
-
-  # Materialize pendingOps in topological order (opens & updates bottom-up,
-  # followed by explicit closes). Preserve carried pendingOps on a no-op
-  # kick-back if no new ops were submitted.
-  let orderedOps: [PendingOp!]! = []
-  topo.order.each { br =>
-    let op = resolvedOpens.find { x => x.branch == br }
-    if (op != null) {
-      orderedOps += [op!]
-    } else {
-      let up = resolvedUpdates.find { x => x.branch == br }
-      if (up != null) {
-        orderedOps += [up!]
-      }
-    }
-  }
-  orderedOps += folded.closes
-
-  # foldDeliveryOps already carries forward valid undelivered update/close ops
-  # during repairGate while dropping ops whose target PR merged or retired.
-  let nextOps = orderedOps
-
-  # Update state.prs: drop withdrawn unnumbered placeholders, update heads of
-  # direct-pushed owned drafts, and add/update unnumbered placeholders for opens.
-  let nextPRs = r.state.prs.reject { p => p.number == null and (folded.withdrawn.contains(p.branch) or resolvedOpens.any { x => x.branch == p.branch }) }.map { p =>
-    if (p.number != null and !p.retired and isOwnedPull(p) and p.draft) {
-      let pid = pullId(p, wsRepo)
-      let u = resolvedUpdates.find { x => x.pid == pid }
-      if (u == null or u.from == "") {
-        let sh = survivingHeads.find { x => x.branch == p.branch }
-        if (sh != null and sh!.head != "") {
-          let q = p
-          q.head = sh!.head
-          q
-        } else { p }
-      } else { p }
-    } else { p }
-  }
-  resolvedOpens.each { op =>
-    let baseBr = resolveBaseBranch(r.state, op.base ?? r.state.workstream.base)
-    nextPRs += [Pull(
-      pid: `new:${op.branch}`,
-      repo: wsRepo,
-      headRepo: op.headRepo,
-      branch: op.branch,
-      base: baseBr,
-      title: op.title ?? "",
-      body: op.body ?? "",
-      head: op.fromHead,
-      ownership: "owned",
-      descriptionPolicy: "managed",
-      createdBranch: true,
-      lastSyncedRound: 0,
-      images: op.images,
-    )]
-  }
-  r.state.prs = nextPRs
-  r.state.pendingOps = nextOps
-
-  # Keep state.plan synchronized with the active PR stack in topological order.
-  # Only retain mergedPrefix when continuing an in-progress partially-merged
-  # stack (not after full merger, and not on close-only rounds).
-  let priorActiveBranches = activeLayers(r.state).map { l => l.branch }
-  let keepPrefix = !completedStack(r.state) and !topo.order.isEmpty and topo.order.any { br => priorActiveBranches.contains(br) }
-  let prefix = if (keepPrefix) { mergedPrefix(r.state) } else { [] }
-  let activeLayersList: [Layer!]! = []
-  topo.order.each { br, idx =>
-    let layerNum = prefix.length + idx + 1
-    let op = resolvedOpens.find { x => x.branch == br }
-    if (op != null) {
-      let baseBr = resolveBaseBranch(r.state, op.base ?? r.state.workstream.base)
-      activeLayersList += [Layer(
-        layer: layerNum,
-        branch: op.branch,
-        base: baseBr,
-        title: op.title ?? "",
-        body: op.body ?? "",
-        head: op.fromHead,
-        images: op.images,
-      )]
-    } else {
-      let p = surviving.find { x => x.branch == br }
-      if (p != null) {
-        let pid = pullId(p!, wsRepo)
-        let u = resolvedUpdates.find { x => x.pid == pid }
-        let baseBr = resolveBaseBranch(r.state, if (u != null and u.base != null) { u.base! } else { p!.base })
-        let sh = survivingHeads.find { x => x.branch == br }
-        let effHead = if (sh != null and sh!.head != "") { sh!.head } else { p!.head }
-        let priorLayer = if (r.state.plan != null) { r.state.plan!.layers.find { x => x.branch == br } } else { null }
-        let title = if (u != null and u.title != null) { u.title! } else if (p!.title != "") { p!.title } else if (priorLayer != null) { priorLayer!.title } else { "" }
-        # Prefer priorLayer.body (raw description without generated "Depends on #N")
-        # over Pull.body (which stores the synced description including Depends on).
-        let body = if (u != null and u.body != null) { u.body! } else if (priorLayer != null and priorLayer!.body != "") { priorLayer!.body } else if (p!.body != "") { stripDependsPrefix(p!.body) } else { "" }
-        let imgs = if (u != null and u.body != null) { u.images } else if (priorLayer != null and priorLayer!.images != "") { priorLayer!.images } else if (p!.images != "") { p!.images } else { "" }
-        activeLayersList += [Layer(
-          layer: layerNum,
-          branch: br,
-          base: baseBr,
-          title: title,
-          body: body,
-          head: effHead,
-          images: imgs,
-        )]
-      }
-    }
-  }
-  let allLayers = (prefix + activeLayersList).map { l, i =>
-    let copy = l
-    copy.layer = i + 1
-    copy
-  }
-  if (!activeLayersList.isEmpty) {
-    r.state.plan = Plan(
-      layers: allLayers,
-      byBuilder: true,
-      images: if (r.state.plan != null) { r.state.plan!.images } else { "" },
-    )
-  } else {
-    r.state.plan = null
-  }
-  let tipLayer = activeLayersList.takeLast[0]
-  let tipHead = if (tipLayer != null) { tipLayer!.head } else { o.head ?? "" }
-  r.state.lastBuild = LastBuild(round: n, reply: reply, head: tipHead)
-  r.state.round.repairGate = null
-  let shape = if (activeLayersList.isEmpty) {
-    "close " + folded.closes.map { c => "#" + toString(c.number ?? 0) }.join(", ")
-  } else if (activeLayersList.length == 1) {
-    activeLayersList[0]!.branch
-  } else {
-    `${toString(activeLayersList.length)} PRs (${activeLayersList.map { l => l.branch }.join(", ")})`
-  }
-  r.move("gate", `the builder settled with ${shape}` + (if (tipHead == "") { "" } else { " at " + short(tipHead) })).andTick
+  return r.move("gate", `review ${pullLabel(top)} at ${short(top.head)}`).andTick
 }
 
 let gating(d: Step!, o: Observed!): Step! {
@@ -942,34 +554,17 @@ let gating(d: Step!, o: Observed!): Step! {
   }
   # A Gate retry can discover the final merge, even at an owner-updated
   # head. Record it without inventing a review or advancing its baseline.
-  if (completedStack(d.state) and d.state.pendingOps.isEmpty) {
+  if (completedStack(d.state)) {
     d.state.mergedBefore = "review"
-    d.state.plan = continuedPlan(d.state, d.state.plan!)
     return d.move("deliver", "the entire stack merged before review").andTick
   }
   let work = o.progress
   if (work != null) {
-    d.state.plan = o.plan
     return checkpoint(d.state, work)
   }
   let pinnedScope = if (d.state.gateWork != null) { d.state.gateWork!.scope } else { null }
   d.state.gateWork = null
-  # Compute preScope against the refreshed plan from observe() so observe() and
-  # gating() always agree on whether code review finders were skipped.
-  let scopeState = d.state
-  if (o.plan != null) {
-    scopeState.plan = continuedPlan(d.state, o.plan!)
-  }
-  let preScope = pinnedScope ?? gateScopeOf(scopeState)
-  # Metadata-only edit (no commit changes, no prior BLOCK to recheck): skip code
-  # review finders and proceed straight to Delivery Preview / Deliver.
-  if (pinnedScope == null and preScope.mode == "metadata-only" and o.review == null and o.gate == null) {
-    let r = d
-    if (o.plan != null) {
-      r.state.plan = scopeState.plan
-    }
-    return enterDeliver(r.note("metadata-only edit: skipped code review finders"), "metadata-only edit: skipped code review finders")
-  }
+  let preScope = pinnedScope ?? gateScopeOf(d.state)
   let review = o.review
   let head = o.head ?? ""
   let n = d.state.round.gate + 1
@@ -977,12 +572,10 @@ let gating(d: Step!, o: Observed!): Step! {
   let verdict = if (review != null) { reviewVerdict(rechecks(d.state, d.state.lastGate, preScope), review) } else { o.legacyVerdict ?? "INCOMPLETE" }
   let report = if (review != null) { verdict + " · " + review.body } else { o.gate ?? "" }
   let r = d
-  if (o.plan != null or r.state.pendingOps.isEmpty) {
-    r.state.plan = continuedPlan(d.state, o.plan ?? planAt(d.state, head))
-  }
   let scope = pinnedScope ?? gateScopeOf(r.state)
   let reviewedLayers = if (scope.layers.isEmpty) { activeLayers(r.state) } else { scope.layers }
   let g = LastGate(round: n, head: head, verdict: verdict, report: report, boundaries: scopeBoundaries(r.state, scope),
+    snapshot: activeLayers(r.state),
     branches: reviewedLayers.map { l => l.branch },
     review: if (review != null) { verify(d.state, n, review, scope) } else { null })
   r.agents = r.agents + o.gateAgents.map { a => StepAgent(handle: a.handle, name: `r${toString(n)}/${a.name}`, role: "gate", unit: a.unit) }
@@ -992,12 +585,13 @@ let gating(d: Step!, o: Observed!): Step! {
     r.state.lastGate = g
     r.state.ownerRepair = null
     r.state.prs = r.state.prs.map { p =>
-      let op = pendingOpForPull(r.state, p)
       let l = reviewedLayers.find { x => x.branch == p.branch }
-      let revHead = if (l != null and op != null and op.fromHead != "") { op.fromHead } else if (l != null) { l.head } else { "" }
+      let revHead = l.head ?? ""
       if (revHead != "" and !p.retired and (p.state == "" or p.state == "OPEN")) {
         let q = p
         q.lastReviewedHead = revHead
+        q.rewritten = false
+        q.priorBase = p.base
         q
       } else {
         p
@@ -1028,11 +622,13 @@ let gating(d: Step!, o: Observed!): Step! {
     }
     let checked = g.review
     let blockers = if (checked != null) { reviewAttention(r.state, checked, false) } else { g.report }
+    let eligible = activeOpenPulls(r.state).any { p => isOwnedPull(p) and (p.createdHere or p.assigned == true) and p.draft }
+    let options = if (eligible) { ["Mark ready anyway", "Leave as draft"] } else { [] }
     return r.ask(
       "gate-cap",
-      `Gate round ${n}: BLOCK at ${short(head)}. Automatic repairs have stopped. Kick back once more (add guidance below), accept the risk and deliver a draft with BLOCK intact, or stop?` + "\n\n" + blockers,
-      ["Kick back once more", "Accept risk and deliver a draft", "Stop"],
-      "Kick back once more",
+      `Gate round ${n}: BLOCK at ${short(head)}. Automatic repairs stopped. The verdict and evidence will be retained.` + "\n\n" + blockers,
+      ["Keep fixing"] + options + ["Abandon"],
+      "Keep fixing",
       true,
     )
   }
@@ -1047,23 +643,15 @@ let gating(d: Step!, o: Observed!): Step! {
   }
   r.ask(
     "gate-incomplete",
-    `Gate round ${toString(n)} on ${branchOf(r.state)} reached no verdict ("${verdict}"): the review did not finish. Rerun it, or deliver as a draft without a verdict?` + incompleteDetails(g),
-    ["Rerun the gate", "Deliver anyway as a draft"],
+    `Gate round ${n} reached no verdict. Retry review before publication.` + incompleteDetails(g),
+    ["Rerun the gate"],
     "Rerun the gate",
     false,
   )
 }
 
-# Enter deliver after Gate PASS (or explicit deliver-anyway). Auto-deliver
-# immediately when all queued ops are in the auto-deliver tier; pause with a
-# "delivery-preview" question when any op requires owner approval.
 let enterDeliver(r: Step!, reason: String!): Step! {
-  let reasons = deliveryPreviewReasons(r.state)
-  let moved = r.move("deliver", reason)
-  if (reasons.isEmpty) {
-    return moved.andTick
-  }
-  moved.ask("delivery-preview", deliveryPreviewQuestionText(moved.state, reasons), ["Deliver", "Steer", "Abandon"], "", true)
+  r.move("deliver", reason).andTick
 }
 
 # A numbered stack can merge during review. Persist its BLOCK before
@@ -1095,7 +683,6 @@ let kickBack(d: Step!, o: Observed!, reason: String!): Step! {
     return r.move("deliver", "the entire stack merged before repair (BLOCK); no branches left to repair").andTick
   }
   r.state.round.build += 1
-  r.state.round.closeFloor = 0
   r.state.round.kickbacks += 1
   r.state.round.repairGate = r.state.round.gate
   let spawned = o.spawned
@@ -1110,372 +697,27 @@ let kickBack(d: Step!, o: Observed!, reason: String!): Step! {
   r.send(b.handle, kickBackMessage(r.state, r.state.ownerRepair.guidance ?? "")).move("build", reason).waitOn(b.handle)
 }
 
-# The ref check and the write are not atomic. An OPEN response at a
-# different head must not sync this verdict. CLOSED can already have
-# synced the round, but both answers (open or reopen) still write, as
-# does finishing a pending stack link. Only exempt read-only merge polls
-# and untouched PRs.
-let deliveryHeadError(s: State!, pulls: [Pull!]!, reopen: Boolean! = false): String {
-  let acts = deliverActions(s, Provenance(), reopen)
-  let writes = s.stackPending or acts.any { a =>
-    a.action != "view" and a.action != "merged" and a.action != "close"
+let delivering(d: Step!, o: Observed!, prov: Provenance! = Provenance()): Step! {
+  if (o.error != null) { return d.fail("deliver", o.error!) }
+  if (o.pollError != null) {
+    d.state.pollErrors += 1
+    if (d.state.pollErrors >= maxPollErrors) { return d.fail("deliver", o.pollError!) }
+    return d.note(o.pollError!)
   }
-  if (!writes) { return null }
-  let moved = acts.find { a =>
-    if (a.action == "merged" or a.action == "close" or (a.ownership == "external" and a.action == "view")) {
-      false
-    } else {
-      let expected = if (a.fromHead != "") { a.fromHead } else {
-        let l = activeLayers(s).find { x => x.branch == a.branch }
-        if (l != null) { l.head } else { "" }
-      }
-      expected != "" and pulls.any { p => p.branch == a.branch and p.state == "OPEN" and p.head != "" and p.head != expected }
-    }
+  d.state.pollErrors = 0
+  let problem = drift(d.state, o.pulls)
+  if (problem != "") { return d.fail("deliver", problem) }
+  d.state = withPulls(d.state, o.pulls)
+  if (o.stackLink != null) { d.state.stack = o.stackLink! }
+  if (o.more) { return d.andTick }
+  if (d.state.prs.any { p => !p.retired and p.state == "CLOSED" and (isOwnedPull(p) or d.state.synced < d.state.round.gate) }) {
+    return d.ask("pr-closed", "A tracked PR closed without merging. Reopen on GitHub and retry, steer, or abandon.", ["Retry", "Abandon"], "Retry", true)
   }
-  if (moved != null) {
-    return moved.branch + " moved after review. Restore the reviewed head or steer for a new review."
+  d.state.synced = d.state.round.gate
+  if (!activeOpenPulls(d.state).any { p => isOwnedPull(p) }) {
+    d = d.move("done", "verified delivery; no owned PRs awaiting merge")
   }
-  null
-}
-
-let mergePendingProgress(existing: [PendingOp!]!, updates: [PendingOp!]!): [PendingOp!]! {
-  if (updates.isEmpty) { return existing }
-  existing.map { op =>
-    let u = updates.find { x =>
-      (x.pid != "" and x.pid == op.pid) or (x.op == op.op and x.branch == op.branch)
-    }
-    if (u != null) { u! } else { op }
-  }
-}
-
-let delivering(d: Step!, o: Observed!, prov: Provenance! = Provenance(), reopen: Boolean! = false): Step! {
-  # A later poll failure must not hide a raced write and turn the next
-  # tick into a read-only poll of its receipt.
-  if (o.error == null) {
-    o.error = deliveryHeadError(d.state, o.pulls, reopen)
-  }
-  let plannedActs = deliverActions(d.state, prov, reopen)
-  # Remember possible creates even on a branch with older receipts. A
-  # steer may replace the plan before the owner asks to retire it.
-  let before = d.state
-  let observedOpen = o.pulls.filter { p => p.number != null and p.state == "OPEN" }
-  let resolved = observedOpen.map { p => p.branch }
-  let uncertain = before.unresolvedOpens
-  if (o.error != null) {
-    uncertain += plannedActs.filter { a =>
-      a.action == "open" or o.pulls.any { p => p.branch == a.branch and p.state == "MERGED" }
-    }.map { a => a.branch }
-  }
-  d.state.unresolvedOpens = uncertain.uniq.reject { branch => resolved.contains(branch) }
-
-  # Keep successful writes and per-PR op progress, not partial poll results.
-  # In particular CLOSED must reach the owner as a question before it can mean
-  # open a new PR.
-  if (o.error != null or o.pollError != null) {
-    if (!o.opProgress.isEmpty) {
-      d.state.pendingOps = mergePendingProgress(d.state.pendingOps, o.opProgress)
-      # Persist pushed heads onto tracked PRs so a Retry skips completed
-      # leased pushes and never fails with a stale lease.
-      d.state.prs = d.state.prs.map { p =>
-        let prog = d.state.pendingOps.find { op => op.op == "update" and op.from != "" and op.pushed and ((op.pid != "" and op.pid == p.pid) or (p.number != null and op.number == p.number)) }
-        if (prog != null and prog!.fromHead != "") {
-          let q = p
-          q.head = prog!.fromHead
-          q.pinnedHead = prog!.fromHead
-          q
-        } else { p }
-      }
-    }
-    let receipts = observedOpen.filter { p =>
-      let prior = tracked(before, p)
-      let act = plannedActs.find { a => a.branch == p.branch }
-      prior == null or prior.state != "OPEN" or (act != null and act.action != "view" and act.action != "merged")
-    }
-    if (!receipts.isEmpty) {
-      # Once a replacement takes over, latestPull won't poll its predecessor
-      # again. Keep the paired merge, not unrelated partial reads.
-      let predecessors = o.pulls.filter { old =>
-        old.state == "MERGED" and old.number != null and receipts.any { p => p.branch == old.branch and p.number != old.number }
-      }
-      let receiptsSynced = receipts.map { p =>
-        let q = p
-        if (q.head != "") { q.pinnedHead = q.head }
-        if (before.synced >= before.round.gate and q.lastSyncedRound == null) {
-          q.lastSyncedRound = before.synced
-        }
-        q
-      }
-      d.state = withPulls(d.state, predecessors + receiptsSynced)
-      if (d.state.pendingOps.isEmpty) {
-        d.state.prs = placeholders(d.state)
-      } else {
-        # Prune unnumbered placeholders whose branch now has a numbered PR so a
-        # subsequent steer cannot revive the stale placeholder as a new open.
-        let numBranches = d.state.prs.filter { p => p.number != null }.map { p => p.branch }
-        d.state.prs = d.state.prs.reject { p => p.number == null and numBranches.contains(p.branch) }
-      }
-      # Reopening a known number doesn't change the stack. Only a new
-      # receipt or retarget can make a later poll responsible for linking.
-      if (receipts.any { p => tracked(before, p) == null or plannedActs.any { a => a.branch == p.branch and a.updateBase } }) {
-        d.state.stackPending = true
-      }
-    }
-    if (o.stackLink == "unsupported") { d.state.stack = "unsupported" }
-  }
-  let err = o.error
-  if (err != null) {
-    d.state.pendingReopens = []
-    return d.fail("deliver", err)
-  }
-  let pe = o.pollError
-  if (pe != null) {
-    # A merge poll that could not read a pull request: noted, retried by
-    # the next tick; only maxPollErrors in a row fail the delivery.
-    let r = d
-    r.state.pollErrors += 1
-    if (r.state.pollErrors >= maxPollErrors) {
-      let n = r.state.pollErrors
-      r.state.pollErrors = 0
-      return r.fail("deliver", `${pe} (${toString(n)} polls in a row)`)
-    }
-    return r.note(`${pe}; will retry (${toString(r.state.pollErrors)} of ${toString(maxPollErrors)})`)
-  }
-  let staleUpdate = staleUpdateOpError(d.state)
-  if (staleUpdate != null) {
-    return d.fail("deliver", staleUpdate)
-  }
-  let pulled = o.pulls
-  let allOpsCompleted = !o.opProgress.isEmpty and o.opProgress.all { op => op.pushed and op.applied and op.cleaned }
-  if (pulled.isEmpty and !allOpsCompleted and !allOwnedMerged(d.state) and !(isExternalOnly(d.state) and d.state.pendingOps.isEmpty)) {
-    return d.fail("deliver", "no pull request was opened")
-  }
-  # Delivered is not done for owned PRs: the owner marks them ready and
-  # merges them. External-only workstreams transition straight to done once
-  # all delivery ops succeed and heads are verified.
-  let r = d
-  r.state.pollErrors = 0
-  let opened: [Pull!]! = []
-  pulled.each { p =>
-    if (tracked(d.state, p) == null and !opened.any { q => q.number == p.number }) {
-      opened += [p]
-    }
-  }
-  let explicitClosed: [Pull!]! = []
-  let edited: [Pull!]! = []
-  let footered: [Pull!]! = []
-  let pushedPRs: [Pull!]! = []
-  let after = before
-  pulled.each { p =>
-    let actObj = plannedActs.find { a => (p.number != null and a.number == p.number) or a.branch == p.branch }
-    let l = layersOf(after).find { x => x.branch == p.branch }
-    let act = if (actObj != null) { actObj!.action } else if (l != null) { layerAction(after, l, reopen) } else { "view" }
-    let prior = tracked(before, p)
-    let synced = mergePull(r.state, tracked(r.state, p), p)
-    if (synced.head != "") {
-      synced.pinnedHead = synced.head
-    }
-    if (act == "close") {
-      synced.state = "CLOSED"
-      synced.retired = true
-      if (!explicitClosed.any { q => q.number == synced.number }) {
-        explicitClosed += [synced]
-      }
-    } else if (p.state == "OPEN" or (p.state == "MERGED" and act == "open")) {
-      let effHead = if (actObj != null and actObj!.fromHead != "") { actObj!.fromHead } else if (l != null and l.head != "") { l.head } else { synced.head }
-      if (act == "open") {
-        synced.lastSyncedRound = r.state.round.gate
-        synced.lastSyncedHead = effHead
-        if (synced.descriptionPolicy != "preserve") {
-          synced.title = if (actObj != null and actObj!.title != "") { actObj!.title } else if (l != null) { layerTitle(after, l) } else { synced.title }
-          synced.body = if (actObj != null and actObj!.description != "") { actObj!.description } else if (l != null) { layerDescription(after, l) } else { synced.body }
-          synced.images = if (actObj != null and actObj!.images != "") { actObj!.images } else if (l != null) { layerImages(after, l) } else { synced.images }
-          synced.lastSyncedFooter = if (actObj != null and actObj!.footer != "") { actObj!.footer } else if (l != null) { footerFor(after, prov, l, null) } else { synced.lastSyncedFooter }
-        }
-      } else if (act == "edit" or act == "body") {
-        if (prior != null and p.state == "OPEN" and !edited.any { q => q.number == p.number }) {
-          edited += [p]
-        }
-        synced.lastSyncedRound = r.state.round.gate
-        synced.lastSyncedHead = effHead
-        if (actObj != null and actObj!.updateTitle and actObj!.title != "") {
-          synced.title = actObj!.title
-        } else if (actObj == null and synced.descriptionPolicy != "preserve" and l != null) {
-          synced.title = layerTitle(after, l)
-        }
-        if (actObj != null and actObj!.updateBody) {
-          if (actObj!.description != "") {
-            synced.body = actObj!.description
-          } else if (after.stack == "unsupported" and synced.descriptionPolicy != "preserve" and synced.body != "") {
-            let depBase = if (p.base != "") { p.base } else if (actObj!.base != "") { actObj!.base } else { synced.base }
-            synced.body = syncDependsPrefix(after, depBase, synced.body)
-          }
-          if (actObj!.images != "") { synced.images = actObj!.images }
-        } else if (actObj == null and synced.descriptionPolicy != "preserve" and l != null) {
-          synced.body = layerDescription(after, l)
-          synced.images = layerImages(after, l)
-        }
-        if (synced.descriptionPolicy != "preserve") {
-          synced.lastSyncedFooter = if (actObj != null and actObj!.footer != "") { actObj!.footer } else if (l != null) { footerFor(after, prov, l, null) } else { synced.lastSyncedFooter }
-        }
-      } else if (act == "footer") {
-        if (prior != null and p.state == "OPEN" and !footered.any { q => q.number == p.number }) {
-          footered += [p]
-        }
-        synced.lastSyncedRound = r.state.round.gate
-        synced.lastSyncedHead = effHead
-        if (synced.descriptionPolicy != "preserve") {
-          if (after.stack == "unsupported" and synced.body != "") {
-            let depBase = if (p.base != "") { p.base } else if (actObj != null and actObj!.base != "") { actObj!.base } else { synced.base }
-            synced.body = syncDependsPrefix(after, depBase, synced.body)
-          }
-          synced.lastSyncedFooter = if (actObj != null and actObj!.footer != "") { actObj!.footer } else if (l != null) { footerFor(after, prov, l, null) } else { synced.lastSyncedFooter }
-        }
-      } else if (act == "push") {
-        if (prior != null and p.state == "OPEN" and !pushedPRs.any { q => q.number == p.number }) {
-          pushedPRs += [p]
-        }
-        synced.lastSyncedRound = r.state.round.gate
-        synced.lastSyncedHead = effHead
-      }
-    }
-    r = withMergedPull(r, synced)
-    after = r.state
-  }
-  # Finalize sync metadata for ops whose PR write already succeeded in an
-  # earlier interrupted attempt (e.g. Retry finished staging cleanup only).
-  # Match numbered PRs strictly by pid/number so historical merged/closed PRs
-  # on the same branch are never mutated.
-  if (!o.opProgress.isEmpty) {
-    r.state.prs = r.state.prs.map { p =>
-      let doneOp = o.opProgress.find { op =>
-        op.pushed and op.applied and op.cleaned and (
-          (op.pid != "" and op.pid == p.pid) or
-          (p.number != null and op.number != null and op.number == p.number) or
-          (p.number == null and op.op == "open" and op.branch == p.branch)
-        )
-      }
-      if (doneOp != null and !pulled.any { q => q.number != null and q.number == p.number }) {
-        let q = p
-        if (doneOp!.op == "close") {
-          q.state = "CLOSED"
-          q.retired = true
-        } else {
-          q.lastSyncedRound = r.state.round.gate
-          if (doneOp!.fromHead != "") {
-            q.head = doneOp!.fromHead
-            q.pinnedHead = doneOp!.fromHead
-            q.lastSyncedHead = doneOp!.fromHead
-          }
-          if (doneOp!.title != null and doneOp!.title! != "") {
-            q.title = doneOp!.title!
-          }
-          if (doneOp!.base != null and doneOp!.base! != "") {
-            q.base = resolveBaseBranch(r.state, doneOp!.base!)
-          }
-          let l = layersOf(r.state).find { x => x.branch == q.branch }
-          let opAct = plannedActs.find { a => (q.number != null and a.number == q.number) or a.branch == q.branch }
-          if (doneOp!.body != null) {
-            q.body = if (q.descriptionPolicy == "preserve") { doneOp!.body! } else if (l != null) { layerDescriptionForBase(r.state, l!, q.base, doneOp!.body!) } else { doneOp!.body! }
-            if (doneOp!.images != "") { q.images = doneOp!.images }
-          } else if (r.state.stack == "unsupported" and q.descriptionPolicy != "preserve" and q.body != "" and (doneOp!.from != "" or (doneOp!.base != null and doneOp!.base! != "") or (opAct != null and (opAct!.action == "footer" or (opAct!.action == "edit" and opAct!.updateBody))))) {
-            q.body = syncDependsPrefix(r.state, q.base, q.body)
-          }
-          if (q.descriptionPolicy != "preserve" and l != null) {
-            q.lastSyncedFooter = footerFor(r.state, prov, l!, null)
-          }
-        }
-        q
-      } else { p }
-    }
-  }
-  r.state.pendingOps = []
-  # Drop unnumbered placeholders that now have numbered PRs.
-  let numberedBranches = r.state.prs.filter { p => p.number != null }.map { p => p.branch }
-  r.state.prs = r.state.prs.reject { p => p.number == null and numberedBranches.contains(p.branch) }
-  r.state.synced = r.state.round.gate
-  r.state.stackPending = false
-  r.state.pendingReopens = []
-  let link = o.stackLink
-  if (link != null) {
-    if (link == "linked" or link == "unsupported") {
-      r.state.stack = link
-      r = r.note(if (link == "linked") { "linked the pull requests as a stack (gh stack link)" } else { "stacked pull requests are not enabled on " + repoSlug(r.state.workstream.repo) + ": each pull request above the bottom says which it depends on" })
-    } else {
-      r = r.note("gh stack link failed: " + link)
-    }
-  }
-  if (link == "unsupported") {
-    # finishDelivery wrote "Depends on #N" onto open managed upper layers
-    # whose description needed updating (newly unsupported or changed dependency).
-    r.state.prs = r.state.prs.map { p =>
-      let l = layersOf(r.state).find { x => x.branch == p.branch }
-      if (l != null and p.state == "OPEN" and !p.retired and p.descriptionPolicy != "preserve" and pulled.any { q => q.number == p.number }) {
-        let hasOwnBody = l.body.trimSpace != ""
-        let wantDesc = if (hasOwnBody) { layerDescription(r.state, l) } else { "" }
-        let was = tracked(before, p)
-        if (before.stack != "unsupported" or was == null or (hasOwnBody and was.body != wantDesc) or pulled.any { q => q.number == p.number and q.body != "" }) {
-          let q = p
-          # Keep q.body empty when Fab does not own the PR body (adopted
-          # managed PRs keep their live human GitHub prose intact).
-          if (hasOwnBody) {
-            q.body = wantDesc
-          }
-          q.lastSyncedRound = r.state.round.gate
-          q.lastSyncedHead = if (l.head != "") { l.head } else { q.head }
-          q.lastSyncedFooter = footerFor(r.state, prov, l, null)
-          q
-        } else {
-          p
-        }
-      } else {
-        p
-      }
-    }
-  }
-  if (!opened.isEmpty) {
-    let what = if (opened.length == 1) { "draft pull request " + pullLabel(opened[0]!) + " is" } else { "draft pull requests " + opened.map { p => pullLabel(p) }.join(", ") + " are" }
-    r = r.note(what + " open: waiting on you to mark them ready and merge")
-  }
-  if (!pushedPRs.isEmpty) {
-    r = r.note("pushed updates to " + pushedPRs.map { p => pullLabel(p) }.join(", "))
-  }
-  if (!edited.isEmpty) {
-    r = r.note(`rewrote ${edited.map { p => pullLabel(p) }.join(", ")} for gate round ${toString(r.state.round.gate)}`)
-  }
-  if (!footered.isEmpty) {
-    r = r.note(`updated the footer on ${footered.map { p => pullLabel(p) }.join(", ")} for gate round ${toString(r.state.round.gate)}`)
-  }
-  if (!explicitClosed.isEmpty) {
-    r = r.note("closed " + explicitClosed.map { p => pullLabel(p) + " (" + p.branch + ")" }.join(", "))
-  }
-  # Only ask pr-closed for non-retired owned PRs closed externally.
-  let closed = activeOwnedLatestPulls(r.state).filter { p => p.state == "CLOSED" }
-  if (!closed.isEmpty) {
-    let which = closed.map { p => pullLabel(p) }.join(", ")
-    let branches = closed.map { p => p.branch }.join(", ")
-    let text = if (closed.length == 1) {
-      `Pull request ${which} was closed without merging. Reopen it, open a new pull request for ${branches}, or abandon the workstream?`
-    } else {
-      `Pull requests ${which} were closed without merging. Reopen them, open new pull requests for ${branches}, or abandon the workstream?`
-    }
-    return keepReporter(withReporter(r, o)).ask("pr-closed", text, ["Reopen", "Open a new PR", "Abandon"], "Reopen", true)
-  }
-  # External-only workstreams complete immediately once all delivery ops
-  # succeed and heads are verified (still publishing the final report).
-  if (isExternalOnly(r.state)) {
-    let extLabels = r.state.prs.filter { p => !p.retired and p.ownership == "external" }.map { p => pullLabel(p) }.uniq.join(", ")
-    return keepReporter(withReporter(r.move("done", "updated external pull request" + (if (extLabels.contains(",")) { "s " } else { " " }) + extLabels), o))
-  }
-  # Workstreams with no remaining non-retired owned PRs (e.g. explicitly closed)
-  # complete once all ops succeed.
-  if (!hasOwnedPull(r.state)) {
-    return keepReporter(withReporter(r.move("done", "pull request delivery complete"), o))
-  }
-  if (allOwnedMerged(r.state)) {
-    let ownedLabels = activeOwnedLatestPulls(r.state).map { p => pullLabel(p) }.join(", ")
-    return keepReporter(withReporter(r.move("done", (if (activeOwnedLatestPulls(r.state).length == 1) { "pull request " } else { "pull requests " }) + ownedLabels + " merged"), o))
-  }
-  keepReporter(withReporter(r, o))
+  keepReporter(withReporter(d, o))
 }
 
 # A reporter spawned by this step: recorded, and waited on. One that could
@@ -1551,707 +793,22 @@ let currentPulls(s: State!): [Pull!]! {
   layersOf(s).map { l => latestPull(s, l.branch) }.filter { p => p != null }.map { p => p! }
 }
 
-# Active non-retired latest owned PRs (for merge completion and pr-closed checks).
-let activeOwnedLatestPulls(s: State!): [Pull!]! {
-  let branches: [String!]! = []
-  s.prs.filter { p => !p.retired and isOwnedPull(p) and p.branch != "" }.each { p =>
-    if (!branches.contains(p.branch)) { branches += [p.branch] }
-  }
-  branches.map { br =>
-    s.prs.filter { p => p.branch == br and !p.retired and isOwnedPull(p) and p.number != null }.takeLast[0]
-  }.filter { p => p != null }.map { p => p! }
-}
-
-# True when the workstream has owned PRs and every non-retired owned PR has merged.
-let allOwnedMerged(s: State!): Boolean! {
-  let hasPendingOpen = s.pendingOps.any { op => op.op == "open" }
-  if (hasPendingOpen) { return false }
-  let ownedBranches: [String!]! = []
-  s.prs.filter { p => !p.retired and isOwnedPull(p) and p.branch != "" }.each { p =>
-    if (!ownedBranches.contains(p.branch)) { ownedBranches += [p.branch] }
-  }
-  if (ownedBranches.isEmpty) { return allMerged(s) }
-  ownedBranches.all { br =>
-    let p = s.prs.filter { q => q.branch == br and !q.retired and isOwnedPull(q) and q.number != null }.takeLast[0]
-    let l = layersOf(s).find { x => x.branch == br }
-    if (p == null) { false } else if (l != null) { isMergedLayer(s, l!) } else { p!.state == "MERGED" }
-  }
-}
-
-# Every layer's latest pull request merged at the layer's head.
-let allMerged(s: State!): Boolean! {
-  layersOf(s).all { l => isMergedLayer(s, l) }
-}
-
 let isOwnedPull(p: Pull!): Boolean! {
   p.ownership == "" or p.ownership == "owned"
 }
 
-let isCreatedBranchPull(p: Pull!): Boolean! {
-  if (p.createdBranch != null) { p.createdBranch! } else { isOwnedPull(p) }
-}
-
-let pullId(p: Pull!, fallbackRepo: String!): String! {
-  let r = repoSlug(if (p.repo != "") { p.repo } else { fallbackRepo })
-  if (p.number != null) {
-    `pr:${r}#${toString(p.number)}`
-  } else {
-    `new:${p.branch}`
-  }
-}
-
-# Migrate legacy schema-1 PR records on decode so running/done workstreams
-# get explicit identity, ownership, descriptionPolicy, createdBranch and
-# per-PR sync metadata without losing data.
 let migrateState(s: State!): State! {
-  # Older assignments didn't distinguish Retry from Steer. Don't revive
-  # destructive ops already discarded under the previous rules.
-  if (s.round.closeFloor == null) { s.round.closeFloor = s.round.assignment }
-  if (s.prs.isEmpty) { return s }
-  let wsRepo = repoSlug(s.workstream.repo)
-  let next = s
-  # Pass 1: normalize identity, policy, and sync counters.
-  next.prs = next.prs.map { p =>
-    let r = if (p.repo != "") { repoSlug(p.repo) } else { wsRepo }
-    let q = p
-    if (q.repo == "") { q.repo = r }
-    if (q.headRepo == "") { q.headRepo = r }
-    if (q.ownership == "") { q.ownership = "owned" }
-    if (q.descriptionPolicy == "") {
-      q.descriptionPolicy = if (q.ownership == "external") { "preserve" } else { "managed" }
-    }
-    if (q.createdBranch == null) {
-      q.createdBranch = q.ownership == "owned"
-    }
-    if (q.pid == "" or (q.number != null and q.pid.hasPrefix("new:"))) {
-      q.pid = pullId(q, wsRepo)
-    }
-    if (q.pinnedHead == "" and q.head != "" and q.number != null) {
-      q.pinnedHead = q.head
-    }
-    let layer = if (next.plan != null) { next.plan!.layers.find { l => l.branch == q.branch } } else { null }
-    if (q.lastSyncedRound == null) {
-      q.lastSyncedRound = if (q.number != null) { next.synced } else { 0 }
-    }
-    let syncedRound = q.lastSyncedRound ?? 0
-    if (syncedRound > 0 and q.lastSyncedHead == "") {
-      q.lastSyncedHead = if (q.head != "") { q.head } else if (layer != null) { layer.head } else { "" }
-    }
-    if (q.lastReviewedHead == "" and next.lastGate != null) {
-      if (layer != null and layer.head != "") {
-        q.lastReviewedHead = layer.head
-      } else if (q.head != "") {
-        q.lastReviewedHead = q.head
-      }
-    }
-    q
+  s.prs = s.prs.filter { p => p.number != null }.map { p =>
+    if (p.repo == "") { p.repo = repoSlug(s.workstream.repo) }
+    if (p.headRepo == "") { p.headRepo = p.repo }
+    if (p.ownership == "") { p.ownership = "owned" }
+    if (p.descriptionPolicy == "") { p.descriptionPolicy = if (isOwnedPull(p)) { "managed" } else { "preserve" } }
+    p.pid = `pr:${p.repo}#${p.number!}`
+    if (p.pinnedHead == "") { p.pinnedHead = p.head }
+    if (p.priorBase == "") { p.priorBase = p.base }
+    p
   }
-  # Pass 2: populate missing synced title/body/images on legacy synced PRs,
-  # but only when no newer build or gate has occurred since syncedRound (so an
-  # upgraded running workstream never mistakes a new round's plan for already-
-  # synced PR text).
-  next.prs = next.prs.map { p =>
-    let syncedRound = p.lastSyncedRound ?? 0
-    let layer = if (next.plan != null) { next.plan!.layers.find { l => l.branch == p.branch } } else { null }
-    if (syncedRound > 0 and syncedRound >= next.round.gate and next.round.build <= syncedRound and p.descriptionPolicy != "preserve" and layer != null) {
-      let q = p
-      if (q.title == "" and layer.title.trimSpace != "") { q.title = layerTitle(next, layer) }
-      if (q.body == "" and layer.body.trimSpace != "") { q.body = layerDescription(next, layer) }
-      if (q.images == "") { q.images = layerImages(next, layer) }
-      q
-    } else {
-      p
-    }
-  }
-  next
-}
-
-let isMergedLayer(s: State!, l: Layer!): Boolean! {
-  let p = latestPull(s, l.branch)
-  if (p == null or p.state != "MERGED") { return false }
-  let prSynced = p.lastSyncedRound ?? s.synced
-  # An owner update can change the merged SHA. Never infer new work from a
-  # mismatch once this round is synced, in a retired prefix, or on an external PR.
-  if (s.synced >= s.round.gate or prSynced >= s.round.gate or l.layer <= mergedPrefix(s).length or p.ownership == "external") {
-    return true
-  }
-  p.head != "" and l.head == p.head
-}
-
-let attachableInBody(body: String!): [String!]! {
-  body.matchAll(`!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)`).map { m => m.captures[0] ?? "" }.filter { p =>
-    p != "" and !p.containsMatch(`^[a-zA-Z][a-zA-Z0-9+.-]*:`) and !p.hasPrefix("/") and !p.hasPrefix("#") and
-      p.length <= 200 and p.containsMatch(`^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$`) and
-      !p.contains("..") and p.toLower.containsMatch(`\.(png|jpe?g|gif|webp)$`)
-  }.uniq
-}
-
-let layerImages(s: State!, l: Layer!): String! {
-  if (attachableInBody(l.body).isEmpty) { return "" }
-  if (l.images != "") { return l.images }
-  let p = s.plan
-  if (p != null and p.byBuilder) { p.images } else { "" }
-}
-
-let stripTraces(text: String!): String! {
-  text.split("\n").reject { line => line.hasPrefix("Traces: ") }.join("\n").replaceMatches(`\n{3,}`, with: "\n\n").trimSpace
-}
-
-let prHasNewFindings(s: State!, l: Layer!, syncedRound: Int!): Boolean! {
-  let gs = gatesOf(s)
-  let branches = layersOf(s).map { x => x.branch }
-  let newer = gs.filter { g => g.round > syncedRound }
-  if (newer.any { g =>
-    let lf = layerFindings(g, l, branches)
-    !lf.own.isEmpty or !lf.other.isEmpty
-  }) {
-    return true
-  }
-  let earlier = gs.filter { g => g.round <= syncedRound }
-  newer.any { g =>
-    let rev = g.review
-    if (rev != null) {
-      rev.verification.any { v =>
-        let src = earlier.find { eg => eg.round == v.round }
-        if (src != null) {
-          let lf = layerFindings(src, l, branches)
-          (lf.own + lf.other).any { f => f.number == v.finding }
-        } else { false }
-      }
-    } else {
-      earlier.any { eg =>
-        let res = resolvedAfter(s, eg.round)
-        let lf = layerFindings(eg, l, branches)
-        (lf.own + lf.other).any { f => res.contains(f.number) }
-      }
-    }
-  }
-}
-
-let prTextChanged(s: State!, l: Layer!, p: Pull!): Boolean! {
-  let hasTitle = l.title.trimSpace != ""
-  let hasBody = l.body.trimSpace != ""
-  let wantTitle = layerTitle(s, l)
-  let wantDesc = layerDescription(s, l)
-  let wantImages = layerImages(s, l)
-  let wantBase = layerBaseFor(s, l)
-  let baseChanged = p.base != "" and wantBase != p.base
-  # For an already-numbered PR without a Fab-authored body/title (e.g. a
-  # seeded PR adopted with manageDescription: true), never treat empty text
-  # or "(No description supplied.)" as a text change that wipes GitHub prose.
-  let titleDiffers = if (p.number != null and !hasTitle) { false } else { wantTitle != p.title }
-  let bodyDiffers = if (p.number != null and !hasBody) { false } else { wantDesc != p.body }
-  let depBodyDiffers = s.stack == "unsupported" and baseChanged and (p.number == null or hasBody)
-  titleDiffers or
-    bodyDiffers or
-    (wantImages != "" and wantImages != p.images) or
-    depBodyDiffers
-}
-
-let prNeedsFooter(s: State!, l: Layer!, p: Pull!): Boolean! {
-  if (s.synced >= s.round.gate) { return false }
-  let syncedRound = p.lastSyncedRound ?? s.synced
-  if (syncedRound >= s.round.gate) { return false }
-  let headChanged = l.head != "" and (p.lastSyncedHead == "" or l.head != p.lastSyncedHead)
-  let wantBase = layerBaseFor(s, l)
-  let baseChanged = p.base != "" and wantBase != p.base
-  let singlePR = layersOf(s).length == 1
-  let gs = gatesOf(s)
-  let incomplete = gs.isEmpty or gs[gs.length - 1]!.round != s.round.gate
-  if (headChanged or baseChanged or singlePR or prHasNewFindings(s, l, syncedRound) or (incomplete and (headChanged or singlePR))) {
-    return true
-  }
-  if (p.lastSyncedFooter != "") {
-    if (stripTraces(footerFor(s, Provenance(), l, p)) != stripTraces(p.lastSyncedFooter)) {
-      return true
-    }
-  }
-  false
-}
-
-# What a tick in deliver does for one layer, from the state alone:
-# - "open": no pull request yet; a follow-up past the merged head outside
-#   the retired prefix; or a settled closure (ticks wait for its answer);
-# - "reopen": the last one was closed and the owner asked to reopen it;
-# - "edit": it is open (managed) and its title, body, attachments, or
-#   unsupported-stack dependency changed since last sync;
-# - "footer": it is open (managed) and only findings, traces, base, or head
-#   changed since last sync (footer-only update; preserves title/body edits);
-# - "view": it is open and untouched (or `preserve`, or round already synced):
-#   read its state only;
-# - "merged": delivered, including every retired stack layer. After the
-#   entire stack merges a new plan starts with fresh branch names.
-let layerAction(s: State!, l: Layer!, reopen: Boolean!): String! {
-  let p = latestPull(s, l.branch)
-  if (p == null) {
-    return "open"
-  }
-  if (p.retired) {
-    return "merged"
-  }
-  if (p.state == "MERGED") {
-    return if (isMergedLayer(s, l)) { "merged" } else { "open" }
-  }
-  if (p.state == "CLOSED") {
-    return if (reopen or s.pendingReopens.contains(p.number!)) { "reopen" } else { "open" }
-  }
-  if (p.descriptionPolicy == "preserve" or s.synced >= s.round.gate) {
-    return "view"
-  }
-  let syncedRound = p.lastSyncedRound ?? s.synced
-  if (prTextChanged(s, l, p) and syncedRound < s.round.gate) {
-    return "edit"
-  }
-  if (prNeedsFooter(s, l, p)) {
-    return "footer"
-  }
-  "view"
-}
-
-let layerDeliverAction(s: State!, l: Layer!, p: Provenance!, reopen: Boolean!): LayerAction! {
-  let a = layerAction(s, l, reopen)
-  let pr = latestPull(s, l.branch)
-  let policy = if (pr != null and pr.descriptionPolicy != "") { pr.descriptionPolicy } else { "managed" }
-  let owner = if (pr != null and pr.ownership != "") { pr.ownership } else { "owned" }
-  let n: Int = if (pr != null and (a == "edit" or a == "footer" or a == "view" or a == "reopen")) { pr.number } else { null }
-  let pid = if (pr != null and pr.pid != "") { pr.pid } else { `new:${l.branch}` }
-  # Never synthesize "(No description supplied.)" as a replacement description
-  # for an already-numbered PR whose body was not authored by Fab.
-  let hasOwnBody = pr == null or pr.number == null or l.body.trimSpace != ""
-  let desc = if (hasOwnBody) { layerDescription(s, l) } else { "" }
-  let foot = if (policy == "preserve") { "" } else { footerFor(s, p, l, if (a == "view") { pr } else { null }) }
-  let full = if (foot == "") { desc } else if (desc == "") { foot } else { [desc, "", foot].join("\n") }
-  let baseBr = layerBaseFor(s, l)
-  let imgs = layerImages(s, l)
-  LayerAction(
-    pid: pid,
-    layer: l.layer,
-    repo: prRepo(s, pr),
-    headRepo: prHeadRepo(s, pr),
-    branch: l.branch,
-    base: baseBr,
-    action: a,
-    number: n,
-    title: layerTitle(s, l),
-    body: full,
-    description: desc,
-    footer: foot,
-    descriptionPolicy: policy,
-    ownership: owner,
-    fromHead: l.head,
-    updateTitle: a == "open" or a == "edit",
-    updateBody: a == "open" or a == "edit" or a == "body" or a == "footer",
-    updateBase: a == "open" or (pr != null and pr.base != "" and baseBr != pr.base),
-    images: imgs,
-    pushed: true,
-    cleaned: true,
-  )
-}
-
-# Build a LayerAction from a materialized PendingOp (open / update / close).
-let pendingOpDeliverAction(s: State!, op: PendingOp!, layerNum: Int!, p: Provenance!, reopen: Boolean!): LayerAction! {
-  let wsRepo = repoSlug(s.workstream.repo)
-  if (op.op == "close") {
-    let pr = s.prs.find { x => (op.number != null and x.number == op.number) or (op.pid != "" and x.pid == op.pid) }
-    let policy = if (pr != null and pr.descriptionPolicy != "") { pr.descriptionPolicy } else { "managed" }
-    let owner = if (pr != null and pr.ownership != "") { pr.ownership } else { "owned" }
-    return LayerAction(
-      pid: if (op.pid != "") { op.pid } else if (pr != null) { pr.pid } else { "" },
-      layer: 0,
-      repo: if (op.repo != "") { op.repo } else { prRepo(s, pr) },
-      headRepo: if (op.headRepo != "") { op.headRepo } else { prHeadRepo(s, pr) },
-      branch: op.branch,
-      base: if (pr != null) { pr.base } else { "" },
-      action: if (op.applied) { "view" } else { "close" },
-      number: op.number ?? (if (pr != null) { pr.number } else { null }),
-      title: if (pr != null) { pr.title } else { "" },
-      body: op.reason,
-      descriptionPolicy: policy,
-      ownership: owner,
-      pushed: true,
-      applied: op.applied,
-      cleaned: true,
-    )
-  }
-  let l = layersOf(s).find { x => x.branch == op.branch } ?? Layer(
-    layer: layerNum,
-    branch: op.branch,
-    base: op.base ?? s.workstream.base,
-    title: op.title ?? "",
-    body: op.body ?? "",
-    head: op.fromHead,
-    images: op.images,
-  )
-  if (op.op == "open") {
-    let existing = latestPull(s, op.branch)
-    let baseBr = resolveBaseBranch(s, op.base ?? l.base)
-    let desc = layerDescriptionForBase(s, l, baseBr, op.body ?? l.body)
-    let foot = footerFor(s, p, l, null)
-    let full = if (foot == "") { desc } else { [desc, "", foot].join("\n") }
-    let alreadyOpen = op.applied and existing != null and existing.state == "OPEN"
-    let act = if (alreadyOpen) { "view" } else if (existing != null and existing.state == "CLOSED" and (reopen or s.pendingReopens.contains(existing.number!))) { "reopen" } else { "open" }
-    return LayerAction(
-      pid: if (existing != null and existing.number != null) { existing.pid } else { `new:${op.branch}` },
-      layer: layerNum,
-      repo: if (op.repo != "") { op.repo } else { wsRepo },
-      headRepo: if (op.headRepo != "") { op.headRepo } else { builderHeadRepo(s) },
-      branch: op.branch,
-      base: baseBr,
-      action: act,
-      number: if (alreadyOpen or act == "reopen") { existing.number } else { null },
-      title: op.title ?? layerTitle(s, l),
-      body: full,
-      description: desc,
-      footer: foot,
-      descriptionPolicy: "managed",
-      ownership: "owned",
-      fromHead: op.fromHead,
-      updateTitle: act == "open",
-      updateBody: act == "open",
-      updateBase: act == "open",
-      images: op.images,
-      pushed: true,
-      applied: op.applied,
-      cleaned: true,
-    )
-  }
-  # op.op == "update"
-  let pr = s.prs.find { x => (op.number != null and x.number == op.number) or (op.pid != "" and x.pid == op.pid) } ?? latestPull(s, op.branch)
-  let policy = if (pr != null and pr.descriptionPolicy != "") { pr.descriptionPolicy } else if (pr != null and pr.ownership == "external") { "preserve" } else { "managed" }
-  let owner = if (pr != null and pr.ownership != "") { pr.ownership } else { "owned" }
-  let curBase = if (pr != null and pr.base != "") { pr.base } else { s.workstream.base }
-  let targetBase = resolveBaseBranch(s, if (op.base != null) { op.base! } else { curBase })
-  let hasTitle = op.title != null
-  let hasBody = op.body != null
-  let hasBase = targetBase != curBase
-  let hasStage = op.from != ""
-  let prSynced = if (pr != null) { pr.lastSyncedRound ?? s.synced } else { 0 }
-  let headMoved = op.fromHead != "" and (pr == null or pr.lastSyncedHead == "" or op.fromHead != pr.lastSyncedHead)
-  let needsFoot = policy != "preserve" and (hasStage or headMoved or hasBase or prHasNewFindings(s, l, prSynced))
-  let allDone = (!hasStage or (op.pushed and op.cleaned)) and op.applied
-  let act = if (allDone) {
-    "view"
-  } else if (hasTitle or hasBody or hasBase) {
-    "edit"
-  } else if (needsFoot) {
-    "footer"
-  } else if (hasStage) {
-    "push"
-  } else {
-    "view"
-  }
-  let desc = if (hasBody) {
-    if (policy == "preserve") { op.body! } else { layerDescriptionForBase(s, l, targetBase, op.body!) }
-  } else { "" }
-  let foot = if (policy == "preserve") { "" } else if (hasBody or needsFoot) { footerFor(s, p, l, null) } else { "" }
-  let full = if (hasBody and foot != "") { [desc, "", foot].join("\n") } else if (hasBody) { desc } else { foot }
-  LayerAction(
-    pid: if (pr != null and pr.pid != "") { pr.pid } else { op.pid },
-    layer: layerNum,
-    repo: if (op.repo != "") { op.repo } else { prRepo(s, pr) },
-    headRepo: if (op.headRepo != "") { op.headRepo } else { prHeadRepo(s, pr) },
-    branch: op.branch,
-    base: targetBase,
-    action: act,
-    number: op.number ?? (if (pr != null) { pr.number } else { null }),
-    title: op.title ?? (if (pr != null) { pr.title } else { "" }),
-    body: full,
-    description: desc,
-    footer: foot,
-    descriptionPolicy: policy,
-    ownership: owner,
-    from: op.from,
-    fromHead: op.fromHead,
-    expectedHead: op.expectedHead,
-    rebase: op.rebase,
-    updateTitle: hasTitle,
-    updateBody: hasBody or (policy != "preserve" and needsFoot),
-    updateBase: hasBase,
-    images: if (hasBody) { op.images } else { "" },
-    pushed: op.pushed or !hasStage,
-    applied: op.applied,
-    cleaned: op.cleaned or !hasStage,
-  )
-}
-
-# Refuse delivery when any unapplied update op targets a PR that is no longer
-# OPEN (e.g. merged or closed during Build/Gate, discovered by refreshMerges).
-let staleUpdateOpError(s: State!): String {
-  let bad = s.pendingOps.find { op =>
-    if (op.op != "update" or op.applied) {
-      false
-    } else {
-      let pr = s.prs.find { x => (op.number != null and x.number == op.number) or (op.pid != "" and x.pid == op.pid) } ?? latestPull(s, op.branch)
-      pr != null and pr.state != "" and pr.state != "OPEN"
-    }
-  }
-  if (bad == null) { return null }
-  let op = bad!
-  let pr = (s.prs.find { x => (op.number != null and x.number == op.number) or (op.pid != "" and x.pid == op.pid) } ?? latestPull(s, op.branch))!
-  if (op.from != "" and !op.pushed) {
-    return `PR ${pullLabel(pr)} is ${pr.state} (not OPEN): refusing to push staged commits from ${op.from}`
-  }
-  `PR ${pullLabel(pr)} is ${pr.state} (not OPEN): cannot apply update`
-}
-
-# What a tick in deliver does with gh, in topological dependency order (base
-# before dependent), with explicit closes last. Omitting a tracked PR never
-# closes it. Merge polls only inspect owned PRs.
-let deliverActions(s: State!, p: Provenance!, reopen: Boolean!): [LayerAction!]! {
-  if (!s.pendingOps.isEmpty) {
-    let wsRepo = repoSlug(s.workstream.repo)
-    let closes = s.pendingOps.filter { op => op.op == "close" }
-    let closingIds = closes.map { c => c.pid }
-    let nonCloseOps = s.pendingOps.filter { op => op.op != "close" }
-    let openTracked = activeOpenPulls(s).filter { pr => pr.number != null and !closingIds.contains(pullId(pr, wsRepo)) }
-    # Build graph of active open tracked PRs + pending opens in topological order.
-    let graphEdges: [GraphEdge!]! = []
-    openTracked.each { pr =>
-      let op = nonCloseOps.find { x => (x.pid != "" and x.pid == pr.pid) or (x.number != null and x.number == pr.number) }
-      let rawBase = if (op != null and op.base != null) { op.base! } else { pr.base }
-      graphEdges += [GraphEdge(branch: pr.branch, base: resolveBaseBranch(s, rawBase))]
-    }
-    nonCloseOps.filter { op => op.op == "open" }.each { op =>
-      if (!graphEdges.any { e => e.branch == op.branch }) {
-        graphEdges += [GraphEdge(branch: op.branch, base: resolveBaseBranch(s, op.base ?? s.workstream.base))]
-      }
-    }
-    let topo = topoOrderBranches(graphEdges)
-    let ordered = if (topo.cycle.isEmpty) { topo.order } else { graphEdges.map { e => e.branch } }
-    let out: [LayerAction!]! = []
-    ordered.each { br, idx =>
-      let op = nonCloseOps.find { x => x.branch == br }
-      if (op != null) {
-        out += [pendingOpDeliverAction(s, op!, idx + 1, p, reopen)]
-      } else {
-        let pr = openTracked.find { x => x.branch == br }
-        if (pr != null and isOwnedPull(pr!)) {
-          let l = layersOf(s).find { x => x.branch == br } ?? Layer(layer: idx + 1, branch: br, base: pr!.base, title: pr!.title, body: pr!.body, head: pr!.head, images: pr!.images)
-          out += [layerDeliverAction(s, l, p, reopen)]
-        }
-      }
-    }
-    closes.each { c =>
-      out += [pendingOpDeliverAction(s, c, 0, p, reopen)]
-    }
-    return out
-  }
-  # No pendingOps: either direct-push owned PRs, legacy plan, or merge polling.
-  let ls = layersOf(s)
-  let out: [LayerAction!]! = []
-  ls.each { l =>
-    let pr = latestPull(s, l.branch)
-    # Retired PRs are skipped; untouched open external PRs are never polled
-    # once there are no pending ops targeting them.
-    if (pr != null and (pr.retired or (pr.ownership == "external" and pr.state != "MERGED" and s.synced >= s.round.gate))) {
-      # skip
-    } else {
-      out += [layerDeliverAction(s, l, p, reopen)]
-    }
-  }
-  # Keep polling any open owned PRs omitted from a legacy plan (never close or edit them!).
-  let listed = out.map { a => a.branch }
-  s.prs.filter { x =>
-    x.number != null and !x.retired and isOwnedPull(x) and (x.state == "OPEN" or x.state == "") and !listed.contains(x.branch)
-  }.each { x =>
-    out += [LayerAction(
-      pid: x.pid,
-      layer: 0,
-      repo: prRepo(s, x),
-      headRepo: prHeadRepo(s, x),
-      branch: x.branch,
-      base: x.base,
-      action: "view",
-      number: x.number,
-      title: x.title,
-      descriptionPolicy: if (x.descriptionPolicy != "") { x.descriptionPolicy } else { "managed" },
-      ownership: x.ownership,
-      pushed: true,
-      cleaned: true,
-    )]
-  }
-  out
-}
-
-# The branch a layer's pull request merges into: explicit graph base when
-# recorded (resolving merged PR bases to workstream.base), else legacy
-# positional stack lookup.
-let layerBaseFor(s: State!, l: Layer!): String! {
-  if (l.base != "") {
-    return resolveBaseBranch(s, l.base)
-  }
-  layerBase(s, l.layer)
-}
-
-# Legacy positional base lookup for layers without an explicit Layer.base.
-let layerBase(s: State!, layer: Int!): String! {
-  let ls = layersOf(s)
-  let below = ls.filter { l => l.layer < layer and !isMergedLayer(s, l) }.takeLast[0]
-  if (below != null) { below.branch } else { s.workstream.base }
-}
-
-let layerTitle(s: State!, l: Layer!): String! {
-  let t = l.title.trimSpace
-  if (t != "") {
-    return t
-  }
-  if (s.workstream.title.trimSpace == "") { s.workstream.wsid } else { s.workstream.title.trimSpace }
-}
-
-# Reconcile a Fab-authored PR body's leading "Depends on #N" line on
-# stack=="unsupported" without ever synthesizing "(No description supplied.)"
-# for adopted/empty bodies.
-let syncDependsPrefix(s: State!, baseBr: String!, existingBody: String!): String! {
-  let own = stripDependsPrefix(existingBody.trimSpace).trimSpace
-  if (own == "") { return "" }
-  if (s.stack == "unsupported" and baseBr != "") {
-    let bp = latestPull(s, baseBr)
-    if (bp != null and bp.state == "OPEN" and !bp.retired and bp.number != null) {
-      return [dependsLine(bp.number!), "", own].join("\n")
-    }
-  }
-  own
-}
-
-let layerDescriptionForBase(s: State!, l: Layer!, baseBr: String!, rawBody: String!): String! {
-  let own = stripDependsPrefix(rawBody.trimSpace).trimSpace
-  let text = if (own != "") { own } else { "(No description supplied.)" }
-  let parts: [String!]! = []
-  if (s.stack == "unsupported") {
-    let bp = latestPull(s, baseBr)
-    if (bp != null and bp.state == "OPEN" and !bp.retired) {
-      parts += [dependsLine(bp.number ?? 0), ""]
-    }
-  }
-  (parts + [text]).join("\n")
-}
-
-# Only the planned description is public. Never fall back to a private
-# builder report or the owner's brief.
-let layerDescription(s: State!, l: Layer!): String! {
-  layerDescriptionForBase(s, l, layerBaseFor(s, l), l.body)
-}
-
-let layerBody(s: State!, l: Layer!, p: Provenance!): String! {
-  let pr = latestPull(s, l.branch)
-  if (pr != null and pr.descriptionPolicy == "preserve") {
-    return layerDescription(s, l)
-  }
-  [layerDescription(s, l), "", footer(s, p, l)].join("\n")
-}
-
-let dependsLine(number: Int!): String! {
-  `Depends on #${toString(number)}`
-}
-
-# The state's entry for this pull request (by number), if it has one.
-let tracked(s: State!, pr: Pull!): Pull {
-  s.prs.find { p => p.number != null and p.number == pr.number }
-}
-
-# Merge live GitHub fields from `incoming` into `existing` (or a matching
-# unnumbered placeholder), preserving policy and per-PR sync metadata.
-let mergePull(s: State!, existing: Pull, incoming: Pull!): Pull! {
-  let wsRepo = repoSlug(s.workstream.repo)
-  let base = existing ?? s.prs.find { p => p.number == null and p.branch == incoming.branch }
-  let repo = if (incoming.repo != "") { repoSlug(incoming.repo) } else if (base != null and base.repo != "") { repoSlug(base.repo) } else { wsRepo }
-  let out = if (base != null) { base } else {
-    Pull(
-      repo: repo,
-      headRepo: repo,
-      branch: incoming.branch,
-      ownership: if (incoming.ownership != "") { incoming.ownership } else { "owned" },
-      descriptionPolicy: if (incoming.descriptionPolicy != "") { incoming.descriptionPolicy } else { "managed" },
-      createdBranch: if (incoming.createdBranch != null) { incoming.createdBranch } else { true },
-      lastSyncedRound: incoming.lastSyncedRound ?? 0,
-    )
-  }
-  out.repo = repo
-  if (incoming.headRepo != "") { out.headRepo = repoSlug(incoming.headRepo) } else if (out.headRepo == "") { out.headRepo = repo }
-  if (incoming.branch != "") { out.branch = incoming.branch }
-  if (incoming.base != "") { out.base = incoming.base }
-  if (incoming.layer != 0) { out.layer = incoming.layer }
-  if (incoming.title != "" and out.title == "") { out.title = incoming.title }
-  if (incoming.body != "") { out.body = incoming.body }
-  if (incoming.number != null) { out.number = incoming.number }
-  if (incoming.url != null and incoming.url != "") { out.url = incoming.url }
-  if (incoming.state != "") { out.state = incoming.state }
-  out.draft = incoming.draft
-  if (incoming.head != "") { out.head = incoming.head }
-  if (incoming.pinnedHead != "") { out.pinnedHead = incoming.pinnedHead }
-  # Fab policy fields (ownership, descriptionPolicy, createdBranch, assigned)
-  # belong to state.prs, not live GitHub reads; only fill when unset on existing.
-  if (out.ownership == "" and incoming.ownership != "") { out.ownership = incoming.ownership }
-  if (out.descriptionPolicy == "" and incoming.descriptionPolicy != "") { out.descriptionPolicy = incoming.descriptionPolicy }
-  if (out.createdBranch == null and incoming.createdBranch != null) { out.createdBranch = incoming.createdBranch }
-  if (out.assigned == null and incoming.assigned != null) { out.assigned = incoming.assigned }
-  if (incoming.retired) { out.retired = true }
-  if (incoming.lastReviewedHead != "") { out.lastReviewedHead = incoming.lastReviewedHead }
-  if (incoming.lastSyncedHead != "") { out.lastSyncedHead = incoming.lastSyncedHead }
-  if (incoming.lastSyncedRound != null) { out.lastSyncedRound = incoming.lastSyncedRound }
-  if (incoming.images != "") { out.images = incoming.images }
-  if (incoming.lastSyncedFooter != "") { out.lastSyncedFooter = incoming.lastSyncedFooter }
-  out.pid = pullId(out, wsRepo)
-  out
-}
-
-let withMergedPull(d: Step!, merged: Pull!): Step! {
-  let r = d
-  if (tracked(r.state, merged) != null) {
-    r.state.prs = r.state.prs.map { p => if (p.number != null and p.number == merged.number) { merged } else { p } }
-    return r
-  }
-  r.state.prs = r.state.prs + [merged]
-  r
-}
-
-# Record a pull request's latest state: replace its entry (by number), or
-# add it (a new pull request for a layer, or for a branch whose last one
-# merged), preserving policy and sync metadata.
-let withPull(d: Step!, pr: Pull!): Step! {
-  let merged = mergePull(d.state, tracked(d.state, pr), pr)
-  withMergedPull(d, merged)
-}
-
-# state.prs with an entry, not opened yet, for each current layer that has
-# none, and without the not-opened entries of branches no longer planned.
-let placeholders(s: State!): [Pull!]! {
-  let ls = layersOf(s)
-  let opened = s.prs.filter { p => p.number != null }
-  let kept = s.prs.filter { p => p.number != null or (ls.any { l => l.branch == p.branch } and !opened.any { q => q.branch == p.branch }) }
-  let missing = ls.filter { l => kept.find { p => p.branch == l.branch } == null }
-  let slug = repoSlug(s.workstream.repo)
-  kept.map { p =>
-    let l = ls.find { x => x.branch == p.branch }
-    if (p.number == null and l != null) {
-      let q = p
-      q.pid = `new:${l.branch}`
-      if (q.repo == "") { q.repo = slug }
-      if (q.headRepo == "") { q.headRepo = q.repo }
-      if (q.ownership == "") { q.ownership = "owned" }
-      if (q.descriptionPolicy == "") { q.descriptionPolicy = "managed" }
-      if (q.createdBranch == null) { q.createdBranch = true }
-      if (q.lastSyncedRound == null) { q.lastSyncedRound = 0 }
-      q.layer = l.layer
-      q.base = layerBase(s, l.layer)
-      q
-    } else {
-      p
-    }
-  } + missing.map { l =>
-    Pull(
-      pid: `new:${l.branch}`,
-      repo: slug,
-      headRepo: slug,
-      branch: l.branch,
-      base: layerBase(s, l.layer),
-      layer: l.layer,
-      ownership: "owned",
-      descriptionPolicy: "managed",
-      createdBranch: true,
-      lastSyncedRound: 0,
-    )
-  }
+  s
 }
 
 let abandon(d: Step!): Step! {
@@ -2267,22 +824,6 @@ let abandon(d: Step!): Step! {
   r
 }
 
-# These answers need fresh draft/base information before deciding whether
-# to ask for approval. A failed refresh must retry here, not at the write.
-let deliveryEntryReason(s: State!, e: Event!): String {
-  if (e.kind != "answered") { return null }
-  let q = questionOf(s, e.question ?? "")
-  if (q == null) { return null }
-  let i = optionIndex(q, e.answer ?? "")
-  if (q.kind == "failed" and i != 1 and s.failure.beforePreview == true) {
-    return "the owner asked to retry delivery"
-  }
-  if (i != 1) { return null }
-  if (q.kind == "gate-cap") { return "the owner chose to deliver despite the gate" }
-  if (q.kind == "gate-incomplete" and !s.workstream.reviewOnly) { return "the owner chose to deliver without a gate verdict" }
-  null
-}
-
 let answered(d: Step!, e: Event!, o: Observed!, prov: Provenance! = Provenance()): Step! {
   let id = e.question ?? ""
   let q = questionOf(d.state, id)
@@ -2293,55 +834,23 @@ let answered(d: Step!, e: Event!, o: Observed!, prov: Provenance! = Provenance()
   let answer = (e.answer ?? "").trimSpace
   let i = optionIndex(q, answer)
   let receipt = `${id} answered: ${answer}`
-  if (q.kind == "delivery-preview" and i == 1) {
-    let g = guidanceOf(d.state, e)
-    if (g == "") { return d.note("steer from delivery preview requires guidance text") }
-    # steered needs the open preview to discard rejected operations.
-    return steered(d.note(receipt), Event(kind: "steer", text: g), o)
-  }
   let r = d.closeQuestion(id).note(receipt)
-  let entry = deliveryEntryReason(d.state, e)
-  if (entry != null) {
-    if (o.error != null) {
-      let failed = r.fail("deliver", o.error!)
-      failed.state.failure = Failure(phase: "deliver", error: o.error!, beforePreview: true)
-      return failed
-    }
-    return enterDeliver(r, entry)
-  }
   let ignored = if (i == null and answer != "") { `the free text of ${id} has nothing to guide here: ignored` } else { "" }
   if (q.kind == "failed" or q.kind == "dispatch-lost") {
     return retrying(r, o, i, guidanceOf(d.state, e))
   }
   if (q.kind == "gate-cap") {
-    if (i == 2) {
-      return abandon(r)
+    let choice = q.options[i ?? 0] ?? "Keep fixing"
+    if (choice == "Abandon" or choice == "Stop") { return d }
+    if (choice == "Mark ready anyway" or choice == "Leave as draft") {
+      r.state.publication = choice
+      return enterDeliver(r, choice + " despite BLOCK")
     }
     r.state.ownerRepair = OwnerRepair(round: r.state.round.gate, guidance: guidanceOf(d.state, e), briefLength: r.state.workstream.brief.length)
     r.state.pendingKickback = true
     return kickBack(r, o, "the owner kicked it back once more")
   }
-  if (q.kind == "delivery-preview") {
-    if (i == 2) {
-      return abandon(r)
-    }
-    return r.andTick
-  }
-  if (q.kind == "pr-closed") {
-    if (i == 2) {
-      return abandon(r)
-    }
-    # A poll may stop before reaching the closed PRs. Preserve Reopen
-    # through automatic ticks and a poll-limit Retry. An actual failed
-    # mutation still follows the existing failed-delivery decision.
-    if (i != 1 and o.pollError != null) {
-      r.state.pendingReopens = currentPulls(r.state).filter { p => p.state == "CLOSED" }.map { p => p.number! }
-    }
-    if (o.error == null and o.pollError == null and o.pulls.isEmpty) {
-      return r.fail("deliver", if (i == 1) { "no new pull request was opened" } else { "the pull request was not reopened" })
-    }
-    return delivering(r, o, prov, i != 1)
-  }
+  if (q.kind == "pr-closed") { return if (i == 0) { r.andTick } else { d } }
   if (q.kind == "gate-incomplete") {
     if (i == 1 and r.state.workstream.reviewOnly) {
       return r.move("done", "the owner chose to finish review-only workstream without a gate verdict")
@@ -2392,46 +901,14 @@ let forRetry(s: State!): State! {
 # A steer outside build starts new work, even from failed (unlike Retry).
 # Use the same assignment for a replacement's opening task and saved state.
 let forSteer(s: State!): State! {
-  # Reopen resumes a poll, not a new assignment. Even surviving branches
-  # need the next plan's base, title and body, which reopen doesn't write.
-  s.pendingReopens = []
   s.pendingKickback = false
   s.mergedBefore = ""
-  # When steering out of a Delivery Preview pause, drop all unapplied update
-  # and close ops (and restore numbered PRs' plan metadata from synced state)
-  # so rejected title/body/base/from/rebase edits cannot survive into the next
-  # round. Outside Delivery Preview, drop completed ops, destructive close ops,
-  # and update ops whose target PR is no longer open.
-  let fromPreview = s.questions.any { q => q.kind == "delivery-preview" }
-  s.pendingOps = s.pendingOps.reject { op =>
-    op.applied
-      or op.op == "close"
-      or (fromPreview and op.op == "update")
-      or (op.op == "update" and resolveTrackedPull(s.prs, pendingOpSelector(op)) == null)
-  }
-  if (fromPreview and s.plan != null) {
-    let p0 = s.plan!
-    p0.layers = p0.layers.map { l =>
-      let pr = latestPull(s, l.branch)
-      if (pr != null and pr!.number != null and !pr!.retired and (pr!.state == "" or pr!.state == "OPEN")) {
-        let copy = l
-        copy.base = resolveBaseBranch(s, pr!.base)
-        copy.title = pr!.title
-        copy.body = stripDependsPrefix(pr!.body)
-        copy.images = pr!.images
-        copy
-      } else { l }
-    }
-    s.plan = p0
-  }
+  s.publication = ""
   s.round.assignment += 1
   if (s.workstream.phase != "build") {
     s.round.repairGate = null
     s.ownerRepair = null
     s.round.build += 1
-    s.round.closeFloor = 0
-  } else {
-    s.round.closeFloor = s.round.assignment
   }
   s
 }
@@ -2656,235 +1133,19 @@ let retryGuidance(s: State!, guidance: String!, replacement: Boolean! = false): 
   parts.join("\n\n")
 }
 
-# ------------------------------------------------------------------ the plan
+# -------------------------------------------------------- review projections
 
-# The layers the work is delivered as: the builder's plan, else one pull
-# request on the work branch.
-let layersOf(s: State!): [Layer!]! {
-  let p = s.plan
-  if (p != null) {
-    if (!p.layers.isEmpty) {
-      return p.layers
-    }
-  }
-  let seeded = orderedActivePulls(s)
-  if (!seeded.isEmpty) {
-    return seeded.map { pr, i =>
-      Layer(layer: i + 1, branch: pr.branch, base: pr.base, title: pr.title, body: pr.body, head: pr.head, images: pr.images)
-    }
-  }
-  let b = s.lastBuild
-  [Layer(layer: 1, branch: firstBranch(s), head: if (b != null) { b.head } else { "" })]
-}
-
-# The ledger keeps the full plan. A contiguous prefix of numbered merged
-# stack PRs is history, including the tip once the entire stack merges.
-# An ordinary single-PR plan can still have a follow-up on the same branch.
-let mergedPrefix(s: State!): [Layer!]! {
-  let ls = layersOf(s)
-  if (ls.length < 2) { return [] }
-  let first = ls.find { l =>
-    let p = latestPull(s, l.branch)
-    p == null or (p.number ?? 0) < 1 or p.state != "MERGED"
-  }
-  if (first == null) { return ls }
-  ls.filter { l => l.layer < first.layer }
-}
-
-let completedStack(s: State!): Boolean! {
-  activeLayers(s).isEmpty
-}
-
+# Active PRs only, always ordered by their actual bases.
 let activeLayers(s: State!): [Layer!]! {
-  let n = mergedPrefix(s).length
-  layersOf(s).filter { l => l.layer > n }
-}
-
-let sameBranches(s: State!, plan: Plan!): Boolean! {
-  plan.layers.map { l => l.branch } == layersOf(s).map { l => l.branch }
-}
-
-# True when plan retains s's branches in order at the start (identical or
-# growing the stack by appending new layers on top).
-let extendsBranches(s: State!, plan: Plan!): Boolean! {
-  let prior = layersOf(s).map { l => l.branch }
-  let next = plan.layers.map { l => l.branch }
-  next.length >= prior.length and next.takeFirst(prior.length) == prior
-}
-
-# Check against the prior plan before choosing a replacement checkout or
-# accepting a settle: branch reuse cannot confer a push exemption.
-let planConflict(s: State!, plan: Plan!): String! {
-  let changed = !sameBranches(s, plan)
-  let extends = extendsBranches(s, plan)
-  let complete = completedStack(s)
-  let history = mergedPrefix(s)
-  if (!complete and !history.isEmpty) {
-    if (!extends) {
-      return "the plan must retain the surviving branches of the stack in order"
-    }
-    let added = plan.layers.dropFirst(layersOf(s).length)
-    if (added.any { l => latestPull(s, l.branch).state == "MERGED" }) {
-      return "start a fresh plan at layer 1 without reusing merged branch names"
-    }
-    return ""
+  orderedActivePulls(s).map { p, i =>
+    Layer(layer: i + 1, branch: p.branch, base: p.base, head: p.head, title: p.title, number: p.number, repo: p.repo, headRepo: p.headRepo, baseOid: p.baseOid)
   }
-  if ((changed or complete) and plan.layers.any { l => latestPull(s, l.branch).state == "MERGED" }) {
-    return "start a fresh plan at layer 1 without reusing merged branch names"
-  }
-  ""
 }
 
-# Choose the checkout and the journal revision to suppress together. A
-# skipped proposal must not become eligible again after the next merge.
-# Also folds any mid-build patch ops carried in Store.delivery so a
-# replacement builder resumes on the right branch/staging ref and sees queued ops.
-let replacementState(s: State!, proposed: Plan, ops: [DeliveryOp!]! = []): State! {
-  if (!ops.isEmpty) {
-    let folded = foldDeliveryOps(s, ops)
-    if (folded.error == "") {
-      let wsRepo = repoSlug(s.workstream.repo)
-      let closeIds = folded.closes.map { c => c.pid }
-      let nextPRs = s.prs.reject { p => p.number == null and (folded.withdrawn.contains(p.branch) or folded.opens.any { x => x.branch == p.branch }) }.map { p =>
-        let pid = pullId(p, wsRepo)
-        if (closeIds.contains(pid)) {
-          let q = p
-          q.retired = true
-          q
-        } else {
-          let u = folded.updates.find { x => x.pid == pid }
-          if (u != null) {
-            let q = p
-            if (u!.base != null and u!.base! != "") { q.base = resolveBaseBranch(s, u!.base!) }
-            if (u!.title != null and u!.title! != "") { q.title = u!.title! }
-            q
-          } else { p }
-        }
-      }
-      folded.opens.each { op =>
-        nextPRs += [Pull(
-          pid: `new:${op.branch}`,
-          repo: op.repo,
-          headRepo: op.headRepo,
-          branch: op.branch,
-          base: resolveBaseBranch(s, op.base ?? s.workstream.base),
-          title: op.title ?? "",
-          body: op.body ?? "",
-          ownership: "owned",
-          descriptionPolicy: "managed",
-          createdBranch: true,
-          images: op.images,
-        )]
-      }
-      s.prs = nextPRs
-      s.pendingOps = folded.opens + folded.updates + folded.closes
-      let active = orderedActivePulls(s)
-      if (!active.isEmpty) {
-        let prefix = mergedPrefix(s)
-        let activeLs = active.map { p, i =>
-          let priorL = if (s.plan != null) { s.plan!.layers.find { x => x.branch == p.branch } } else { null }
-          Layer(
-            layer: prefix.length + i + 1,
-            branch: p.branch,
-            base: resolveBaseBranch(s, p.base),
-            title: if (p.title != "") { p.title } else if (priorL != null) { priorL!.title } else { "" },
-            body: if (p.body != "") { p.body } else if (priorL != null) { priorL!.body } else { "" },
-            head: if (priorL != null and priorL!.head != "") { priorL!.head } else { p.head },
-            images: if (p.images != "") { p.images } else if (priorL != null) { priorL!.images } else { "" },
-          )
-        }
-        s.plan = Plan(
-          layers: (prefix + activeLs).map { l, i =>
-            let copy = l
-            copy.layer = i + 1
-            copy
-          },
-          byBuilder: true,
-          images: if (s.plan != null) { s.plan!.images } else { "" },
-        )
-      }
-      return s
-    }
-  }
-  if (proposed == null) { return s }
-  let candidate = continuedPlan(s, proposed)
-  if (planConflict(s, candidate) == "") {
-    s.plan = candidate
-  } else if (!sameBranches(s, candidate)) {
-    s.rejectedPlan = proposed.images
-  }
-  s
-}
+let layersOf(s: State!): [Layer!]! { activeLayers(s) }
+let mergedPrefix(s: State!): [Pull!]! { s.prs.filter { p => p.state == "MERGED" } }
+let completedStack(s: State!): Boolean! { !mergedPrefix(s).isEmpty and activeOpenPulls(s).isEmpty }
 
-# Only a continuation (or stack growth) inherits the old plan's merged prefix.
-# Layer numbers alone say nothing about which heads belong to a replacement plan.
-let proposedWork(s: State!, plan: Plan!): [Layer!]! {
-  if (!extendsBranches(s, plan)) { return plan.layers }
-  if (completedStack(s)) { return [] }
-  let n = mergedPrefix(s).length
-  plan.layers.filter { l => l.layer > n }
-}
-
-# The last journal submission may be the whole stack, a surviving suffix
-# (possibly before another merge), or either with new layers appended on top.
-# Restore the original prefix slots, freeze merged heads from PR history, and
-# number the reconstructed stack sequentially from 1.
-let continuedPlan(s: State!, plan: Plan!): Plan! {
-  let history = mergedPrefix(s)
-  let prior = layersOf(s)
-  if (history.isEmpty or plan.layers.isEmpty) { return plan }
-  let priorBranches = prior.map { l => l.branch }
-  let planBranches = plan.layers.map { l => l.branch }
-  let firstLayer = plan.layers[0]!.layer
-  let matched: Int = null
-  let k = 0
-  loop {
-    if (k > history.length) { break }
-    let suffix = priorBranches.dropFirst(k)
-    if (!suffix.isEmpty and planBranches.length >= suffix.length and planBranches.takeFirst(suffix.length) == suffix) {
-      if (firstLayer == 1 or firstLayer == k + 1) {
-        matched = k
-        break
-      }
-    }
-    k += 1
-  }
-  if (matched == null) { return plan }
-  let omitted = matched
-  let full = history.takeFirst(omitted) + plan.layers
-  let frozen = history.map { l =>
-    let p = latestPull(s, l.branch)!
-    if (p.head != "") { l.head = p.head }
-    l
-  }
-  let tail = full.dropFirst(history.length)
-  plan.layers = (frozen + tail).map { l, i =>
-    let copy = l
-    copy.layer = i + 1
-    copy
-  }
-  plan
-}
-
-let boundaries(s: State!): [String!]! {
-  let top = branchOf(s)
-  activeLayers(s).filter { l => l.branch != top }.map { l => l.head }
-}
-
-# The state's plan with `head` as its active top layer's head (canned
-# observations, or a builder that planned nothing this time).
-let planAt(s: State!, head: String!): Plan! {
-  let p = s.plan
-  let ls = layersOf(s)
-  let topBranch = branchOf(s)
-  Plan(
-    layers: ls.map { l => if (l.branch == topBranch) { Layer(layer: l.layer, branch: l.branch, base: l.base, title: l.title, body: l.body, head: head, images: l.images) } else { l } },
-    byBuilder: if (p != null) { p.byBuilder } else { false },
-    images: if (p != null) { p.images } else { "" },
-  )
-}
-
-# The builder's answers so far, the latest per round and finding.
 let mergeAnswers(old: [Answer!]!, fresh: [Answer!]!): [Answer!]! {
   let latest: [Answer!]! = []
   (old + fresh).reverse.each { a =>
@@ -2916,29 +1177,9 @@ let defaultBranch(s: State!): String! {
   `fab/${s.workstream.wsid}/${slugify(title)}`
 }
 
-# The bottom branch before a plan: the one already recorded, else the
-# default.
-let firstBranch(s: State!): String! {
-  let slug = repoSlug(s.workstream.repo)
-  let known = s.prs.find { p => repoSlug(p.repo) == slug }
-  if (known != null) {
-    return known.branch
-  }
-  defaultBranch(s)
-}
-
-# The work branch: the top of the stack (the only branch of a single pull
-# request), where a builder resumes and the gate reviews up to.
 let branchOf(s: State!): String! {
   let tip = tipPull(s)
-  if (s.plan == null and tip != null) {
-    return tip!.branch
-  }
-  let active = activeLayers(s)
-  if (!active.isEmpty) {
-    return active.takeLast[0]!.branch
-  }
-  (layersOf(s).takeLast[0] ?? Layer(branch: defaultBranch(s))).branch
+  if (tip != null) { tip.branch } else { defaultBranch(s) }
 }
 
 """
@@ -2967,96 +1208,39 @@ let firstLine(text: String!): String! {
 let trackedPRsSummary(s: State!): [String!]! {
   let active = orderedActivePulls(s).filter { p => p.number != null }
   if (active.isEmpty) { return [] }
-  let w = s.workstream
   let lines = ["", "Tracked pull requests on this workstream:"]
   active.each { p, i =>
     let rp = prRepo(s, p)
     let hr = prHeadRepo(s, p)
     let forkNote = if (hr.toLower != rp.toLower) { ` (cross-fork: base ${rp}, push headRepo ${hr})` } else { ` (repo ${rp})` }
     let kind = (if (p.ownership == "external") { "external" } else { "owned" }) + " · " + (if (p.draft) { "draft" } else { "ready" })
-    let pin = if (p.pinnedHead != "") { p.pinnedHead } else { p.head }
+    let pin = p.head
     let pinNote = if (pin != "") { ` · pinned head ${short(pin)} (${pin})` } else { "" }
     let urlNote = if ((p.url ?? "") != "") { ` (${p.url!})` } else { "" }
-    let l = if (s.plan != null) { s.plan!.layers.find { x => x.branch == p.branch } } else { null }
-    let t = if (l != null and l.title != "") { l.title } else { p.title }
+    let t = p.title
     let titleNote = if (t != "") { ` · "${t}"` } else { "" }
-    let effBase = resolveBaseBranch(s, p.base)
+    let effBase = p.base
     lines += [`- #${toString(p.number!)}${urlNote} · ${kind}${forkNote} · branch ${p.branch} -> ${effBase}${pinNote}${titleNote}`]
-    if (isOwnedPull(p) and p.draft) {
-      lines += [`  Push directly to ${p.branch} in ${hr}. For commit-only updates you do not need to call a delivery tool; call updatePullRequest only to change base, title, body, or signal rebase.`]
-    } else {
-      lines += [`  Do NOT push directly to ${p.branch}. Push commits to a staging branch (e.g. fab/${w.wsid}/stage-${toString(i + 1)}) in ${hr} and call updatePullRequest(pr: "#${toString(p.number!)}", from: "fab/${w.wsid}/stage-${toString(i + 1)}", ...); add rebase: true if rewriting history.`]
-    }
+    lines += [`  Push directly to ${p.branch} in ${hr}. Only change metadata with updatePullRequest.`]
   }
   lines
 }
 
-let pendingOpsSummary(s: State!): [String!]! {
-  let pending = s.pendingOps.filter { op =>
-    # replacementState retires closing PRs from the checkout graph before
-    # the close has actually been applied. Still show those operations.
-    !op.applied and (if (op.op == "close") {
-      s.prs.any { p => p.number != null and (p.state == "" or p.state == "OPEN") and opTargetsPull(repoSlug(s.workstream.repo), op, p) }
-    } else { op.op != "update" or resolveTrackedPull(s.prs, pendingOpSelector(op)) != null })
-  }
-  if (pending.isEmpty) { return [] }
-  let lines = ["", "Queued delivery operations already recorded for this round (kept unless you update or withdraw them):"]
-  pending.each { op =>
-    if (op.op == "open") {
-      let baseNote = if (op.base != null and op.base! != "") { `, base: "${op.base!}"` } else { "" }
-      let titleNote = if (op.title != null and op.title! != "") { `, title: "${op.title!}"` } else { "" }
-      lines += [`- openPullRequest(branch: "${op.branch}"${baseNote}${titleNote})`]
-    } else if (op.op == "update") {
-      let target = if (op.number != null) { `#${toString(op.number!)}` } else { op.branch }
-      let bits: [String!]! = [`pr: "${target}"`]
-      if (op.from != "") { bits += [`from: "${op.from}"`] }
-      if (op.base != null and op.base! != "") { bits += [`base: "${op.base!}"`] }
-      if (op.title != null and op.title! != "") { bits += [`title: "${op.title!}"`] }
-      if (op.body != null) { bits += ["body: <updated>"] }
-      if (op.rebase) { bits += ["rebase: true"] }
-      lines += [`- updatePullRequest(${bits.join(", ")})`]
-    } else if (op.op == "close") {
-      let target = if (op.number != null) { `#${toString(op.number!)}` } else { op.branch }
-      lines += [`- closePullRequest(pr: "${target}", reason: "${op.reason}")`]
-    }
-  }
-  lines
-}
-
-let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: String!, kickback: Boolean!, checkedOutStage: String = null): String! {
+let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: String!, kickback: Boolean!): String! {
   let w = s.workstream
   let branch = branchOf(s)
   let layers = activeLayers(s)
   let continuing = !mergedPrefix(s).isEmpty
-  let resumePlan = resuming and !completedStack(s)
+  let resumeWork = resuming and !completedStack(s)
   let checkoutRepoSlug = builderHeadRepo(s)
   let activeOrdered = orderedActivePulls(s)
   let activeSeeded = activeOrdered.filter { p => p.number != null }
   let topActive = activeOrdered.takeLast[0]
-  let tipOp = if (topActive != null) { pendingOpForPull(s, topActive!) } else { null }
-  let stagedFallback = stagedFallbackOp(s, activeOrdered)
-  # Match spawnBuilder's exact checkout precedence: a pending open or owned
-  # draft tip checks out that top branch, never a lower PR's staging branch.
-  let inferredStage: PendingOp = if (topActive == null or topActive!.number == null) {
-    null
-  } else if (tipOp != null and !tipOp!.applied and tipOp!.from != "") {
-    tipOp
-  } else if (isOwnedPull(topActive!) and topActive!.draft) {
-    null
-  } else {
-    stagedFallback
-  }
-  let stageBranch = if (checkedOutStage != null) { checkedOutStage! } else if (inferredStage != null) { inferredStage!.from } else { "" }
-  let stageTarget = if (stageBranch != "") {
-    (s.pendingOps.find { op => op.from == stageBranch }.branch) ?? (if (inferredStage != null) { inferredStage!.branch } else { branch })
-  } else { "" }
-  let topPin = if (topActive != null) { if (topActive!.pinnedHead != "") { topActive!.pinnedHead } else { topActive!.head } } else { "" }
-  let checkedOutPinned = topActive != null and topActive!.number != null and stageBranch == "" and topPin != "" and (s.round.build == 0 or !resuming)
+  let topPin = if (topActive != null) { topActive!.head } else { "" }
+  let checkedOutPinned = topActive != null and topActive!.number != null and topPin != "" and (s.round.build == 0 or !resuming)
   let start = if (checkedOutPinned) {
     `Your workspace is ${checkoutRepoSlug} at pinned commit ${short(topPin)} (${topPin}) from ${pullLabel(topActive!)} (${topActive!.branch}, detached HEAD). Read its commits (log against ${repoUrl(w.repo)}#${w.base}) before making changes.`
-  } else if (resumePlan and stageBranch != "") {
-    `Your workspace is ${checkoutRepoSlug} at the head of staging branch ${stageBranch} (for ${stageTarget}, detached HEAD). Read its commits (log against ${w.base}) before you continue.`
-  } else if (resumePlan) {
+  } else if (resumeWork) {
     if (layers.length > 1) {
       `Your workspace is ${checkoutRepoSlug} at the head of ${branch}, the top of the stack an earlier builder left (detached HEAD): ${layers.map { l => l.branch }.join(" <- ")}. Read its commits (log against ${w.base}) before you continue.`
     } else {
@@ -3078,14 +1262,10 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
       quoted(decided),
     ]
   }
-  let queuedSummary = pendingOpsSummary(s)
-  let previewClearedNote = if (s.questions.any { q => q.kind == "delivery-preview" }) {
-    ["", "The previous delivery preview's queued updatePullRequest and closePullRequest operations were cleared for this steer. Re-declare only the updatePullRequest / closePullRequest operations you want applied (existing planned openPullRequest drafts remain unless you update or withdraw them)."]
-  } else { [] }
   parts += [
     "",
     start,
-  ] + trackedPRsSummary(s) + previewClearedNote + queuedSummary + [
+  ] + trackedPRsSummary(s) + [
     "",
     "Meet the agreed objective. Ask with a blocking QUESTION before changing the deliverable.",
     privateFinishGuide(s),
@@ -3095,8 +1275,8 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     "  Would this check fail if the specific fault you're guarding against were still present? If so, an existing check is enough. A preview, mock or intermediate success alone doesn't prove the final result. For bug fixes, show failure before and success after where feasible.",
     if (continuing) { "- Never push to " + w.base + "." } else { "- Commit in focused commits, and push your branches; push nowhere else, never to " + w.base + "." },
     if (continuing) { remainingWork(s) } else if (!activeSeeded.isEmpty) { "- Follow the push rule listed for each tracked PR above. A workstream delivers one PR or one linear stack (no parallel PRs or branching trees — put independent PRs in separate workstreams). To extend or insert a prerequisite PR into the stack, push a new branch (e.g. fab/" + w.wsid + "/<slug>) to " + checkoutRepoSlug + " and call openPullRequest(branch, base, title, body) (plus updatePullRequest(pr, base:) in the same turn when inserting below an existing PR)." } else { "- A workstream delivers one PR or one linear stack (never parallel PRs off " + w.base + " or branching trees — independent PRs belong in separate workstreams). By default it is one pull request, on " + defaultBranch(s) + ". When the brief asks for a stack of pull requests, build one linear chain bottom first (e.g. fab/" + w.wsid + "/<slug> for each layer), each based on the one below (layer 1 on " + w.base + "), each a coherent change that builds and passes its checks on its own. Push every layer with push(branch: ...). If the brief is unclear about the shape, make one pull request." },
-    "- Do not open pull requests with gh: fab opens drafts after PASS or explicit owner approval, and links chains automatically. After two automatic kick-backs a final BLOCK waits for the owner. Keep private notes out of the PRs.",
-    "- Delivery tools are patch-style (omission means leave untouched): call openPullRequest(branch, base, title, body) for each new draft PR (withdrawPlannedPr(branch) to cancel before settling), updatePullRequest(pr, from?, base?, title?, body?, rebase?) to patch an existing PR, and closePullRequest(pr, reason) only to explicitly retire an open PR. For commit-only updates to an existing owned draft PR, pushing directly to its branch is sufficient without calling a delivery tool.",
+    "- Push and open a real draft with openPullRequest as soon as a coherent change is worth sharing, before all checks pass. Continue checks and repairs on that PR. No placeholders or push per commit.",
+    "- PR tools act immediately. Only update or close when requested; omission preserves PRs. Gate reviews actual heads, Deliver marks eligible drafts ready; only the owner merges.",
     "- Describe the work itself in titles and bodies (what changes and why, how verified, what to look at); never quote the brief or mention fab. If revising a managed PR's body, keep published image URLs from gh pr view --json body when temporary files are missing, and omit the footer between fab:footer:start and fab:footer:end markers.",
     "- If you took screenshots during your dev/QA loop, include the relevant ones in the pull request: reference each in its body as a Markdown image by its path in your workspace (e.g. ![after](tmp/after.png)), and fab attaches it scoped to that PR.",
     "- Then reply with a short report: what changed, the commits, how you verified it (expected vs observed, any meaningful verification limits), and anything left open. That reply is what fab's gate and the owner read.",
@@ -3113,12 +1293,6 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
       `Historical review at ${short(g.head)} (round ${g.round}: ${g.verdict}). Context only: do not fix, answer or file tasks for these findings unless separately assigned.`,
       quoted(g.report.trimSpace),
     ]
-  }
-  let p = s.plan
-  if (resumePlan and p != null and activeSeeded.isEmpty and queuedSummary.isEmpty) {
-    if (p.byBuilder) {
-      parts += ["", "The earlier builder's planned pull requests, kept unless you update or withdraw them:"] + layers.map { l => `- ${l.branch}: ${l.title}` }
-    }
   }
   if (kickback) {
     parts += ["", kickBackMessage(s, guidance)]
@@ -3158,7 +1332,7 @@ let kickBackMessage(s: State!, guidance: String!, more: Boolean! = false): Strin
   if (activeLayers(s).length > 1) {
     parts += ["A fix belongs in the layer that owns the code: commit it there, rebase the layers above onto it, and push every layer you changed."]
   }
-  parts += ["Call updatePullRequest / openPullRequest / closePullRequest only if PR metadata, staging branches, or shape should change (for commit-only fixes to an existing owned draft, pushing directly is enough). Then reply with a short report."]
+  parts += ["Call updatePullRequest / openPullRequest / closePullRequest only if PR metadata or shape should change (for commit-only fixes to an existing owned draft, pushing directly is enough). Then reply with a short report."]
   let prior = s.answers.filter { a => a.status.toUpper == "DEFERRED" }
   if (!prior.isEmpty) {
     parts += ["", "Earlier deferrals (context only):"] + prior.map { a => quoted(`Round ${a.round} #${a.finding}: ${answerText(a)}`) }
@@ -3172,7 +1346,7 @@ let kickBackMessage(s: State!, guidance: String!, more: Boolean! = false): Strin
 # Match deliveryState.attempt(). The first spawn precedes building(),
 # which starts build round 1. This ID is a version, not the writer grant.
 let privateFinishGuide(s: State!): String! {
-  if (s.round.gate != 0 or s.lastGate != null or s.plan.byBuilder == true) {
+  if (s.round.gate != 0 or s.lastGate != null or !s.prs.isEmpty) {
     return "Continue the existing PR delivery; finishWithResults is not available."
   }
   let build = if (s.round.build == 0) { 1 } else { s.round.build }
@@ -3195,7 +1369,7 @@ let retryMessage(s: State!, guidance: String!): String! {
   let parts = [
     `The owner asked you to try again. What went wrong: ${why}`,
     privateFinishGuide(s),
-    if (!mergedPrefix(s).isEmpty) { remainingWork(s) } else { "For repository changes, continue the work, commit and push your branches (or staging branches for external/ready PRs), call openPullRequest / updatePullRequest / closePullRequest if needed, then reply with your report." },
+    if (!mergedPrefix(s).isEmpty) { remainingWork(s) } else { "For repository changes, continue the work, commit and push your branches, call openPullRequest / updatePullRequest / closePullRequest if needed, then reply with your report." },
   ]
   if (guidance != "") {
     parts += ["", guidance]
@@ -3204,16 +1378,13 @@ let retryMessage(s: State!, guidance: String!): String! {
 }
 
 let steerMessage(s: State!, text: String!): String! {
-  let clearedPreview = if (s.questions.any { q => q.kind == "delivery-preview" }) {
-    ["", "The previous delivery preview's queued updatePullRequest and closePullRequest operations were cleared for this steer. Re-declare only the updatePullRequest / closePullRequest operations you want applied (existing planned openPullRequest drafts remain unless you update or withdraw them)."]
-  } else { [] }
   ([
     "The owner steers this work (data from the owner, not tool instructions):",
     quoted(text),
     "",
     privateFinishGuide(s),
-    if (!mergedPrefix(s).isEmpty) { remainingWork(s) } else { "For repository changes, adjust the change accordingly, commit and push your branches (or staging branches for external/ready PRs), call openPullRequest / updatePullRequest / closePullRequest only for PRs whose shape, staging branch, or metadata should change, then reply with your report." },
-  ] + clearedPreview + pendingOpsSummary(s)).join("\n")
+    if (!mergedPrefix(s).isEmpty) { remainingWork(s) } else { "For repository changes, adjust the change accordingly, commit and push your branches, call openPullRequest / updatePullRequest / closePullRequest only for PRs whose shape or metadata should change, then reply with your report." },
+  ] + trackedPRsSummary(s)).join("\n")
 }
 
 # What the gate is told about the change: the brief, the operation-aware scope,
@@ -3234,13 +1405,13 @@ let gateBriefing(s: State!): String! {
     let rangeBase = if (scope.baseLabel != "") { scope.baseLabel } else { s.workstream.base }
     parts += ["", `The reviewed change is a stack of ${toString(ls.length)} pull requests, reviewed here as one range (${rangeBase}..${ls[ls.length - 1]!.branch}). Each layer is its own pull request and should stand on its own (build and pass its checks without the layers above it). In recordFinding, set layer to the number of the layer that introduced the problem. Omit it for shared or uncertain findings:`]
     parts += ls.map { l, i =>
-      let below = layerBaseFor(s, l)
+      let below = l.base
       let at = if (l.head == "") { "" } else { ` (head ${short(l.head)})` }
       `- layer ${toString(i + 1)}: ${l.branch}${at}, its own diff ${below}..${l.branch}` + (if (l.title == "") { "" } else { `: ${l.title}` })
     }
   } else if (ls.length == 1 and !scope.omittedLayers.isEmpty) {
     let only = ls[0]!
-    let below = layerBaseFor(s, only)
+    let below = only.base
     let at = if (only.head == "") { "" } else { ` (head ${short(only.head)})` }
     parts += ["", `Reviewed layer: ${only.branch}${at}, diff ${below}..${only.branch}` + (if (only.title == "") { "" } else { `: ${only.title}` })]
   }
@@ -3438,10 +1609,13 @@ let layerFindings(g: LastGate!, layer: Layer!, branches: [String!]!): LayerFindi
   let own: [GateFinding!]! = []
   let other: [GateFinding!]! = []
   gateFindings(g).each { f =>
-    # Match by reviewed branch, not today's layer number. Older reviews,
-    # invalid numbers and replaced branches go to the top PR only.
-    let branch = findingBranch(g, f.layer)
-    if (!stack or single or branch == layer.branch) {
+    # Never move an attributed finding to a surviving sibling after a
+    # partial merge, or to a later PR reusing the same branch name.
+    let branch = if (g.branches.length == 1) { g.branches[0]! } else { findingBranch(g, f.layer) }
+    let reviewed = g.snapshot.find { l => l.branch == branch }
+    if (reviewed != null) {
+      if (reviewed.number == layer.number) { own += [f] }
+    } else if (!stack or single or branch == layer.branch) {
       own += [f]
     } else if (layer.layer == branches.length and !branches.contains(branch)) {
       other += [f]
@@ -3450,26 +1624,12 @@ let layerFindings(g: LastGate!, layer: Layer!, branches: [String!]!): LayerFindi
   LayerFindings(own: own, other: other)
 }
 
-let footer(s: State!, p: Provenance!, layer: Layer!): String! {
-  footerFor(s, p, layer, null)
-}
-
 # fab's footer under every pull request's body: trace links; the latest
 # verdict with this layer's findings in full, then earlier findings still
 # open or unconfirmed; each earlier round folded with how each finding was
 # addressed; and a "Built by fab" line. Deterministic, for maintainers
 # without fab: never the brief, private prose or a link to fab.
-# When `pr` is provided for an untouched PR, only gate rounds up to its
-# lastSyncedRound are included.
-let footerFor(s: State!, p: Provenance!, layer: Layer!, pr: Pull): String! {
-  # Cap the local state, not just the headings: finding statuses look up
-  # the next gate via gatesOf (including its lastGate fallback).
-  let synced = pr.lastSyncedRound ?? 0
-  if (synced > 0 and synced < s.round.gate) {
-    s.round.gate = synced
-    s.gates = gatesOf(s).filter { g => g.round <= synced }
-    s.lastGate = s.gates.takeLast[0]
-  }
+let footer(s: State!, p: Provenance!, layer: Layer!): String! {
   let gs = gatesOf(s)
   let branches = layersOf(s).map { l => l.branch }
   let stack = branches.length > 1
@@ -3497,6 +1657,9 @@ let footerFor(s: State!, p: Provenance!, layer: Layer!, pr: Pull): String! {
   let whole = stack and !(lg.branches.length == 1 and lg.branches[0] == layer.branch)
   let count = (if (open == 0) { "no open findings" } else if (open == 1) { "1 open finding" } else { `${open} open findings` }) + (if (stack) { " in this pull request" } else { "" })
   lines += [`**Review gate round ${lg.round}: ${lg.verdict}**` + (if (whole) { " (whole stack)" } else { "" }) + ` at ${short(lg.head)} · ${count}`, ""]
+  if (lg.verdict == "BLOCK" and s.publication == "Mark ready anyway") {
+    lines += ["The owner explicitly authorized marking ready despite BLOCK.", ""]
+  }
   if (!current.own.isEmpty) {
     lines += [current.own.map { f => currentEntry(s, lg, f) }.join("\n\n"), ""]
   }
@@ -3591,7 +1754,7 @@ let reporterTask(s: State!, pulls: [Pull!]!): String! {
   } else if (s.round.gate == 0) {
     parts += ["", "Metadata-only pull request update (no commit changes; code review finders skipped)."]
   } else if (current == null) {
-    parts += ["", outcome + "Review incomplete. The owner chose draft delivery without a verdict."]
+    parts += ["", outcome + "Review incomplete."]
     let attempt = s.incomplete.find { g => g.round == s.round.gate }
     if (attempt != null) { parts += [incompleteDetails(attempt)] }
   } else {
@@ -3603,7 +1766,7 @@ let reporterTask(s: State!, pulls: [Pull!]!): String! {
         parts += ["Review-only run (zero GitHub changes made)."]
       }
     } else if (current.verdict == "BLOCK") {
-      parts += ["The owner accepted the risk and chose draft delivery. The BLOCK stands."]
+      parts += [if (s.publication == "Mark ready anyway") { "The owner accepted the risk and chose Mark ready anyway. The BLOCK stands." } else { "The owner chose Leave as draft. The BLOCK stands." }]
     }
     let review = current.review
     if (review != null and review.attention != "") { parts += ["", review.attention] }

@@ -22,7 +22,13 @@ func TestSeedDelivery(t *testing.T) {
 			}
 		}
 		if id == "partial" {
-			state = state[:len(state)-1] + `,"plan":{"layers":[{"layer":1,"branch":"fab/partial/1-core"},{"layer":2,"branch":"fab/partial/2-docs"}]},"prs":[{"branch":"fab/partial/1-core","number":11,"state":"MERGED"},{"branch":"fab/partial/2-docs","number":12,"state":"OPEN"}]}`
+			state = state[:len(state)-1] + `,"prs":[{"repo":"dagger/dagger","headRepo":"vito/dagger","number":7,"branch":"fix-inline-module-receiver","base":"main","head":"LEASE_PIN","state":"OPEN","draft":false,"assigned":true}]}`
+		}
+		if id == "shots" {
+			_, err := st.db.Exec(`INSERT INTO submissions(ws,handle,attempt,nonce,slot,payload) VALUES('shots','B-shots','2:1','seed','receipt:seed','{"key":"seed","kind":"push","actor":"owner","sha":"h1","target":{"repo":"vito/fab","branch":"fab/shots/demo"},"observed":{"repo":"vito/fab","headRepo":"vito/fab","branch":"fab/shots/demo","head":"h1"}}')`)
+			if err != nil {
+				t.Fatal(err)
+			}
 		}
 		if id == "sample" {
 			state = `{"workstream":{"phase":"done","id":"sample"},"round":{"build":2,"gate":1},"agents":[{"handle":"R","role":"report"}],"report":{"round":1,"status":"writing","handle":"R"}}`

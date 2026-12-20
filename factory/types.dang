@@ -68,12 +68,11 @@ type AgentRef {
 }
 
 """
-A branch and, once delivered, its pull request.
+An observed GitHub pull request.
 """
 type Pull {
   """
-  Stable ID: "pr:<repo>#<number>" once known, or "new:<branch>" before
-  creation. JSON key "id" (an object field may not be named id).
+  Stable GitHub identity.
   """
   pid: String! @JSON.field(name: "id") = ""
   """
@@ -114,10 +113,11 @@ type Pull {
   (headRefOid): a branch that moved past a merged head has unmerged work.
   """
   head: String! = ""
-  """
-  Pinned remote head SHA used as the push lease (expectedRemoteSHA) for
-  staged updates; advances after verified delivery.
-  """
+  baseOid: String! = ""
+  author: String! = ""
+  createdHere: Boolean! = false
+  rewritten: Boolean! = false
+  priorBase: String! = ""
   pinnedHead: String! = ""
   """
   Who owns this PR: "owned" (created/managed by fab) or "external".
@@ -158,15 +158,6 @@ type Pull {
   means a legacy schema-1 record (migrated from state.synced).
   """
   lastSyncedRound: Int = null
-  """
-  Per-PR attachment revision/nonce.
-  """
-  images: String! = ""
-  """
-  The rendered footer last synced to GitHub for this PR, used to skip
-  no-op footer updates.
-  """
-  lastSyncedFooter: String! = ""
 }
 
 """
@@ -184,7 +175,7 @@ type Question {
   """
   qid: String! @JSON.field(name: "id")
   """
-  "failed", "dispatch-lost", "gate-cap", "gate-incomplete", "pr-closed" or "delivery-preview": what answering it
+  "failed", "dispatch-lost", "gate-cap", "gate-incomplete", "pr-closed": what answering it
   does.
   """
   kind: String!
@@ -220,16 +211,10 @@ type Rounds {
   # Retry and in-build steers reuse the round and possibly the handle,
   # but never the previous assignment's finish or terminal settlement.
   assignment: Int! = 0
-  # Earliest assignment whose close operations survive in this build.
-  closeFloor: Int = null
   """
   Gate round assigned to this build for repair, through retries and builder replacement.
   """
   repairGate: Int = null
-  """
-  Build round in which we last asked for a missing pull request plan.
-  """
-  planReminder: Int = null
   """
   Gate rounds run.
   """
@@ -267,6 +252,7 @@ type LastGate {
   verdict: String! = ""
   # Ordered lower-layer heads; the aggregate head alone cannot describe a stack.
   boundaries: [String!]! = []
+  snapshot: [Layer!]! = []
   # Resolve finding layer numbers against the plan that was reviewed.
   branches: [String!]! = []
   """
@@ -276,103 +262,28 @@ type LastGate {
   review: Review = null
 }
 
-"""
-One pull request the builder planned: a layer of the stack, bottom first.
-A single pull request is a stack of one.
-"""
+
+# Immutable review projection, not builder input.
 type Layer {
-  """
-  From 1 at the bottom.
-  """
-  layer: Int! = 1
-  """
-  Any valid git branch name (e.g. fab/<ws>/<slug>), based on the layer
-  below's branch (the workstream's base for layer 1).
-  """
-  branch: String!
-  """
-  Explicit target base branch in the PR graph ("" for legacy positional
-  stacks where layer N targets layer N-1).
-  """
-  base: String! = ""
-  """
-  The pull request's title and body, as the builder wrote them. fab appends
-  its footer to the body.
-  """
-  title: String! = ""
-  body: String! = ""
-  """
-  The branch's head when the builder last settled.
-  """
-  head: String! = ""
-  """
-  Per-PR attachment revision/nonce (overrides Plan.images when non-empty).
-  """
-  images: String! = ""
-}
-
-"""
-A single patch-style delivery operation submitted by a builder during Build.
-"""
-type DeliveryOp {
-  op: String!
-  pr: String! = ""
-  branch: String! = ""
-  base: String = null
-  from: String = null
-  title: String = null
-  body: String = null
-  rebase: Boolean = null
-  reason: String! = ""
-  images: String! = ""
-}
-
-"""
-A resolved patch delivery operation materialized at build settlement and
-executed in topological order during Deliver. Per-PR progress persists
-across interrupted deliveries so Retry resumes safely without repeating
-completed pushes or losing leases.
-"""
-type PendingOp {
-  op: String!
-  pid: String! @JSON.field(name: "id") = ""
-  branch: String!
+  number: Int = null
   repo: String! = ""
   headRepo: String! = ""
-  number: Int = null
-  from: String! = ""
-  fromHead: String! = ""
-  expectedHead: String! = ""
-  rebase: Boolean! = false
-  base: String = null
-  title: String = null
-  body: String = null
-  images: String! = ""
-  reason: String! = ""
-  pushed: Boolean! = false
-  applied: Boolean! = false
-  cleaned: Boolean! = false
-}
-
-"""
-Observed head commit SHA for a branch in a repository (`headRepo`).
-"""
-type BranchHead {
-  repo: String! = ""
+  baseOid: String! = ""
+  layer: Int! = 1
   branch: String!
   head: String! = ""
+  base: String! = ""
+  title: String! = ""
 }
 
-"""
-How the work is delivered: the pull requests to open, bottom-up. Materialized
-from the builder's patch-style delivery ops (openPullRequest, updatePullRequest,
-closePullRequest) or decoded from historical plan journal entries; without any,
-fab delivers a single pull request on the default branch (`byBuilder` false).
-"""
-type Plan {
-  images: String! = "" # attachment revision; empty for legacy uploads
-  layers: [Layer!]! = []
-  byBuilder: Boolean! = false
+type WriteReceipt {
+  key: String!
+  actor: String!
+  kind: String!
+  target: Pull!
+  sha: String! = ""
+  rewrite: Boolean! = false
+  observed: Pull = null
 }
 
 """
@@ -430,8 +341,6 @@ Why the workstream is in phase "failed", and the phase a retry returns to.
 type Failure {
   phase: String! = ""
   error: String! = ""
-  # Retry must refresh and classify the ops before any delivery writes.
-  beforePreview: Boolean! = false
   """
   An undelivered message, or "kickback" to regenerate the assignment
   from the saved gate and current branches on Retry.
@@ -498,19 +407,8 @@ type State {
   gates: [LastGate!]! = []
   # No verdict: retained privately, never the next delta's baseline.
   incomplete: [LastGate!]! = []
-  """
-  The builder's delivery plan, as of its last settle.
-  """
-  plan: Plan = null
-  """
-  Materialized patch delivery operations for the current delivery round,
-  in topological execution order, with per-PR progress preserved across
-  interrupted deliveries.
-  """
-  pendingOps: [PendingOp!]! = []
-  # A merge discovered at settlement can invalidate a journal submission.
-  # Keep the last settled plan instead until the builder submits a new one.
-  rejectedPlan: String! = ""
+  receiptSeq: Int! = 0
+  publication: String! = ""
   """
   The builder's answers to gate findings; the latest per round and finding.
   """
@@ -526,12 +424,7 @@ type State {
   the bottom says "Depends on #N"), or "" (not linked yet, or one PR).
   """
   stack: String! = ""
-  # Partial delivery can leave new drafts to link and branches where a
-  # create may have succeeded without returning its number.
-  stackPending: Boolean! = false
   unresolvedOpens: [String!]! = []
-  # Reopen is consent for these numbers, never for a replacement.
-  pendingReopens: [Int!]! = []
   """
   The final report (report.html), once a reporter has been asked for it.
   """
@@ -584,8 +477,8 @@ type Finish {
 
 type Submissions {
   finish: Finish = null
-  plan: Plan = null
-  ops: [DeliveryOp!]! = []
+  receipts: [WriteReceipt!]! = []
+  receiptSeq: Int! = 0
   answers: [Answer!]! = []
   submission: String! = ""
 }
@@ -726,26 +619,7 @@ type Observed {
   The base branch's head commit.
   """
   baseHead: String = null
-  """
-  The builder's delivery plan, from the latest accepted submission, with
-  each layer's head; null when it planned nothing (then `head` is the
-  default branch's head).
-  """
-  plan: Plan = null
-  """
-  The builder's patch delivery operations submitted in this build round,
-  in submission order.
-  """
-  ops: [DeliveryOp!]! = []
-  """
-  Live branch heads observed across PR headRepos and staging branches.
-  """
-  branchHeads: [BranchHead!]! = []
-  """
-  Per-PR execution progress for pendingOps during Deliver (preserved on
-  partial failure so Retry resumes without repeating completed pushes).
-  """
-  opProgress: [PendingOp!]! = []
+  more: Boolean! = false
   """
   The builder's answers to gate findings from the runner's snapshot.
   """
@@ -799,60 +673,6 @@ type Observed {
 }
 
 """
-What a tick in deliver does with gh for one layer of the stack, decided
-from the state alone: "open" a pull request (or find the branch's open one,
-or one for commits past a merged head), "edit" the open one `number` (when
-its title, body, attachments, or unsupported-stack dependency changed),
-"footer" (footer-only update when only findings, traces, or reviewed head
-changed; preserves manual edits to title, body and screenshots), "view" it
-(a read-only poll or skipped untouched PR), "reopen" the closed `number`
-(explicitly requested or saved after an interrupted poll in this delivery),
-"close" a superseded owned PR, or nothing ("merged": the layer's pull
-request merged at its head).
-"""
-type LayerAction {
-  pid: String! @JSON.field(name: "id") = ""
-  layer: Int!
-  repo: String! = ""
-  headRepo: String! = ""
-  branch: String!
-  base: String!
-  action: String!
-  number: Int = null
-  title: String! = ""
-  """
-  The full body (builder description plus fab's footer, or close comment),
-  kept for inspection and backward compatibility.
-  """
-  body: String! = ""
-  """
-  The builder's PR description (plus any "Depends on #N" line), without
-  fab's footer.
-  """
-  description: String! = ""
-  """
-  Fab's generated footer, without markers. Empty on `preserve` PRs.
-  """
-  footer: String! = ""
-  """
-  The PR's description policy: "managed" or "preserve".
-  """
-  descriptionPolicy: String! = "managed"
-  ownership: String! = "owned"
-  from: String! = ""
-  fromHead: String! = ""
-  expectedHead: String! = ""
-  rebase: Boolean! = false
-  updateBase: Boolean! = false
-  updateTitle: Boolean! = false
-  updateBody: Boolean! = false
-  images: String! = ""
-  pushed: Boolean! = false
-  applied: Boolean! = false
-  cleaned: Boolean! = false
-}
-
-"""
 A phase-to-phase edge of the machine.
 """
 type Edge {
@@ -864,6 +684,7 @@ type Edge {
 The phases and the transitions `step` may emit.
 """
 type Machine {
+  draftFirst: Boolean! = true
   steerImages: Boolean! = true
   phases: [String!]!
   transitions: [Edge!]!
@@ -875,7 +696,7 @@ operations over the single linear PR chain.
 """
 type GateScope {
   """
-  Scoping mode: "full", "delta", "partial", "rebase", "metadata-only", or "close-only".
+  Scoping mode: "full", "delta", "partial", or "rebase".
   """
   mode: String! = "full"
   """

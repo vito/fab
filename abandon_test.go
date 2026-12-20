@@ -392,6 +392,10 @@ func TestAbandonAfterLegacyFailure(t *testing.T) {
 func TestAbandonDemoRepoWhitespace(t *testing.T) {
 	const repo = "sample/shop "
 	srv, r, state := demoDrafts(t, repo, true)
+	// Simulate the owner returning both ready PRs to draft.
+	if _, err := r.Store.db.Exec(`UPDATE workstreams SET state=json_set(state,'$.prs[0].draft',json('true'),'$.prs[1].draft',json('true')) WHERE id=?`, abandonWS); err != nil {
+		t.Fatal(err)
+	}
 	gh := &DemoGitHub{Store: r.Store}
 	r.GitHub = gh
 	url := wsURL(abandonWS) + "/abandon"

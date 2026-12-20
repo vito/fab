@@ -134,7 +134,7 @@ let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! 
   }
   let state = inGate(f)
   let blocked = nextState(stepOf(f, state, ev("tick"), "{\"head\":\"h1\",\"review\":" + review + "}"))
-  let shown = deliverPlanOf(f, blocked, "")[0]!.body
+  let shown = f.reviewFooter(state: blocked)
   assert(message: shown) { shown.contains("- **R1-F1 · IMPORTANT** · `go.mod:1`\n  The module path names `vito/fab` in issue `#7`.\n  - Impact: Imports resolve against it.\n  - Status: open, no answer recorded") and !shown.contains("private") }
   checkMateriality(source, f)
   checkMixedTriage(source, f, blocked)
@@ -150,7 +150,7 @@ let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! 
   let clean = checkReplay(source, svc, f, blocked)
   let retry = nextState(stepOf(f, asked, answerEv("Q-1", "Rerun the gate"), none))
   let passed = nextState(stepOf(f, retry, ev("tick"), "{\"head\":\"h1\",\"review\":" + clean + "}"))
-  assert { phaseOf(passed) == "deliver" and passed.contains("private impact") and !deliverPlanOf(f, passed, "")[0]!.body.contains("private impact") }
+  assert { phaseOf(passed) == "deliver" and passed.contains("private impact") and !f.reviewFooter(state: passed).contains("private impact") }
   checkCarry(f, blocked)
   "review journal: verified citations, independent finders, rulings, completion, carry-over, verification and factory verdicts"
 }
@@ -174,13 +174,13 @@ let checkCarry(f: Dagger.Factory!, blocked: String!): Void {
   assert { data.lastGate.verdict == "PASS" and review.findings[2]!.section == "PRE-EXISTING" and state.contains("worth preserving") }
   assert { review.findings[0]!.identities == ["1:1"] and review.findings[1]!.identities == ["2:2"] and review.findings[1]!.regressions == ["1:1"] }
   assert { review.verification[0]!.status == "RESTATED" and review.verification[0]!.answer.commit == "abc1234" }
-  let body = deliverPlanOf(f, state, "")[0]!.body
+  let body = f.reviewFooter(state: state)
   assert(message: body) { body.contains("Status: reported fixed in abc1234; still open in round 2 as R2-F1") and body.contains("- **R2-F3 · PRE-EXISTING**") and !body.contains("#99") and !body.contains("F99") and !body.contains("private") }
   let changed = nextState(stepOf(f, state, steerEv("again"), none))
   let regate = nextState(stepOf(f, changed, settledEv(builderH), builder.replace("abc1234", " abcdef0 ")))
   let advisory = nextState(stepOf(f, regate, ev("tick"), second.replace("\"restates\":[1]", "\"restates\":[3]").replace("\"severity\":\"CONCERN\"", "\"severity\":\"IMPORTANT\"")))
-  assert { phaseOf(advisory) == "deliver" and deliverPlanOf(f, advisory, "")[0]!.body.contains("- **R3-F1 · PRE-EXISTING**") }
-  let historical = deliverPlanOf(f, regate, "")[0]!.body
+  assert { phaseOf(advisory) == "deliver" and f.reviewFooter(state: advisory).contains("- **R3-F1 · PRE-EXISTING**") }
+  let historical = f.reviewFooter(state: regate)
   assert(message: historical) { historical.contains("reported fixed in abc1234; still open in round 2 as R2-F1; later answer: reported fixed in abcdef0") }
   let legacy = '''
     {"workstream":{"id":"typo","title":"Test","repo":"vito/fab","phase":"gate"},"round":{"gate":1},
@@ -192,12 +192,12 @@ let checkCarry(f: Dagger.Factory!, blocked: String!): Void {
   let mixed = nextState(stepOf(f, rerun, ev("tick"), """
     {"head":"h2","review":{"run":"clean","complete":true,"answered":1,"body":"none","findings":[]}}
   """))
-  let public = deliverPlanOf(f, mixed, "")[0]!.body
+  let public = f.reviewFooter(state: mixed)
   assert(message: public) { !public.contains("private") and public.contains("Status: declined; not restated in round 3") and public.contains("Status: no answer recorded; not restated in round 3") }
   let settled = nextState(stepOf(f, back, ev("tick"), """
     {"head":"h2","review":{"run":"clean","complete":true,"answered":1,"body":"none","findings":[]}}
   """))
-  assert { settled.contains("RESOLVED_OR_ANSWERED") and deliverPlanOf(f, settled, "")[0]!.body.contains("Status: reported fixed in abc1234; not restated in round 2") }
+  assert { settled.contains("RESOLVED_OR_ANSWERED") and f.reviewFooter(state: settled).contains("Status: reported fixed in abc1234; not restated in round 2") }
   null
 }
 
@@ -294,7 +294,7 @@ let checkMixedTriage(source: Workspace!, f: Dagger.Factory!, blocked: String!): 
     let after = nextState(stepOf(f, back, ev("tick"), "{\"head\":\"h2\",\"review\":" + review + "}"))
     assert(message: review) { phaseOf(after) == "deliver" and review.contains("ADVISORY") and review.contains("DECISIONS TO RECORD") }
     if (i == 0) {
-      assert { deliverPlanOf(f, after, "")[0]!.body.contains("reported fixed in abc1234; still open in round 2 as R2-") }
+      assert { f.reviewFooter(state: after).contains("reported fixed in abc1234; still open in round 2 as R2-") }
     } else {
       assert { review.contains("\"regressions\":[\"1:1\"]") }
     }

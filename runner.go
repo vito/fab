@@ -373,6 +373,11 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	if err != nil {
 		return fmt.Errorf("machine: %w", err)
 	}
+	// Old holders can still execute their queued mutations. Fence them before
+	// dispatch; keep their ledger and workspace available for safe release.
+	if _, live := r.Factory.(*EngineFactory); live && !m.DraftFirst {
+		return errors.New("pre-draft-first session: preserve local work and release the old holder before retrying")
+	}
 	if _, ok := r.Sessions.(heldSessioner); ok {
 		// Open it now (the step would), so its trace is in the provenance
 		// the step gets.
@@ -559,11 +564,12 @@ func idlePhase(phase string, s State) bool {
 		return true
 	case "deliver":
 		var f struct {
-			PRs        []trackedPull     `json:"prs"`
-			PendingOps []json.RawMessage `json:"pendingOps"`
+			PRs    []trackedPull `json:"prs"`
+			Synced int
+			Round  struct{ Gate int }
 		}
 		json.Unmarshal(s, &f)
-		if len(f.PendingOps) > 0 {
+		if f.Synced < f.Round.Gate {
 			return false
 		}
 		open := 0
