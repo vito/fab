@@ -842,7 +842,7 @@ try {
   // A detour can unmount the whole queue, not just the reader.
   await visit('/notes?scope=fab');
   await manage();
-  await page.getByText('Needs you', {exact:true}).click();
+  await page.getByRole('button', {name:'Needs you', exact:true}).click();
   const queueCard = page.locator('.notes-panel [data-note="fab/notes/follow-up"]');
   await queueCard.getByText('Other', {exact:true}).click();
   await queueCard.locator('textarea').fill('Not yet');
