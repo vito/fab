@@ -46,7 +46,8 @@ type Callback {
   replay-safe body and path. Files keep images and transcripts off stdout.
   """
   request(fab: Service!, path: String!, body: File = null, replay: Boolean! = false,
-    chief: Boolean! = false, persistent: Boolean! = false, binary: Boolean! = false, gateRead: Boolean! = false): File! @cache(policy: FunctionCachePolicy.NEVER) {
+    chief: Boolean! = false, persistent: Boolean! = false, binary: Boolean! = false, gateRead: Boolean! = false,
+    writer: String! = ""): File! @cache(policy: FunctionCachePolicy.NEVER) {
     let endpoints = fab.endpoints
     if (endpoints.length != 1) { raise "Expected a single fab service endpoint" }
     let name = endpoints[0]!
@@ -65,6 +66,11 @@ type Callback {
     if (chief) { args += ["-H", "X-Fab-Client: chief"] }
     if (persistent) { args += ["-H", "X-Fab-Persistent: 1"] }
     if (body != null) {
+      if (writer != "") {
+        # Keep the grant out of the command line and the request body.
+        c = c.withNewFile("/writer", "X-Fab-Writer: " + writer + "\n")
+        args += ["-H", "@/writer"]
+      }
       c = c.withFile("/body.json", body)
       if (binary) {
         # --json and --data-binary buffer the whole upload. Reopen this

@@ -141,8 +141,28 @@ let checkNotes(source: Workspace!): String! {
   let legacy = Dagger.notes(labels: ["ws:t"]).writeNote(ws: directory.asWorkspace, id: "q", kind: NotesKind.TASK, text: "x")
   assert(message: legacy) { legacy.contains("noted t/q") }
 
+  # Builder restrictions apply before attachments or transport, even offline.
+  let builder = Dagger.notes(scope: "t/work", writer: "probe")
+  let asOwner = builder.writeNote(ws: directory.asWorkspace, id: "task", kind: NotesKind.TASK, by: NotesAuthor.USER, text: "x", files: []) rescue { e: Error! => e.message }
+  assert(message: asOwner) { asOwner.contains("by: AGENT") and asOwner.contains("never by: USER") }
+  ["/t/work", "/t", "/t/work-sibling/key"].each { id =>
+    let outside = builder.writeNote(ws: directory.asWorkspace, id: id, kind: NotesKind.DECISION, text: "x") rescue { e: Error! => e.message }
+    assert(message: outside) { outside.contains("workstream") and outside.contains("blocking QUESTION") }
+  }
+  let homeless = Dagger.notes(writer: "probe").writeNote(ws: directory.asWorkspace, id: "choice", kind: NotesKind.DECISION, text: "x") rescue { e: Error! => e.message }
+  assert(message: homeless) { homeless.contains("blocking QUESTION") }
+  assert { builder.writeNote(ws: directory.asWorkspace, id: "/t/work/key", kind: NotesKind.DECISION, text: "x").contains("noted t/work/key") }
+  assert { builder.writeNote(ws: directory.asWorkspace, id: "/other/fix", kind: NotesKind.TASK, text: "x").contains("noted other/fix") }
+
   # With fab: writeNote() posts, brief() reads the fold back.
   let api = notesFab(source)
+  # Locally valid writes must carry the grant on both transports. The demo
+  # has no such grant and would accept either write without one.
+  let unknown = Dagger.notes(fab: api, scope: "t/work", writer: "unknown")
+  let plain = unknown.writeNote(ws: directory.asWorkspace, id: "unknown", kind: NotesKind.DECISION, text: "x") rescue { e: Error! => e.message }
+  let upload = unknown.writeNote(ws: directory.asWorkspace, id: "upload", kind: NotesKind.DECISION, text: "x", files: []) rescue { e: Error! => e.message }
+  assert(message: plain) { plain.contains("invalid builder writer grant") }
+  assert(message: upload) { upload.contains("invalid builder writer grant") }
   let n = Dagger.notes(fab: api, scope: "t", labels: ["branch:fab/t/1-x"])
   let orphan = n.writeNote(ws: directory.asWorkspace, id: "missing", kind: NotesKind.QUESTION, text: "Where?") rescue { e: Error! => e.message }
   assert(message: orphan) { orphan.contains("create the TASK first") and orphan.contains("existing TASK") }
