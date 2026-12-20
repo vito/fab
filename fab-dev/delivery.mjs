@@ -172,6 +172,9 @@ try {
   // A Build tool's observed PR reaches the live rail before settlement.
   const observed = {number:42,repo:'vito/fab',branch:'fab/typo/topic',base:'main',head:'h1',draft:true,state:'OPEN',url:'https://github.com/vito/fab/pull/42',title:'Early draft'};
   const receipt = {key:randomUUID(),kind:'open',actor:'operator',target:{branch:observed.branch}};
+  await submit('typo', {receipt:{...receipt,key:randomUUID(),rejected:true}});
+  await page.getByText('GitHub · open rejected').waitFor();
+  assert.equal(await page.locator('.rail a.chip-draft').count(), 0);
   await submit('typo', {receipt});
   await submit('typo', {receipt:{...receipt,observed}});
   await page.locator('.rail a.chip-draft[href$="/pull/42"]').waitFor();

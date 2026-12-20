@@ -9,6 +9,7 @@ let githubFixture: String! = '''
     'api user') echo owner ;;
     'api repos/vito/fab/git/matching-refs/heads/fab/shots/demo')
       if [ -f pr ]; then jq '[{ref:"refs/heads/fab/shots/demo",object:{sha:.head}}]' pr; else echo '[{"ref":"refs/heads/fab/shots/demo","object":{"sha":"h1"}}]'; fi ;;
+    'api repos/vito/fab/git/matching-refs/heads/missing') echo '[]' ;;
     'api repos/vito/fab/git/matching-refs/heads/main') echo '[{"ref":"refs/heads/main","object":{"sha":"b0"}}]' ;;
     'api -X') if [ -e hidden ]; then echo '[]'; else jq -s . pr; fi ;;
     'api repos/vito/fab/pulls/42') cat pr ;;
@@ -18,11 +19,16 @@ let githubFixture: String! = '''
     'extension install') : ;;
     'stack link') echo link >> writes ;;
     'pr create')
+      if [ -e reject ]; then echo 'GraphQL: Base ref must be a branch (createPullRequest)' >&2; exit 1; fi
       test ! -e pr && test "$3" = --draft || exit 1
       test -s /work/shot.png
       jq -n --rawfile body /body '{number:42,url:"https://github.com/vito/fab/pull/42",repo:"vito/fab",headRepo:"vito/fab",author:"owner",branch:"fab/shots/demo",base:"main",baseOid:"b0",head:"h1",draft:true,state:"OPEN",title:"Draft",ci:"pending",body:($body|sub("shot.png";"https://example.org/screenshot"))}' > pr
       echo create >> writes ;;
     'pr edit')
+      if [ -e lose-upload ]; then
+        jq --rawfile b /body '.body=($b|sub("shot.png";"https://example.org/uploaded"))' pr > next
+        mv next pr; echo upload >> writes; echo 'disconnected after upload' >&2; exit 1
+      fi
       if [ "$3" = 43 ]; then
         jq --rawfile b /body '.body=$b' upper > next; mv next upper; echo upper-edit >> writes; exit 0
       fi
@@ -46,6 +52,20 @@ let githubFixture: String! = '''
   esac
 '''
 
+# Read the tool's real receipt slot from the disposable runner, including
+# its attempt and sequence, rather than reconstructing a proposed write.
+let receiptsOf(svc: Service!, id: String!): [Map[Decoded!]!]! {
+  let payload = directory.withNewFile("query", JSON.encode({{token: "test-" + id, nonce: Random.string}})).file("query")
+  let raw: String! = JSON.decode(callback.request(fab: svc, path: `/v1/workstreams/${id}/delivery/inventory`, body: payload).contents)
+  let inventory: {{receipts: [Map[Decoded!]!]!}}! = JSON.decode(raw)
+  inventory.receipts
+}
+
+let lastJournal(svc: Service!, id: String!): String! {
+  let entry = receiptsOf(svc, id).takeLast[0]!
+  JSON.encode({{receiptSeq: entry["sequence"], receipts: [entry]}})
+}
+
 let checkDrafts(source: Workspace!): Void {
   let remote = container.from("alpine:3.22").withExec(["apk", "add", "jq"])
     .withNewFile("/usr/local/bin/gh", githubFixture, permissions: 493)
@@ -57,8 +77,15 @@ let checkDrafts(source: Workspace!): Void {
   let tool = Dagger.delivery(workstream: "shots", fab: srv, writer: "test-shots", repo: "vito/fab", base: "main", gh: remote, token: setSecret("fixture", "unused"))
   let branch = "fab/shots/demo"
   let png = container.from("alpine:3.22").withExec(["sh", "-ec", "echo iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII= | base64 -d > /shot"]).file("/shot")
+  let missing = tool.openPullRequest(branch: branch, base: "missing", title: "Draft", body: "test", ws: source) rescue { e: Error! => e.message }
+  assert(message: missing) { missing.contains("does not exist") and receiptsOf(srv, "shots").length == 1 }
+  inspect("touch reject")
+  let rejected = tool.openPullRequest(branch: branch, base: "main", title: "Draft", body: "test", ws: source) rescue { e: Error! => e.message }
+  assert(message: rejected) { rejected.contains("Base ref must be a branch") and lastJournal(srv, "shots").contains(`"rejected":true`) }
+  inspect("rm reject")
   let opened = tool.openPullRequest(branch: branch, base: "main", title: "Draft", body: "![screen](shot.png)", ws: source.withFile("shot.png", png))
   assert(message: opened) { opened.contains(`"number":42`) and opened.contains(`"draft":true`) }
+  let createJournal = lastJournal(srv, "shots")
   let edited = tool.updatePullRequest(ws: source, pr: "#42", base: "main", title: "Edited")
   assert(message: edited) { edited.contains("Edited") and edited.contains("https://example.org/screenshot") }
   let marker = inspect(`jq -r '.body | capture("draft:(?<k>[^ ]+)").k' pr`)
@@ -70,6 +97,14 @@ let checkDrafts(source: Workspace!): Void {
   inspect("touch hidden")
   let delayed = f.recoverWith(build, journal, remote)
   assert(message: delayed) { delayed.contains(`"receiptSeq":0`) and delayed.contains(`"unresolvedOpens":["fab/shots/demo"]`) and delayed.contains("Unresolved create") }
+  let failed = stepOf(f, nextState(delayed), settledEv(builderH), `{"error":"unconfirmed create"}`)
+  let choice = parsed(failed).questions[0]!.options[2]!
+  assert { choice.contains(marker) }
+  let unresolved = nextState(failed)
+  let retried = f.recoverWith(unresolved, journal, remote, answerEv("Q-1", "Retry"))
+  assert { retried.contains(`"receiptSeq":0`) and retried.contains("Unresolved create") }
+  let released = f.recoverWith(unresolved, journal, remote, answerEv("Q-1", choice))
+  assert(message: released) { released.contains(`"receiptSeq":7`) and released.contains(`"unresolvedOpens":[]`) and released.contains(`"prs":[]`) }
   inspect(`rm hidden; cp pr original; jq '.body="human replacement"' pr > next; mv next pr`)
   let ambiguous = f.recoverWith(nextState(delayed), journal, remote)
   assert { ambiguous.contains(`"prs":[]`) and ambiguous.contains(`"receiptSeq":0`) and ambiguous.contains("restore its marker") }
@@ -100,8 +135,8 @@ let checkDrafts(source: Workspace!): Void {
   # A close interrupted before execution is read-only on recovery, even
   # when GitHub has since made the draft ready (#140).
   let interrupted = `{"key":"old","kind":"close","actor":"owner","target":${edited}}`
-  let recovered = tool.recover(interrupted)
-  assert { recovered.contains(`"draft":false`) and recovered.contains("OPEN") and tool.confirmation(recovered, "owner", "close") }
+  let recovered = tool.recover(interrupted) rescue { e: Error! => e.message }
+  assert { recovered.contains("Unresolved close") and recovered.contains("OPEN") and tool.confirmation(edited.replace(`"draft":true`, `"draft":false`), "owner", "close") }
   assert { inspect("tail -1 writes") == "ready" }
   let legacy = `{"repo":"vito/fab","headRepo":"vito/fab","branch":"prior","author":"owner","number":71,"createdBranch":true,"ownership":"owned","draft":true}`
   let unassigned = toString(tool.confirmation(legacy, "owner", "push")) rescue { e: Error! => e.message }
@@ -142,6 +177,22 @@ let checkDrafts(source: Workspace!): Void {
     }
   }
   inspect(`jq '.draft=true | .head="h1"' pr > next; mv next pr`)
+  inspect("cp pr prior; touch lose-upload")
+  let lostEdit = tool.updatePullRequest(pr: "#42", body: "![revised](shot.png)", ws: source.withFile("shot.png", png)) rescue { e: Error! => e.message }
+  assert { lostEdit.contains("disconnected after upload") }
+  let upload = lastJournal(srv, "shots")
+  let launch = stepOf(f, ws0.trimSuffix("}") + `,"round":{"build":2,"gate":1}}`, ev("created"), JSON.encode({{spawned: builderH}}))
+  let editedBuild = nextState(launch)
+  let corrected = stepOf(f, editedBuild, `{"kind":"agent-settled","handle":"${builderH}","delivery":${createJournal}}`, noPlan("corrected base", "h1"))
+  let readBack = f.recoverWith(editedBuild, upload, remote)
+  assert(message: readBack) { readBack.contains("https://example.org/uploaded") and readBack.contains(`"problem":""`) }
+  let handoff = stepOf(f, nextState(readBack), settledEv(builderH), noPlan("verified upload", "h1"))
+  assert { parsed(handoff).state.workstream.phase == "gate" and inspect("grep -c upload writes") == "1" }
+  checkLedger(source, `{"corrected":[${launch},${corrected}],"screenshot":[${launch},${handoff}]}`)
+  inspect("rm lose-upload; mv pr uploaded; mv prior pr")
+  let unrelated = f.recoverWith(editedBuild, upload, remote)
+  assert { unrelated.contains("Unresolved update") and unrelated.contains(`"receiptSeq":0`) }
+  inspect("mv uploaded pr")
   let closed = tool.closePullRequest(pr: "#42", reason: "Superseded")
   assert(message: closed) { closed.contains(`"retired":true`) and inspect("jq -r .state pr") == "CLOSED" }
   # Only the upper PR blocked. Round two omits the unchanged lower PR,
@@ -220,7 +271,31 @@ let checkSettlement(source: Workspace!, f: Dagger.Factory!): Void {
     let reported = stepOf(f, nextState(done), settledEv(reporterH), `{"reporterState":"IDLE","reportSubmission":"reported"}`)
     `[${start},${step},${done},${reported}]`
   }
-  let cases = `{"closed":${journey(close)},"merged":${journey(merged)},"denied":[${start},${denied}]}`
+  let fix = seed.replace("initial", "fix")
+  let pushed = receiptEvent("push", seed, fix, "fix")
+  let reverted = stepOf(f, build, pushed, `{"builderState":"IDLE","pulls":[${seed}]}`)
+  assert { parsed(reverted).state.failure!.error.contains("no longer matches") }
+  let wait = pushed.trimSuffix("}") + `,"waitingOn":["typo/spelling"]}`
+  let parked = stepOf(f, build, wait, noPlan("which spelling?", "fix"))
+  let resume = stepOf(f, nextState(parked), steerEv("Continue"), none)
+  let continued = stepOf(f, nextState(resume), settledEv(builderH), noPlan("checked", "fix"))
+  let subsequent = stepOf(f, nextState(resume), receiptEvent("push", fix, fix.replace("fix", "final"), "final"), noPlan("updated", "final"))
+  assert { parsed(subsequent).state.workstream.phase == "gate" }
+  let reset = stepOf(f, nextState(resume), receiptEvent("push", fix, seed, "initial"), noPlan("reset", "initial"))
+  assert { parsed(reset).state.workstream.phase == "failed" }
+  let gate = stepOf(f, build, pushed, noPlan("fixed", "fix"))
+  let pass = stepOf(f, nextState(gate), ev("tick"), gateSaid("fix", passReport))
+  let advanced = fix.replace(`"baseOid":"base"`, `"baseOid":"advanced"`)
+  let drift = stepOf(f, nextState(pass), ev("tick"), `{"pulls":[${advanced}]}`)
+  assert { parsed(drift).state.workstream.phase == "failed" }
+  let inspect = stepOf(f, nextState(drift), steerEv("Continue"), none)
+  let recheck = stepOf(f, nextState(inspect), settledEv(builderH), `{"builderState":"IDLE","pulls":[${advanced}]}`)
+  assert { parsed(recheck).state.workstream.phase == "gate" and recheck.contains("advanced") }
+  let cases = `{"closed":${journey(close)},"merged":${journey(merged)},"denied":[${start},${denied}],"reverted":[${start},${reverted}],"unblocked":[${start},${parked},${resume},${continued}],"drift":[${start},${gate},${pass},${drift},${inspect},${recheck}]}`
+  checkLedger(source, cases)
+}
+
+let checkLedger(source: Workspace!, cases: String!): Void {
   print(goSource(source).withNewFile("steps.json", cases)
     .withFile("seed_test.go", source.file("fab-dev/testdata/delivery_test.go"))
     .withExec(["go", "test", "-count=1", "-run=^TestPRSettlement$", "."]).stdout)

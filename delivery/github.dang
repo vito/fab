@@ -10,6 +10,7 @@ type Receipt {
   metadata: String! = ""
   rewrite: Boolean! = false
   observed: Remote = null
+  rejected: Boolean! = false
 }
 
 type Inventory {
@@ -129,7 +130,10 @@ let metadataDigest(base: String!, title: String!, body: String!): String! {
   directory.withNewFile("metadata", JSON.encode([base, title, body])).file("metadata").digest
 }
 
+let attachmentMarker(key: String!): String! { `<!-- attachment-edit:${key} -->` }
+
 let observeReceipt(c: Container!, receipt: Receipt!): Remote {
+  if (receipt.rejected) { return null }
   if (receipt.observed != null) { return receipt.observed }
   let p = receipt.target
   if (receipt.kind == "open") {
@@ -153,7 +157,25 @@ let observeReceipt(c: Container!, receipt: Receipt!): Remote {
     return p
   }
   let live = checked(p, readPR(c, p.number!), false)
-  if (receipt.kind == "close" and live.state == "CLOSED") { live.retired = true }
+  if (receipt.kind == "push") {
+    let ref = branchHead(c, p)
+    if (ref != receipt.sha or live.head != receipt.sha) {
+      raise `Unresolved push on ${p.headRepo}:${p.branch}: expected ${receipt.sha}, branch ${ref}, PR ${live.head}. Retry to refresh both.`
+    }
+  }
+  if (receipt.kind == "update") {
+    # gh --attach replaces local paths with opaque URLs. Only a body sent
+    # by this invocation carries its marker; never accept a URL alone.
+    let marker = attachmentMarker(receipt.key)
+    let body = if (live.body.contains(marker)) { marker } else { live.body }
+    if (receipt.metadata != metadataDigest(live.base, live.title, body)) {
+      raise `Unresolved update to ${p.repo}#${p.number!}: the requested metadata has not been confirmed.`
+    }
+  }
+  if (receipt.kind == "close") {
+    if (live.state != "CLOSED") { raise `Unresolved close on ${p.repo}#${p.number!}: ${live.state}. Check GitHub before deciding whether to close.` }
+    live.retired = true
+  }
   live
 }
 

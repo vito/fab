@@ -1486,7 +1486,9 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
       case "$1 $2" in
         'api user') echo operator ;;
         'api repos/dagger/dagger/pulls/7')
-          jq -n --arg head "$head" --arg branch "$branch" '{repo:"dagger/dagger",headRepo:"vito/dagger",number:7,base:"main",branch:$branch,author:(env.PR_AUTHOR // "operator"),head:$head,draft:false,state:"OPEN"}' ;;
+          if [ -n "${STALE:-}" ]; then head=$STALE; fi
+          jq -n --arg head "$head" --arg branch "$branch" '{repo:"dagger/dagger",headRepo:"vito/dagger",number:7,base:"main",baseOid:"base",branch:$branch,author:(env.PR_AUTHOR // "operator"),head:$head,draft:false,state:"OPEN"}' ;;
+        'api repos/dagger/dagger/git/matching-refs/heads/main') echo '[{"ref":"refs/heads/main","object":{"sha":"base"}}]' ;;
         'api repos/vito/dagger/git/matching-refs/heads/'*)
           jq -n --arg head "$head" --arg branch "$branch" '[{ref:("refs/heads/"+$branch),object:{sha:$head}}]' ;;
         *) echo "unexpected: $*" >&2; exit 1 ;;
@@ -1502,8 +1504,22 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
   assert(message: divergent) { divergent.contains("non-fast-forward") and remoteRef(br) == forward }
   let stale = tool.push(branch: br, ws: repo.ref(rebased).asWorkspace, expectedRemoteSha: pinned) rescue { err: Error! => err.message }
   assert { stale.contains("lease") and remoteRef(br) == forward }
-  let rewritten = tool.push(branch: br, ws: repo.ref(rebased).asWorkspace, expectedRemoteSha: forward)
-  assert { rewritten.contains(rebased) and remoteRef(br) == rebased }
+  # Git accepts the rewrite before the pull request resource catches up.
+  let lagging = gh.withEnvVariable("STALE", forward)
+  let slow = Dagger.delivery(workstream: "partial", writer: "test-partial", fab: svc, repo: "dagger/dagger", headRepo: "vito/dagger", gh: lagging, token: cred, origin: repo)
+  let rewritten = slow.push(branch: br, ws: repo.ref(rebased).asWorkspace, expectedRemoteSha: forward) rescue { e: Error! => e.message }
+  assert(message: rewritten) { rewritten.contains("Unresolved push") and remoteRef(br) == rebased }
+  let journal = lastJournal(svc, "partial")
+  let launch = stepOf(f, `{"workstream":{"id":"typo","repo":"dagger/dagger"},"round":{"build":2,"gate":1},"prs":[${pushed}]}`, ev("created"), JSON.encode({{spawned: builderH}}))
+  let build = nextState(launch)
+  let delayed = f.recoverWith(build, journal, lagging)
+  assert(message: delayed) { delayed.contains("Unresolved push") and delayed.contains(`"receiptSeq":0`) }
+  let confirmed = f.recoverWith(nextState(delayed), journal, gh)
+  assert(message: confirmed) { confirmed.contains(`"rewritten":true`) and confirmed.contains(`"problem":""`) and !confirmed.contains(`"receiptSeq":0`) }
+  let settled = stepOf(f, nextState(confirmed), settledEv(builderH), noPlan("verified", rebased))
+  assert { f.gateScope(nextState(settled)).contains(`"mode":"rebase"`) and remoteRef(br) == rebased }
+  let reverted = stepOf(f, nextState(confirmed), settledEv(builderH), `{"builderState":"IDLE","pulls":[${pushed}]}`)
+  checkLedger(source, `{"delayed push":[${launch},${settled}],"reverted":[${launch},${reverted}]}`)
   let raced = repo.ref(external).push(to: repo, branch: br, expectedRemoteSha: forward).sha rescue { err: Error! => "rejected" }
   assert { raced == "rejected" and remoteRef(br) == rebased }
   svc.stop

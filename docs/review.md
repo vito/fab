@@ -8,7 +8,9 @@ Look at the verdict for the current head, not just the number of findings.
 - **PASS** means no in-scope merge blocker was found. Deliver checks the
   reviewed PR numbers, head repositories, branches, bases and SHAs before
   updating managed footers and marking eligible drafts ready. This does not
-  wait for GitHub CI. If they drift, steer for a new review.
+  wait for GitHub CI. If the base advances, steer for re-review. Verified
+  work on unchanged PR heads can be reviewed again without another push.
+  A replaced or reverted head needs inspection, not a readiness override.
 - **BLOCK** means at least one in-scope IMPORTANT defect: evidence is
   reproducible or near-certain and the impact warrants holding the merge.
   Fab sends the first two blocks back for repairs automatically. After

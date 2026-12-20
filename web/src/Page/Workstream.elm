@@ -1675,7 +1675,18 @@ story roles questions e =
             Just ( Icon.refreshCw, "tone-orange", [ text ("Reopened " ++ fieldStr "key" d ++ ": the answer's step failed") ] )
 
         "delivery.receipt" ->
-            Just ( Icon.gitPullRequest, "tone-blue", [ text ("GitHub · " ++ fieldStr "operation" d ++ (if D.decodeValue (D.field "confirmed" D.bool) d == Ok True then " confirmed" else " started")) ] )
+            let
+                outcome =
+                    if D.decodeValue (D.field "rejected" D.bool) d == Ok True then
+                        " rejected"
+
+                    else if D.decodeValue (D.field "confirmed" D.bool) d == Ok True then
+                        " confirmed"
+
+                    else
+                        " started"
+            in
+            Just ( Icon.gitPullRequest, "tone-blue", [ text ("GitHub · " ++ fieldStr "operation" d ++ outcome) ] )
 
         "delivery.plan" ->
             Just ( Icon.packageCheck, "tone-blue", [ text ("Builder planned " ++ Ui.plural (fieldInt "count" d) "pull request") ] )

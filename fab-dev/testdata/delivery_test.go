@@ -45,21 +45,34 @@ func TestPRSettlement(t *testing.T) {
 				t.Fatal(err)
 			}
 			for i, step := range steps {
-				if i == 1 || i == 3 {
+				// Use queued ticks when the previous step requested one.
+				pending, err := st.PendingEvents(ctx, ws)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(pending) == 0 {
+					w, _, err := st.Workstream(ctx, ws)
+					if err != nil {
+						t.Fatal(err)
+					}
 					h := "builder-handle-1"
-					if i == 3 {
+					if w.Phase == "done" {
 						h = "reporter-handle-1"
 						_, err = st.db.Exec(`INSERT INTO submissions(ws,handle,attempt,nonce,slot,payload) VALUES(?,?,'1:0','reported','report','"<html>PR outcome</html>"')`, ws, h)
 						if err != nil {
 							t.Fatal(err)
 						}
 					}
-					_, err = st.AppendEvent(ctx, ws, map[string]any{"kind": "agent-settled", "handle": h, "state": "IDLE"})
+					event := map[string]any{"kind": "agent-settled", "handle": h, "state": "IDLE"}
+					if w.Phase == "failed" || len(w.WaitingOn) > 0 {
+						event = map[string]any{"kind": "steer", "text": "Continue"}
+					}
+					_, err = st.AppendEvent(ctx, ws, event)
 					if err != nil {
 						t.Fatal(err)
 					}
 				}
-				pending, err := st.PendingEvents(ctx, ws)
+				pending, err = st.PendingEvents(ctx, ws)
 				if err != nil || len(pending) != 1 {
 					t.Fatalf("step %d: %v %v", i, pending, err)
 				}
@@ -69,13 +82,20 @@ func TestPRSettlement(t *testing.T) {
 				}
 			}
 			pending, err := st.PendingEvents(ctx, ws)
+			if name != "closed" && name != "merged" && name != "denied" && name != "reverted" {
+				w, _, _ := st.Workstream(ctx, ws)
+				if err != nil || w.Phase != "gate" || len(pending) != 1 || pending[0].Kind != "tick" {
+					t.Fatalf("expected review after %s, got %s %v %v", name, w.Phase, pending, err)
+				}
+				return
+			}
 			if err != nil || len(pending) != 0 {
 				t.Fatalf("wedged: %v %v", pending, err)
 			}
 			w, _, _ := st.Workstream(ctx, ws)
 			n, _, _ := st.Note(ctx, ws)
 			reports, _ := st.Reports(ctx, ws)
-			if name == "denied" {
+			if name == "denied" || name == "reverted" {
 				if w.Phase != "failed" || n.Status != "OPEN" || len(reports) != 0 {
 					t.Fatal(w, n, reports)
 				}

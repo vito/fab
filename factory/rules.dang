@@ -170,6 +170,10 @@ type Step {
   # Into "failed" with a question: retry returns to `where`.
   let fail(where: String!, error: String!): Step! {
     let d = stop(where, error)
+    if (where == "build" and state.uncertain != "") {
+      return d.ask("failed", `Build failed: ${error} Retry checks again without replaying the write. Only after inspecting GitHub, confirm non-application to release this receipt without credit.`,
+        ["Retry", "Abandon", absenceOption(state.uncertain)], "Retry", true)
+    }
     d.ask("failed", `${where} failed: ${error}`, ["Retry", "Abandon"], "Retry", false)
   }
 
@@ -250,6 +254,15 @@ let isBuilder(s: State!, handle: String!): Boolean! {
 let isReporter(s: State!, handle: String!): Boolean! {
   let r = s.report
   r != null and handle != "" and r.handle == handle and r.status == "writing" and r.round == s.round.gate and (s.workstream.phase == "deliver" or s.workstream.phase == "done")
+}
+
+let absenceOption(key: String!): String! { `I verified no change (${key})` }
+
+let confirmedAbsent(s: State!, e: Event): String! {
+  if (s.uncertain == "" or e == null or e.kind != "answered") { return "" }
+  let q = questionOf(s, e.question ?? "")
+  if (q == null or q.kind != "failed" or q.options[2] != absenceOption(s.uncertain)) { return "" }
+  if (optionIndex(q, e.answer ?? "") == 2) { s.uncertain } else { "" }
 }
 
 # An answer to a "failed" question asking to retry a build.
@@ -521,10 +534,13 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
   r.state.answers = mergeAnswers(r.state.answers, o.answers)
   if (!waitingOn.isEmpty) { return r.park(waitingOn) }
   r.state = withPulls(r.state, o.pulls)
+  let changed = r.state.prs.any { p => p.credit != null }
+  let lost = r.state.prs.find { p => lostCredit(p) }
+  if (lost != null) { return r.fail("build", `The verified change to ${pullLabel(lost)} no longer matches GitHub. Inspect the live PR before Retry.`) }
   let open = activeOpenPulls(r.state)
   if (open.isEmpty) {
     let finished = !r.state.prs.isEmpty and r.state.prs.all { p => p.retired or p.state == "MERGED" }
-    if (finished and (r.state.round.changed or (r.state.lastBuild == null and !mergedPrefix(r.state).isEmpty))) {
+    if (finished and (changed or (r.state.lastBuild == null and !mergedPrefix(r.state).isEmpty))) {
       # Build → Done is reserved for a validated private finish. There is
       # no code left to review; use the normal PR report checkpoint.
       r.state.lastBuild = LastBuild(round: n, reply: reply)
@@ -548,7 +564,7 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = []): Step! {
   let repairing = r.state.round.repairGate
   let dispositions = r.state.answers.filter { a => a.round == repairing }
   let answeredRepair = !dispositions.isEmpty and dispositions.all { a => a.status == "DECLINED" or a.status == "DEFERRED" }
-  if (!r.state.round.changed and !answeredRepair) {
+  if (!changed and !answeredRepair) {
     return r.fail("build", "Missing handoff: no confirmed PR change or assigned repair answer. Check the write receipt before Retry.")
   }
   r.state.publication = ""
@@ -696,7 +712,7 @@ let kickBack(d: Step!, o: Observed!, reason: String!): Step! {
     return r.move("deliver", "the entire stack merged before repair (BLOCK); no branches left to repair").andTick
   }
   r.state.round.build += 1
-  r.state.round.changed = false
+  r.state = clearCredit(r.state)
   r.state.round.kickbacks += 1
   r.state.round.repairGate = r.state.round.gate
   let spawned = o.spawned
@@ -720,7 +736,13 @@ let delivering(d: Step!, o: Observed!, prov: Provenance! = Provenance()): Step! 
   }
   d.state.pollErrors = 0
   let problem = drift(d.state, o.pulls)
-  if (problem != "") { return d.fail("deliver", problem) }
+  if (problem != "") {
+    let failed = d.fail("deliver", problem)
+    if (baseAdvanced(d.state, o.pulls)) {
+      failed.state.failure = Failure(phase: "deliver", error: problem, baseMoved: true)
+    }
+    return failed
+  }
   d.state = withPulls(d.state, o.pulls)
   if (o.stackLink != null) { d.state.stack = o.stackLink! }
   if (o.more) { return d.andTick }
@@ -914,11 +936,11 @@ let forRetry(s: State!): State! {
 
 # A steer outside build starts new work, even from failed (unlike Retry).
 # Use the same assignment for a replacement's opening task and saved state.
-let forSteer(s: State!): State! {
+let forSteer(s: State!, unblocking: Boolean! = false): State! {
   s.pendingKickback = false
   s.mergedBefore = ""
   s.publication = ""
-  s.round.changed = false
+  if (!unblocking and s.failure.baseMoved != true) { s = clearCredit(s) }
   s.round.assignment += 1
   if (s.workstream.phase != "build") {
     s.round.repairGate = null
@@ -1005,7 +1027,7 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
     return r.note("no builder yet: the steer was added to the brief")
   }
   r.state.workstream.reviewOnly = false
-  r.state = forSteer(r.state)
+  r.state = forSteer(r.state, !d.state.waitingOn.isEmpty)
   # The last published revision stays readable, not current. Stop
   # accepting a superseded writer even before the next gate runs.
   r.state.report = null

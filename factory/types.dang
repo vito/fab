@@ -119,6 +119,7 @@ type Pull {
   rewritten: Boolean! = false
   priorBase: String! = ""
   pinnedHead: String! = ""
+  credit: WriteProof = null
   """
   Who owns this PR: "owned" (created/managed by fab) or "external".
   """
@@ -211,8 +212,6 @@ type Rounds {
   # Retry and in-build steers reuse the round and possibly the handle,
   # but never the previous assignment's finish or terminal settlement.
   assignment: Int! = 0
-  # Evidence from a numbered PR write, retained through Retry and replacement.
-  changed: Boolean! = false
   """
   Gate round assigned to this build for repair, through retries and builder replacement.
   """
@@ -281,7 +280,19 @@ type Layer {
   title: String! = ""
 }
 
+# Observed result, not an instruction. Only explicit edits bind metadata;
+# a push never takes ownership of prose or screenshots.
+type WriteProof {
+  head: String!
+  initialHead: String = null
+  base: String = null
+  title: String = null
+  body: String = null
+}
+
 type WriteReceipt {
+  sequence: Int! = 0
+  rejected: Boolean! = false
   key: String!
   attempt: String! = ""
   metadata: String! = ""
@@ -346,6 +357,7 @@ type PendingSteer {
 Why the workstream is in phase "failed", and the phase a retry returns to.
 """
 type Failure {
+  baseMoved: Boolean! = false
   phase: String! = ""
   error: String! = ""
   """
@@ -415,6 +427,8 @@ type State {
   # No verdict: retained privately, never the next delta's baseline.
   incomplete: [LastGate!]! = []
   receiptSeq: Int! = 0
+  # First inconclusive receipt. Only the owner can attest non-application.
+  uncertain: String! = ""
   publication: String! = ""
   """
   The builder's answers to gate findings; the latest per round and finding.

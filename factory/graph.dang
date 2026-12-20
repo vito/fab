@@ -5,6 +5,41 @@ type PRRef {
   number: Int! = 0
 }
 
+let clearCredit(s: State!): State! {
+  s.prs = s.prs.map { p => p.credit = null; p }
+  s
+}
+
+let creditWrite(p: Pull!, r: WriteReceipt!, old: Pull): Pull! {
+  let before = r.target
+  let proof = old.credit ?? WriteProof(head: p.head)
+  if (r.kind == "push" and p.head == r.sha and p.head != before.head) {
+    proof.initialHead = proof.initialHead ?? before.head
+    proof.head = p.head
+  } else if (r.kind == "update" and p.head == before.head) {
+    if (p.title == before.title and p.base == before.base and p.body == before.body) { return p }
+    if (p.title != before.title) { proof.title = p.title }
+    if (p.base != before.base) { proof.base = p.base }
+    if (p.body != before.body) { proof.body = humanBody(p) }
+  } else if ((r.kind == "open" and p.createdHere) or (r.kind == "close" and p.retired and p.state == "CLOSED")) {
+    proof = WriteProof(head: p.head)
+  } else { return p }
+  p.credit = proof
+  p
+}
+
+let humanBody(p: Pull!): String! {
+  p.body.split("<!-- fab:footer:start -->")[0]!.trimSpace
+}
+
+let lostCredit(p: Pull!): Boolean! {
+  let proof = p.credit
+  if (proof == null or p.retired) { return false }
+  p.head != proof.head or p.head == proof.initialHead or
+    (proof.base != null and p.base != proof.base) or (proof.title != null and p.title != proof.title) or
+    (proof.body != null and humanBody(p) != proof.body)
+}
+
 let sameIdentity(p: Pull!, live: Pull!): Boolean! {
   p.number != null and p.number == live.number and p.repo.toLower == live.repo.toLower and
     p.headRepo.toLower == live.headRepo.toLower and p.branch == live.branch
@@ -17,6 +52,7 @@ let withPulls(s: State!, pulls: [Pull!]!): State! {
     let old = s.prs.find { x => x.number == p.number }
     if (old != null) {
       if (!sameIdentity(old, p)) { raise "PR identity changed" }
+      p.credit = p.credit ?? old.credit
       p.ownership = old.ownership
       p.descriptionPolicy = old.descriptionPolicy
       p.assigned = old.assigned
@@ -37,6 +73,15 @@ let withPulls(s: State!, pulls: [Pull!]!): State! {
   let history = s.prs.reject { x => ordered.any { p => p.number == x.number } }
   s.prs = history + ordered.map { p, i => p.layer = i + 1; p }
   s
+}
+
+# Only the comparison moved, not the identity or verified work. This
+# may surface before review, at publication, or at the next refresh.
+let baseAdvanced(s: State!, live: [Pull!]!): Boolean! {
+  let root = orderedActivePulls(s)[0]
+  root != null and live.any { p =>
+    sameIdentity(root!, p) and p.state == "OPEN" and p.head == root.head and p.base == root.base and p.baseOid != root.baseOid
+  }
 }
 
 # Once published, ordinary merge polls must tolerate owner changes. Until

@@ -249,7 +249,7 @@ type Delivery {
   recover(receipt: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let r: Receipt! = JSON.decode(receipt)
     let p = observeReceipt(cli, r)
-    if (r.kind == "update" and p != null and r.metadata != metadataDigest(p.base, p.title, p.body)) { return "" }
+    if (!r.rejected and p == null) { raise `Unresolved ${r.kind} on ${r.target.headRepo}:${r.target.branch}` }
     if (p == null) { "" } else { JSON.encode(p!) }
   }
 
@@ -316,7 +316,7 @@ type Delivery {
   }
 
   let record(attempt: String!, r: Receipt!): String! {
-    let nonce = if (r.observed == null) { r.key } else { Random.string }
+    let nonce = if (r.observed == null and !r.rejected) { r.key } else { Random.string }
     submit(fabSvc, workstream, JSON.encode({{token: writer, attempt: attempt, nonce: nonce, receipt: r}}))
   }
 
@@ -328,9 +328,18 @@ type Delivery {
     if (actor == "") { raise "cannot verify GitHub actor" }
     let branches: [Remote!]! = []
     inventory.receipts.each { r =>
-      let result = observeReceipt(c, r)
+      # A pending write on another branch must not block independent reads
+      # or repairs. Settlement reconciles all outstanding receipts.
+      let relevant = matches(r.target, selector)
+      let result = if (r.observed != null or relevant) { observeReceipt(c, r) } else { null }
       if (result != null) {
         if (result.number == null) { branches += [result] } else {
+          # Persist read-back before the next edit or push can supersede
+          # the observed value (and make this receipt ambiguous again).
+          if (r.observed == null) {
+            r.observed = result
+            let recovered = record(inventory.attempt, r)
+          }
           prs = prs.reject { x => x.number == result.number } + [result]
         }
       }
@@ -357,6 +366,11 @@ type Delivery {
       if (lease != null and (lease != p.head or !lease!.containsMatch(`^[0-9a-f]{40}$`))) { raise "lease does not match tracked head" }
       authorize(p, actor, kind, key, `head ${sha}, lease ${lease ?? "none"}, base ${base ?? p.base}, title ${title ?? "unchanged"}, reason ${reason}, body ${body ?? "unchanged"}`)
     }
+    if (base != null and (opening or base != p.base)) {
+      let oid = branchHead(c, Remote(repo: repository, headRepo: repository, branch: base!))
+      if (oid == "") { raise `Base branch ${repository}:${base!} does not exist; correct the base and try again.` }
+      if (opening) { p.baseOid = oid }
+    }
     let imgs = imagesIn(body ?? "")
     imgs.each { path =>
       let file = ws!.file(path)
@@ -368,9 +382,8 @@ type Delivery {
     let r = Receipt(kind: kind, key: key, actor: actor, target: p, sha: sha, rewrite: lease != null)
     if (kind == "update") {
       let expectedBody = if (body == null) { p.body } else { body! + existingFooter(p.body) }
-      r.metadata = metadataDigest(base ?? p.base, title ?? p.title, expectedBody)
+      r.metadata = metadataDigest(base ?? p.base, title ?? p.title, if (imgs.isEmpty) { expectedBody } else { attachmentMarker(key) })
     }
-    let started = record(inventory.attempt, r)
     if (p.number != null) {
       let fresh = checked(p, readPR(c, p.number!))
       if (fresh.author != p.author or fresh.draft != p.draft or fresh.body != p.body or fresh.title != p.title) {
@@ -392,17 +405,28 @@ type Delivery {
         if (tip.commonAncestor(remote.ref(p.head)).commitSha != p.head) { raise "non-fast-forward; inspect history before an explicit leased rewrite" }
         expected = p.head
       }
+      let started = record(inventory.attempt, r)
       let pushed = tip.push(to: remote, branch: p.branch, expectedRemoteSha: expected).{{sha, previousSha}}
       if (pushed.sha != sha or (p.number == null and pushed.previousSha != "")) { raise "unexpected push receipt" }
     } else {
       let spec = if (p.headRepo.toLower == repository.toLower) { p.branch } else { p.headRepo.split("/")[0]! + ":" + p.branch }
       if (body != null) {
         let suffix = if (opening) { "\n\n<!-- draft:" + key + " -->" } else { existingFooter(p.body) }
-        c = c.withNewFile("/body", body! + suffix)
+        let marker = if (!opening and !imgs.isEmpty) { "\n\n" + attachmentMarker(key) } else { "" }
+        c = c.withNewFile("/body", body! + marker + suffix)
       }
+      let started = record(inventory.attempt, r)
       let output = run(c.withEnvVariable("SPEC", spec).withEnvVariable("KIND", kind)
         .withEnvVariable("TITLE", title ?? "").withEnvVariable("BASE", if (!opening and base == p.base) { "" } else { base ?? "" })
-        .withEnvVariable("NUM", toString(p.number ?? 0)).withEnvVariable("REASON", reason), editScript)
+        .withEnvVariable("NUM", toString(p.number ?? 0)).withEnvVariable("REASON", reason), editScript) rescue { err: Error! => {
+          # Only an explicit create validation rejection is proof of no
+          # application. A generic nonzero exit can follow a successful write.
+          if (opening and err.message.containsMatch(`(?i)(Base ref must be a branch|Head ref must be a branch|No commits between .* and .*|A pull request already exists for)`)) {
+            r.rejected = true
+            let rejected = record(inventory.attempt, r)
+          }
+          raise err.message
+        } }
     }
     let after = observeReceipt(c, r)
     if (after == null or (pushing and after.head != sha) or (opening and (after.head != p.head or after.base != base)) or (kind == "close" and !after.retired)) { raise "write not confirmed; inspect GitHub before continuing" }
