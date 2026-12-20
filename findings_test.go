@@ -328,58 +328,6 @@ func TestRefreshFindingProposal(t *testing.T) {
 	}
 }
 
-func TestMultiChainFindingsJournals(t *testing.T) {
-	ctx := t.Context()
-	st, err := OpenStore(filepath.Join(t.TempDir(), "fab.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
-	const ws = "fab/parallel/chains"
-	if _, _, err := st.CreateWorkstream(ctx, Workstream{ID: ws, Title: "Parallel"}); err != nil {
-		t.Fatal(err)
-	}
-	state := `{"gates":[{"round":1,"verdict":"PASS","head":"2222222","review":{
-		"complete":true,"run":"runA+runB",
-		"chainJournals":[
-			{"run":"runA","head":"1111111","forkSha":"f111","branches":["fab/p/a"],"verifiedSources":[1,2],"rulings":[{"lead":0,"findings":[2],"why":"noise in A"}]},
-			{"run":"runB","head":"2222222","forkSha":"f222","branches":["fab/p/b"],"verifiedSources":[1,2],"rulings":[{"lead":0,"findings":[2],"why":"noise in B"}]}
-		],
-		"findings":[
-			{"number":1,"layer":1,"run":"runA","identities":["1:1"],"path":"a.go","line":10,"claim":"A bug","severity":"CONCERN","sources":[1]},
-			{"number":2,"layer":2,"run":"runB","identities":["1:2"],"path":"b.go","line":20,"claim":"B bug","severity":"CONCERN","sources":[1]}
-		]
-	}}]}`
-	if _, err := st.db.Exec(`UPDATE workstreams SET state=?,phase='deliver' WHERE id=?`, state, ws); err != nil {
-		t.Fatal(err)
-	}
-	jA := `{"entries":[{"actor":"general","at":"2026-08-01T10:00:00Z","finding":{"claim":"A bug","reproduction":"repro A"}},{"actor":"behavior","at":"2026-08-01T10:01:00Z","finding":{"claim":"Dismissed A","severity":"NIT","reproduction":"noise repro A"}}]}`
-	jB := `{"entries":[{"actor":"general","at":"2026-08-01T11:00:00Z","finding":{"claim":"B bug","reproduction":"repro B"}},{"actor":"behavior","at":"2026-08-01T11:01:00Z","finding":{"claim":"Dismissed B","severity":"NIT","reproduction":"noise repro B"}}]}`
-	if _, err := st.db.Exec(`INSERT INTO reviews VALUES(?,'na','runA','',?),(?,'nb','runB','',?)`, ws, jA, ws, jB); err != nil {
-		t.Fatal(err)
-	}
-	page := queryFindings(t, st, "scope="+ws+"&all=1")
-	byClaim := map[string]*findingRow{}
-	for _, r := range page.Rows {
-		byClaim[r.Claim] = r
-	}
-	if len(page.Rows) != 4 {
-		t.Fatalf("expected 4 findings (2 kept + 2 dismissed), got %d: %+v", len(page.Rows), page.Rows)
-	}
-	if r := byClaim["A bug"]; r == nil || !strings.Contains(r.Last, "1111111") || !strings.Contains(r.Last, "2026-08-01T10:00:00Z") || !strings.Contains(r.Detail, "repro A") {
-		t.Fatalf("chain A finding missing journal attribution: %+v", r)
-	}
-	if r := byClaim["B bug"]; r == nil || !strings.Contains(r.Last, "2222222") || !strings.Contains(r.Last, "2026-08-01T11:00:00Z") || !strings.Contains(r.Detail, "repro B") {
-		t.Fatalf("chain B finding missing journal attribution: %+v", r)
-	}
-	if r := byClaim["Dismissed A"]; r == nil || r.Status != "Dismissed" || !strings.Contains(r.Detail, "noise in A") {
-		t.Fatalf("chain A dismissed finding missing: %+v", r)
-	}
-	if r := byClaim["Dismissed B"]; r == nil || r.Status != "Dismissed" || !strings.Contains(r.Detail, "noise in B") {
-		t.Fatalf("chain B dismissed finding missing: %+v", r)
-	}
-}
-
 func TestFindingProposal(t *testing.T) {
 	st := findingFixture(t)
 	defer checkAdoption(t, st)

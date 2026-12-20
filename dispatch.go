@@ -181,7 +181,7 @@ func (r *Runner) startStep(ctx context.Context, ev *Event, state State, body jso
 		if err != nil {
 			return ctx, nil, err
 		}
-		if g := gate.GateWork; g != nil && g.Run != "" {
+		if g := gate.GateWork; g != nil {
 			var keys string
 			var input map[string]json.RawMessage
 			if err := r.Store.db.QueryRowContext(ctx, `SELECT grants FROM reviews WHERE ws=? AND run=?`, ev.WS, g.Run).Scan(&keys); err != nil {

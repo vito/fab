@@ -99,27 +99,3 @@ func TestPinnedDispatch(t *testing.T) {
 		t.Fatal("would send again on replacement holder")
 	}
 }
-
-func TestDispatchMultiChainGateNextChain(t *testing.T) {
-	ctx := t.Context()
-	st := openTestStore(t)
-	r := &Runner{Store: st, Factory: &EngineFactory{}, Sessions: &dispatchSession{token: "one"}}
-	_, ev, err := st.CreateWorkstream(ctx, Workstream{ID: "parallel", Title: "Parallel PRs"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ev.Kind = "tick"
-	// Between multi-chain gate runs, gateWork is present with run="" and again=true.
-	state := State(`{"workstream":{"phase":"gate"},"gateWork":{"run":"","again":true,"multiChain":true,"chainIndex":1}}`)
-	_, body, err := r.startStep(ctx, &ev, state, json.RawMessage(`{"kind":"tick"}`))
-	if err != nil {
-		t.Fatalf("startStep failed for next chain gateWork with empty run: %v", err)
-	}
-	var got map[string]any
-	if err := json.Unmarshal(body, &got); err != nil {
-		t.Fatal(err)
-	}
-	if _, has := got["reviewGrants"]; has {
-		t.Fatalf("unexpected reviewGrants when gateWork.run is empty: %v", got)
-	}
-}

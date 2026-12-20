@@ -15,22 +15,14 @@ import (
 // A read projection of factory/review.dang. Never infer identity, policy or
 // verification from a formatted report, builder disposition or PR state.
 type reviewedProblem struct {
-	Number, Line, Layer                                                              int
-	Path, Claim, Severity, Section, Evidence, Reproduction, Worth, Fix, FixKind, Run string
-	Also                                                                             []struct {
+	Number, Line, Layer                                                         int
+	Path, Claim, Severity, Section, Evidence, Reproduction, Worth, Fix, FixKind string
+	Also                                                                        []struct {
 		Path, Evidence string
 		Line           int
 	}
 	Finders, Identities, Regressions, Unverified []string
 	Sources                                      []int
-}
-type chainJournal struct {
-	Run             string
-	Head            string
-	ForkSha         string
-	Branches        []string
-	VerifiedSources []int
-	Rulings         []ruling
 }
 type reviewAttempt struct {
 	Round         int
@@ -42,7 +34,6 @@ type reviewAttempt struct {
 		Findings        []reviewedProblem
 		VerifiedSources []int
 		Rulings         []ruling
-		ChainJournals   []chainJournal
 		Verification    []struct {
 			Round, Finding int
 			Identities     []string
@@ -289,37 +280,9 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 		if !complete {
 			page.Gaps = append(page.Gaps, ws+" · "+heading+" · incomplete, partial evidence only · "+strings.Join(rev.Missing, ", "))
 		}
-		var j journal
-		journalsByRun := map[string]journal{}
-		headsByRun := map[string]string{}
-		if len(rev.ChainJournals) > 0 {
-			for _, cj := range rev.ChainJournals {
-				if cj.Run == "" {
-					continue
-				}
-				loaded, err := reviewJournal(ctx, tx, ws, cj.Run)
-				if err != nil {
-					return err
-				}
-				journalsByRun[cj.Run] = loaded
-				if cj.Head != "" {
-					headsByRun[cj.Run] = cj.Head
-				}
-			}
-		} else {
-			var err error
-			j, err = reviewJournal(ctx, tx, ws, rev.Run)
-			if err != nil {
-				return err
-			}
-		}
-		journalFor := func(run string) journal {
-			if run != "" {
-				if loaded, ok := journalsByRun[run]; ok {
-					return loaded
-				}
-			}
-			return j
+		j, err := reviewJournal(ctx, tx, ws, rev.Run)
+		if err != nil {
+			return err
 		}
 		settled, restated, afterFix, regressions := 0, 0, 0, 0
 		// Multiple findings can inherit one identity after a split. Only
@@ -372,60 +335,42 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 		}
 		// Only a committed review selects a journal. A dismissed input is not
 		// a numbered output; use its journal position, not the editor number.
-		replayDismissed := func(srcJournal journal, verifiedSources []int, rulings []ruling, idPrefix, roundHeading string) {
-			for _, d := range rulings {
-				if d.Lead != 0 || len(d.Findings) == 0 {
-					continue
-				}
-				n := d.Findings[0]
-				if n < 1 || n > len(verifiedSources) {
-					continue
-				}
-				pos := verifiedSources[n-1]
-				if pos < 1 || pos > len(srcJournal.Entries) {
-					continue
-				}
-				e := srcJournal.Entries[pos-1]
-				f := e.Finding
-				if f == nil {
-					continue
-				}
-				row := byOccurrence[occurrence(srcJournal.PriorRound, f.Previous)]
-				if row == nil {
-					row = group([]string{fmt.Sprintf("%d:%sd%d", g.Round, idPrefix, pos)})
-					row.Status = "Dismissed"
-					row.Severity = f.Severity
-					row.Claim = f.Claim
-					row.Last, row.First = roundHeading, g.Round
-					add(row)
-				} else if complete && !row.Open {
-					row.Status = "Dismissed"
-				}
-				row.Detail += fmt.Sprintf("\n%s · dismissed input %d (%s): %s\n%s\n%s\n", roundHeading, n, e.Actor, d.Why, f.Claim, f.Reproduction)
-				for _, l := range f.Locations {
-					row.Detail += fmt.Sprintf("%s:%d — %s\n", l.Path, l.Line, l.Evidence)
-				}
+		for _, d := range rev.Rulings {
+			if d.Lead != 0 || len(d.Findings) == 0 {
+				continue
 			}
-		}
-		if len(rev.ChainJournals) > 0 {
-			for _, cj := range rev.ChainJournals {
-				cjHeading := heading
-				if cj.Head != "" {
-					cjHeading = fmt.Sprintf("Round %d · %s · %s", g.Round, g.Verdict, cj.Head)
-				}
-				replayDismissed(journalFor(cj.Run), cj.VerifiedSources, cj.Rulings, cj.Run+":", cjHeading)
+			n := d.Findings[0]
+			if n < 1 || n > len(rev.VerifiedSources) {
+				continue
 			}
-		} else {
-			replayDismissed(j, rev.VerifiedSources, rev.Rulings, "", heading)
+			pos := rev.VerifiedSources[n-1]
+			if pos < 1 || pos > len(j.Entries) {
+				continue
+			}
+			e := j.Entries[pos-1]
+			f := e.Finding
+			if f == nil {
+				continue
+			}
+			row := byOccurrence[occurrence(j.PriorRound, f.Previous)]
+			if row == nil {
+				row = group([]string{fmt.Sprintf("%d:d%d", g.Round, pos)})
+				row.Status = "Dismissed"
+				row.Severity = f.Severity
+				row.Claim = f.Claim
+				row.Last, row.First = heading, g.Round
+				add(row)
+			} else if complete && !row.Open {
+				row.Status = "Dismissed"
+			}
+			row.Detail += fmt.Sprintf("\n%s · dismissed input %d (%s): %s\n%s\n%s\n", heading, n, e.Actor, d.Why, f.Claim, f.Reproduction)
+			for _, l := range f.Locations {
+				row.Detail += fmt.Sprintf("%s:%d — %s\n", l.Path, l.Line, l.Evidence)
+			}
 		}
 		for _, p := range rev.Findings {
 			if len(p.Regressions) > 0 {
 				regressions++
-			}
-			pj := journalFor(p.Run)
-			pHead := g.Head
-			if h := headsByRun[p.Run]; h != "" {
-				pHead = h
 			}
 			key := occurrence(g.Round, p.Number)
 			seen := map[*findingRow]bool{}
@@ -450,11 +395,11 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 				case row.lastRound == 0:
 					status = "Open"
 				}
-				last := fmt.Sprintf("Round %d #%d · %s · %s", g.Round, p.Number, g.Verdict, pHead)
+				last := fmt.Sprintf("Round %d #%d · %s · %s", g.Round, p.Number, g.Verdict, g.Head)
 				var at time.Time
 				for _, pos := range p.Sources {
-					if pos > 0 && pos <= len(pj.Entries) && pj.Entries[pos-1].At.After(at) {
-						at = pj.Entries[pos-1].At
+					if pos > 0 && pos <= len(j.Entries) && j.Entries[pos-1].At.After(at) {
+						at = j.Entries[pos-1].At
 					}
 				}
 				if !at.IsZero() {
@@ -492,10 +437,10 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 				// The editor can merge independent discoveries. Only the first
 				// reproduction fits in Problem; retain distinct supporting reports.
 				for _, pos := range p.Sources {
-					if pos < 1 || pos > len(pj.Entries) {
+					if pos < 1 || pos > len(j.Entries) {
 						continue
 					}
-					e := pj.Entries[pos-1]
+					e := j.Entries[pos-1]
 					f := e.Finding
 					if f == nil {
 						continue

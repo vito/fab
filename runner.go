@@ -941,11 +941,15 @@ func parseSeedPullRef(raw, defaultRepo string) (string, int, error) {
 	return repoName(repo), num, nil
 }
 
-// topoOrderPullDetails orders resolved PRs bottom-up (base before dependent),
-// rejecting base-branch cycles.
+// topoOrderPullDetails validates that resolved PRs form a single linear chain
+// (distinct branches, acyclic, exactly 1 root, and no branching fan-out) and
+// orders them bottom-up (base before dependent).
 func topoOrderPullDetails(prs []PullDetails) ([]PullDetails, []string, error) {
 	branches := map[string]bool{}
 	for _, p := range prs {
+		if branches[p.Branch] {
+			return nil, nil, ErrInvalidWorkstream{fmt.Sprintf("multiple pull requests share branch %q: a workstream delivers one PR or one linear stack", p.Branch)}
+		}
 		branches[p.Branch] = true
 	}
 	remaining := slices.Clone(prs)
@@ -968,10 +972,29 @@ func topoOrderPullDetails(prs []PullDetails) ([]PullDetails, []string, error) {
 		ordered = append(ordered, remaining[idx])
 		remaining = append(remaining[:idx], remaining[idx+1:]...)
 	}
+	var roots []PullDetails
 	var rootBases []string
+	childrenOf := map[string][]string{}
 	for _, p := range ordered {
-		if !branches[p.Base] && !slices.Contains(rootBases, p.Base) {
-			rootBases = append(rootBases, p.Base)
+		if !branches[p.Base] {
+			roots = append(roots, p)
+			if !slices.Contains(rootBases, p.Base) {
+				rootBases = append(rootBases, p.Base)
+			}
+		} else {
+			childrenOf[p.Base] = append(childrenOf[p.Base], p.Branch)
+		}
+	}
+	if len(roots) > 1 {
+		var names []string
+		for _, p := range roots {
+			names = append(names, fmt.Sprintf("#%d (%s -> %s)", p.Number, p.Branch, p.Base))
+		}
+		return nil, nil, ErrInvalidWorkstream{fmt.Sprintf("pull requests have %d independent roots (%s): a workstream delivers one PR or one linear stack; stack them or use separate workstreams", len(roots), strings.Join(names, ", "))}
+	}
+	for _, p := range ordered {
+		if kids := childrenOf[p.Branch]; len(kids) > 1 {
+			return nil, nil, ErrInvalidWorkstream{fmt.Sprintf("pull requests branch off %s (%s): a workstream delivers one PR or one linear stack; stack them linearly or use separate workstreams", p.Branch, strings.Join(kids, ", "))}
 		}
 	}
 	return ordered, rootBases, nil

@@ -551,6 +551,21 @@ func TestCreateWorkstreamFromExistingPRs(t *testing.T) {
 				URL: "https://github.com/dagger/dagger/pull/15510", Branch: "fix-inline-module-tests",
 				Base: "fix-inline-module-receiver", Head: "2222222222222222222222222222222222222222", State: "OPEN", Draft: true, Title: "Add receiver tests",
 			},
+			"dagger/dagger#15511": {
+				Repo: "dagger/dagger", HeadRepo: "vito/dagger", Number: 15511,
+				URL: "https://github.com/dagger/dagger/pull/15511", Branch: "independent-fix",
+				Base: "main", Head: "7777777777777777777777777777777777777777", State: "OPEN", Draft: true, Title: "Independent fix off main",
+			},
+			"dagger/dagger#15512": {
+				Repo: "dagger/dagger", HeadRepo: "vito/dagger", Number: 15512,
+				URL: "https://github.com/dagger/dagger/pull/15512", Branch: "fix-inline-module-docs",
+				Base: "fix-inline-module-receiver", Head: "8888888888888888888888888888888888888888", State: "OPEN", Draft: true, Title: "Branching docs PR",
+			},
+			"dagger/dagger#15513": {
+				Repo: "dagger/dagger", HeadRepo: "other/dagger", Number: 15513,
+				URL: "https://github.com/dagger/dagger/pull/15513", Branch: "fix-inline-module-receiver",
+				Base: "main", Head: "9999999999999999999999999999999999999999", State: "OPEN", Draft: true, Title: "Same branch name from another fork",
+			},
 			"dagger/dagger#99": {
 				Repo: "dagger/dagger", HeadRepo: "dagger/dagger", Number: 99,
 				Branch: "closed-branch", Base: "main", Head: "3333333333333333333333333333333333333333", State: "MERGED",
@@ -618,7 +633,8 @@ func TestCreateWorkstreamFromExistingPRs(t *testing.T) {
 		t.Fatalf("unexpected adopted PR: %+v", stAdopted.PRs)
 	}
 
-	// 3. Rejections: closed/merged PR, cross-base-repo PRs, mismatched repo, cycle, duplicate.
+	// 3. Rejections: closed/merged PR, cross-base-repo PRs, mismatched repo, cycle, duplicate,
+	// parallel multi-root PRs, branching fan-out, and duplicate branch names across forks.
 	call(t, srv, "POST", "/v1/workstreams", map[string]any{
 		"path": "dagger/closed", "title": "Merged", "prs": []string{"dagger/dagger#99"},
 	}, 400, nil)
@@ -634,6 +650,27 @@ func TestCreateWorkstreamFromExistingPRs(t *testing.T) {
 	call(t, srv, "POST", "/v1/workstreams", map[string]any{
 		"path": "dagger/dup", "title": "Dup", "prs": []string{"dagger/dagger#15509", "https://github.com/dagger/dagger/pull/15509"},
 	}, 400, nil)
+	var parallelErr struct{ Error string }
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"path": "dagger/parallel", "title": "Parallel", "prs": []string{"dagger/dagger#15509", "dagger/dagger#15511"},
+	}, 400, &parallelErr)
+	if !strings.Contains(parallelErr.Error, "independent roots") || !strings.Contains(parallelErr.Error, "one PR or one linear stack") {
+		t.Fatalf("expected parallel multi-root error, got %q", parallelErr.Error)
+	}
+	var branchErr struct{ Error string }
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"path": "dagger/branching", "title": "Branching", "prs": []string{"dagger/dagger#15509", "dagger/dagger#15510", "dagger/dagger#15512"},
+	}, 400, &branchErr)
+	if !strings.Contains(branchErr.Error, "branch off") || !strings.Contains(branchErr.Error, "one PR or one linear stack") {
+		t.Fatalf("expected branching fan-out error, got %q", branchErr.Error)
+	}
+	var sameBranchErr struct{ Error string }
+	call(t, srv, "POST", "/v1/workstreams", map[string]any{
+		"path": "dagger/same-branch", "title": "Same branch", "prs": []string{"dagger/dagger#15509", "dagger/dagger#15513"},
+	}, 400, &sameBranchErr)
+	if !strings.Contains(sameBranchErr.Error, "share branch") {
+		t.Fatalf("expected shared branch error, got %q", sameBranchErr.Error)
+	}
 
 	// 4. POST /v1/workstreams/{ws}/adopt queues an adopt event cleanly.
 	var adoptedEv struct{ Event Event }
