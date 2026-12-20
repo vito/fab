@@ -50,25 +50,20 @@ Steer can reopen completed work, but not abandoned work.
 
 - **New PR or linear stack:** Each workstream targets one repository and
   delivers at most one PR or one linear stack (independent parallel PRs belong
-  in separate sibling workstreams under the same scope). Builders declare only
-  intended changes with patch-style operations (`openPullRequest`,
-  `updatePullRequest`, `closePullRequest`); omitting a tracked PR leaves it
-  untouched and never closes it. All owned PRs must merge before the TASK is
-  DONE. If the builder submits no delivery action on a fresh build, Fab asks
-  once, then checks the default work branch for a single PR. A missing push
-  isn't a successful outcome.
+  in separate sibling workstreams). The builder pushes and opens drafts as
+  it works. It can add a prerequisite and retarget a dependent PR before
+  handoff. Omission never closes a PR. A missing handoff fails the build.
 - **Existing & cross-fork PRs:** You can seed a workstream on an existing open
   PR or linear stack (`prs` / `adopt` on `POST /v1/workstreams` or
   `startWorkstream`; `repo` and `base` are inferred when omitted, and
-  cross-fork PRs with `headRepo != repo` are supported). External PRs stay
-  untouched through Build and Gate via staging branches (`fab/<ws>/stage-*`)
-  and leased pushes (`--force-with-lease` against `pinnedHead`). Workstreams
-  that only update external PRs finish in Done once all updates are pushed and
-  verified; Abandon and Delete never close external PRs or delete branches Fab
-  did not create. Consequential edits (rebases on external or ready PRs,
-  external base retargets, editing title/body on external or `preserve` PRs,
-  closing external or ready PRs, or mutating unassigned PRs) pause in
-  **Delivery Preview** for owner approval before touching GitHub.
+  cross-fork PRs are supported). The builder pushes directly to assigned
+  branches, using a SHA lease for rewrites. Fab checks the GitHub actor
+  against the PR author, even on forks and adopted PRs. For other or unknown
+  authors, approve the individual change in Needs you. Closing anything but
+  this workstream's own draft also needs confirmation.
+  External-only assignments finish after verification without promoting
+  drafts. Adopt to mark a draft ready after review and wait for your merge;
+  adoption alone doesn't opt into description management or branch cleanup.
 - **Review-only runs:** Pass `reviewOnly: true` alongside `prs` on
   `startWorkstream` or `POST /v1/workstreams` to start directly at Gate
   without spawning a builder. Fab runs the gate over the PR or stack diff

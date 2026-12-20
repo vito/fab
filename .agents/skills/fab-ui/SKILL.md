@@ -143,7 +143,7 @@ In `/v1` calls a workstream or note id is one segment, slashes escaped
 
 - **Tick:** step the factory now, the same as the background ticker. What it
   does depends on the phase: intake retries the spawn, build re-reads (or
-  respawns) the builder, gate runs the gate, deliver opens or polls the PRs.
+  respawns) the builder, gate runs the gate, deliver marks ready or polls the PRs.
   It does nothing while a question is open.
 - **Message this agent:** goes straight to that agent's mailbox, and the
   factory never sees it. It's safe mid-build; after build, it can produce

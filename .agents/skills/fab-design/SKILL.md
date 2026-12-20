@@ -36,7 +36,7 @@ factory(fab: <Host.service tunnel>) {
 - **state**: the whole workstream state, owned by the factory's shapes
   (`factory/types.dang`). Its keys include `workstream {id, title, brief, repo,
   base, phase}`, `agents`, `prs`, `questions`, `round {build, assignment,
-  gate, kickbacks}`, `plan`, `answers`, `resultEvidence` and `lastBuild`. The runner stores it
+  gate, kickbacks}`, `prs`, `answers`, `resultEvidence` and `lastBuild`. The runner stores it
   verbatim. `workstream.id` is the workstream's **path** (`fab/notes/dogfood`;
   see §8): ids from before paths are one segment and kept as they were.
 - **event**: `created` | `agent-settled{handle,state,error?}` | `answered{question,
@@ -68,7 +68,7 @@ How a phase reacts to an event:
   being the path (`fab/fab/notes/dogfood/1-<slug>`). Git can't hold both a
   ref and refs under it, so a workstream path may not have a segment like
   `<n>-<slug>`: a child's branches then never clash with a parent's.
-- **agent-settled** (builder, in build) normally checks the plan and pushed
+- **agent-settled** (builder, in build) normally checks the real PRs and pushed
   branches before going to gate. For an agreed outcome without a PR, the
   builder can instead call `finishWithResults` with the assignment ID from
   its instructions, pinned RESULT evidence and a private final report.
@@ -82,13 +82,12 @@ How a phase reacts to an event:
   can't wait. Keep lesser findings advisory. On incremental reviews new
   blockers also need delta attribution and a verified citation in a changed
   file. IMPORTANT outside the delta is an owner advisory, not a kick-back.
-  - PASS → deliver a draft.
-  - BLOCK → at most 2 automatic kick-backs, then wait on `gate-cap` with
-    blockers, impact and prior answers. Only the owner can continue with
-    guidance, accept the risk and deliver a draft with BLOCK intact, or stop.
-  - Incomplete → ask whether to retry or deliver without a verdict. No
-    completed finder → failed. Neither advances the review baseline.
-- **tick in deliver** opens or rewrites the PRs, then polls for merge.
+  - PASS → verify the review snapshot and mark eligible drafts ready.
+  - BLOCK → two automatic repairs, then Keep fixing, Mark ready anyway,
+    Leave as draft (when applicable), or Abandon through the preview.
+  - Incomplete → retry; no completed finder → failed.
+- **tick in deliver** checks the entire snapshot before each publication
+  checkpoint, then polls for merge. It never pushes or creates a PR.
   - Merged → done.
   - Closed unmerged → a question.
 - **steer** appends to the brief (the gate and the reporter read it), sends
@@ -146,7 +145,7 @@ How a phase reacts to an event:
     them from the factory instead. The GitHub tools are contributor's
     **read-only** role, built with the factory's `githubToken`.
 - **Also:** notes (scoped to the workstream's path, labelled with the
-  branch) and `delivery/` (`openPullRequest`, `withdrawPlannedPr`,
+  branch) and `delivery/` (`openPullRequest`, `push`,
   `updatePullRequest`, `closePullRequest`, `answerFinding`, `finishWithResults`).
 - **Built-in engine tools,** for every agent: DangEval/DangCheck,
   FindArtifacts, trace readers, skills (any `**/SKILL.md` in the bound
@@ -180,38 +179,20 @@ The sandbox permits inline styles and data images, not scripts or requests.
 
 - For a direct finish the builder supplies the same private report instead
   of a reporter. Publication and TASK completion commit together.
-- For PRs the builder uses patch-style delivery tools (`openPullRequest`,
-  `withdrawPlannedPr`, `updatePullRequest`, `closePullRequest`), where
-  omission means "leave untouched". Each call journals durably to fab.db
-  and appears immediately on the workstream. For commit-only updates to an
-  existing owned draft, pushing directly to its branch is sufficient without
-  calling a delivery tool. External or ready-for-review PRs stage on
-  `fab/<ws>/stage-*` in `headRepo` and push via leased `GitRef.push` after
-  Gate. Without a finish or delivery action on a fresh build after one
-  reminder, fab checks the default work branch for a single PR; an unpushed
-  branch fails the build. Missing or blank bodies get a neutral placeholder;
-  the builder's report stays private.
-- **Stacks (single linear chain):** A workstream delivers one PR or one
-  linear stack — intake (`resolveSeedPRs`) and build settlement
-  (`buildingPatchOps`) enforce an acyclic single-root, non-branching chain
-  (independent parallel PRs belong in sibling workstreams under the same
-  scope). fab executes delivery ops in topological order (base before
-  dependent) and links stacks of ≥2 PRs containing a newly created or
-  retargeted PR with `gh stack link` (exit 9 falls back to `Depends on #N`
-  on managed PRs only). Workstreams with owned PRs finish when all owned PRs
-  merge (polling owned PRs only); external-only workstreams finish once all
-  delivery ops succeed and heads are verified.
+- `push`, `openPullRequest`, `updatePullRequest`, `closePullRequest` act in
+  Build. Keep the generic committer read-only on remotes. Bind PR numbers,
+  repositories and branches to actual assignments; verify actor and author
+  live. A receipt holds observations for recovery, not executable arguments.
+- Validate a single chain at handoff. `prs` holds the observed inventory;
+  layers are a read-only projection. Preserve each verdict's snapshot.
+  External-only assignments finish after verification. Created and adopted
+  drafts become ready on PASS; only the owner merges.
 - **Footer:** On managed PRs only, isolated inside `fab:footer:start..end`:
   Cloud trace links, then each gate round's findings folded, each with how
   it was handled (`answerFinding`: fixed in commit X, declined, deferred),
   then "Built by fab". External (`preserve`) PRs get no footer.
 - **Images:** a Markdown image whose path is in the builder's workspace is
-  uploaded to fab scoped per PR (images only, ≤5 MiB) and attached with
-  `gh … --attach`.
-- **Later rounds** touch only PRs with changed commits, findings, or
-  explicit patch ops; omitting a PR never closes it (explicit
-  `closePullRequest` is required). Historical `plan` journal entries remain
-  readable for replay.
+  attached directly with `gh … --attach`. Never copy private review prose.
 
 ## 6. Prompts
 
@@ -290,7 +271,7 @@ The sandbox permits inline styles and data images, not scripts or requests.
   `brief(scope: "/")` is the root.
 - **Answering** steers the answer, through the factory, into the workstream
   containing the question and every workstream blockedBy it, so an idle
-  builder never pushes ungated work; other notes it held up just unblock.
+  builder publishes work in progress; other notes it held up just unblock.
 - **Compat:** a fab.db from before migrates once (`user_version` 1):
   workstreams keep their ids and get TASK notes; `ws:`-labeled notes move
   into their workstream's scope. A notes module in a session held since

@@ -2,7 +2,7 @@
 
 fab is a Dagger-native software factory. You hand it work, and it runs a
 builder through intake → build. From there, agreed private results go to
-done; repository changes go through gate (review) → deliver (draft pull
+done; repository changes go through gate (review) → deliver (ready pull
 requests) → done. It asks its owner (Alex, @vito) only what it must. fab
 builds fab: the agent reading this is probably working on fab from inside
 fab.
@@ -30,8 +30,8 @@ machine or tailnet, unauthenticated.
   - **Builders** are bound to an engine-side checkout of the target repo
     (or fork `headRepo` when working on cross-fork PRs).
     Their tools: editor, committer, read-only GitHub (the factory's token),
-    notes, and the patch-style delivery tools `openPullRequest`,
-    `withdrawPlannedPr`, `updatePullRequest`, `closePullRequest`, and
+    notes, and the immediate delivery tools `openPullRequest`,
+    `updatePullRequest`, `closePullRequest`, and
     `answerFinding`.
     For agreed outcomes without a PR, builders use `finishWithResults`
     with pinned RESULT citations and the private final report (Build → Done).
@@ -64,7 +64,7 @@ machine or tailnet, unauthenticated.
 
 Don't break these. If a change seems to need it, ask with a QUESTION note.
 
-- Merging is the owner's. fab opens **draft** PRs and never merges.
+- Merging is the owner's. Build opens **draft** PRs. Deliver marks reviewed drafts ready; fab never merges.
 - **PR descriptions never link to fab**: it's private. They link to Dagger
   Cloud traces only. Never quote the owner's brief in a PR; the builder
   writes the body, and fab appends a deterministic footer (traces, gate
@@ -72,8 +72,8 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
   fab"). Only structured audit fields and reviewers' screened public
   summaries reach it, never private review prose.
 - Builders' GitHub access is **read-only**. fab opens and edits PRs with its
-  own token. Builders push their branches with committer, approved through
-  the prompt queue.
+  own token. Builders use the scoped `push` tool on assigned PRs or fresh
+  workstream branches. Only use `expectedRemoteSha` for a leased rewrite.
 - The factory decides, the runner stores. Don't move decisions into Go or
   state into Dang.
 - **Inside a module, never call your own module's top-level constructor**
@@ -172,11 +172,11 @@ severity. See [gate outcomes](docs/review.md) and the
 - Commits: `scope: summary`, at most 50 characters (scopes like `runner:`,
   `factory:`, `ui:`, `notes:`, `fab-dev:`), then a short body that says why
   when it isn't obvious.
-- For PR delivery, push when you're done, not after every commit. Declare
-  new drafts with `openPullRequest` (cancel with `withdrawPlannedPr`), patch
-  existing PRs with `updatePullRequest`, and retire PRs explicitly with
-  `closePullRequest` (omission leaves PRs untouched). On a kick-back, use
-  `answerFinding` for
+- For PR delivery, push and open a draft with `openPullRequest` as soon as
+  a coherent change is worth sharing, before all tests necessarily pass.
+  Continue testing and repairing on that PR. Avoid placeholders and pushing
+  after every commit. Use `updatePullRequest` to patch metadata. Only `closePullRequest`
+  retires a PR; omission leaves it alone. On a kick-back, use `answerFinding` for
   that round, not historical reports. Fix material regressions from this
   work or earlier fixes. Decline errors and noise with reasons. Defer
   independent issues unless essential or explicitly requested: cite the

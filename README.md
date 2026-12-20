@@ -2,8 +2,8 @@
 
 Fab is a private, Dagger-native software factory. Give it a GitHub repo and
 a brief. An investigation or design can finish with saved results and a
-private report. For code changes, a builder pushes a branch, agents review it,
-and Fab opens a draft pull request. You answer questions, steer the work
+private report. For code changes, a builder opens a draft, agents review it,
+and Fab marks reviewed work ready. You answer questions, steer the work
 and decide whether to merge. **Fab never merges.**
 
 ## Build from a checkout
@@ -39,8 +39,8 @@ needs no running engine. Stop it with Ctrl+C before starting the real server.
 
 Use the same Dagger installation. As the user who will run Fab, configure
 a model provider as for `dagger agent`. Give the factory
-[GitHub access](docs/configuration.md#connect-github) for checkouts and
-draft PRs, and Git separate push access:
+[GitHub access](docs/configuration.md#connect-github) for checkouts, branch
+pushes and pull request updates:
 
 ```sh
 dagger settings --global factory githubToken 'cmd://gh auth token --hostname github.com'
