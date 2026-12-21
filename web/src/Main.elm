@@ -582,7 +582,7 @@ reader model =
 
                     Just (Ok h) ->
                         NoteReader.reader model.shared editing scopeHref delete
-                            (Html.map (ReaderAnswer model.visit) (Needs.readerAnswer editing (Tuple.first (readerState model)) h.note)) h
+                            (Html.map (ReaderAnswer model.visit) (Needs.readerAnswer (model.chats.active /= Nothing) editing (Tuple.first (readerState model)) h.note)) h
                 ]
             ]
 
@@ -673,7 +673,12 @@ update msg model =
                     Notes m -> Notes.afterWrite m |> Tuple.mapBoth Notes (Cmd.map NotesMsg) |> setPage updated |> loadReader
                     _ -> reload updated |> loadReader
             else
-                ( store next, Cmd.map (ReaderAnswer visit) cmd )
+                case ( model.page, Needs.failedAnswer event ) of
+                    ( Conversations _ _ _, Just path ) ->
+                        update (ChatMsg (Chats.RefreshQuestions path)) (store next) |> loadReader
+
+                    _ ->
+                        ( store next, Cmd.map (ReaderAnswer visit) cmd )
 
         CloseNote ->
             ( model, closeReader model )

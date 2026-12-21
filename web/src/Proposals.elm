@@ -20,6 +20,7 @@ type alias Model =
     { open : Bool
     , previous : List String
     , seen : Dict String String
+    , inlineSeen : Dict Int String
     , edits : Dict Int Proposal
     , errors : Dict String String
     , busy : Dict Int Int -- slot to request, not proposal version
@@ -63,7 +64,7 @@ type Start
 
 init : Model
 init =
-    Model False [] Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty "" Nothing
+    Model False [] Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty "" Nothing
 
 
 type Msg
@@ -124,8 +125,14 @@ reconcile proposals m =
 -- A resumed review opens against the first detail, never cached history.
 -- Later changes to the proposals can also change another TASK's readiness.
 detail : Int -> String -> Maybe (List Proposal) -> List Proposal -> Model -> ( Model, Cmd Msg )
-detail serial thread previous proposals m =
+detail serial thread previous proposals oldModel =
     let
+        -- The first version in each slot is presented inline. A live
+        -- replacement stays locked until that exact version is opened,
+        -- independently of opening and closing Review on other slots.
+        initial = Dict.fromList (List.map (\p -> ( p.slot, p.version )) proposals)
+        m = { oldModel | inlineSeen = Dict.union oldModel.inlineSeen initial }
+
         outstanding p =
             case Dict.get p.slot m.starts of
                 Just ( _, status ) ->
@@ -169,10 +176,16 @@ update serial thread proposals msg m =
             let
                 -- Don't silently swap the version behind an Accept button
                 -- while the owner is reading further down a long diff.
+                inlineSeen =
+                    List.foldl
+                        (\p acc -> if p.version == version then Dict.insert p.slot version acc else acc)
+                        m.inlineSeen proposals
+
                 seen =
                     List.foldl
                         (\p acc ->
-                            if p.state == "pending" && (not m.open || p.version == version) then
+                            if p.state == "pending" && (not m.open || p.version == version)
+                                && (p.note.kind /= "QUESTION" || p.base /= Nothing || Dict.get p.slot inlineSeen == Just p.version) then
                                 Dict.insert p.note.id p.version acc
 
                             else
@@ -189,7 +202,7 @@ update serial thread proposals msg m =
                         List.filter (\p -> p.state /= "pending") proposals |> List.map .version
 
                 ( next, poll ) =
-                    update serial thread proposals PollReadiness { m | open = True, seen = seen, previous = previous }
+                    update serial thread proposals PollReadiness { m | open = True, seen = seen, inlineSeen = inlineSeen, previous = previous }
             in
             ( next, Cmd.batch [ poll, Dom.focus ("proposal-" ++ version) |> Task.attempt (always Focused) ] )
 

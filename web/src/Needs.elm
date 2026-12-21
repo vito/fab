@@ -22,7 +22,9 @@ module Needs exposing
     , readerAnswer
     , inlineAnswer
     , showingAnswer
+    , sendingAnswer
     , answerAccepted
+    , failedAnswer
     , openQuestion
     , deleteNote
     , cardKey
@@ -122,7 +124,7 @@ type Msg
     | AnswerQuestion Question String
     | OpenAbandon String (Maybe ( Question, String ))
     | DialogMsg Abandon.Msg
-    | AnswerNote Note
+    | AnswerNote Bool Note
     | AnswerPrompt Prompt Api.PromptAnswer String
     | Answered String String (Result Api.Error ())
     | NoteAnswered Note String (Result Api.Error Api.NoteAnswered)
@@ -303,6 +305,13 @@ dialog model =
     Html.map DialogMsg (Abandon.view model.abandon)
 
 
+failedAnswer : Msg -> Maybe String
+failedAnswer msg =
+    case msg of
+        NoteAnswered n _ (Err _) -> Just n.id
+        _ -> Nothing
+
+
 update : Msg -> Model -> ( Model, Cmd Msg, List Out )
 update msg model =
     case msg of
@@ -343,9 +352,9 @@ update msg model =
             in
             ( { model | abandon = abandon }, Cmd.map DialogMsg cmd, if reload then [ Reload ] else [] )
 
-        AnswerNote n ->
+        AnswerNote explicit n ->
             let
-                answer = (selection model n).answer
+                answer = (selection explicit model n).answer
             in
             if not (openQuestion n && current model n) || String.trim answer == "" || Dict.member (noteKey n) model.sent then
                 ( model, Cmd.none, [] )
@@ -790,14 +799,16 @@ openQuestion n =
 
 -- Read the final choice from the model at Send, even if the previous
 -- animation frame still shows an earlier selection.
-selection : Model -> Note -> { pick : Maybe String, context : String, answer : String }
-selection model n =
+selection : Bool -> Model -> Note -> { pick : Maybe String, context : String, answer : String }
+selection explicit model n =
     let
         key = noteKey n
         context = draft key model
         changed = Dict.get n.id model.seen |> Maybe.map .changed |> Maybe.withDefault False
         pick =
-            if changed then
+            -- Conversation cards may be recovering from an unconfirmed
+            -- save. Never substitute a recommendation for an earlier choice.
+            if changed || explicit then
                 Dict.get key model.picks
             else
                 Just (Dict.get key model.picks |> Maybe.withDefault (if n.options == [] then "" else n.recommended))
@@ -813,11 +824,12 @@ selection model n =
     { pick = pick, context = context, answer = answer }
 
 
-noteControls : String -> Model -> Note -> Html Msg
-noteControls surface model n =
+noteControls : String -> Bool -> Model -> Note -> Html Msg
+noteControls surface explicit model n =
     let
         key = noteKey n
-        { pick, context, answer } = selection model n
+        changed = Dict.get n.id model.seen |> Maybe.map .changed |> Maybe.withDefault False
+        { pick, context, answer } = selection explicit model n
         options = if List.isEmpty n.options then [] else n.options ++ [ "" ]
         hint =
             case pick of
@@ -829,7 +841,7 @@ noteControls surface model n =
     in
     Keyed.node "div" []
         [ ( "change"
-          , Ui.when (current model n && pick == Nothing)
+          , Ui.when (current model n && changed && pick == Nothing)
                 (div [ class "need-warn", attribute "role" "alert" ]
                     [ text (if options == [] then "Question changed. Review it before answering." else "Question changed. Review it and select an answer again.") ])
           )
@@ -840,13 +852,13 @@ noteControls surface model n =
                 Ui.none
             else
                 labeledChoices (if surface == "chat:" then "Answer" else "Send answer")
-                    (surface ++ key) options n.recommended pick (Pick key) field (AnswerNote n) (String.trim answer == "")
+                    (surface ++ key) options n.recommended pick (Pick key) field (AnswerNote explicit n) (String.trim answer == "")
           )
         , ( "status", status key model )
         ]
 
 
-readerAnswer : Bool -> Model -> Note -> Html Msg
+readerAnswer : Bool -> Bool -> Model -> Note -> Html Msg
 readerAnswer =
     answerView "reader:"
 
@@ -861,12 +873,20 @@ answerAccepted n pick context model =
         synced = syncNotes [ n ] model
         prepared =
             { synced | drafts = Dict.insert key context synced.drafts, picks = Dict.insert key pick synced.picks }
-        ( next, cmd, _ ) = update (AnswerNote n) prepared
+        ( next, cmd, _ ) = update (AnswerNote True n) prepared
     in
     if Dict.member key model.drafts || Dict.member key model.picks || Dict.member key model.sent || not (Set.member key next.sending) then
         Nothing
     else
         Just ( next, cmd )
+
+
+sendingAnswer : Model -> Note -> Maybe ( String, String )
+sendingAnswer model n =
+    if Set.member (noteKey n) model.sending then
+        Dict.get (noteKey n) model.sent |> Maybe.map (Tuple.pair n.createdAtRaw)
+    else
+        Nothing
 
 
 showingAnswer : Model -> Note -> Bool
@@ -901,12 +921,12 @@ inlineAnswer editing questionVisible model n =
                     , receiptView editing True receipt
                     ]
 
-            [] -> answerView "chat:" editing model n
+            [] -> answerView "chat:" True editing model n
         ]
 
 
-answerView : String -> Bool -> Model -> Note -> Html Msg
-answerView surface editing model n =
+answerView : String -> Bool -> Bool -> Model -> Note -> Html Msg
+answerView surface explicit editing model n =
     let
         matches x =
             noteKey x.note == noteKey n ||
@@ -914,7 +934,7 @@ answerView surface editing model n =
     in
     case List.filter matches model.answered of
         receipt :: _ -> receiptView editing (n.kind == "DECISION") receipt
-        [] -> if openQuestion n then noteControls surface model n else Ui.none
+        [] -> if openQuestion n then noteControls surface explicit model n else Ui.none
 
 
 -- Factory answers are actions, not suggestions. An unknown first line
@@ -965,7 +985,7 @@ inboxCard clock phaseIcon phase nd model =
         NeedNote n ->
             questionShell True clock n (NoteRef.pair n.kind n.id)
                 [ Ui.when (nd.idle /= []) (Ui.pill Orange [] [ Ui.icon Icon.clock, text ("Agent waiting · " ++ String.join ", " nd.idle) ])
-                , noteControls "" model n
+                , noteControls "" False model n
                 ]
 
 
@@ -1011,7 +1031,7 @@ noteCard : Clock -> Model -> Maybe Need -> Note -> Html Msg
 noteCard clock model nd n =
     questionShell False clock n (NoteRef.link n.kind n.id)
         [ Maybe.map holds nd |> Maybe.withDefault Ui.none
-        , noteControls "" model n
+        , noteControls "" False model n
         , div [ class "need-foot" ]
             [ NoteView.inspect n.id
             , Ui.when (n.scope /= "") (a [ class "need-where", href (Api.scopeHref n.scope) ] [ text ("In " ++ n.scope) ])
