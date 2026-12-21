@@ -410,6 +410,44 @@ func TestProposedDecisionInBuilderBrief(t *testing.T) {
 	}
 }
 
+func TestQuestionAcceptanceChecksRecordedParent(t *testing.T) {
+	ctx, s := t.Context(), openTestStore(t)
+	r := &Runner{Store: s}
+	putNotes(t, r, NoteInput{ID: "book", Kind: "TASK", Text: "Book"})
+	id, err := s.accept(ctx, "", "Revise", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := func(path, kind string) {
+		if _, err := r.changeProposal(ctx, id, "propose", proposalRequest{Turn: 1, Note: NoteInput{ID: path, Kind: kind, Text: "Revise"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	draft("book", "TASK")
+	draft("book/intro/pages", "QUESTION")
+	read := func(parent string) proposalRequest {
+		ps, err := s.proposals(ctx, id)
+		if err != nil || len(ps) != 2 || ps[1].Prerequisite != "" || ps[1].ParentTask != parent || ps[1].ParentSince == "" {
+			t.Fatal(ps, err)
+		}
+		q := ps[1]
+		return proposalRequest{Version: q.Version, Note: NoteInput{ID: q.Note.ID}, ParentTask: q.ParentTask, ParentSince: q.ParentSince}
+	}
+	old := read("book") // a pending amendment doesn't prevent answering
+	putNotes(t, r, NoteInput{ID: "book/intro", Kind: "TASK", Text: "Intro"})
+	for _, stale := range []proposalRequest{old, read("book/intro")} {
+		if stale.ParentTask == "book/intro" {
+			stale.ParentSince = "another instance"
+		}
+		if _, err := r.changeProposal(ctx, id, "accept", stale); !errors.Is(err, errProposalChanged) {
+			t.Fatalf("accepted for a different parent: %v", err)
+		}
+	}
+	if _, err := r.changeProposal(ctx, id, "accept", read("book/intro")); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestProposedQuestionWaitsForNearestTask(t *testing.T) {
 	ctx := t.Context()
 	s := openTestStore(t)

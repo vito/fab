@@ -7,6 +7,36 @@ import (
 	"testing"
 )
 
+func TestProposalPlacement(t *testing.T) {
+	ps := []proposal{
+		{Turns: []int{1, 2}, Version: "settled", ChiefAnchor: "edited", AcceptedFrom: "owner"},
+		{Turns: []int{2}, Version: "missing"},
+	}
+	attempt := func(id, version string, failed bool) *toolCall {
+		return &toolCall{
+			block:   &MessageBlock{CallID: id, ToolName: "editNoteProposal"},
+			results: []*MessageBlock{{Text: "Pending owner review, not written: x · version " + version, Errored: failed}},
+		}
+	}
+	calls := []*toolCall{attempt("old", "initial", false), attempt("ok", "edited", false),
+		attempt("failed", "missing", true), attempt("ambiguous", "missing", false)}
+	calls[3].ambiguous = true
+	placeProposals(1, calls, ps)
+	if calls[1].block.Activity != nil {
+		t.Fatal("placed the current document in an earlier turn")
+	}
+	placeProposals(2, calls, ps)
+	for i, c := range calls {
+		if i == 1 {
+			if a := c.block.Activity; a == nil || a.Proposal != "settled" {
+				t.Fatal("owner edit or settlement lost the chief receipt")
+			}
+		} else if c.block.Activity != nil {
+			t.Fatalf("promoted %s", c.block.CallID)
+		}
+	}
+}
+
 func TestConversationActivity(t *testing.T) {
 	const path = "atlas/export-2"
 	call := func(id, name, args string) MessageBlock {

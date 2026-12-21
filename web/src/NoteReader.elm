@@ -1,4 +1,4 @@
-module NoteReader exposing (Field(..), author, reader, embedded, noteBody, evidence, annotatedCard, card)
+module NoteReader exposing (Field(..), author, reader, embedded, noteBody, evidence, annotatedCard, card, answerRevision)
 
 import Images
 import Api exposing (Note)
@@ -117,24 +117,34 @@ heading shared editing pinned r =
         )
 
 
+-- History contains stored records, not NoteViews. Mirror withPrevious
+-- on adjacent revisions only; never backfill a later edit.
+priorRevisions : Api.NoteHistory -> List Note
+priorRevisions h =
+    let
+        contextual r prev =
+            if r.kind == "DECISION" && r.by == "USER" && Needs.openQuestion prev
+                && prev.id == r.id && prev.createdAtRaw == r.createdAtRaw && prev.rev + 1 == r.rev then
+                { r | answeredQuestion = prev.text }
+            else
+                r
+    in
+    List.map2 contextual h.history (h.note :: h.history)
+        |> List.filter (\r -> r.rev < h.note.rev)
+        |> List.reverse
+
+
+answerRevision : Api.NoteHistory -> Maybe Note
+answerRevision h =
+    (h.note :: priorRevisions h)
+        |> List.filter (\r -> r.id == h.note.id && r.createdAtRaw == h.note.createdAtRaw && r.answeredQuestion /= "")
+        |> List.head
+
+
 historyRows : Shared -> Bool -> Api.NoteHistory -> Html msg
 historyRows shared editing h =
     let
-        n = h.note
-
-        -- History contains stored records, not NoteViews. Mirror withPrevious
-        -- on adjacent revisions only; never backfill a later edit.
-        contextual r prev =
-            if r.kind == "DECISION" && r.by == "USER" && prev.kind == "QUESTION" && List.member prev.status [ "OPEN", "BLOCKED" ] && prev.id == r.id && prev.rev + 1 == r.rev then
-                { r | answeredQuestion = prev.text }
-
-            else
-                r
-
-        prior =
-            List.map2 contextual h.history (n :: h.history)
-                |> List.filter (\r -> r.rev < n.rev)
-                |> List.reverse
+        prior = priorRevisions h
 
         row r =
             ( String.fromInt r.rev

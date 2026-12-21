@@ -111,6 +111,11 @@ func moveDraft(ctx context.Context, tx *sql.Tx, id, from string, req proposalReq
 		if p.State != "pending" {
 			continue
 		}
+		before := p.Note
+		before.BlockedBy = slices.Clone(before.BlockedBy)
+		before.Context = slices.Clone(before.Context)
+		before.Evidence = slices.Clone(before.Evidence)
+		p.Previous, p.ChiefAnchor = &before, ""
 		old := p.Note.ID
 		dest, relocating := paths[old]
 		dependencies := remapDraftRefs(p.Note.BlockedBy, paths)

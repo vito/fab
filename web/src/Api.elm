@@ -930,13 +930,15 @@ tokenUsage =
 
 type ToolActivity
     = Read String
+    | Proposed String
     | Changed String String String
 
 
 toolActivity : Decoder ToolActivity
 toolActivity =
     D.oneOf
-        [ D.map Read (D.field "read" D.string)
+        [ D.map Proposed (D.field "proposal" D.string)
+        , D.map Read (D.field "read" D.string)
         , D.map3 Changed (D.field "verb" D.string) (D.field "path" D.string) (str "target")
         ]
 
@@ -1022,7 +1024,8 @@ type Operation
 type alias Proposal =
     { slot : Int, version : String, state : String, turns : List Int, base : Maybe Note, note : Note, prerequisite : String
     , operation : Operation, reason : String, withdrawal : String, suggested : List String, snapshot : String, startCandidate : Bool, acceptedFrom : String
-    , draftMoves : List ( String, String )
+    , draftMoves : List ( String, String ), previous : Maybe Note, ownerEdit : Bool
+    , parentTask : String, parentSince : String
     }
 
 
@@ -1057,6 +1060,10 @@ proposal =
         |> andMap (bool "startCandidate")
         |> andMap (str "acceptedFrom")
         |> andMap (opt "draftMoves" (D.list (D.map2 Tuple.pair (str "from") (str "reason"))) [])
+        |> andMap (opt "previous" (D.map Just note) Nothing)
+        |> andMap (bool "ownerEdit")
+        |> andMap (str "parentTask")
+        |> andMap (str "parentSince")
 
 
 proposalReadiness : String -> String -> (Result Error (Maybe ( String, Dict String String )) -> msg) -> Cmd msg
@@ -1098,7 +1105,10 @@ reviewProposal thread action p token =
         confirmation =
             case p.operation of
                 Draft ->
-                    []
+                    if action == "accept" && p.parentTask /= "" then
+                        [ ( "parentTask", E.string p.parentTask ), ( "parentSince", E.string p.parentSince ) ]
+                    else
+                        []
 
                 MoveNote _ _ _ ->
                     [ ( "operation", E.string "move" ) ]

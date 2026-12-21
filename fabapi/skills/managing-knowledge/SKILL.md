@@ -11,13 +11,14 @@ turn a brainstorm into a backlog.
 
 “Let's adopt their CSV writer and bring over their compatibility tests”
 gives you work to shape. In Conversations, call `proposeNote` **in the same
-turn** for concrete intended work and meaningful unresolved questions,
-even for a day's work. Don't just list tasks or ask whether to draft them.
-For example, propose a TASK to run upstream's fixtures against Atlas and
-report mismatches, and a TASK to swap writers without breaking existing
-exports. If handling a mismatch needs a choice, propose a QUESTION under
-the affected TASK. Propose useful outputs as RESULTs, too. When asked to
-draft, use proposal tools; when asked to write, use `writeNote` directly.
+turn** for concrete intended work, even for a day's work. Don't just list
+tasks or ask whether to draft them. Keep the compatibility fixtures,
+rollout choices and checks in that TASK. When asked to draft, use proposal
+tools; when asked to write, use `writeNote` directly.
+
+Before adding a note, who will use it independently, and for what? If
+removing it would lose nothing that belongs in the brief or an existing
+note, fold the detail there. If it only helps this exchange, use prose.
 
 Skip progress recaps and anything already covered by notes, briefs or
 drafts. If a cleanup workstream already covers removing a tool, don't
@@ -29,10 +30,10 @@ the narrowest scope that needs them:
 - **Ongoing scope:** Would this still help a fresh chief six months from
   now? “Deprecate tools for one release before removal so callers can
   migrate” guides future work.
-- **Finite workstream:** Would someone taking over tomorrow need this to
-  finish or review the work correctly? “Keep the old writer for this
-  rollout because the pilot needs a rollback path” belongs under
-  `/atlas/export/rollback`, not at project scope. It can expire with the work.
+- **Finite workstream:** Keep “Retain the old writer for pilot rollback”
+  with the other requirements and exclusions in the TASK. Separate guidance
+  earns its place only for independent recall or inheritance, for example
+  if several successor workstreams would otherwise miss the constraint.
 
 A proposal isn't a write. Before drafting, check `brief` and `readNote` for
 existing notes and `noteProposals()` for drafts and outcomes. For a local
@@ -143,8 +144,11 @@ again. Page through `notes(scope: "/atlas")` for related records.
   if it can be picked up independently. Check `readNote` first: never rewrite
   a workstream's TASK. Inspect `workstream(id: "/atlas/export")` and use
   `steer` only on request; it reaches the builder and can reopen done work.
-- **What the work produced → RESULT.** Give each useful output its own
-  path under the TASK, even before completion. Revise it for corrections.
+- **What the work produced → RESULT.** Give each independently useful output
+  its own path under the TASK, even before completion. A benchmark another
+  assignment can reproduce and cite qualifies; a passing check or rationale
+  already in the brief doesn't. Preserve required evidence for private
+  completion and honor explicit requests. Revise the same path for corrections.
   Results aren't inherited guidance and don't close or steer work. A TASK
   can cite their paths as evidence.
 - **A settled choice and why → DECISION.** A decision can stand alone,
@@ -153,9 +157,14 @@ again. Page through `notes(scope: "/atlas")` for related records.
   prevent disclosure” belongs at `/atlas/privacy`; an export-only rule at
   `/atlas/export/privacy` won't constrain `/atlas/search`. Don't copy a
   shared rule into every brief or promote one project's choice to all.
-- **A real choice still needs an answer → QUESTION.** Clarify vague ideas
-  in chat. For a meaningful open choice, find or propose the TASK first,
-  then draft the question beneath it in the same turn. State what's at
+- **An issue needs tracking → QUESTION.** Ask quick clarifications directly
+  in chat with a recommendation, without settling the choice. “Include archived
+  rows? I'd exclude them to match the view.” If the owner says “Include them,
+  but keep the old header”, revise the same TASK with both and a check. No
+  extra notes. If work must wait, others depend on it, the choice is deferred
+  or the owner requests tracking, find or propose the TASK and draft the
+  question beneath it in the same turn. In Conversations, requesting tracking
+  while shaping work calls for proposals, not direct writes. State what's at
   stake, offer distinct options and recommend one verbatim. Set `blocking`
   explicitly: `true` if the TASK must wait (clients need a stable file
   format before work can proceed), `false` if work can continue (a sample
@@ -170,9 +179,14 @@ writeNote(id: "/atlas/export/format", kind: QUESTION, by: AGENT,
   options: ["CSV", "JSON"], recommended: "CSV", blocking: true)
 ```
 
-**Before `answerNote`**, check `noteProposals()` in Conversations. If the
-owner answers while the QUESTION is only a draft, use `editNoteProposal` to fold
-the answer into the pending TASK at its latest version. Once that succeeds,
+**Before `answerNote`**, check `noteProposals()` in Conversations. The
+owner can accept the TASK first, then save a question with an answer or
+for later. These controls don't send chat messages. Check stored answers;
+never repeat them. If the owner instead clarifies in ordinary chat while
+both notes are drafts, use `editNoteProposal` to fold
+the answer and checks into the pending TASK at its latest version. Verify
+both drafts first. A reply in chat isn't permission to write, start or
+steer. Only after the revision succeeds,
 use `withdrawNoteProposal` on the obsolete QUESTION with its current version
 and a short reason (e.g. “CSV is now in the export brief”). If either draft
 changed, reread `noteProposals()` and respect the owner's edits or decision;

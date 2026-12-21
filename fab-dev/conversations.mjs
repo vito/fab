@@ -754,6 +754,19 @@ try {
   assert.deepEqual(await sidebarOrder(), unpinnedOrder);
   console.log('✔ pin and archive with draft; direct link, Archived view, restore from search, unpin to activity order');
 
+  await page.locator('.chat-link').getByText('Why did the invoice retries spike?').click();
+  await history.locator('.chat-document table').waitFor();
+  const docs = history.locator('[data-draft]');
+  assert.deepEqual(await docs.evaluateAll(nodes => nodes.map(n => n.dataset.draft)),
+    ['ledger/audit/replay', 'ledger/retry', 'ledger/retry/provider']);
+  assert.match(await history.innerText(), /first patch[^]*120 invoices[^]*restore the window[^]*idempotency key[^]*1 error[^]*Test against which provider/);
+  assert.doesNotMatch(await history.innerText(), /Do not save/);
+  await reload();
+  await docs.nth(2).waitFor();
+  assert.equal(await docs.count(), 3);
+  assert(await docs.nth(0).locator('table').isVisible());
+  console.log('✔ interleaved stored Markdown, failed attempt and interrupted turn fallback once after reload');
+
   // Review against the real ledger, including another conversation at rest.
   const exportsLink = page.locator('.chat-link').filter({ hasText: 'before imports?' });
   const backupLink = page.locator('.chat-link').filter({ hasText: 'weekly snapshots?' });
@@ -889,8 +902,8 @@ try {
   assert.deepEqual(otherWrites, []);
   console.log('✔ independent counts, desktop and drawer, metadata diff, edit and reload, accept during chat, dismiss, prefill only');
 
-  const postJSON = async (path, data) => {
-    const res = await page.request.post(path, { data });
+  const postJSON = async (path, data, headers) => {
+    const res = await page.request.post(path, { data, headers });
     assert(res.ok(), await res.text());
     return res.json();
   };
@@ -1089,7 +1102,7 @@ try {
     if (req.url().endsWith('/proposals?readiness=')) projections.push(req.url());
   };
   page.on('request', countProjection);
-  await button('Accept').last().click();
+  await panel.getByText('Save question for later', { exact: true }).click();
   await panel.getByText('Accepted', { exact: true }).waitFor();
   assert(await acceptStart.isDisabled());
   await panel.getByText('Blocked by dependencies').waitFor();
@@ -1355,8 +1368,7 @@ try {
   const withdrawn = history.locator('.withdrawal');
   await withdrawn.getByText('Withdrawn by chief · /probe/csv').waitFor();
   await withdrawn.getByText('Covered by the combined export.').waitFor();
-  await withdrawn.getByText('View draft').click();
-  await withdrawn.locator('.proposal-text').getByText('Export CSV only').waitFor();
+  await history.locator('[data-draft="probe/csv"] .markdown').getByText('Export CSV only').waitFor();
   assert.equal(await withdrawn.locator('button').count(), 0);
   await button('Proposals · 1').click();
   await panel.locator('.proposal-text').getByText('Support both formats').waitFor();
@@ -1394,16 +1406,16 @@ try {
   await relocate(1, newPath + '/depth', 'Clarify the choice.');
   await reload();
   await button('Proposals · 3').waitFor();
-  await history.getByRole('button', {name:`QUESTION /${newPath}/depth → Review`}).click();
+  await history.getByRole('button', {name:`QUESTION /${newPath}/depth · Proposed → Review`}).click();
   const child = panel.locator(`[data-path="${newPath}/depth"]`);
   await child.getByText(`Draft moved from /${newPath}/mode: Clarify the choice.`).waitFor();
-  assert(await child.getByText('Accept', { exact: true }).isDisabled());
+  assert(await child.getByText('Save question for later', { exact: true }).isDisabled());
   assert.equal(await panel.getByText(`Accept TASK /${newPath} first.`).count(), 2);
   assert.deepEqual(otherWrites, []);
   for (const id of [oldPath, newPath]) assert.equal((await page.request.get('/v1/notes/' + encodeURIComponent(id))).status(), 404);
   await movedCard.getByText('Accept', { exact: true }).click();
   await history.getByRole('link', {name:`Accepted TASK /${newPath}`}).waitFor();
-  await child.getByText('Accept', { exact: true }).click();
+  await child.getByText('Save question for later', { exact: true }).click();
   await history.getByRole('link', {name:`Accepted QUESTION /${newPath}/depth`}).waitFor();
   assert.deepEqual(otherWrites, []);
   console.log('✔ stale start refused; review links, counts and prerequisites follow moved drafts after reload');
@@ -1500,7 +1512,7 @@ try {
     { kind: 'QUESTION', id: 'probe/b/child/q', text: 'Format?', blocking: true }]);
   const questionCard = panel.locator('[data-path="probe/b/child/q"]');
   await questionCard.getByText('Accept TASK /probe/b/child first.').waitFor();
-  assert(await questionCard.getByRole('button', { name: 'Accept' }).isDisabled());
+  assert(await questionCard.getByRole('button', { name: 'Save question for later' }).isDisabled());
   console.log('✔ changed brief, double-click isolation, external acceptance during edits, multiline options and prerequisite');
 
   const { conversation: cleanup } = await postJSON(api, { text: 'Organize the order notes' });
@@ -1649,6 +1661,498 @@ try {
   await focused('.chat-detail[open] #chat-match');
   assert.equal(await history.locator('.chat-detail[open] summary').innerText(), 'writeNote');
   console.log('✔ per-call actions, private prompt, reads vs lists, errors and draft; poll, reload, search and safe links');
+
+  // An ordinary clarification remains a chat message. The chief callbacks
+  // below are fixtures; the UI must never generate a message for a selection.
+  const questionDraft = { kind: 'QUESTION', options: ['Include', 'Exclude'], recommended: 'Exclude', blocking: true };
+  const draftCard = path => history.locator(`[data-draft="${path}"]`);
+  const reviewCard = path => panel.locator(`[data-path="${path}"]`);
+  const messagesSent = [];
+  const observeReply = req => { if (req.method() === 'POST' && req.url().endsWith('/messages')) messagesSent.push(req.postDataJSON().text); };
+  page.on('request', observeReply);
+  {
+    const csvTask = { id: 'shore/csv', kind: 'TASK', labels: ['repo:sample/shore'], text: 'Export orders\nArchive choice open.' };
+    const csvPath = await probe([csvTask,
+      { ...questionDraft, id: 'shore/csv/refunds', text: 'Refunds?' },
+      { ...questionDraft, id: 'shore/csv/archive', text: 'Archived rows?' }]);
+    const csvDrafts = await (await page.request.get(csvPath)).json();
+    await panel.getByText('Edit', { exact: true }).first().click();
+    const ownerText = csvTask.text + '\nNo email. Keep cents.';
+    await panel.getByLabel('Note text').fill(ownerText);
+    await button('Save draft').click();
+    await history.getByText(/Edited by owner/).waitFor();
+    await button('Close ×').click();
+    await button('Resume').click();
+    await page.locator('.chat-heading').getByText('idle').waitFor({ timeout: 15000 });
+    const clarification = 'Include archived rows, but keep the old header.';
+    await box.fill(clarification);
+    await send.click();
+    await button('Interrupt').click();
+    await page.locator('.chat-heading').getByText('paused').waitFor();
+    const [edited, refunds, archived] = await (await page.request.get(csvPath)).json();
+    const revise = version => ({ turn: 2, version, note: { id: csvTask.id }, edits: [
+      { oldText: 'Archive choice open.', newText: 'Include archived rows. Verify the old header.' }] });
+    assert.equal((await page.request.post(csvPath, { data: revise(csvDrafts[0].version) })).status(), 409);
+    assert.equal((await (await page.request.get(csvPath)).json())[2].version, archived.version);
+    await postJSON(csvPath, revise(edited.version));
+    await postJSON(csvPath + '/withdraw', { turn: 2, version: archived.version, note: { id: archived.note.id }, reason: 'Folded into the brief.' },
+      { 'X-Fab-Client': 'chief', 'X-Fab-Persistent': '1' });
+    await history.getByText('Folded into the brief.').waitFor();
+    await reload();
+    const current = draftCard(csvTask.id);
+    await current.locator('ins').getByText(/old header/).waitFor();
+    assert.equal(await current.count(), 1);
+    await history.getByText(/Earlier draft .*shore\/csv ↓/).click();
+    assert.match(await current.locator('.markdown').innerText(), /Include archived rows[^]*No email/);
+    const refund = draftCard(refunds.note.id);
+    assert.equal(await refund.locator('textarea').count(), 0);
+    await refund.getByText('Review TASK /shore/csv').click();
+    await button('Accept').click();
+    await panel.getByText('Accepted', { exact: true }).waitFor();
+    await button('Close ×').click();
+    const noteAt = async id => (await (await page.request.get('/v1/notes/' + encodeURIComponent(id))).json()).note;
+    assert.equal((await noteAt(csvTask.id)).text, ownerText.replace('Archive choice open.', 'Include archived rows. Verify the old header.'));
+    assert.equal((await page.request.get('/v1/notes/shore%2Fcsv%2Frefunds')).status(), 404);
+    await box.fill('Do not replace');
+    await refund.getByText('Save question for later').click();
+    const recorded = history.locator('[data-question="shore/csv/refunds"]');
+    await recorded.getByText('Other', { exact: true }).click();
+    await recorded.getByLabel('Answer', { exact: true }).fill('Refunds since April only.');
+    await recorded.getByRole('button', { name: 'Answer', exact: true }).click();
+    await recorded.getByText(/Ready to start/).waitFor();
+    assert.equal((await noteAt(refunds.note.id)).kind, 'DECISION');
+    assert.equal((await noteAt(refunds.note.id)).rev, 2);
+    assert.equal(await box.inputValue(), 'Do not replace');
+    assert.deepEqual(messagesSent.splice(0), [clarification]);
+    assert.deepEqual(otherWrites.splice(0), ['http://fab:7070/v1/notes/shore%2Fcsv%2Frefunds/answer']);
+    await reload();
+    await refund.locator('.answer-quote').getByText('Refunds since April only.').waitFor();
+    assert.equal(await refund.locator('.answered-question').count(), 0); // original wording already visible
+    console.log('✔ ordinary clarification, owner edit, revision before withdrawal, parent approval, save for later and recorded answer');
+  }
+
+  {
+    const book = { id: 'book', kind: 'TASK', text: 'Publish the book' };
+    await postJSON('/v1/notes', book);
+    const drafts = await probe([
+      { ...book, text: 'Publish the second edition' },
+      { id: 'book/intro', kind: 'TASK', text: 'Write an introduction' },
+      { ...questionDraft, id: 'book/intro/count', text: 'Include an introduction?' },
+      { ...questionDraft, id: 'book/color', text: 'Include color?' },
+      { id: 'book/paper', kind: 'DECISION', text: 'Use recycled paper' },
+    ]);
+    const intro = draftCard('book/intro/count');
+    const color = draftCard('book/color');
+    const field = color.getByLabel('Answer', { exact: true });
+    assert.equal(await intro.locator('textarea').count(), 0);
+    await button('Close ×').click();
+    // A pending amendment of an existing TASK is not a prerequisite.
+    await field.fill('Blue');
+    await color.getByRole('button', { name: /Review/ }).click();
+    await reviewCard('book/paper').getByText('Accept', { exact: true }).click();
+    await reviewCard('book/paper').getByText('Accepted', { exact: true }).waitFor();
+    await reviewCard('book/intro').getByText('Dismiss').click();
+    await reviewCard('book/intro').getByText('Dismissed', { exact: true }).waitFor();
+    await button('Close ×').click();
+    assert(await intro.getByText('Save answer', { exact: true }).isDisabled());
+    assert.equal(await field.inputValue(), 'Blue');
+    const saveAnswer = color.getByText('Save answer', { exact: true });
+    assert(await saveAnswer.isEnabled());
+    const refusal = await holdRequest('**/proposals/accept');
+    await saveAnswer.click();
+    const refused = await refusal.held;
+    await color.getByText('Saving question and answer…').waitFor();
+    assert.equal(await history.getByText('Saving question and answer…').count(), 1);
+    assert(await intro.getByLabel('Answer', { exact: true }).isDisabled());
+    assert(await field.isDisabled());
+    await refused.fulfill({ status: 409, json: { error: 'Question changed' } });
+    await color.getByText(/Question changed/).waitFor();
+    assert.deepEqual(otherWrites, []);
+    assert.equal(await field.inputValue(), 'Blue');
+    // A click and context input in the same animation frame must compose.
+    await color.evaluate(el => {
+      el.querySelector('input[value="Include"]').click();
+      const field = el.querySelector('textarea');
+      field.value = 'Green instead';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    // The refreshed ledger can show acceptance before the POST returns.
+    // It must not allow an independent answer or send the second request.
+    const acceptance = await holdRequest('**/proposals/accept');
+    await saveAnswer.click();
+    const first = await acceptance.held;
+    const savedQuestion = await first.fetch();
+    await color.getByText(/Waiting for confirmation/).waitFor();
+    assert.equal(await color.locator('textarea').count(), 0);
+    assert.deepEqual(otherWrites, []);
+    const delivery = await holdRequest('**/notes/*/answer');
+    await first.fulfill({ response: savedQuestion });
+    const route = await delivery.held;
+    const payload = route.request().postDataJSON();
+    assert.equal(payload.answer, 'Include\n\nGreen instead');
+    const stored = (await (await page.request.get('/v1/notes/book%2Fcolor')).json()).note;
+    assert.deepEqual(payload.expected, { rev: 1, createdAt: stored.createdAt });
+    await route.fulfill({ status: 409, json: { error: 'Refresh this question' } });
+    await color.getByText(/Refresh this question/).waitFor();
+    assert.equal(await field.inputValue(), 'Green instead');
+    assert.equal(await saveAnswer.count(), 0);
+    await color.getByRole('button', { name: 'Answer', exact: true }).click();
+    await color.locator('[data-answered="book/color"]').waitFor();
+    assert.match(await color.innerText(), /Green instead/);
+    assert.deepEqual((await (await page.request.get(drafts)).json()).map(p => p.state), ['pending', 'dismissed', 'pending', 'accepted', 'accepted']);
+    assert.deepEqual(messagesSent, []);
+    assert.deepEqual(otherWrites.splice(0), Array(2).fill('http://fab:7070/v1/notes/book%2Fcolor/answer'));
+    // A nearer recorded parent can appear without changing the proposal
+    // version. Reject the stale click and require a new choice.
+    const saveIntro = intro.getByText('Save answer', { exact: true });
+    await intro.getByLabel('Answer', { exact: true }).fill('Keep it under three pages');
+    const staleParent = await holdRequest('**/proposals/accept');
+    await saveIntro.click();
+    const old = await staleParent.held;
+    assert.equal(old.request().postDataJSON().parentTask, 'book');
+    await postJSON('/v1/notes', { id: 'book/intro', kind: 'TASK', text: 'New task' });
+    const stale = await old.fetch();
+    assert.equal(stale.status(), 409);
+    await old.fulfill({ response: stale });
+    await intro.locator('.need-warn').getByText('Keep it under three pages').waitFor();
+    assert(await saveIntro.isDisabled());
+    assert.equal(await intro.getByLabel('Answer', { exact: true }).inputValue(), '');
+    assert.deepEqual(otherWrites, []);
+    await intro.getByRole('radio', { name: 'Include' }).check();
+    await saveIntro.click();
+    await intro.locator('[data-answered="book/intro/count"]').waitFor();
+    const result = await (await page.request.get('/v1/notes/book%2Fintro%2Fcount')).json();
+    assert.deepEqual(result.history.map(n => n.kind).sort(), ['DECISION', 'QUESTION']);
+    assert.equal(result.note.text, 'Include');
+    assert.deepEqual(messagesSent, []);
+    assert.deepEqual(otherWrites.splice(0), ['http://fab:7070/v1/notes/book%2Fintro%2Fcount/answer']);
+    console.log('✔ amendment and sibling review, refused acceptance, Save answer with exact parent and version, retry only the answer');
+  }
+
+  {
+    // This question is only mentioned. Related can switch to DECISION
+    // while the actual routing receipt is still on the wire.
+    const q = { ...questionDraft, id: 'print/binding', text: 'Hard covers?' };
+    await postJSON('/v1/notes', { id: 'print', kind: 'TASK', text: 'Print copies' });
+    await postJSON('/v1/notes', q);
+    const { conversation } = await postJSON(api, { text: 'Discuss /print/binding' });
+    const path = api + '/' + conversation.id;
+    await visit('/conversations/' + conversation.id);
+    const card = history.locator('[data-question="print/binding"]');
+    await card.getByText('Hard covers?').waitFor();
+    const reads = [];
+    const track = req => { if (req.method() === 'GET' && req.url().includes('/v1/notes/')) reads.push(req.url()); };
+    page.on('request', track);
+    await postJSON('/v1/notes', { ...q, text: 'Hard covers for all copies?' });
+    await card.getByText('Hard covers for all copies?').waitFor();
+    await card.getByRole('radio', { name: 'Include' }).check();
+    const delivery = await holdRequest('**/notes/*/answer');
+    await card.getByRole('button', { name: 'Answer', exact: true }).click();
+    const route = await delivery.held;
+    const response = await route.fetch();
+    assert.deepEqual((await response.json()).ready, ['print']);
+    const fresh = page.waitForResponse(r => r.url().endsWith(path));
+    await toggleRelated.click();
+    assert((await (await fresh).json()).related.some(r => r.path === q.id && r.kind === 'DECISION'));
+    await route.fulfill({ response });
+    await card.getByText(/Ready to start/).waitFor();
+    await page.locator('.chat-heading').getByText('idle').waitFor({ timeout: 15000 });
+    await page.waitForTimeout(300);
+    reads.length = 0;
+    await postJSON('/v1/notes', { id: 'elsewhere', kind: 'DECISION', text: 'Unrelated change' });
+    await page.waitForTimeout(5500);
+    assert.deepEqual(reads, []);
+    page.off('request', track);
+    assert.equal(await card.locator('[data-answered]').count(), 1);
+    await card.locator('[title="dismiss"]').click();
+    await card.waitFor({ state: 'hidden' });
+    assert.deepEqual(otherWrites.splice(0), ['http://fab:7070/v1/notes/print%2Fbinding/answer']);
+    console.log('✔ referenced question: live revision, receipt after detail refresh, no idle history polling');
+  }
+
+  {
+    await postJSON('/v1/notes', { id: 'edition', kind: 'TASK', text: 'Prepare the print edition' });
+    const question = (id, text) => ({ id: 'edition/' + id, text, kind: 'QUESTION', options: ['Yes', 'No'], recommended: 'Yes', blocking: false });
+    const wording = question('format', 'Include formatting?\n\n' + 'Example paragraph.\n\n'.repeat(30));
+    const drafts = await probe([wording, question('cover', 'Print cover?'), question('index', 'Print index?'),
+      question('price', 'Show price?'), question('tax', 'Show tax?')]);
+    await button('Close ×').click();
+    const [initial] = await (await page.request.get(drafts)).json();
+    const format = draftCard(wording.id);
+    const later = format.getByRole('button', { name: 'Save question for later' });
+    const answer = card => card.getByRole('button', { name: 'Answer', exact: true });
+    await page.setViewportSize({ width: 375, height: 812 });
+    await later.scrollIntoViewIfNeeded();
+    await format.getByText('Nonblocking').waitFor();
+    await postJSON(drafts, { turn: 1, version: initial.version, note: { ...wording, blocking: true } });
+    const reviewUpdate = format.getByText('Review update ↑');
+    await reviewUpdate.waitFor();
+    assert.equal(await later.count(), 0);
+    assert.equal(await format.getByText('Save answer', { exact: true }).count(), 0);
+    await draftCard('edition/cover').getByRole('button', { name: /Review/ }).click();
+    await button('Close ×').click();
+    assert.equal(await later.count(), 0);
+    await reviewUpdate.click();
+    await reviewCard(wording.id).locator('[tabindex="-1"]:focus').waitFor();
+    await button('Close ×').press('Enter');
+    await panel.waitFor({ state: 'hidden' });
+    await format.getByText('Blocks this task until answered').waitFor();
+    await later.click();
+    await answer(format).waitFor();
+    await postJSON('/v1/notes', { ...wording, text: 'Exclude formatting?' });
+    await format.getByText('Exclude formatting?').waitFor();
+    await format.getByRole('radio', { name: /Yes/ }).check();
+    await answer(format).click();
+    await format.locator('[data-answered]').waitFor();
+    await reload();
+    await format.locator('.answered-question').getByText('Exclude formatting?').waitFor();
+    assert.equal(await format.locator('.answer-quote').innerText(), 'Yes');
+    await postJSON('/v1/notes', { id: wording.id, kind: 'DECISION', text: 'Later policy change', by: 'USER' });
+    await reload();
+    await format.getByText(/Decision updated since/).waitFor();
+    assert.match(await format.innerText(), /Include formatting\?[^]*Exclude formatting\?[^]*Answered · r3[^]*Yes/);
+    assert.doesNotMatch(await format.innerText(), /Later policy change/);
+    await page.setViewportSize({ width: 1280, height: 840 });
+    assert.deepEqual(otherWrites.splice(0), ['http://fab:7070/v1/notes/edition%2Fformat/answer']);
+    console.log('✔ live blocking replacement needs its own review; reload pairs the exact answer and question, not a later policy');
+
+    for (const id of ['cover', 'index']) {
+      const card = draftCard('edition/' + id);
+      const context = 'Omit ' + id + ' this time.';
+      await card.getByRole('radio', { name: 'No', exact: true }).check();
+      await card.getByLabel('Answer', { exact: true }).fill(context);
+      const held = await holdRequest('**/proposals/accept');
+      await card.getByText('Save answer', { exact: true }).click();
+      const route = await held.held;
+      const response = await route.fetch();
+      assert.equal(response.status(), 200);
+      if (id === 'cover') {
+        await route.abort('failed');
+        await card.getByText(/Acceptance wasn’t confirmed/).waitFor();
+      } else {
+        await page.getByRole('link', { name: 'Notes', exact: true }).click();
+        await page.waitForURL('**/notes');
+        await route.fulfill({ response });
+        await page.goBack();
+        await card.getByText(/You left during acceptance/).waitFor();
+      }
+      await card.locator('.need-warn').getByText(new RegExp(context)).waitFor();
+      assert.match(await card.locator('.need-warn').innerText(), /No/);
+      await answer(card).waitFor();
+      assert(await answer(card).isDisabled());
+      assert.equal(await card.locator('input:checked').count(), 0);
+      await card.getByRole('link', { name: /Accepted QUESTION/ }).click();
+      await questionReader.getByText('Send answer').waitFor();
+      assert(await questionReader.getByText('Send answer').isDisabled());
+      await page.keyboard.press('Escape');
+      await questionReader.waitFor({ state: 'hidden' });
+      assert.deepEqual(otherWrites, []);
+    }
+    const index = draftCard('edition/index');
+    await index.getByRole('radio', { name: 'No', exact: true }).check();
+    await index.getByLabel('Answer', { exact: true }).fill('Omit index this time.');
+    await answer(index).click();
+    await index.locator('[data-answered]').waitFor();
+    assert.equal(await index.locator('.need-warn').count(), 0);
+    assert.match(await index.locator('.answer-quote').innerText(), /No[^]*Omit index this time/);
+    assert.deepEqual(otherWrites.splice(0), ['http://fab:7070/v1/notes/edition%2Findex/answer']);
+    console.log('✔ lost acceptance and navigation retain the submitted choice without sending or defaulting');
+
+    // Deliver the revision event before the initial acceptance reaches Elm.
+    // No SSE notification is available after the ensuing answer conflict.
+    const price = draftCard('edition/price');
+    await price.getByRole('radio', { name: 'No', exact: true }).check();
+    await price.getByLabel('Answer', { exact: true }).fill('Ask before printing prices');
+    // A coincident detail poll must not independently discover r2.
+    const detailPath = drafts.replace(/\/proposals$/, '');
+    const beforeSave = await (await page.request.get(detailPath)).json();
+    let beforeRevision = true;
+    const holdDetail = route => beforeRevision ? route.fulfill({ json: beforeSave }) : route.continue();
+    await page.route('**' + detailPath, holdDetail);
+    const gate = await holdRequest('**/proposals/accept');
+    await price.getByText('Save answer', { exact: true }).click();
+    const accept = await gate.held;
+    const saved = await accept.fetch();
+    await page.evaluate(() => {
+      const observe = e => {
+        if (JSON.parse(e.data).data.text !== 'Hide price?') return;
+        window.feed.removeEventListener('note.recorded', observe);
+        window.revisionDelivered = true;
+      };
+      window.feed.addEventListener('note.recorded', observe);
+    });
+    await postJSON('/v1/notes', question('price', 'Hide price?'));
+    await page.waitForFunction(() => window.revisionDelivered);
+    beforeRevision = false;
+    const [conflict] = await Promise.all([
+      page.waitForResponse(r => r.url().endsWith('/answer')),
+      accept.fulfill({ response: saved }),
+    ]);
+    assert.equal(conflict.status(), 409);
+    await page.unroute('**' + detailPath, holdDetail);
+    await price.getByText('Hide price?').waitFor();
+    await price.locator('.need-warn').getByText(/Ask before printing prices/).waitFor();
+    assert(await answer(price).isDisabled());
+    assert.deepEqual(otherWrites.splice(0), ['http://fab:7070/v1/notes/edition%2Fprice/answer']);
+    assert.deepEqual(messagesSent, []);
+    console.log('✔ answer conflict refreshes the recorded revision without repeating the write');
+
+    // Distinguish leaving during acceptance from leaving after dispatch.
+    const tax = draftCard('edition/tax');
+    await tax.getByRole('radio', { name: 'No', exact: true }).check();
+    await tax.getByLabel('Answer', { exact: true }).fill('Omit taxes too.');
+    const posting = await holdRequest('**/notes/*/answer');
+    await tax.getByText('Save answer', { exact: true }).click();
+    const submitted = await posting.held;
+    await page.getByRole('link', { name: 'Notes', exact: true }).click();
+    await page.waitForURL('**/notes');
+    await submitted.fulfill({ status: 409, json: { error: 'Conflict' } });
+    await page.goBack();
+    await tax.getByText(/You left while this answer was sending/).waitFor();
+    assert.match(await tax.innerText(), /No[^]*Omit taxes too/);
+    assert(await answer(tax).isDisabled());
+    assert.deepEqual(otherWrites.splice(0), ['http://fab:7070/v1/notes/edition%2Ftax/answer']);
+    console.log('✔ navigation after dispatch retains the unconfirmed answer without resubmitting');
+  }
+
+  {
+    const background = color => page.evaluate(color => {
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = color;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      return { type: 'image/png', data: canvas.toDataURL().split(',')[1], caption: color + ' version' };
+    }, color);
+    const question = (id, text) => ({ id: 'proof/' + id, text, kind: 'QUESTION', options: ['Yes', 'No'], recommended: 'Yes' });
+    await postJSON('/v1/notes', { id: 'proof', kind: 'TASK', text: 'Review the proofs' });
+    const sibling = await postJSON(api, { text: 'Another proof' });
+    await postJSON(`${api}/${sibling.conversation.id}/pause`, {});
+    const thread = await postJSON(api, { text: 'Review the design', uploads: [await background('red')] });
+    const path = `${api}/${thread.conversation.id}`;
+    await postJSON(path + '/pause', {});
+    const image = question('image', 'Use the background shown here?');
+    for (const note of [question('a', 'Include A?'), question('b', 'Include B?'), question('c', 'Include C?'),
+      question('legacy', 'Change behavior?'), { ...image, images: thread.messages[0].images }]) {
+      await postJSON(path + '/proposals', { turn: 1, note });
+    }
+    await visit(`/conversations/${thread.conversation.id}`);
+    const card = id => draftCard('proof/' + id);
+    const field = el => el.getByLabel('Answer', { exact: true });
+    const no = el => el.getByRole('radio', { name: 'No', exact: true });
+    const answer = el => el.getByRole('button', { name: 'Answer', exact: true });
+    const record = async el => {
+      await el.getByText('Save question for later').click();
+      await answer(el).waitFor();
+    };
+    const switchThread = async () => {
+      await link(sibling.conversation.id).click();
+      await history.getByText('Another proof', { exact: true }).waitFor();
+    };
+    await record(card('a'));
+    await field(card('a')).fill('No, skip A entirely.');
+    assert(await answer(card('a')).isDisabled());
+    await card('a').getByRole('link', { name: /Accepted QUESTION/ }).click();
+    await questionReader.getByText('Open scope').click();
+    const inScope = page.locator('.need[data-note="proof/a"]');
+    assert.equal(await field(inScope).inputValue(), 'No, skip A entirely.');
+    assert(await inScope.getByText('Send answer').isDisabled());
+    assert.equal(await inScope.locator('input:checked').count(), 0);
+    await page.goBack();
+    await questionReader.getByText('Send answer').waitFor();
+    assert(await questionReader.getByText('Send answer').isDisabled());
+    await page.keyboard.press('Escape');
+    await questionReader.waitFor({ state: 'hidden' });
+    assert.deepEqual(otherWrites, []);
+    console.log('✔ an unselected answer stays unselected in Notes and back in the reader');
+
+    const legacy = card('legacy');
+    await record(legacy);
+    await no(legacy).check();
+    await field(legacy).fill('Keep legacy behavior');
+    const pending = await holdRequest('**/notes/*/answer');
+    await answer(legacy).click();
+    const submitted = await pending.held;
+    assert.equal(submitted.request().postDataJSON().answer, 'No\n\nKeep legacy behavior');
+    await switchThread();
+    await submitted.fulfill({ status: 409, json: { error: 'Conflict' } });
+    assert.doesNotMatch(await history.innerText(), /Keep legacy behavior/);
+    await page.goBack();
+    await answer(legacy).waitFor();
+    assert.match(await legacy.innerText(), /You left while this answer was sending[^]*No[^]*Keep legacy behavior/);
+    assert(await answer(legacy).isDisabled());
+    assert.deepEqual(otherWrites.splice(0), ['http://fab:7070/v1/notes/proof%2Flegacy/answer']);
+    console.log('✔ sidebar switch parks the submitted choice in its thread, without retrying after 409');
+
+    for (const id of ['b', 'c']) {
+      const el = card(id);
+      await no(el).check();
+      await field(el).fill(id === 'b' ? 'B exception' : 'Different unsent text');
+      const pendingAccept = await holdRequest('**/proposals/accept');
+      await el.getByText('Save answer', { exact: true }).click();
+      const accept = await pendingAccept.held;
+      assert.equal((await accept.fetch()).status(), 200);
+      await accept.abort('failed');
+      await answer(el).waitFor();
+      await el.getByText(/Your answer was not sent/).waitFor();
+      assert.equal(await el.locator('[data-answered]').count(), 0);
+      assert.deepEqual(otherWrites, []);
+      await el.getByRole('link', { name: /Accepted QUESTION/ }).click();
+      await no(questionReader).check();
+      await field(questionReader).fill('B exception');
+      await questionReader.getByText('Send answer').click();
+      await questionReader.locator('[data-answered]').waitFor();
+      await page.keyboard.press('Escape');
+      await el.locator('[data-answered]').waitFor();
+      const checkRecovery = async () => {
+        assert.match(await el.locator('.answer-quote').innerText(), /No[^]*B exception/);
+        if (id === 'b') assert.equal(await el.locator('.need-warn').count(), 0);
+        else assert.match(await el.locator('.need-warn').innerText(), /Different unsent text/);
+        assert.doesNotMatch(await el.innerText(), /answering again|retry/i);
+      };
+      await checkRecovery();
+      await switchThread();
+      await page.goBack();
+      await el.getByText('Answered · r2').waitFor();
+      await checkRecovery();
+      assert.deepEqual(otherWrites.splice(0), [`http://fab:7070/v1/notes/proof%2F${id}/answer`]);
+    }
+    console.log('✔ reader confirmation retires only matching recovery text, including after returning');
+
+    const design = card('image');
+    await record(design);
+    await postJSON('/v1/notes', { ...image, uploads: [await background('blue')] });
+    const blue = design.locator('.recorded-question img[alt="blue version"]');
+    await blue.waitFor();
+    const src = await blue.getAttribute('src');
+    await design.getByRole('radio', { name: /Yes/ }).check();
+    await answer(design).click();
+    await design.locator('[data-answered]').waitFor();
+    await reload();
+    const quote = design.locator('.answered-question');
+    await quote.getByText(image.text).waitFor();
+    assert.match(await quote.innerText(), /blue version/);
+    assert.equal(await quote.locator('img').getAttribute('src'), src);
+    assert.equal(await design.locator('img[alt="red version"]').count(), 1);
+    assert.equal(await design.locator('.answer-quote').innerText(), 'Yes');
+    await postJSON('/v1/notes', { id: image.id, kind: 'DECISION', by: 'USER', text: 'Later design', uploads: [await background('green')] });
+    await reload();
+    await design.getByText(/Decision updated since/).waitFor();
+    assert.equal(await quote.locator('img').getAttribute('src'), src);
+    assert.deepEqual(otherWrites.splice(0), ['http://fab:7070/v1/notes/proof%2Fimage/answer']);
+    assert.deepEqual(messagesSent, []);
+    console.log('✔ historical Yes quotes blue after an attachment-only revision, not original red or later green');
+
+    await postJSON('/v1/notes', question('fresh', 'Include endnotes?'));
+    await visit('/notes?scope=proof%2Ffresh');
+    const freshCard = page.locator('.need[data-note="proof/fresh"]');
+    const recommended = freshCard.getByRole('radio', { name: /Yes/ });
+    assert(await recommended.isChecked());
+    await field(freshCard).fill('At the very end');
+    assert(await recommended.isChecked());
+    assert(await freshCard.getByText('Send answer').isEnabled());
+    assert.deepEqual(otherWrites, []);
+    console.log('✔ fresh Notes cards retain their recommended default while adding context');
+  }
 
   const msg = (role, text) => ({ role, text, blocks: [{ kind: 'TEXT', text }] });
   const thread = (id, title, state, age) => ({

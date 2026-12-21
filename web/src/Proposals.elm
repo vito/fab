@@ -1,4 +1,4 @@
-module Proposals exposing (Model, Msg(..), Starts, detail, diff, init, invalidate, panel, panelTitle, presentation, reconcile, recovery, reference, resume, uncertain, update)
+module Proposals exposing (Model, Msg(..), Starts, detail, diff, init, invalidate, panel, panelTitle, presentation, reconcile, recovery, reference, document, resume, uncertain, update)
 
 import Api exposing (Note, Operation(..), Proposal)
 import Delete
@@ -20,6 +20,7 @@ type alias Model =
     { open : Bool
     , previous : List String
     , seen : Dict String String
+    , inlineSeen : Dict Int String
     , edits : Dict Int Proposal
     , errors : Dict String String
     , busy : Dict Int Int -- slot to request, not proposal version
@@ -63,7 +64,7 @@ type Start
 
 init : Model
 init =
-    Model False [] Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty "" Nothing
+    Model False [] Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty "" Nothing
 
 
 type Msg
@@ -124,8 +125,14 @@ reconcile proposals m =
 -- A resumed review opens against the first detail, never cached history.
 -- Later changes to the proposals can also change another TASK's readiness.
 detail : Int -> String -> Maybe (List Proposal) -> List Proposal -> Model -> ( Model, Cmd Msg )
-detail serial thread previous proposals m =
+detail serial thread previous proposals oldModel =
     let
+        -- The first version in each slot is presented inline. A live
+        -- replacement stays locked until that exact version is opened,
+        -- independently of opening and closing Review on other slots.
+        initial = Dict.fromList (List.map (\p -> ( p.slot, p.version )) proposals)
+        m = { oldModel | inlineSeen = Dict.union oldModel.inlineSeen initial }
+
         outstanding p =
             case Dict.get p.slot m.starts of
                 Just ( _, status ) ->
@@ -169,10 +176,16 @@ update serial thread proposals msg m =
             let
                 -- Don't silently swap the version behind an Accept button
                 -- while the owner is reading further down a long diff.
+                inlineSeen =
+                    List.foldl
+                        (\p acc -> if p.version == version then Dict.insert p.slot version acc else acc)
+                        m.inlineSeen proposals
+
                 seen =
                     List.foldl
                         (\p acc ->
-                            if p.state == "pending" && (not m.open || p.version == version) then
+                            if p.state == "pending" && (not m.open || p.version == version)
+                                && (p.note.kind /= "QUESTION" || p.base /= Nothing || Dict.get p.slot inlineSeen == Just p.version) then
                                 Dict.insert p.note.id p.version acc
 
                             else
@@ -189,7 +202,7 @@ update serial thread proposals msg m =
                         List.filter (\p -> p.state /= "pending") proposals |> List.map .version
 
                 ( next, poll ) =
-                    update serial thread proposals PollReadiness { m | open = True, seen = seen, previous = previous }
+                    update serial thread proposals PollReadiness { m | open = True, seen = seen, inlineSeen = inlineSeen, previous = previous }
             in
             ( next, Cmd.batch [ poll, Dom.focus ("proposal-" ++ version) |> Task.attempt (always Focused) ] )
 
@@ -400,7 +413,11 @@ reference editing p =
             p.note
 
         operationDraft scope =
-            [ scope, div [ class "proposal-text" ] [ text p.reason ], text "Source note", diff Nothing n ]
+            Html.details []
+                [ Html.summary [] [ text "View draft" ]
+                , div [ class "proposal card" ]
+                    [ scope, div [ class "proposal-text" ] [ text p.reason ], text "Source note", diff Nothing n ]
+                ]
 
         source =
             NoteRef.pair n.kind ("/" ++ n.id)
@@ -418,7 +435,8 @@ reference editing p =
     in
     case p.state of
         "pending" ->
-            Ui.btn "" [ class "proposal-ref", onClick (Open p.version) ] [ label, text " → Review" ]
+            Ui.btn "" [ class "proposal-ref", onClick (Open p.version) ]
+                [ label, text (if p.operation == Draft then " · Proposed → Review" else " → Review") ]
 
         "accepted" ->
             case p.operation of
@@ -438,20 +456,10 @@ reference editing p =
             div [ class "withdrawal small" ]
                 [ Html.strong [] [ text "Withdrawn by chief · ", label ]
                 , div [] [ text p.withdrawal ]
-                , Html.details []
-                    [ Html.summary [] [ text "View draft" ]
-                    , div [ class "proposal card" ]
-                        (case p.operation of
-                            Draft ->
-                                [ diff p.base n ]
-
-                            MoveNote to notes refs ->
-                                operationDraft (moveScope n.id to notes refs)
-
-                            DeleteNoteProposal ->
-                                operationDraft Ui.none
-                        )
-                    ]
+                , case p.operation of
+                    Draft -> Ui.none
+                    MoveNote to notes refs -> operationDraft (moveScope n.id to notes refs)
+                    DeleteNoteProposal -> operationDraft Ui.none
                 ]
 
         _ ->
@@ -697,7 +705,7 @@ card m p =
 
                       else
                         div [ class "row" ]
-                            [ Ui.btn "primary" [ disabled (busy || p.prerequisite /= ""), onClick (Submit "accept" p) ] [ text (if List.isEmpty p.suggested then "Accept" else "Reject matches and accept separate TASK") ]
+                            [ Ui.btn "primary" [ disabled (busy || p.prerequisite /= ""), onClick (Submit "accept" p) ] [ text (if n.kind == "QUESTION" && p.base == Nothing then "Save question for later" else if List.isEmpty p.suggested then "Accept" else "Reject matches and accept separate TASK") ]
                             , Ui.when p.startCandidate
                                 (Ui.btn "" [ disabled (busy || reason /= ""), onClick (AcceptAndStart p) ]
                                     [ text (if List.isEmpty p.suggested then "Accept and start" else "Reject matches, accept and start separate TASK") ])
@@ -748,6 +756,83 @@ problem message =
 
 diff : Maybe Note -> Note -> Html msg
 diff base n =
+    div [ class "proposal-diff" ]
+        [ div [ class "proposal-text" ]
+            [ if base == Nothing && n.kind == "DECISION" && n.by == "USER" && n.rev > 1 then
+                -- A move/delete snapshot may be a recorded answer.
+                text n.text
+              else
+                Prose.note True n
+            ]
+        , case Maybe.map .text base of
+            Just original ->
+                if original /= n.text then
+                    Html.details [ attribute "open" "" ]
+                        [ Html.summary [] [ text "Source changes" ]
+                        , div [] (textDiff False (String.lines original) (String.lines n.text))
+                        ]
+                else
+                    sourceText n
+
+            Nothing -> sourceText n
+        , Images.gallery n.images
+        , comparison False base n
+        ]
+
+
+sourceText : Note -> Html msg
+sourceText n =
+    Html.details [ class "proposal-source" ]
+        [ Html.summary [] [ text "Source" ], Ui.textLines n.text ]
+
+
+-- Read the current document once. The comparison is against the immediately
+-- preceding draft when available; Review still compares with the real note.
+document : Proposal -> Html msg
+document p =
+    let
+        n = p.note
+        before = if p.previous == Nothing then p.base else p.previous
+        badge =
+            case p.base of
+                Just b -> "Revision of r" ++ String.fromInt b.rev
+                Nothing -> if p.previous /= Nothing || List.length p.turns > 1 then "Updated draft" else "New"
+    in
+    div []
+        [ div [ class "small muted" ]
+            [ text (n.kind ++ " · " ++ badge ++ (if p.ownerEdit then " · Edited by owner" else "")) ]
+        , div [ class "small muted" ]
+            (List.map (\( from, why ) -> div [] [ text ("Moved from /" ++ from ++ ": " ++ why) ]) p.draftMoves)
+        , case before of
+            Just b ->
+                div [ class "proposal-diff small" ]
+                    [ text (if p.previous /= Nothing then "Changes from previous draft" else "Changes from recorded note")
+                    , div [ class "draft-changes" ] (textDiff True (String.lines b.text) (String.lines n.text))
+                    , comparison True before n
+                    ]
+
+            Nothing -> Ui.none
+        , Prose.note True n
+        , Images.gallery n.images
+        , Html.details [ class "small" ]
+            [ Html.summary [] [ text "Source & details" ]
+            , Ui.textLines n.text
+            , comparison False Nothing n
+            , case p.previous of
+                Just old ->
+                    Html.details []
+                        [ Html.summary [] [ text "Previous draft" ]
+                        , Ui.textLines old.text
+                        , comparison False Nothing old
+                        ]
+
+                Nothing -> Ui.none
+            ]
+        ]
+
+
+comparison : Bool -> Maybe Note -> Note -> Html msg
+comparison changesOnly base n =
     let
         change name get =
             let
@@ -757,7 +842,7 @@ diff base n =
                 after =
                     get n
             in
-            if before == "" && after == "" then
+            if (changesOnly && before == after) || (before == "" && after == "") then
                 Ui.none
 
             else
@@ -787,7 +872,7 @@ diff base n =
                             List.map (\s -> div [ class "proposal-item" ] [ text (mark ++ s) ]) values
                         )
             in
-            if List.isEmpty before && List.isEmpty after then
+            if (changesOnly && before == after) || (List.isEmpty before && List.isEmpty after) then
                 Ui.none
 
             else
@@ -806,31 +891,10 @@ diff base n =
         flag get v =
             if v.kind /= "QUESTION" then "" else if get v then "Yes" else "No"
     in
-    div [ class "proposal-diff" ]
-        [ div [ class "proposal-text" ]
-            [ if base == Nothing && n.kind == "DECISION" && n.by == "USER" && n.rev > 1 then
-                -- Move/delete snapshots lack the prior revision. The source
-                -- may be a recorded answer, so don't interpret its syntax.
-                text n.text
-
-              else
-                Prose.note True n
-            ]
-        , let
-            original =
-                Maybe.map .text base |> Maybe.withDefault n.text
-          in
-          if original == n.text then
-            Html.details [ class "proposal-source" ]
-                [ Html.summary [] [ text "Source" ], Ui.textLines n.text ]
-
-          else
-            Html.details [ attribute "open" "" ]
-                [ Html.summary [] [ text "Source changes" ]
-                , div [] (textDiff (String.lines original) (String.lines n.text))
-                ]
-        , Ui.when (Maybe.map .kind base /= Just n.kind && base /= Nothing) (change "Kind" .kind)
-        , Images.gallery n.images
+    div []
+        [ Ui.when (Maybe.map .kind base /= Just n.kind && base /= Nothing) (change "Kind" .kind)
+        , Ui.when (base /= Nothing && Maybe.map .images base /= Just n.images)
+            (items "Images" (\v -> List.map (\img -> img.caption ++ " · " ++ img.id) v.images))
         , change "By" .by
         , change "Status" (\v -> if Api.isKnowledge v && v.status == "OPEN" then "Active" else v.status)
         , items "Blocked by" .blockedBy
@@ -846,8 +910,8 @@ diff base n =
 
 
 {-| Keep matching context once; show the entire changed passage in order. -}
-textDiff : List String -> List String -> List (Html msg)
-textDiff before after =
+textDiff : Bool -> List String -> List String -> List (Html msg)
+textDiff changesOnly before after =
     let
         common xs ys acc =
             case ( xs, ys ) of
@@ -866,10 +930,10 @@ textDiff before after =
         lines tag mark content =
             List.map (\line -> tag [] [ text (mark ++ line ++ "\n") ]) content
     in
-    lines div "" (List.reverse start)
+    (if changesOnly then [] else lines div "" (List.reverse start))
         ++ lines Html.del "− " (List.reverse removed)
         ++ lines Html.ins "+ " (List.reverse added)
-        ++ lines div "" end
+        ++ (if changesOnly then [] else lines div "" end)
 
 
 inheritedLabels : Proposal -> List String

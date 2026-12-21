@@ -462,14 +462,17 @@ changeUrl url model =
 
             Nothing ->
                 let
+                    -- Switching threads reuses chats. Park the outgoing
+                    -- thread before nextVisit drops its in-flight answers.
                     ( fresh, cmd ) =
                         route model.shared url ""
                             |> setPage { next | readerCards = Needs.init, visit = model.visit + 1, gen = model.gen + 1, feedScheduled = False }
+                            |> follow
 
                     ( cards, _ ) = readerState model
                     ( _, store ) = readerState fresh
                 in
-                follow ( store (Needs.nextVisit cards), cmd )
+                ( store (Needs.nextVisit cards), cmd )
     )
         |> loadReader
 
@@ -523,6 +526,11 @@ readerState model =
         Home m -> ( m.cards, \cards -> { model | page = Home { m | cards = cards } } )
         Workstream m -> ( m.cards, \cards -> { model | page = Workstream { m | cards = cards } } )
         Notes m -> ( m.cards, \cards -> { model | page = Notes { m | cards = cards } } )
+        Conversations _ _ _ ->
+            let
+                chats = model.chats
+            in
+            ( chats.cards, \cards -> { model | chats = { chats | cards = cards } } )
         _ -> ( model.readerCards, \cards -> { model | readerCards = cards } )
 
 
@@ -577,7 +585,7 @@ reader model =
 
                     Just (Ok h) ->
                         NoteReader.reader model.shared editing scopeHref delete
-                            (Html.map (ReaderAnswer model.visit) (Needs.readerAnswer editing (Tuple.first (readerState model)) h.note)) h
+                            (Html.map (ReaderAnswer model.visit) (Needs.readerAnswer (model.chats.active /= Nothing) editing (Tuple.first (readerState model)) h.note)) h
                 ]
             ]
 
@@ -664,11 +672,19 @@ update msg model =
                 let
                     updated = store next
                 in
-                case updated.page of
-                    Notes m -> Notes.afterWrite m |> Tuple.mapBoth Notes (Cmd.map NotesMsg) |> setPage updated |> loadReader
+                case ( updated.page, Needs.confirmedAnswer event ) of
+                    ( Conversations _ _ _, Just ( n, answer ) ) ->
+                        update (ChatMsg (Chats.AnswerConfirmed n answer)) updated |> loadReader
+
+                    ( Notes m, _ ) -> Notes.afterWrite m |> Tuple.mapBoth Notes (Cmd.map NotesMsg) |> setPage updated |> loadReader
                     _ -> reload updated |> loadReader
             else
-                ( store next, Cmd.map (ReaderAnswer visit) cmd )
+                case ( model.page, Needs.failedAnswer event ) of
+                    ( Conversations _ _ _, Just path ) ->
+                        update (ChatMsg (Chats.RefreshQuestions path)) (store next) |> loadReader
+
+                    _ ->
+                        ( store next, Cmd.map (ReaderAnswer visit) cmd )
 
         CloseNote ->
             ( model, closeReader model )

@@ -132,7 +132,9 @@ let checkChiefSkills(source: Workspace!, svc: Service!): Void {
   let prompt = web.messages.{{role, content.{{text}}}}
     .filter { m => m.role == LLMMessageRole.SYSTEM }
     .flatMap { m => m.content }.map { b => b.text }.join("\n")
-  ["every TASK you compose or revise", "kick-backs and retry guidance",
+  ["write the answer in the note", "Ask quick clarifications in chat",
+    "Only after success withdraw", "who will use it independently",
+    "every TASK you compose or revise", "kick-backs and retry guidance",
     "compare the actual tool arguments", "omit one of our examples",
     "behavior tables, repro steps and checks", "include it as such",
     "Label it as proposed unless the owner adopted it",

@@ -353,7 +353,7 @@ conversation m =
                 , Chat.article False "Chief" [ text "Should it support CSV or JSON?" ]
                 , Chat.article True "You" [ text "Not sure yet. Let’s decide that later." ]
                 , div [ class "filed" ]
-                    [ div [ class "row" ] [ Ui.icon Icon.bot, text "Chief records the deferred question" ]
+                    [ div [ class "row" ] [ Ui.icon Icon.bot, text "The chief proposes a blocking question. You choose “Save question for later”." ]
                     , note (taskAt m)
                     , div [ class "under-task" ] [ note (formatNote m) ]
                     , Ui.btn "ghost" [ onClick { m | scene = Scopes, scope = "export" } ] [ Ui.icon Icon.folderTree, text "See in Atlas", Ui.icon Icon.arrowRight ]
@@ -619,7 +619,7 @@ connections : Bool -> Html msg
 connections asking =
     div [ class "scope-tree" ]
         [ Ui.iconLabel Icon.messageCircle "Conversations"
-        , div [ class "row" ] [ Ui.icon Icon.bot, text "Chief records deferred question" ]
+        , div [ class "row" ] [ Ui.icon Icon.bot, text "The chief proposes a blocking question. You choose “Save question for later”." ]
         , div [ class "tree-root" ]
             [ Ui.iconLabel Icon.folderOpen "atlas"
             , div [] [ NoteRef.pair "DECISION" "locale", text " · inherited" ]

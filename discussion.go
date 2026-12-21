@@ -249,10 +249,11 @@ func (x turn) references(paths formerPaths, ps []proposal, calls []*toolCall) ma
 // Only a confirmed call gets display metadata. Target is the kind of
 // link, not the kind of object: a TASK and its workstream share a path.
 type toolActivity struct {
-	Verb   string `json:"verb,omitempty"`
-	Path   string `json:"path,omitempty"`
-	Target string `json:"target,omitempty"`
-	Read   string `json:"read,omitempty"` // one unit per successful query
+	Proposal string `json:"proposal,omitempty"` // current version at this call
+	Verb     string `json:"verb,omitempty"`
+	Path     string `json:"path,omitempty"`
+	Target   string `json:"target,omitempty"`
+	Read     string `json:"read,omitempty"` // one unit per successful query
 }
 
 type toolCall struct {
@@ -297,6 +298,42 @@ func (x turn) calls(paths formerPaths) []*toolCall {
 		c.Path = paths.current(c.Path)
 	}
 	return calls
+}
+
+// Join only confirmed receipts to stored drafts. A proposal can outlive
+// the call checkpoint; leave unmatched versions to the turn fallback.
+func placeProposals(turn int, calls []*toolCall, ps []proposal) {
+	anchors := map[string]string{}
+	for _, p := range ps {
+		if p.Operation != "" || len(p.Turns) == 0 || p.Turns[len(p.Turns)-1] != turn {
+			continue
+		}
+		key := p.ChiefAnchor
+		if key == "" {
+			key = p.AcceptedFrom
+		}
+		if key == "" {
+			key = p.Version
+		}
+		anchors[key] = p.Version
+	}
+	for _, c := range calls {
+		if c.ambiguous || c.block.CallID == "" || len(c.results) != 1 || c.results[0].Errored {
+			continue
+		}
+		switch c.block.ToolName {
+		case "proposeNote", "editNoteProposal", "withdrawNoteProposal", "moveNoteProposal":
+			const marker = " · version "
+			receipt := c.results[0].Text
+			if i := strings.LastIndex(receipt, marker); i >= 0 {
+				key, _, _ := strings.Cut(receipt[i+len(marker):], ". Reread")
+				if version := anchors[strings.TrimSpace(key)]; version != "" {
+					c.block.Activity = &toolActivity{Proposal: version}
+					delete(anchors, strings.TrimSpace(key))
+				}
+			}
+		}
+	}
 }
 
 // Called only on the display copy. Activity search uses this same copy.

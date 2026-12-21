@@ -292,6 +292,29 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .chat-title .input { flex: 1; min-width: 0; font-size: 16px; }
 .chat-heading h1 { overflow-wrap: anywhere; font-size: 20px; min-width: 0; }
 #proposal-toggle { flex-shrink: 0; }
+.chat-document {
+  margin: 12px 0 18px;
+  padding: clamp(12px, 2vw, 22px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  font: 15px/1.65 var(--sans);
+  overflow-wrap: anywhere;
+}
+.chat-document .markdown { margin-block: 14px; }
+.chat-document .row { flex-wrap: wrap; }
+.chat-history .btn.draft-jump { white-space: normal; overflow-wrap: anywhere; text-align: left; height: auto; padding-block: 6px; }
+.chat-document fieldset { margin: 0; padding: 0; border: none; min-width: 0; }
+.chat-document .need-actions { margin-block: 12px; }
+.chat-document .need-warn { display: block; margin-block: 8px; }
+.chat-document .need-warn .prose { margin-top: 4px; color: var(--fg); }
+.chat-document summary { cursor: pointer; list-style: disclosure-closed inside; }
+.chat-document details[open] > summary { list-style-type: disclosure-open; }
+.chat-document .proposal-diff { max-height: 14rem; overflow: auto; }
+.chat-document .draft-changes { font: 13px/1.6 var(--mono); }
+.chat-document .proposal-diff :is(ins, del) { display: block; padding-inline: 6px; text-decoration: none; }
+.chat-document ins { background: color-mix(in srgb, var(--green) 16%, transparent); }
+.chat-document .proposal-diff del { background: color-mix(in srgb, var(--red) 16%, transparent); }
 .proposal-count { background: var(--green); color: var(--bg); padding: 1px 7px; border-radius: 12px; font-weight: 600; }
 .proposal-ref, .btn.proposal-ref { display: flex; gap: 10px; flex-wrap: wrap; width: fit-content; max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; font-size: 12px; margin-bottom: 6px; }
 .btn.proposal-ref { height: auto; padding-block: 6px; color: var(--green); border-color: color-mix(in srgb, var(--green) 35%, transparent); }

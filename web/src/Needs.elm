@@ -18,7 +18,14 @@ module Needs exposing
     , openAbandon
     , dialog
     , choices
+    , labeledChoices
     , readerAnswer
+    , inlineAnswer
+    , showingAnswer
+    , sendingAnswer
+    , answerAccepted
+    , failedAnswer
+    , confirmedAnswer
     , openQuestion
     , deleteNote
     , cardKey
@@ -118,7 +125,8 @@ type Msg
     | AnswerQuestion Question String
     | OpenAbandon String (Maybe ( Question, String ))
     | DialogMsg Abandon.Msg
-    | AnswerNote Note
+    | AnswerContext Bool Note String
+    | AnswerNote Bool Note
     | AnswerPrompt Prompt Api.PromptAnswer String
     | Answered String String (Result Api.Error ())
     | NoteAnswered Note String (Result Api.Error Api.NoteAnswered)
@@ -299,6 +307,20 @@ dialog model =
     Html.map DialogMsg (Abandon.view model.abandon)
 
 
+confirmedAnswer : Msg -> Maybe ( Note, String )
+confirmedAnswer msg =
+    case msg of
+        NoteAnswered n answer (Ok _) -> Just ( n, answer )
+        _ -> Nothing
+
+
+failedAnswer : Msg -> Maybe String
+failedAnswer msg =
+    case msg of
+        NoteAnswered n _ (Err _) -> Just n.id
+        _ -> Nothing
+
+
 update : Msg -> Model -> ( Model, Cmd Msg, List Out )
 update msg model =
     case msg of
@@ -339,9 +361,21 @@ update msg model =
             in
             ( { model | abandon = abandon }, Cmd.map DialogMsg cmd, if reload then [ Reload ] else [] )
 
-        AnswerNote n ->
+        AnswerContext explicit n context ->
+            -- Freeze the current choice (including no choice) on first
+            -- edit. Only an untouched card may use its surface's default.
             let
-                answer = (selection model n).answer
+                key = noteKey n
+                pick = (selection explicit model n).pick
+            in
+            ( { model | drafts = Dict.insert key context model.drafts, picks = Dict.update key (always pick) model.picks }
+            , Cmd.none
+            , []
+            )
+
+        AnswerNote explicit n ->
+            let
+                answer = (selection explicit model n).answer
             in
             if not (openQuestion n && current model n) || String.trim answer == "" || Dict.member (noteKey n) model.sent then
                 ( model, Cmd.none, [] )
@@ -747,7 +781,12 @@ otherLabel options =
 
 
 choices : String -> List String -> String -> Maybe String -> (String -> msg) -> Html msg -> msg -> Bool -> Html msg
-choices group options recommended pick select context send unavailable =
+choices =
+    labeledChoices "Send answer"
+
+
+labeledChoices : String -> String -> List String -> String -> Maybe String -> (String -> msg) -> Html msg -> msg -> Bool -> Html msg
+labeledChoices caption group options recommended pick select context send unavailable =
     let
         radio option =
             label []
@@ -762,14 +801,14 @@ choices group options recommended pick select context send unavailable =
         [ Ui.when (options /= []) (div [ class "inbox-choices" ] (List.map radio options))
         , context
         , div [ class "row" ]
-            [ Ui.btn "primary" [ onClick send, disabled unavailable ] [ text "Send answer", Ui.icon Icon.arrowRight ] ]
+            [ Ui.btn "primary" [ onClick send, disabled unavailable ] [ text caption, Ui.icon Icon.arrowRight ] ]
         ]
 
 
-answerText : String -> String -> String -> Html Msg
-answerText key context hint =
+answerText : (String -> Msg) -> String -> String -> String -> Html Msg
+answerText edit key context hint =
     textarea
-        [ class "input", rows 2, value context, onInput (Draft key), attribute "aria-label" "Answer"
+        [ class "input", rows 2, value context, onInput edit, attribute "aria-label" "Answer"
         , attribute "data-answer-key" key, placeholder hint
         ] []
 
@@ -781,14 +820,16 @@ openQuestion n =
 
 -- Read the final choice from the model at Send, even if the previous
 -- animation frame still shows an earlier selection.
-selection : Model -> Note -> { pick : Maybe String, context : String, answer : String }
-selection model n =
+selection : Bool -> Model -> Note -> { pick : Maybe String, context : String, answer : String }
+selection explicit model n =
     let
         key = noteKey n
         context = draft key model
         changed = Dict.get n.id model.seen |> Maybe.map .changed |> Maybe.withDefault False
         pick =
-            if changed then
+            -- Conversation cards may be recovering from an unconfirmed
+            -- save. Never substitute a recommendation for an earlier choice.
+            if changed || explicit || Dict.member key model.drafts then
                 Dict.get key model.picks
             else
                 Just (Dict.get key model.picks |> Maybe.withDefault (if n.options == [] then "" else n.recommended))
@@ -804,11 +845,12 @@ selection model n =
     { pick = pick, context = context, answer = answer }
 
 
-noteControls : String -> Model -> Note -> Html Msg
-noteControls surface model n =
+noteControls : String -> Bool -> Model -> Note -> Html Msg
+noteControls surface explicit model n =
     let
         key = noteKey n
-        { pick, context, answer } = selection model n
+        changed = Dict.get n.id model.seen |> Maybe.map .changed |> Maybe.withDefault False
+        { pick, context, answer } = selection explicit model n
         options = if List.isEmpty n.options then [] else n.options ++ [ "" ]
         hint =
             case pick of
@@ -816,11 +858,11 @@ noteControls surface model n =
                 Just "" -> "Write your answer…"
                 Just _ -> "Add context (optional)…"
 
-        field = answerText key context hint
+        field = answerText (AnswerContext explicit n) key context hint
     in
     Keyed.node "div" []
         [ ( "change"
-          , Ui.when (current model n && pick == Nothing)
+          , Ui.when (current model n && changed && pick == Nothing)
                 (div [ class "need-warn", attribute "role" "alert" ]
                     [ text (if options == [] then "Question changed. Review it before answering." else "Question changed. Review it and select an answer again.") ])
           )
@@ -830,14 +872,82 @@ noteControls surface model n =
             else if Dict.member key model.sent then
                 Ui.none
             else
-                choices (surface ++ key) options n.recommended pick (Pick key) field (AnswerNote n) (String.trim answer == "")
+                labeledChoices (if surface == "chat:" then "Answer" else "Send answer")
+                    (surface ++ key) options n.recommended pick (Pick key) field (AnswerNote explicit n) (String.trim answer == "")
           )
         , ( "status", status key model )
         ]
 
 
-readerAnswer : Bool -> Model -> Note -> Html Msg
-readerAnswer editing model n =
+readerAnswer : Bool -> Bool -> Model -> Note -> Html Msg
+readerAnswer =
+    answerView "reader:"
+
+
+-- Continue an explicit Save answer only with the exact accepted question.
+-- Use the same in-flight key, retry fields, revision guard and receipts as
+-- a direct answer. Never replace a choice already made in the reader.
+answerAccepted : Note -> String -> String -> Model -> Maybe ( Model, Cmd Msg )
+answerAccepted n pick context model =
+    let
+        key = noteKey n
+        synced = syncNotes [ n ] model
+        prepared =
+            { synced | drafts = Dict.insert key context synced.drafts, picks = Dict.insert key pick synced.picks }
+        ( next, cmd, _ ) = update (AnswerNote True n) prepared
+    in
+    if Dict.member key model.drafts || Dict.member key model.picks || Dict.member key model.sent || not (Set.member key next.sending) then
+        Nothing
+    else
+        Just ( next, cmd )
+
+
+sendingAnswer : Model -> Note -> Maybe ( String, String )
+sendingAnswer model n =
+    if Set.member (noteKey n) model.sending then
+        Dict.get (noteKey n) model.sent |> Maybe.map (Tuple.pair n.createdAtRaw)
+    else
+        Nothing
+
+
+showingAnswer : Model -> Note -> Bool
+showingAnswer model n =
+    Set.member (noteKey n) model.sending || List.any (\x -> noteKey x.note == noteKey n) model.answered
+
+
+inlineAnswer : Bool -> Bool -> Model -> Note -> Html Msg
+inlineAnswer editing questionVisible model n =
+    let
+        -- A new revision needs its own choice. Keep any unsent text on
+        -- screen for copying, never silently target the new question.
+        stale key _ =
+            String.startsWith ("n:" ++ n.id ++ "@" ++ n.createdAtRaw ++ ":") key
+                && key /= noteKey n && not (Dict.member key model.sent)
+
+        saved =
+            Dict.union model.drafts model.picks
+                |> Dict.filter stale
+                |> Dict.keys
+                |> List.map (\key -> String.trim (withNote (Dict.get key model.picks |> Maybe.withDefault "") (draft key model)))
+                |> List.filter ((/=) "")
+    in
+    div []
+        [ Ui.when (saved /= [])
+            (div [ class "need-warn" ]
+                (text "Question changed. Your earlier text was not applied to this revision:" :: List.map Ui.textLines saved))
+        , case List.filter (\x -> questionVisible && noteKey x.note == noteKey n) model.answered of
+            receipt :: _ ->
+                div []
+                    [ div [ class "answer-quote" ] [ Ui.textLines receipt.answer ]
+                    , receiptView editing True receipt
+                    ]
+
+            [] -> answerView "chat:" True editing model n
+        ]
+
+
+answerView : String -> Bool -> Bool -> Model -> Note -> Html Msg
+answerView surface explicit editing model n =
     let
         matches x =
             noteKey x.note == noteKey n ||
@@ -845,7 +955,7 @@ readerAnswer editing model n =
     in
     case List.filter matches model.answered of
         receipt :: _ -> receiptView editing (n.kind == "DECISION") receipt
-        [] -> if openQuestion n then noteControls "reader:" model n else Ui.none
+        [] -> if openQuestion n then noteControls surface explicit model n else Ui.none
 
 
 -- Factory answers are actions, not suggestions. An unknown first line
@@ -865,7 +975,7 @@ inboxCard clock phaseIcon phase nd model =
                 answer = if List.member pick q.options then withNote pick context else ""
             in
             choices key q.options q.recommended (Just pick) (Pick key)
-                (Ui.when guidance (answerText key context "Guidance for the builder (optional)…"))
+                (Ui.when guidance (answerText (Draft key) key context "Guidance for the builder (optional)…"))
                 (AnswerQuestion q answer) (String.trim answer == "" || Set.member key model.sending)
 
         card attrs question body extra =
@@ -896,7 +1006,7 @@ inboxCard clock phaseIcon phase nd model =
         NeedNote n ->
             questionShell True clock n (NoteRef.pair n.kind n.id)
                 [ Ui.when (nd.idle /= []) (Ui.pill Orange [] [ Ui.icon Icon.clock, text ("Agent waiting · " ++ String.join ", " nd.idle) ])
-                , noteControls "" model n
+                , noteControls "" False model n
                 ]
 
 
@@ -942,7 +1052,7 @@ noteCard : Clock -> Model -> Maybe Need -> Note -> Html Msg
 noteCard clock model nd n =
     questionShell False clock n (NoteRef.link n.kind n.id)
         [ Maybe.map holds nd |> Maybe.withDefault Ui.none
-        , noteControls "" model n
+        , noteControls "" False model n
         , div [ class "need-foot" ]
             [ NoteView.inspect n.id
             , Ui.when (n.scope /= "") (a [ class "need-where", href (Api.scopeHref n.scope) ] [ text ("In " ++ n.scope) ])

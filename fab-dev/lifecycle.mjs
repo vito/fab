@@ -50,7 +50,7 @@ try {
   await page.setViewportSize({ width: 375, height: 800 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await press('Accept');
-  assert.match(await guide.locator('.deferred').innerText(), /not started.*CSV or JSON.*later.*atlas\/export\/format/s);
+  assert.match(await guide.locator('.deferred').innerText(), /not started.*CSV or JSON.*later.*proposes a blocking question.*Save question for later.*atlas\/export\/format/s);
   await press('See in Atlas');
   const sampleBrief = guide.locator('.brief-sample');
   const scopeTask = guide.locator('.atlas [data-note="atlas/export"]');
@@ -117,7 +117,7 @@ try {
   assert.match(await answerCard.innerText(), /CSV.*you.*rev 2/s);
   assert.match(await guide.locator('.task-slot').innerText(), /Ready.*Not started/s);
   await tether();
-  assert.match(await guide.locator('.scope-tree').innerText(), /locale.*inherited.*import\/dates.*outside/s);
+  assert.match(await guide.locator('.scope-tree').innerText(), /proposes a blocking question.*Save question for later.*locale.*inherited.*import\/dates.*outside/s);
   await press('rev 2 · just now');
   assert.equal(await guide.locator('.leader:visible').count(), 5);
   assert.doesNotMatch(await guide.locator('.latest').innerText(), /OPEN/);
