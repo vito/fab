@@ -11,6 +11,91 @@ test.use({
   launchOptions: { ignoreDefaultArgs: ['--disable-back-forward-cache'] },
 });
 
+// A live update must not put another proposal behind the same activation.
+test('focus follows the draft, not its transcript position', async ({ browser, fab }) => {
+  const page = await browser.newPage({ baseURL: fab, viewport: { width: 1280, height: 840 } });
+  const { conversation } = await (await page.request.post('/v1/conversations', {data:{text:'Compare alternatives'}})).json();
+  const path = `/v1/conversations/${conversation.id}`;
+  await page.request.post(path + '/pause', {data:{}});
+  const notes = ['first', 'second'].map(name => ({id:'anchored/' + name, kind:'TASK', text:'Review ' + name, labels:['repo:sample/orders']}));
+  const initial = [];
+  for (const note of notes) {
+    initial.push(await (await page.request.post(path + '/proposals', {data:{turn:1, note}})).json());
+  }
+  // Only the transcript is synthetic. The original call loses its current
+  // anchor when the chief replaces its draft; the other call stays put.
+  await page.route('**' + path, async route => {
+    const response = await route.fetch();
+    const detail = await response.json();
+    detail.messages.push({role:'ASSISTANT', blocks:initial.map(({version}, i) => ({
+      kind:'TOOL_CALL', toolName:'proposeNote', callId:String(i),
+      activity: detail.proposals[i].version === version ? {proposal:version} : undefined,
+    }))});
+    await route.fulfill({response, json:detail});
+  });
+  const writes = [];
+  page.on('request', req => { if (req.method() === 'POST') writes.push(req.url()); });
+  await page.goto(path.slice(3));
+  const first = page.locator('[data-draft="anchored/first"]');
+  const second = page.locator('[data-draft="anchored/second"]');
+  await first.getByText('Ready on main').waitFor();
+  await first.getByRole('button', {name:'Accept and start'}).hover();
+  await first.getByRole('button', {name:'Accept', exact:true}).focus();
+  const proposed = await page.request.post(path + '/proposals', {data:{turn:1, version:initial[0].version, note:{...notes[0], text:'Revised first'}}});
+  assert(proposed.ok(), await proposed.text());
+  await first.getByText('Review update ↑').waitFor();
+  assert.equal(await page.locator('.chat-message [data-draft]').count(), 1);
+  await second.getByText('Ready on main').waitFor();
+  const transferred = await second.evaluate(el => el.contains(document.activeElement));
+  await page.keyboard.press('Enter');
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(transferred, false);
+  assert.deepEqual(writes, []);
+  assert.deepEqual((await (await page.request.get(path + '/proposals')).json()).map(p => p.state), ['pending','pending']);
+  await second.getByRole('button', {name:'Accept', exact:true}).press('Enter');
+  await second.getByRole('link', {name:/Accepted TASK/}).waitFor();
+});
+
+test('appending proposals cannot scroll a different action under the pointer', async ({ browser, fab }) => {
+  const page = await browser.newPage({ baseURL: fab, viewport: { width: 1280, height: 840 } });
+  const { conversation } = await (await page.request.post('/v1/conversations', {data:{text:'Compare alternatives'}})).json();
+  const path = `/v1/conversations/${conversation.id}`;
+  await page.request.post(path + '/pause', {data:{}});
+  const propose = async name => {
+    const note = {id:'append/' + name, kind:'TASK', text:'Review ' + name + '\n\n' + 'Requirements.\n\n'.repeat(15)};
+    const res = await page.request.post(path + '/proposals', {data:{turn:1, note}});
+    assert(res.ok(), await res.text());
+    await page.locator(`[data-draft="${note.id}"]`).waitFor();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  };
+  await page.goto(path.slice(3));
+  await propose('first');
+  const accept = page.locator('[data-draft="append/first"]').getByRole('button', {name:'Accept', exact:true});
+  await page.getByRole('button', {name:'Latest ↓'}).click();
+  await accept.hover();
+  await propose('second');
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.locator('.proposal-receipt').waitFor();
+  const saved = await (await page.request.get(path + '/proposals')).json();
+  assert.deepEqual(saved.map(p => p.state), ['accepted', 'pending']);
+  await page.getByRole('button', {name:'Latest ↓'}).click();
+  const next = page.locator('[data-draft="append/second"]').getByRole('button', {name:'Accept', exact:true});
+  await page.mouse.move(0, 0);
+  await next.focus();
+  const pos = await next.boundingBox();
+  await propose('third');
+  assert(await next.evaluate(el => el === document.activeElement));
+  assert(Math.abs((await next.boundingBox()).y - pos.y) < 2);
+  await page.getByRole('button', {name:'Latest ↓'}).click();
+  await page.waitForFunction(() => {
+    const h = document.querySelector('.chat-history');
+    return h.scrollTop + h.clientHeight >= h.scrollHeight - 1;
+  });
+});
+
 test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens }) => {
   const page = await browser.newPage({ baseURL: fab, viewport: { width: 1280, height: 840 }, colorScheme: 'light' });
   page.setDefaultTimeout(10000);

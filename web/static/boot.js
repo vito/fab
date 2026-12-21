@@ -521,6 +521,25 @@ document.addEventListener('keydown', e => {
 
   window.fab = {
     start: function () {
+      // An anchor can disappear even without auto-follow. A stationary
+      // mouse must not activate a different button that took its place.
+      // Wheel and keyboard scrolling, unlike reflow, can intentionally
+      // position a new target under the cursor.
+      let aimed;
+      const reviewButton = e => e.target.closest?.('.chat-document button');
+      document.addEventListener('pointermove', e => {
+        aimed = e.pointerType === 'mouse' && reviewButton(e);
+      }, true);
+      document.addEventListener('wheel', () => { aimed = null; }, {capture: true, passive: true});
+      document.addEventListener('keydown', e => {
+        if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' '].includes(e.key)) aimed = null;
+      }, true);
+      const displaced = e => aimed && reviewButton(e) && aimed !== reviewButton(e);
+      document.addEventListener('pointerdown', e => {
+        if (e.pointerType !== 'mouse') aimed = null;
+        if (displaced(e)) e.preventDefault(); // don't transfer focus either
+      }, true);
+
       // Review controls can move between the clicks of one double-click
       // (Save collapses an editor, Review update reveals Accept). Browsers
       // can reset click.detail when the target changes. Also check position
@@ -529,9 +548,12 @@ document.addEventListener('keydown', e => {
       document.addEventListener("click", function (e) {
         const previous = reviewClick;
         reviewClick = null;
-        if (!e.detail || !e.target.closest?.(".chat-document button, button.proposal-ref")) return;
+        if (!e.detail) return;
+        const moved = displaced(e);
+        aimed = null;
+        if (!e.target.closest?.(".chat-document button, button.proposal-ref")) return;
         reviewClick = { x: e.clientX, y: e.clientY, at: e.timeStamp };
-        if (e.detail > 1 || (previous && e.timeStamp - previous.at < 600 &&
+        if (moved || e.detail > 1 || (previous && e.timeStamp - previous.at < 600 &&
             Math.hypot(e.clientX - previous.x, e.clientY - previous.y) < 12)) {
           e.preventDefault();
           e.stopImmediatePropagation();
@@ -620,6 +642,18 @@ document.addEventListener('keydown', e => {
         };
       }
       app.ports.watchReply.subscribe(watchReply);
+
+      // Don't scroll an approval out from under a pointer or a keyboard
+      // reviewer. Check on both sides of the paint: a live update can move
+      // or disable the control, and focus can arrive after the request.
+      app.ports.followChat.subscribe(function (name) {
+        const history = document.getElementById('history-' + name);
+        const reviewing = () => history.querySelector('.chat-document:focus-within, .chat-document :is(button, input, select, textarea, summary):hover');
+        if (!history || reviewing()) return;
+        requestAnimationFrame(() => {
+          if (history.isConnected && !reviewing()) history.scrollTop = history.scrollHeight;
+        });
+      });
 
       // After Elm paints, reveal the match through both disclosure levels
       // and any nested scrollers (e.g. a long result inside the history).

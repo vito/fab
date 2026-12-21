@@ -77,6 +77,10 @@ port draftStorageFailed : (() -> msg) -> Sub msg
 port revealChat : String -> Cmd msg
 
 
+-- Unlike an explicit Latest jump, live updates yield to review controls.
+port followChat : String -> Cmd msg
+
+
 port watchReply : Maybe ( String, Int, Int ) -> Cmd msg
 
 
@@ -559,7 +563,7 @@ update shared msg m =
 
                                 else
                                     ( { m | preview = Just frame }
-                                    , if m.atEnd then latest d.conversation.id else Cmd.none
+                                    , if m.atEnd then followChat d.conversation.id else Cmd.none
                                     )
 
                             Ok Nothing ->
@@ -1111,8 +1115,11 @@ show d m =
               else if Maybe.map (\h -> not (hasHit h m.detail) && hasHit h (Just d)) (phraseSelection d.conversation.id m) == Just True then
                 revealChat "chat-match"
 
-              else if m.atEnd then
+              else if m.atEnd && m.detail == Nothing then
                 latest d.conversation.id
+
+              else if m.atEnd then
+                followChat d.conversation.id
 
               else
                 Cmd.none

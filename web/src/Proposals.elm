@@ -447,27 +447,33 @@ document send m original answer extra =
                                 ]
                         ]
     in
-    Html.section [ class "chat-document", attribute "data-draft" p.note.id, attribute "data-version" p.version ]
-        [ Html.button
-            [ class "draft-heading", id (target p.slot), type_ "button", toggle
-            , attribute "aria-expanded" (if folded then "false" else "true")
-            ]
-            [ Ui.icon Icon.chevronRight, proposalLabel p
-            , span [ class "small" ] [ text (state p) ]
-            , span [ class "small muted" ] [ text (revision p ++ (if p.ownerEdit then " · Edited by owner" else "")) ]
-            , Ui.when (folded && edit /= Nothing) (span [ class "small" ] [ text "Unsaved edits" ])
-            , Ui.when changed (span [ class "draft-changed small" ] [ text "Draft changed" ])
-            ]
-        , if folded then
-            Ui.none
-          else
-            div [ class "draft-review" ]
-                [ review
-                , Ui.when (p.state == "pending") (Dict.get p.slot m.errors |> Maybe.map problem |> Maybe.withDefault Ui.none)
-                , Html.map send (startReceipt m p)
-                , extra
-                , Ui.btn "ghost" [ class "draft-collapse", toggle ] [ Ui.icon Icon.chevronRight, text "Collapse" ]
+    -- Adjacent tool calls can lose their anchors independently. Never let
+    -- the DOM reuse one slot's focused form or buttons for another slot.
+    Keyed.node "section" [ class "chat-document", attribute "data-draft" p.note.id, attribute "data-version" p.version ]
+        [ ( target p.slot
+          , div []
+            [ Html.button
+                [ class "draft-heading", id (target p.slot), type_ "button", toggle
+                , attribute "aria-expanded" (if folded then "false" else "true")
                 ]
+                [ Ui.icon Icon.chevronRight, proposalLabel p
+                , span [ class "small" ] [ text (state p) ]
+                , span [ class "small muted" ] [ text (revision p ++ (if p.ownerEdit then " · Edited by owner" else "")) ]
+                , Ui.when (folded && edit /= Nothing) (span [ class "small" ] [ text "Unsaved edits" ])
+                , Ui.when changed (span [ class "draft-changed small" ] [ text "Draft changed" ])
+                ]
+            , if folded then
+                Ui.none
+              else
+                div [ class "draft-review" ]
+                    [ review
+                    , Ui.when (p.state == "pending") (Dict.get p.slot m.errors |> Maybe.map problem |> Maybe.withDefault Ui.none)
+                    , Html.map send (startReceipt m p)
+                    , extra
+                    , Ui.btn "ghost" [ class "draft-collapse", toggle ] [ Ui.icon Icon.chevronRight, text "Collapse" ]
+                    ]
+            ]
+          )
         ]
 
 
