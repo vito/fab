@@ -849,8 +849,22 @@ readerAnswer =
 
 
 inlineAnswer : Bool -> Model -> Note -> Html Msg
-inlineAnswer =
-    answerView "chat:"
+inlineAnswer editing model n =
+    let
+        -- A new revision needs its own choice. Keep any unsent text on
+        -- screen for copying, never silently target the new question.
+        stale key context =
+            String.startsWith ("n:" ++ n.id ++ "@" ++ n.createdAtRaw ++ ":") key
+                && key /= noteKey n && not (Dict.member key model.sent) && String.trim context /= ""
+
+        saved = Dict.filter stale model.drafts |> Dict.values
+    in
+    div []
+        [ Ui.when (saved /= [])
+            (div [ class "need-warn" ]
+                (text "Question changed. Your earlier text was not applied to this revision:" :: List.map Ui.textLines saved))
+        , answerView "chat:" editing model n
+        ]
 
 
 answerView : String -> Bool -> Model -> Note -> Html Msg

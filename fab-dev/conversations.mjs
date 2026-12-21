@@ -902,8 +902,8 @@ try {
   assert.deepEqual(otherWrites, []);
   console.log('✔ independent counts, desktop and drawer, metadata diff, edit and reload, accept during chat, dismiss, prefill only');
 
-  const postJSON = async (path, data) => {
-    const res = await page.request.post(path, { data });
+  const postJSON = async (path, data, headers) => {
+    const res = await page.request.post(path, { data, headers });
     assert(res.ok(), await res.text());
     return res.json();
   };
@@ -1102,7 +1102,7 @@ try {
     if (req.url().endsWith('/proposals?readiness=')) projections.push(req.url());
   };
   page.on('request', countProjection);
-  await button('Accept').last().click();
+  await button('Save question for later').click();
   await panel.getByText('Accepted', { exact: true }).waitFor();
   assert(await acceptStart.isDisabled());
   await panel.getByText('Blocked by dependencies').waitFor();
@@ -1406,16 +1406,16 @@ try {
   await relocate(1, newPath + '/depth', 'Clarify the choice.');
   await reload();
   await button('Proposals · 3').waitFor();
-  await history.getByRole('button', {name:`QUESTION /${newPath}/depth → Review`}).click();
+  await history.getByRole('button', {name:`QUESTION /${newPath}/depth · Proposed → Review`}).click();
   const child = panel.locator(`[data-path="${newPath}/depth"]`);
   await child.getByText(`Draft moved from /${newPath}/mode: Clarify the choice.`).waitFor();
-  assert(await child.getByText('Accept', { exact: true }).isDisabled());
+  assert(await child.getByText('Save question for later', { exact: true }).isDisabled());
   assert.equal(await panel.getByText(`Accept TASK /${newPath} first.`).count(), 2);
   assert.deepEqual(otherWrites, []);
   for (const id of [oldPath, newPath]) assert.equal((await page.request.get('/v1/notes/' + encodeURIComponent(id))).status(), 404);
   await movedCard.getByText('Accept', { exact: true }).click();
   await history.getByRole('link', {name:`Accepted TASK /${newPath}`}).waitFor();
-  await child.getByText('Accept', { exact: true }).click();
+  await child.getByText('Save question for later', { exact: true }).click();
   await history.getByRole('link', {name:`Accepted QUESTION /${newPath}/depth`}).waitFor();
   assert.deepEqual(otherWrites, []);
   console.log('✔ stale start refused; review links, counts and prerequisites follow moved drafts after reload');
@@ -1661,6 +1661,83 @@ try {
   await focused('.chat-detail[open] #chat-match');
   assert.equal(await history.locator('.chat-detail[open] summary').innerText(), 'writeNote');
   console.log('✔ per-call actions, private prompt, reads vs lists, errors and draft; poll, reload, search and safe links');
+
+  // Resolve one draft in chat, deliberately save the other one for later.
+  const csvTask = { id: 'shore/csv', kind: 'TASK', labels: ['repo:sample/shore'], text: 'Export orders\nArchive choice open.' };
+  const questionDraft = { kind: 'QUESTION', options: ['Include', 'Exclude'], recommended: 'Exclude', blocking: true };
+  const csvPath = await probe([csvTask,
+    { ...questionDraft, id: 'shore/csv/refunds', text: 'Refunds?' },
+    { ...questionDraft, id: 'shore/csv/archive', text: 'Archived rows?' }]);
+  const csvDrafts = await (await page.request.get(csvPath)).json();
+  await panel.getByText('Edit', { exact: true }).first().click();
+  const ownerText = csvTask.text + '\nNo email. Keep cents.';
+  await panel.getByLabel('Note text').fill(ownerText);
+  await button('Save draft').click();
+  await history.getByText(/Edited by owner/).waitFor();
+  await button('Close ×').click();
+  await button('Resume').click();
+  await page.locator('.chat-heading').getByText('idle').waitFor();
+  const archive = history.locator('[data-draft="shore/csv/archive"]');
+  // No animation frame between picking an option and entering context.
+  await archive.evaluate(el => {
+    el.querySelector('input[value="Include"]').click();
+    const field = el.querySelector('textarea');
+    field.value = 'Keep the old header.';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await box.fill('Do not replace');
+  assert(await archive.getByText('Reply in chat').isDisabled());
+  await box.clear();
+  const sends = [];
+  const observeReply = req => { if (req.method() === 'POST' && req.url().endsWith('/messages')) sends.push(req.postDataJSON().text); };
+  page.on('request', observeReply);
+  await archive.getByText('Reply in chat').click();
+  await button('Interrupt').click();
+  await page.locator('.chat-heading').getByText('paused').waitFor();
+  assert.equal(sends.length, 1);
+  assert.match(sends[0], /shore\/csv\/archive[^]*Archived rows\?[^]*Include\n\nKeep the old header\./);
+  const [edited, refunds, archived] = await (await page.request.get(csvPath)).json();
+  assert.equal(edited.note.text, ownerText);
+  for (const p of [edited, refunds, archived]) {
+    assert.equal(p.state, 'pending');
+    assert.equal((await page.request.get('/v1/notes/' + encodeURIComponent(p.note.id))).status(), 404);
+  }
+  const revise = version => ({ turn: 2, version, note: { id: csvTask.id }, edits: [
+    { oldText: 'Archive choice open.', newText: 'Include archived rows. Verify the old header.' }] });
+  assert.equal((await page.request.post(csvPath, { data: revise(csvDrafts[0].version) })).status(), 409);
+  assert.equal((await (await page.request.get(csvPath)).json())[2].version, archived.version);
+  await postJSON(csvPath, revise(edited.version));
+  await postJSON(csvPath + '/withdraw', { turn: 2, version: archived.version, note: { id: archived.note.id }, reason: 'Folded into the brief.' },
+    { 'X-Fab-Client': 'chief', 'X-Fab-Persistent': '1' });
+  await history.getByText('Folded into the brief.').waitFor();
+  await reload();
+  const current = history.locator('[data-draft="shore/csv"]');
+  await current.locator('ins').getByText(/old header/).waitFor();
+  assert.equal(await current.count(), 1);
+  await history.getByText(/Earlier draft .*shore\/csv ↓/).click();
+  assert.match(await current.locator('.markdown').innerText(), /Include archived rows[^]*No email/);
+  await current.getByRole('button', { name: /Review/ }).click();
+  await button('Accept').click();
+  await button('Save question for later').click();
+  await button('Close ×').waitFor({ state: 'hidden' });
+  const recorded = history.locator('[data-question="shore/csv/refunds"]');
+  await recorded.getByText('Other', { exact: true }).click();
+  await recorded.getByLabel('Answer').fill('Refunds since April only.');
+  await page.route('**/notes/*/answer', route => route.fulfill({ status: 409, json: { error: 'Refresh this question' } }), { times: 1 });
+  await recorded.getByText('Send answer').click();
+  await recorded.getByText(/Refresh this question/).waitFor();
+  assert.equal(await recorded.getByLabel('Answer').inputValue(), 'Refunds since April only.');
+  await recorded.getByText('Send answer').click();
+  await recorded.getByText(/Ready to start/).waitFor();
+  const noteAt = async id => (await (await page.request.get('/v1/notes/' + encodeURIComponent(id))).json()).note;
+  assert.equal((await noteAt(refunds.note.id)).kind, 'DECISION');
+  assert.equal((await noteAt(refunds.note.id)).rev, 2);
+  assert.match((await noteAt(refunds.note.id)).text, /Refunds since April only/);
+  assert.equal((await noteAt(csvTask.id)).text, ownerText.replace('Archive choice open.', 'Include archived rows. Verify the old header.'));
+  assert.equal(sends.length, 1);
+  page.off('request', observeReply);
+  assert.deepEqual(otherWrites.splice(0), Array(2).fill('http://fab:7070/v1/notes/shore%2Fcsv%2Frefunds/answer'));
+  console.log('✔ targeted draft reply, owner edits and conflict, successful revision before withdrawal, tracked answer and readiness receipt');
 
   const msg = (role, text) => ({ role, text, blocks: [{ kind: 'TEXT', text }] });
   const thread = (id, title, state, age) => ({

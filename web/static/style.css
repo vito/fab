@@ -303,7 +303,10 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 }
 .chat-document .markdown { margin-block: 14px; }
 .chat-document .row { flex-wrap: wrap; }
+.chat-history .btn.draft-jump { white-space: normal; overflow-wrap: anywhere; text-align: left; height: auto; padding-block: 6px; }
 .chat-document .need-actions { margin-block: 12px; }
+.chat-document .need-warn { display: block; margin-block: 8px; }
+.chat-document .need-warn .prose { margin-top: 4px; color: var(--fg); }
 .chat-document summary { cursor: pointer; list-style: disclosure-closed inside; }
 .chat-document details[open] > summary { list-style-type: disclosure-open; }
 .chat-document .proposal-diff { max-height: 14rem; overflow: auto; }

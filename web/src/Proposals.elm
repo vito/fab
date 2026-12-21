@@ -400,7 +400,11 @@ reference editing p =
             p.note
 
         operationDraft scope =
-            [ scope, div [ class "proposal-text" ] [ text p.reason ], text "Source note", diff Nothing n ]
+            Html.details []
+                [ Html.summary [] [ text "View draft" ]
+                , div [ class "proposal card" ]
+                    [ scope, div [ class "proposal-text" ] [ text p.reason ], text "Source note", diff Nothing n ]
+                ]
 
         source =
             NoteRef.pair n.kind ("/" ++ n.id)
@@ -439,23 +443,10 @@ reference editing p =
             div [ class "withdrawal small" ]
                 [ Html.strong [] [ text "Withdrawn by chief · ", label ]
                 , div [] [ text p.withdrawal ]
-                , if p.operation == Draft then
-                    Ui.none
-                  else
-                    Html.details []
-                    [ Html.summary [] [ text "View draft" ]
-                    , div [ class "proposal card" ]
-                        (case p.operation of
-                            Draft ->
-                                [ diff p.base n ]
-
-                            MoveNote to notes refs ->
-                                operationDraft (moveScope n.id to notes refs)
-
-                            DeleteNoteProposal ->
-                                operationDraft Ui.none
-                        )
-                    ]
+                , case p.operation of
+                    Draft -> Ui.none
+                    MoveNote to notes refs -> operationDraft (moveScope n.id to notes refs)
+                    DeleteNoteProposal -> operationDraft Ui.none
                 ]
 
         _ ->
@@ -814,6 +805,15 @@ document p =
             [ Html.summary [] [ text "Source & details" ]
             , Ui.textLines n.text
             , comparison False Nothing n
+            , case p.previous of
+                Just old ->
+                    Html.details []
+                        [ Html.summary [] [ text "Previous draft" ]
+                        , Ui.textLines old.text
+                        , comparison False Nothing old
+                        ]
+
+                Nothing -> Ui.none
             ]
         ]
 
