@@ -116,30 +116,49 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
 - `notes/`: builders' `brief`, `readNote`, `noteFile` and `writeNote` tools.
 - `fabapi/`: the owner's chief-of-staff tools over `/v1`, installed as
   `fab` only in dagger.toml's `chief` env (`dagger agent --env chief`), so
-  builders don't get them by default. Checked by `fab-dev/chief-tools`.
+  builders don't get them by default. Checked by the `fab-dev/chief` suite.
 - `reviewer/`, `jev/`: fab's copies of the vito/agents reviewer (the gate)
   and Jev.
-- `fab-dev/`: checks.
+- `fab-dev/`: fab's own check suites (`suites.dang`) and dev services.
 - `web/`: the UI, one Elm application (`web/src`), built by
-  `fab-dev/webAssets` into `web/dist` (never committed).
+  `fab-dev/webAssets` into `web/dist` (never committed). `web/e2e`: its
+  Playwright tests.
 
 ## Verify your change
 
-- Go: `dagger check fab-dev/test` (runs `go test`).
-- Factory rules, model-free: `dagger check 'fab-dev/factory-*'`. Canned
-  observations go through the real `step` via `step(observed:)`, so a rule
-  change needs a check here.
-- Notes: `fab-dev/notes-module`, `fab-dev/notes-host-tunnel`.
-- Prompts API: `fab-dev/prompts-api`. Scopes, leverage and answer
-  routing: `fab-dev/scopes-api`.
+`dagger check` runs everything. Each case is its own check, so list them
+and run what your change touches:
+
+```sh
+dagger check -l --all                                  # every case
+dagger check go/modules/packages/tests/test --go-test=TestUIEmbedsDist
+dagger check fab-dev/rules                             # one suite
+dagger check fab-dev/rules/test --fab-dev-rule=happy-path   # one case
+dagger check playwright/projects/tests/test --playwright-test-file=tests/inbox.spec.mjs
+```
+
+- Go: the official `go` module, one check per test (`--go-test=TestX`).
+  `TestUpgradeFactory` and `TestRecordedChief` skip there; they run in
+  `fab-dev/probes` (`upgrade-session`) and `fab-dev/chief` (`recorded`).
+- Factory rules, model-free: `fab-dev/rules`. Canned observations go
+  through the real `step` via `step(observed:)`, so a rule change needs a
+  case here.
+- API, notes and the factory's effects against a real fab: `fab-dev/api`
+  (`prompts`, `scopes`, `notes-module`, `notes-host-tunnel`, …).
+- Chief: `fab-dev/chief`. Engine and session probes: `fab-dev/probes`.
 - On the [tested Dagger release](docs/configuration.md#install-dagger),
-  `fab-dev/holder-spawns-builder-check` uses an isolated engine to spawn a
-  builder through `factory { step }` from a held session, under a recorded
-  model. Use it whenever you touch how agents or their tools are built.
-  Calling tools directly in a check misses session-only failures.
-- UI: `fab-dev/web` builds it. `fab serve --demo` runs everything with
-  fake agents and needs no engine. Screenshot UI changes, light and dark,
-  for the PR.
+  `fab-dev/probes/test --fab-dev-probe=holder-spawns-builder` uses an
+  isolated engine to spawn a builder through `factory { step }` from a held
+  session, under a recorded model. Use it whenever you touch how agents or
+  their tools are built. Calling tools directly in a check misses
+  session-only failures.
+- UI: `fab-dev/web` builds it; the official `playwright` module runs
+  `web/e2e`, one check per spec, each against its own `fab serve --demo`.
+  `fab serve --demo` runs everything with fake agents and needs no engine.
+  Screenshot UI changes, light and dark, for the PR.
+- Add a case to a suite in `fab-dev/suites.dang` (its name in the list, an
+  arm in its run function), or a spec under `web/e2e/tests`; never a new
+  top-level `@check`.
 
 ### Documentation
 
