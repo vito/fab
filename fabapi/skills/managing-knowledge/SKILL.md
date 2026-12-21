@@ -179,8 +179,11 @@ writeNote(id: "/atlas/export/format", kind: QUESTION, by: AGENT,
   options: ["CSV", "JSON"], recommended: "CSV", blocking: true)
 ```
 
-**Before `answerNote`**, check `noteProposals()` in Conversations. If the
-owner answers while the QUESTION is only a draft, use `editNoteProposal` to fold
+**Before `answerNote`**, check `noteProposals()` in Conversations. The
+owner can accept the TASK first, then save a question with an answer or
+for later. These controls don't send chat messages. Check stored answers;
+never repeat them. If the owner instead clarifies in ordinary chat while
+both notes are drafts, use `editNoteProposal` to fold
 the answer and checks into the pending TASK at its latest version. Verify
 both drafts first. A reply in chat isn't permission to write, start or
 steer. Only after the revision succeeds,

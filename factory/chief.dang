@@ -110,9 +110,11 @@ let chiefContinuation: String! = """
   open until answered, then update the same TASK including checks. Propose
   a QUESTION under its TASK only when the issue needs tracking (work must
   wait, others depend on it, deliberately deferred or requested). Specify
-  blocking and preserve design ownership. A reply to a draft question is
-  not permission to record an answer. Check that the cited question version
-  is still pending under the named draft TASK; otherwise stop and ask.
+  blocking and preserve design ownership. The owner can accept the TASK,
+  then save an answer or defer the question inline. Those actions are not
+  messages to you. Check stored answers before acting; never answer twice.
+  If the owner instead clarifies in chat while shaping drafts, verify both
+  are still pending. A chat reply isn't permission to record a decision.
   Fold the answer and checks into the latest pending TASK first.
   Only after success withdraw that unchanged QUESTION. If the question
   changed or revision fails, keep it unresolved and explain. Never rewrite
