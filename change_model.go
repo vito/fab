@@ -82,26 +82,9 @@ func (r *Runner) changeModel(ctx context.Context, ws string, expected, choice mo
 		return err
 	}
 	if builder != "" {
-		// The held factory can predate this endpoint. Use only core fields
-		// on its own session, and derive from committed history, not seed.
-		const q = `query($h:String!, $model:String!, $provider:String!, $effort:String!) {
-			agent(handle:$h) { snapshot { withModel(model:$model, provider:$provider) {
-				withReasoningEffort(effort:$effort) { id }
-			} } }
-		}`
-		var d struct {
-			Agent struct {
-				Snapshot struct {
-					WithModel struct{ WithReasoningEffort struct{ ID string } }
-				}
-			}
-		}
-		if err := client.Query(ctx, q, map[string]any{"h": builder, "model": choice.Model, "provider": choice.Provider, "effort": choice.Effort}, &d); err != nil {
+		id, err := client.snapshotWithModel(ctx, builder, choice)
+		if err != nil {
 			return fmt.Errorf("prepare builder model: %w", err)
-		}
-		id := d.Agent.Snapshot.WithModel.WithReasoningEffort.ID
-		if id == "" {
-			return errors.New("missing builder snapshot")
 		}
 		// A lost response, failed commit or serve restart must not let a
 		// subsequent step or direct send use an unconfirmed model. Persist
@@ -134,7 +117,7 @@ func (r *Runner) changeModel(ctx context.Context, ws string, expected, choice mo
 // messaged again; only the builder still named in state is reused by step.
 func (r *Runner) quietBuilder(ctx context.Context, ws string, current []StateAgent) (*Client, string, error) {
 	var client *Client
-	live := r.Agents
+	var state func(context.Context, string) (string, error)
 	if hs, ok := r.Sessions.(heldSessioner); ok {
 		c, _, held := hs.HeldSession(ws)
 		if !held {
@@ -143,10 +126,10 @@ func (r *Runner) quietBuilder(ctx context.Context, ws string, current []StateAge
 		if c == nil {
 			return nil, "", errors.New("cannot check the held session")
 		}
-		client = c
-		ctx = context.WithValue(ctx, agentClientKey{}, c)
-		live = &EngineAgents{}
-	} else if _, demo := live.(*DemoAgents); !demo {
+		client, state = c, c.agentState
+	} else if demo, ok := r.Agents.(*DemoAgents); ok {
+		state = demo.State
+	} else {
 		return nil, "", nil
 	}
 	rows, err := r.Store.Agents(ctx, ws)
@@ -168,7 +151,7 @@ func (r *Runner) quietBuilder(ctx context.Context, ws string, current []StateAge
 	}
 	var retained string
 	for h, role := range roles {
-		st, err := live.State(ctx, h)
+		st, err := state(ctx, h)
 		if err != nil {
 			var gql GraphQLErrors
 			if errors.As(err, &gql) && strings.Contains(err.Error(), fmt.Sprintf("no live agent has handle %q", h)) {
@@ -189,6 +172,33 @@ func (r *Runner) quietBuilder(ctx context.Context, ws string, current []StateAge
 		}
 	}
 	return client, retained, nil
+}
+
+// The held factory can predate this endpoint. Use only core fields on its
+// own session, and derive from committed history, not seed. Empty strings
+// reset overrides on the snapshot, including any explicit provider.
+func (c *Client) snapshotWithModel(ctx context.Context, builder string, choice modelChoice) (string, error) {
+	const q = `query($h:String!, $model:String!, $provider:String!, $effort:String!) {
+		agent(handle:$h) { snapshot { withModel(model:$model, provider:$provider) {
+			withReasoningEffort(effort:$effort) { id }
+		} } }
+	}`
+	var d struct {
+		Agent struct {
+			Snapshot struct {
+				WithModel struct{ WithReasoningEffort struct{ ID string } }
+			}
+		}
+	}
+	vars := map[string]any{"h": builder, "model": choice.Model, "provider": choice.Provider, "effort": choice.Effort}
+	if err := c.Query(ctx, q, vars, &d); err != nil {
+		return "", err
+	}
+	id := d.Agent.Snapshot.WithModel.WithReasoningEffort.ID
+	if id == "" {
+		return "", errors.New("missing builder snapshot")
+	}
+	return id, nil
 }
 
 func (s *Store) saveModel(ctx context.Context, ws string, choice modelChoice) error {

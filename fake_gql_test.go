@@ -54,6 +54,7 @@ type fakeGQL struct {
 	failResume  bool
 	failReceipt bool
 	afterSend   string // change live state before the owner can resume
+	onReseed    func()
 	// holdSteer, if set, holds steps of steer events until it closes; held
 	// says one is being held.
 	holdSteer chan struct{}
@@ -227,6 +228,9 @@ func (e *fakeGQL) serve(w http.ResponseWriter, r *http.Request) {
 	e.mu.Unlock()
 
 	data, err := e.answer(r.Context(), session, req.Query, req.Variables)
+	if err == nil && strings.Contains(req.Query, "reseed(") && e.onReseed != nil {
+		e.onReseed()
+	}
 	w.Header().Set("Content-Type", "application/json")
 	if err != nil {
 		json.NewEncoder(w).Encode(map[string]any{"data": nil, "errors": []map[string]any{{"message": err.Error()}}})
@@ -337,6 +341,13 @@ func (e *fakeGQL) answer(ctx context.Context, session, q string, vars map[string
 		// As in the engine's GraphQL, the verbs return IDs.
 		var a map[string]any
 		switch {
+		case strings.Contains(q, "snapshot { withModel("):
+			a = map[string]any{"snapshot": map[string]any{"withModel": map[string]any{"withReasoningEffort": map[string]string{"id": "snapshot:" + h}}}}
+		case strings.Contains(q, "reseed("):
+			if str("id") != "snapshot:"+h || state != "IDLE" && state != "FAILED" {
+				return nil, fmt.Errorf("unexpected reseed for %s (%s)", h, state)
+			}
+			a = map[string]any{"reseed": "AgentID:" + h}
 		case strings.Contains(q, "uncommitted { isEmpty }"):
 			git := map[string]any{"head": map[string]string{"commit": e.builderHead}, "uncommitted": map[string]bool{"isEmpty": !e.dirty}}
 			a = map[string]any{"snapshot": map[string]any{"workspace": map[string]any{"git": git}}}

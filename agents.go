@@ -162,8 +162,12 @@ func (a *EngineAgents) State(ctx context.Context, handle string) (string, error)
 	if err != nil {
 		return "", err
 	}
+	return c.agentState(ctx, handle)
+}
+
+func (c *Client) agentState(ctx context.Context, handle string) (string, error) {
 	var d struct{ Agent struct{ State string } }
-	err = c.Query(ctx, `query($h: String!) { agent(handle: $h) { state } }`, map[string]any{"h": handle}, &d)
+	err := c.Query(ctx, `query($h: String!) { agent(handle: $h) { state } }`, map[string]any{"h": handle}, &d)
 	return d.Agent.State, err
 }
 
