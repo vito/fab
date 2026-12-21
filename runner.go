@@ -361,6 +361,9 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	if err != nil {
 		return err
 	}
+	if w.ModelUncertain {
+		return errModelUncertain
+	}
 	if r.housekeepingStep(ctx, ev, w, State(cur)) {
 		ctx = WithHousekeeping(ctx)
 	} else if r.heldForHousekeeping(ev.WS) && !r.waitsOn(ctx, ev.WS) {
@@ -1311,16 +1314,19 @@ func (r *Runner) answerNote(ctx context.Context, id, answer string, expected *qu
 	}
 	if q.Agent != "" {
 		// A note outside the tree can still address a workstream agent.
-		if a, err := r.Store.Agent(ctx, q.Agent); err == nil {
-			if x.WS[a.WS].Phase == "abandoned" {
-				r.publish()
-				return d, relay, nil
-			}
+		if a, lookup := r.Store.Agent(ctx, q.Agent); lookup == nil {
 			use := r.sessionLock(a.WS)
 			use.RLock()
 			defer use.RUnlock()
+			err = r.canMessage(ctx, a.WS)
+			if errors.Is(err, errAbandoned) {
+				r.publish()
+				return d, relay, nil
+			}
 		}
-		ctx, err := r.agentOperation(ctx, q.Agent)
+		if err == nil {
+			ctx, err = r.agentOperation(ctx, q.Agent)
+		}
 		var receipt MessageReceipt
 		if err == nil {
 			receipt, err = r.Agents.Send(ctx, q.Agent, msg)
@@ -1394,8 +1400,8 @@ func (r *Runner) Send(ctx context.Context, handle, text string, resume bool) (Se
 		return result, errUpgrading
 	}
 	defer use.RUnlock()
-	if w, _, err := r.Store.Workstream(ctx, a.WS); err == nil && w.Phase == "abandoned" {
-		return result, errAbandoned
+	if err := r.canMessage(ctx, a.WS); err != nil {
+		return result, err
 	}
 	if resume {
 		if _, busy := r.controls.LoadOrStore(handle, true); busy {
@@ -1433,6 +1439,20 @@ var (
 	errAgentBusy = errors.New("another control is in progress for this agent")
 	errNotPaused = errors.New("only a paused agent can be resumed")
 )
+
+func (r *Runner) canMessage(ctx context.Context, ws string) error {
+	w, _, err := r.Store.Workstream(ctx, ws)
+	if err != nil {
+		return err
+	}
+	if w.Phase == "abandoned" {
+		return errAbandoned
+	}
+	if w.ModelUncertain {
+		return errModelUncertain
+	}
+	return nil
+}
 
 func (r *Runner) requirePaused(ctx context.Context, handle string) error {
 	state, err := r.Agents.State(ctx, handle)

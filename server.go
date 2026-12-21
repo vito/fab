@@ -66,6 +66,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("POST /v1/workstreams/{ws}/reviews", s.callback(s.startReview))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/reviews/{run}", s.callback(s.recordReview))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/reviews", s.needRunner(s.reviews))
+	mux.HandleFunc("POST /v1/workstreams/{ws}/model", s.needRunner(s.changeModel))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/steer", s.needRunner(s.steer))
 	// A distinct path so a chief calling an older server cannot silently
 	// send just the text (the original endpoint ignores extra JSON fields).
@@ -1344,7 +1345,7 @@ func agentError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		storeError(w, err)
-	case errors.Is(err, errNotPaused), errors.Is(err, errAgentBusy), errors.Is(err, errUpgrading), errors.Is(err, errAbandoned):
+	case errors.Is(err, errNotPaused), errors.Is(err, errAgentBusy), errors.Is(err, errUpgrading), errors.Is(err, errAbandoned), errors.Is(err, errModelUncertain):
 		httpError(w, http.StatusConflict, err)
 	default:
 		httpError(w, http.StatusBadGateway, err)

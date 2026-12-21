@@ -1,0 +1,209 @@
+package fab
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+)
+
+var errModelUncertain = errors.New("builder model change not confirmed; save the model again before continuing")
+
+func (s *server) changeModel(w http.ResponseWriter, req *http.Request) {
+	var in struct{ Expected, Choice *modelChoice }
+	if !readBody(w, req, &in) {
+		return
+	}
+	if in.Expected == nil || in.Choice == nil {
+		httpError(w, http.StatusBadRequest, errors.New("expected and choice are required"))
+		return
+	}
+	if err := in.Choice.validate(); err != nil {
+		httpError(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := s.r.changeModel(req.Context(), req.PathValue("ws"), *in.Expected, *in.Choice); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			storeError(w, err)
+		} else {
+			httpError(w, http.StatusConflict, err)
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, in.Choice)
+}
+
+func (r *Runner) changeModel(ctx context.Context, ws string, expected, choice modelChoice) error {
+	if !r.deleteMu.TryRLock() {
+		return errors.New("move or deletion in progress")
+	}
+	defer r.deleteMu.RUnlock()
+	use := r.sessionLock(ws)
+	if !use.TryLock() {
+		return errors.New("wait for the current step or session action to finish before changing the model")
+	}
+	defer use.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	w, raw, err := r.Store.Workstream(ctx, ws)
+	if err != nil {
+		return err
+	}
+	if w.Phase == "abandoned" {
+		return errAbandoned
+	}
+	if expected != (modelChoice{w.Model, w.Provider, w.Effort}) {
+		return errors.New("the saved model or effort changed; cancel and edit the new settings")
+	}
+	var state struct {
+		GateWork *json.RawMessage
+		Agents   []StateAgent
+	}
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return err
+	}
+	if state.GateWork != nil {
+		return errors.New("wait for the current review to finish before changing the model")
+	}
+	// The holder can still be executing a dispatched step after serve restarts.
+	var started bool
+	if err := r.Store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events e
+		WHERE ws=? AND step_started_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM steps WHERE event_seq=e.seq))`, ws).Scan(&started); err != nil {
+		return err
+	}
+	if started {
+		return errors.New("wait for the unfinished step before changing the model")
+	}
+	client, builder, err := r.quietBuilder(ctx, ws, state.Agents)
+	if err != nil {
+		return err
+	}
+	if builder != "" {
+		// The held factory can predate this endpoint. Use only core fields
+		// on its own session, and derive from committed history, not seed.
+		const q = `query($h:String!, $model:String!, $provider:String!, $effort:String!) {
+			agent(handle:$h) { snapshot { withModel(model:$model, provider:$provider) {
+				withReasoningEffort(effort:$effort) { id }
+			} } }
+		}`
+		var d struct {
+			Agent struct {
+				Snapshot struct {
+					WithModel struct{ WithReasoningEffort struct{ ID string } }
+				}
+			}
+		}
+		if err := client.Query(ctx, q, map[string]any{"h": builder, "model": choice.Model, "provider": choice.Provider, "effort": choice.Effort}, &d); err != nil {
+			return fmt.Errorf("prepare builder model: %w", err)
+		}
+		id := d.Agent.Snapshot.WithModel.WithReasoningEffort.ID
+		if id == "" {
+			return errors.New("missing builder snapshot")
+		}
+		// A lost response, failed commit or serve restart must not let a
+		// subsequent step or direct send use an unconfirmed model. Persist
+		// only a fence, never a choice to apply later. Another Save repairs it.
+		if _, err := r.Store.db.ExecContext(ctx, `UPDATE workstreams SET model_uncertain=1 WHERE id=?`, ws); err != nil {
+			return err
+		}
+		finish, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer stop()
+		ctx = finish
+		var result struct{ Agent struct{ Reseed string } }
+		if err := client.Query(ctx, `query($h:String!, $id:ID!){agent(handle:$h){reseed(conversation:$id)}}`, map[string]any{"h": builder, "id": id}, &result); err != nil {
+			return fmt.Errorf("%w: %v", errModelUncertain, err)
+		}
+		if result.Agent.Reseed == "" {
+			return errModelUncertain
+		}
+	}
+	if err := r.Store.saveModel(ctx, ws, choice); err != nil {
+		if builder != "" {
+			return fmt.Errorf("%w: %v", errModelUncertain, err)
+		}
+		return err
+	}
+	r.publish()
+	return nil
+}
+
+// The ledger discovers handles, not activity. An old agent may have been
+// messaged again; only the builder still named in state is reused by step.
+func (r *Runner) quietBuilder(ctx context.Context, ws string, current []StateAgent) (*Client, string, error) {
+	var client *Client
+	live := r.Agents
+	if hs, ok := r.Sessions.(heldSessioner); ok {
+		c, _, held := hs.HeldSession(ws)
+		if !held {
+			return nil, "", nil
+		}
+		if c == nil {
+			return nil, "", errors.New("cannot check the held session")
+		}
+		client = c
+		ctx = context.WithValue(ctx, agentClientKey{}, c)
+		live = &EngineAgents{}
+	} else if _, demo := live.(*DemoAgents); !demo {
+		return nil, "", nil
+	}
+	rows, err := r.Store.Agents(ctx, ws)
+	if err != nil {
+		return nil, "", err
+	}
+	roles := map[string]string{}
+	for _, a := range rows {
+		if a.State != "RELEASED" {
+			roles[a.Handle] = a.Role
+		}
+	}
+	var builder string
+	for _, a := range current {
+		roles[a.Handle] = a.Role
+		if a.Role == "builder" {
+			builder = a.Handle
+		}
+	}
+	var retained string
+	for h, role := range roles {
+		st, err := live.State(ctx, h)
+		if err != nil {
+			var gql GraphQLErrors
+			if errors.As(err, &gql) && strings.Contains(err.Error(), fmt.Sprintf("no live agent has handle %q", h)) {
+				continue
+			}
+			return nil, "", fmt.Errorf("cannot check %s %s: %w", role, h, err)
+		}
+		switch st {
+		case "STOPPED":
+		case "IDLE", "FAILED":
+			if h == builder && client != nil {
+				retained = h
+			}
+		case "PAUSED":
+			return nil, "", fmt.Errorf("%s is paused; finish or stop its turn before changing the model", role)
+		default:
+			return nil, "", fmt.Errorf("Wait for the %s to finish before changing the model (%s).", role, strings.ToLower(st))
+		}
+	}
+	return client, retained, nil
+}
+
+func (s *Store) saveModel(ctx context.Context, ws string, choice modelChoice) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE workstreams SET model=?1, provider=?2, effort=?3,
+		state=json_set(state,'$.workstream.model',?1,'$.workstream.provider',?2,'$.workstream.effort',?3),
+		model_uncertain=0, updated_at=?4 WHERE id=?5`, choice.Model, choice.Provider, choice.Effort, now(), ws); err != nil {
+		return err
+	}
+	if err := addFeed(ctx, tx, ws, "workstream.model", choice); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
