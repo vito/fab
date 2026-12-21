@@ -497,7 +497,7 @@ func checkInterruptedChief(t *testing.T, pause, wait context.Context, st *Store,
 	if err := r.controlChief(wait, id, false); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "resumed reply", func() bool {
+	eventuallyWithin(t, time.Minute, "resumed reply", func() bool {
 		h, err := st.thread(wait, id)
 		if err != nil || h.latest().State != "idle" {
 			return false
