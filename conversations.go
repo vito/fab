@@ -159,6 +159,7 @@ func (t thread) project(paths formerPaths, objects map[string]discussionLink, ps
 		for _, call := range calls {
 			call.display(objects)
 		}
+		placeProposals(x.Number, calls, ps)
 		if objects != nil {
 			d.Related = append(d.Related, x.related(paths, objects, ps, calls)...)
 		}

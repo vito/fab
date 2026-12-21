@@ -31,6 +31,11 @@ type proposal struct {
 	Move         *movePreview `json:"move,omitempty"`
 	Prerequisite string       `json:"prerequisite,omitempty"` // derived on read
 
+	// One comparison, not a second draft or a replay log. Owner actions
+	// change Version but keep the last chief receipt as a display anchor.
+	Previous    *Note       `json:"previous,omitempty"`
+	ChiefAnchor string      `json:"chiefAnchor,omitempty"`
+	OwnerEdit   bool        `json:"ownerEdit,omitempty"`
 	DraftMoves  []draftMove `json:"draftMoves,omitempty"`
 	MoveVersion string      `json:"moveVersion,omitempty"` // derived for noteProposals
 
@@ -84,6 +89,9 @@ func unmarshalProposal(raw []byte, p *proposal) error {
 		return err
 	}
 	normalizeStoredNote(&p.Note)
+	if p.Previous != nil {
+		normalizeStoredNote(p.Previous)
+	}
 	if p.Base != nil {
 		normalizeStoredNote(p.Base)
 	}
@@ -372,10 +380,18 @@ func (r *Runner) reviewDraft(ctx context.Context, tx *sql.Tx, id, target, action
 			return p, err
 		}
 	}
+	if !fresh && p.Operation == "" && (action == "propose" || action == "edit") {
+		before := p.Note
+		p.Previous, p.OwnerEdit = &before, action == "edit"
+	}
 	if action == "propose" || action == "withdraw" {
+		p.ChiefAnchor = ""
 		if !slices.Contains(p.Turns, turn) {
 			p.Turns = append(p.Turns, turn)
 		}
+	}
+	if action != "propose" && action != "withdraw" && p.ChiefAnchor == "" {
+		p.ChiefAnchor = p.Version
 	}
 	wasTask := !fresh && p.Operation == "" && p.Note.Kind == "TASK"
 	switch action {
@@ -581,6 +597,9 @@ func (s *server) listProposals(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setMoveVersions(ps)
+	for i := range ps {
+		ps[i].Previous = nil // comparison is for the conversation reader only
+	}
 	writeJSON(w, 200, ps)
 }
 

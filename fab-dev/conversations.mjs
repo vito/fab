@@ -754,6 +754,19 @@ try {
   assert.deepEqual(await sidebarOrder(), unpinnedOrder);
   console.log('✔ pin and archive with draft; direct link, Archived view, restore from search, unpin to activity order');
 
+  await page.locator('.chat-link').getByText('Why did the invoice retries spike?').click();
+  await history.locator('.chat-document table').waitFor();
+  const docs = history.locator('[data-draft]');
+  assert.deepEqual(await docs.evaluateAll(nodes => nodes.map(n => n.dataset.draft)),
+    ['ledger/audit/replay', 'ledger/retry', 'ledger/retry/provider']);
+  assert.match(await history.innerText(), /first patch[^]*120 invoices[^]*restore the window[^]*idempotency key[^]*1 error[^]*Test against which provider/);
+  assert.doesNotMatch(await history.innerText(), /Do not save/);
+  await reload();
+  await docs.nth(2).waitFor();
+  assert.equal(await docs.count(), 3);
+  assert(await docs.nth(0).locator('table').isVisible());
+  console.log('✔ interleaved stored Markdown, failed attempt and interrupted turn fallback once after reload');
+
   // Review against the real ledger, including another conversation at rest.
   const exportsLink = page.locator('.chat-link').filter({ hasText: 'before imports?' });
   const backupLink = page.locator('.chat-link').filter({ hasText: 'weekly snapshots?' });
@@ -1355,8 +1368,7 @@ try {
   const withdrawn = history.locator('.withdrawal');
   await withdrawn.getByText('Withdrawn by chief · /probe/csv').waitFor();
   await withdrawn.getByText('Covered by the combined export.').waitFor();
-  await withdrawn.getByText('View draft').click();
-  await withdrawn.locator('.proposal-text').getByText('Export CSV only').waitFor();
+  await history.locator('[data-draft="probe/csv"] .markdown').getByText('Export CSV only').waitFor();
   assert.equal(await withdrawn.locator('button').count(), 0);
   await button('Proposals · 1').click();
   await panel.locator('.proposal-text').getByText('Support both formats').waitFor();
@@ -1500,7 +1512,7 @@ try {
     { kind: 'QUESTION', id: 'probe/b/child/q', text: 'Format?', blocking: true }]);
   const questionCard = panel.locator('[data-path="probe/b/child/q"]');
   await questionCard.getByText('Accept TASK /probe/b/child first.').waitFor();
-  assert(await questionCard.getByRole('button', { name: 'Accept' }).isDisabled());
+  assert(await questionCard.getByRole('button', { name: 'Save question for later' }).isDisabled());
   console.log('✔ changed brief, double-click isolation, external acceptance during edits, multiline options and prerequisite');
 
   const { conversation: cleanup } = await postJSON(api, { text: 'Organize the order notes' });

@@ -523,6 +523,11 @@ readerState model =
         Home m -> ( m.cards, \cards -> { model | page = Home { m | cards = cards } } )
         Workstream m -> ( m.cards, \cards -> { model | page = Workstream { m | cards = cards } } )
         Notes m -> ( m.cards, \cards -> { model | page = Notes { m | cards = cards } } )
+        Conversations _ _ _ ->
+            let
+                chats = model.chats
+            in
+            ( chats.cards, \cards -> { model | chats = { chats | cards = cards } } )
         _ -> ( model.readerCards, \cards -> { model | readerCards = cards } )
 
 

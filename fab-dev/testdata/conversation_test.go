@@ -79,6 +79,41 @@ func TestSeedConversation(t *testing.T) {
 		NoteInput{ID: "atlas/export", Kind: "TASK", Text: "Export orders\n\nExport existing orders as CSV. Exclude private fields.", BlockedBy: []string{}},
 		NoteInput{ID: "atlas/export/privacy", Kind: "DECISION", Text: "Leave private fields out of the CSV so customers can share it."})
 
+	// Two confirmed proposals interleaved with text, a failed call and
+	// a callback with no transcript checkpoint. No input text is a draft.
+	incident, err := st.accept(ctx, "", "Why did the invoice retries spike?", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutNote(ctx, NoteInput{ID: "ledger/audit", Kind: "TASK", Text: "Audit invoice delivery"}); err != nil {
+		t.Fatal(err)
+	}
+	var output []AgentMessage
+	for i, n := range []NoteInput{
+		{ID: "ledger/audit/replay", Kind: "RESULT", Text: "## Replay of 120 invoices\n\nThe timeout patch doubled retries. **Only slow responses changed.**\n\n| Cohort | Before | After |\n| --- | ---: | ---: |\n| Under 2 s | 0 | 0 |\n| 2–5 s | 12 | 24 |\n\nSource: `replay --batch 17`. Sandbox only; production latency may differ."},
+		{ID: "ledger/retry", Kind: "TASK", Text: "Restore the invoice retry window\n\nKeep the existing approval step. Raise the timeout from **2 s to 5 s** for invoice delivery only.\n\n- Preserve the original idempotency key.\n- Verify a 3 s acknowledgment sends once.\n- At 6 s, retry once; never bill twice."},
+		{ID: "ledger/retry/provider", Kind: "QUESTION", Text: "Test against which provider?", Options: []string{"Sandbox", "Stub"}, Recommended: "Sandbox"},
+	} {
+		p, err := (&Runner{Store: st}).changeProposal(ctx, incident, "propose", proposalRequest{Turn: 1, Note: n})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 2 {
+			break
+		}
+		key := fmt.Sprint(i)
+		lead := []string{"The first patch accounts for the increase. Here’s the replay.", "I’d restore the window before changing providers."}[i]
+		output = append(output, textMessage("ASSISTANT", lead),
+			AgentMessage{Role: "ASSISTANT", Blocks: []MessageBlock{{Kind: "TOOL_CALL", ToolName: "proposeNote", CallID: key}}},
+			AgentMessage{Role: "USER", Blocks: []MessageBlock{{Kind: "TOOL_RESULT", CallID: key, Text: "Pending owner review, not written: " + n.ID + " · version " + p.Version}}})
+	}
+	output = append(output,
+		AgentMessage{Role: "ASSISTANT", Blocks: []MessageBlock{{Kind: "TOOL_CALL", ToolName: "proposeNote", CallID: "failed", Arguments: json.RawMessage(`{"id":"ledger/retry","text":"Do not save"}`)}}},
+		AgentMessage{Role: "USER", Blocks: []MessageBlock{{Kind: "TOOL_RESULT", CallID: "failed", Errored: true, Text: "Conflict"}}})
+	if err := st.checkpoint(ctx, turn{threadSummary: threadSummary{ID: incident, State: "interrupted"}, Number: 1, Output: output}); err != nil {
+		t.Fatal(err)
+	}
+
 	// One reply with parallel reads and several calls about the same task.
 	mixed, err := st.accept(ctx, "", "Review the shipping rules and start the CSV download.", "", true)
 	if err != nil {

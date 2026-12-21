@@ -18,7 +18,9 @@ module Needs exposing
     , openAbandon
     , dialog
     , choices
+    , labeledChoices
     , readerAnswer
+    , inlineAnswer
     , openQuestion
     , deleteNote
     , cardKey
@@ -747,7 +749,12 @@ otherLabel options =
 
 
 choices : String -> List String -> String -> Maybe String -> (String -> msg) -> Html msg -> msg -> Bool -> Html msg
-choices group options recommended pick select context send unavailable =
+choices =
+    labeledChoices "Send answer"
+
+
+labeledChoices : String -> String -> List String -> String -> Maybe String -> (String -> msg) -> Html msg -> msg -> Bool -> Html msg
+labeledChoices caption group options recommended pick select context send unavailable =
     let
         radio option =
             label []
@@ -762,7 +769,7 @@ choices group options recommended pick select context send unavailable =
         [ Ui.when (options /= []) (div [ class "inbox-choices" ] (List.map radio options))
         , context
         , div [ class "row" ]
-            [ Ui.btn "primary" [ onClick send, disabled unavailable ] [ text "Send answer", Ui.icon Icon.arrowRight ] ]
+            [ Ui.btn "primary" [ onClick send, disabled unavailable ] [ text caption, Ui.icon Icon.arrowRight ] ]
         ]
 
 
@@ -837,7 +844,17 @@ noteControls surface model n =
 
 
 readerAnswer : Bool -> Model -> Note -> Html Msg
-readerAnswer editing model n =
+readerAnswer =
+    answerView "reader:"
+
+
+inlineAnswer : Bool -> Model -> Note -> Html Msg
+inlineAnswer =
+    answerView "chat:"
+
+
+answerView : String -> Bool -> Model -> Note -> Html Msg
+answerView surface editing model n =
     let
         matches x =
             noteKey x.note == noteKey n ||
@@ -845,7 +862,7 @@ readerAnswer editing model n =
     in
     case List.filter matches model.answered of
         receipt :: _ -> receiptView editing (n.kind == "DECISION") receipt
-        [] -> if openQuestion n then noteControls "reader:" model n else Ui.none
+        [] -> if openQuestion n then noteControls surface model n else Ui.none
 
 
 -- Factory answers are actions, not suggestions. An unknown first line
