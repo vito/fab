@@ -39,6 +39,14 @@ func probeLeasedPush(ctx context.Context) error {
 			ps, err := held.Client.Prompts(pctx)
 			if err == nil {
 				for _, p := range ps {
+					// The operator is not the author in the first fork case.
+					// Never approve a PR mutation, even on our local fixture.
+					if p.Type == "choice" && !answered[p.ID] {
+						if err := held.Client.AnswerPrompt(pctx, p.ID, fab.PromptAnswer{Choice: &fab.ChoiceAnswer{ID: "deny"}}); err == nil {
+							answered[p.ID] = true
+						}
+						continue
+					}
 					if answered[p.ID] || p.Type != "approval" || p.Approval == nil {
 						continue
 					}

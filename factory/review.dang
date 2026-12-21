@@ -116,16 +116,14 @@ let findingBranch(g: LastGate!, layer: Int!): String! {
 # Layer numbers belong to the reviewed round, not today's suffix. Keep
 # shared and unknown findings; omit branches known to have merged outside this
 # review and untouched lower layers omitted by operation-aware gate scoping.
-# When scoping narrows to an incremental delta on top of a prior full-PR review
-# (e.g. review-only -> steered fix without an active repair assignment), do not
-# recheck or auto-resolve the historical full-PR findings. Never renumber
-# findings or modify the stored gate.
+# Private reviews remain history. Build blockers stay in scope even if
+# Steer ended the repair grant, or the next review is a narrower delta.
 let rechecks(s: State!, gate: LastGate, scope: GateScope = null): LastGate {
-  if (gate == null) { return null }
+  if (gate == null or gate.reviewOnly) { return null }
   # A merge retires a destination, not the findings explicitly assigned
   # for repair. Only that round can cross onto the fresh branches.
   if (s.ownerRepair.round == gate.round) { return gate }
-  if (scope != null and scope!.mode == "delta" and scope!.baseOverride != "" and s.round.repairGate == null and s.ownerRepair == null) {
+  if (gate.verdict != "BLOCK" and scope != null and scope!.mode == "delta" and scope!.baseOverride != "") {
     let priorFork = if (gate.review != null) { gate.review!.forkSha } else { "" }
     if (gate.head == scope!.baseOverride or (priorFork != "" and priorFork != scope!.baseOverride)) {
       return null
@@ -133,15 +131,19 @@ let rechecks(s: State!, gate: LastGate, scope: GateScope = null): LastGate {
   }
   let review = gate.review
   if (review == null) { return gate }
-  let active = activeLayers(s).map { l => l.branch }
+  let layers = activeLayers(s)
+  let active = layers.map { l => l.branch }
   let retired = gate.branches.filter { b => !active.contains(b) and latestPull(s, b).state == "MERGED" }
   let omitted = if (scope != null) { scope!.omittedLayers.map { l => l.branch } } else { [] }
   let excluded = (retired + omitted).uniq
   if (excluded.isEmpty) { return gate }
   let hadFindings = !review.findings.isEmpty
-  # Shared findings still apply to a surviving suffix, not an unrelated
-  # fresh plan after every reviewed branch has retired.
-  review.findings = review.findings.reject { f => retired.length == gate.branches.length or excluded.contains(findingBranch(gate, f.layer)) }
+  # A surviving stack must still answer its blockers, including those
+  # on a merged parent. Don't transfer them to unrelated new PRs.
+  let continuing = gate.verdict == "BLOCK" and layers.any { l => gate.snapshot.any { old => old.number == l.number and old.repo == l.repo } }
+  review.findings = review.findings.reject { f =>
+    !(continuing and f.section == "IMPORTANT") and (retired.length == gate.branches.length or excluded.contains(findingBranch(gate, f.layer)))
+  }
   if (hadFindings and review.findings.isEmpty and !omitted.isEmpty) {
     return null
   }

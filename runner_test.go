@@ -117,7 +117,7 @@ func TestLoopEndToEnd(t *testing.T) {
 		t.Fatalf("questions = %+v", qs)
 	}
 
-	if _, err := r.Answer(ctx, qs[0].ID, "B"); err != nil {
+	if _, err := r.Answer(ctx, qs[0].ID, "A"); err != nil {
 		t.Fatal(err)
 	}
 	// Delivered is not done: it waits on the owner's merge.
@@ -142,10 +142,10 @@ func TestLoopEndToEnd(t *testing.T) {
 		}
 	}
 	e.mu.Unlock()
-	if got := strings.Join(kinds, " "); got != "created agent-settled tick agent-settled answered tick tick" {
+	if got := strings.Join(kinds, " "); got != "created agent-settled tick agent-settled answered agent-settled tick tick" {
 		t.Errorf("events stepped: %s", got)
 	}
-	if answered["question"] != "Q-1" || answered["answer"] != "B" {
+	if answered["question"] != "Q-1" || answered["answer"] != "A" {
 		t.Errorf("answered event = %v", answered)
 	}
 

@@ -81,6 +81,42 @@ again; the upgrade isn't queued. If reopening fails, Git and the ledger
 remain and the next step can open a session. Upgrading doesn't answer a
 pending factory question or retry a failed gate.
 
+### Upgrade to draft-first delivery
+
+Deploy runner and factory together. First drain active agents and steps on
+the old version and preserve outstanding local work. Release old holders
+before resuming (see the single-holder procedure below). The runner refuses
+to dispatch steps to a factory without the draft-first machine capability.
+Older queued writes stay in history, not instructions for the new tools.
+Check actual PRs, branches and any unsubmitted work. Old drafts may lack
+proof of creation or assignment. Verify the author, number, head repository
+and branch on GitHub. For **each** verified surviving draft, explicitly
+assign it with `POST /v1/workstreams/{encoded-workstream}/adopt`, e.g.
+`{"pr":"#42"}`. Wait for the adoption to appear in workstream history.
+This doesn't grant branch cleanup rights or waive confirmation for closes
+or edits to another author's PR. Don't use bulk adoption for this recovery.
+Then **Steer** to request a fresh handoff, including for a parked old
+delivery decision.
+Never treat an earlier gate verdict as approval for new heads or bases.
+
+If a draft creation is **unresolved**, Retry looks up the original receipt;
+it doesn't create another PR. Check GitHub for the exact repository, author,
+branch and commit. If someone replaced the original body, restore the
+receipt marker shown in the failure only on that verified original PR.
+Don't copy it onto another PR. An empty listing isn't proof of failure.
+
+For any unresolved write, first allow time for GitHub to catch up. **Retry**
+reads the outcome again, including the branch ref for a push. If inspection
+establishes the change did not happen, choose **I verified no change** on
+the failed-build question for that receipt. This releases only that receipt,
+without a repeat write; the builder can then correct the problem.
+If still unsure, don't confirm. Keep the workstream parked for inspection.
+
+A **partial** write is different: for example, GitHub may have changed
+the title but skipped the body after an upload failed. Retry lets the
+builder inspect the live PR, keep successful fields and hosted images,
+and correct only what is missing. No absence confirmation is needed.
+
 ### Finish a parked investigation or design
 
 A held builder won’t gain `finishWithResults` on a server restart. **Upgrade
@@ -111,16 +147,10 @@ existing PR plan or review repair still follows the PR path.
 
 A merged lower PR stays in history even if GitHub deleted its branch.
 Keep the original upper branches and PRs. Review starts at the workstream
-base again, with the remaining branches in order. A builder can reuse the
-previous plan (including its screenshots) or revise just the surviving PRs
-without renumbering. For verification alone, don't resubmit the plan. If
-revising text from a fresh checkout, retain published screenshot URLs rather
-than referencing missing temporary files. Never push the merged branch to
-satisfy an old failure. Once the entire stack merges, a new steer can start
-a fresh plan at layer 1 with new branch names. Steer and failed-build
-Retry check tracked PRs before choosing branches, so there's no need to
-wait for a merge poll or restore a deleted tip. If the builder asks a
-blocking question before starting the new plan, answer it to resume.
+base again. Change only the surviving PRs. When revising text from a fresh
+checkout, retain published screenshot URLs instead of referencing missing
+temporary files. Don't recreate a merged branch. After full merger, use new
+branch names for new work. Retry and Steer refresh tracked PRs.
 
 1. Deploy the runner and factory together. Check the lower PR is merged and
    the upper PR is open on the expected base and pushed commit.
@@ -134,14 +164,8 @@ blocking question before starting the new plan, answer it to resume.
    signal: check pending messages, dirty files, local commits and remote
    heads. Don't force release. A released session already opens fresh.
 3. If a delivery QUESTION note is pending, answer it with the intended
-   recovery: use the existing upper push and plan, preserve screenshots,
-   verify and report without a replacement PR. **This sends a steer.** Wait
-   for it to run; leaving Failed clears the old Retry. Don't click both.
-   Without a note to answer, or if Build is still failed after checking the
-   event and resolving the cause, use the current failed-build **Retry**.
-   If a merge invalidated a replacement plan during Build, Retry uses the
-   last settled plan and its screenshots. Verify the original surviving
-   branches contain the intended work before continuing.
+   recovery. Otherwise use **Retry** on the failed build. Verify the
+   surviving branches contain the intended work before continuing.
 4. Verify Gate sees the pushed tip and only the remaining range. Check the
    original PR numbers, images and review footer after delivery. Completion
    still waits for the owner to merge the remaining PRs.

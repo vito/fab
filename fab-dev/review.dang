@@ -134,7 +134,7 @@ let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! 
   }
   let state = inGate(f)
   let blocked = nextState(stepOf(f, state, ev("tick"), "{\"head\":\"h1\",\"review\":" + review + "}"))
-  let shown = deliverPlanOf(f, blocked, "")[0]!.body
+  let shown = f.reviewFooter(state: blocked)
   assert(message: shown) { shown.contains("- **R1-F1 · IMPORTANT** · `go.mod:1`\n  The module path names `vito/fab` in issue `#7`.\n  - Impact: Imports resolve against it.\n  - Status: open, no answer recorded") and !shown.contains("private") }
   checkMateriality(source, f)
   checkMixedTriage(source, f, blocked)
@@ -150,7 +150,7 @@ let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! 
   let clean = checkReplay(source, svc, f, blocked)
   let retry = nextState(stepOf(f, asked, answerEv("Q-1", "Rerun the gate"), none))
   let passed = nextState(stepOf(f, retry, ev("tick"), "{\"head\":\"h1\",\"review\":" + clean + "}"))
-  assert { phaseOf(passed) == "deliver" and passed.contains("private impact") and !deliverPlanOf(f, passed, "")[0]!.body.contains("private impact") }
+  assert { phaseOf(passed) == "deliver" and passed.contains("private impact") and !f.reviewFooter(state: passed).contains("private impact") }
   checkCarry(f, blocked)
   "review journal: verified citations, independent finders, rulings, completion, carry-over, verification and factory verdicts"
 }
@@ -158,9 +158,9 @@ let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! 
 # Round 1's FIXED is a claim, not a resolution. Round 2 verifies it, and
 # independently reports a regression from that fix and an advisory issue.
 let checkCarry(f: Dagger.Factory!, blocked: String!): Void {
-  let builder = JSON.encode({{builderState: "IDLE", builderReply: "fixed", head: "h2", baseHead: "b0",
+  let builder = JSON.encode({{builderState: "IDLE", handoff: "fixed", head: "h2", baseHead: "b0",
     answers: [{{round: 1, finding: 1, status: "FIXED", commit: "abc1234", note: "private answer"}}]}})
-  let back = nextState(stepOf(f, blocked, settledEv(builderH), builder))
+  let back = nextState(stepOf(f, blocked, pushedEvent(blocked, "h2"), builder))
   let second = '''
     {"head":"h2","review":{"run":"next","complete":true,"answered":2,"body":"private\nIMPORTANT:\n- #99 bogus:9 — bogus", "findings":[
       {"path":"a","line":3,"evidence":"private quote","claim":"private claim","worth":"impact","fix":"sketch","fixKind":"change","reproduction":"","severity":"CONCERN","anchored":false,"causedByChange":false,"restates":[1],"finders":["one"],"sources":[1]},
@@ -174,13 +174,17 @@ let checkCarry(f: Dagger.Factory!, blocked: String!): Void {
   assert { data.lastGate.verdict == "PASS" and review.findings[2]!.section == "PRE-EXISTING" and state.contains("worth preserving") }
   assert { review.findings[0]!.identities == ["1:1"] and review.findings[1]!.identities == ["2:2"] and review.findings[1]!.regressions == ["1:1"] }
   assert { review.verification[0]!.status == "RESTATED" and review.verification[0]!.answer.commit == "abc1234" }
-  let body = deliverPlanOf(f, state, "")[0]!.body
+  let body = f.reviewFooter(state: state)
   assert(message: body) { body.contains("Status: reported fixed in abc1234; still open in round 2 as R2-F1") and body.contains("- **R2-F3 · PRE-EXISTING**") and !body.contains("#99") and !body.contains("F99") and !body.contains("private") }
   let changed = nextState(stepOf(f, state, steerEv("again"), none))
-  let regate = nextState(stepOf(f, changed, settledEv(builderH), builder.replace("abc1234", " abcdef0 ")))
-  let advisory = nextState(stepOf(f, regate, ev("tick"), second.replace("\"restates\":[1]", "\"restates\":[3]").replace("\"severity\":\"CONCERN\"", "\"severity\":\"IMPORTANT\"")))
-  assert { phaseOf(advisory) == "deliver" and deliverPlanOf(f, advisory, "")[0]!.body.contains("- **R3-F1 · PRE-EXISTING**") }
-  let historical = deliverPlanOf(f, regate, "")[0]!.body
+  let unchanged = stepOf(f, changed, settledEv(builderH), submittedPR("No follow-up needed", "h2"))
+  assert { phaseOf(nextState(unchanged)) == "deliver" and parsed(unchanged).state.round.gate == 2 and parsed(unchanged).agents.isEmpty }
+  assert { f.reportTask(nextState(unchanged)).contains("Code review was skipped") }
+  let revision = submittedPR("follow-up", "h3").trimSuffix("}") + `,"answers":[{"round":1,"finding":1,"status":"FIXED","commit":" abcdef0 "}]}`
+  let regate = nextState(stepOf(f, changed, pushedEvent(changed, "h3"), revision))
+  let advisory = nextState(stepOf(f, regate, ev("tick"), second.replace("h2", "h3").replace("\"restates\":[1]", "\"restates\":[3]").replace("\"severity\":\"CONCERN\"", "\"severity\":\"IMPORTANT\"")))
+  assert { phaseOf(advisory) == "deliver" and f.reviewFooter(state: advisory).contains("- **R3-F1 · PRE-EXISTING**") }
+  let historical = f.reviewFooter(state: regate)
   assert(message: historical) { historical.contains("reported fixed in abc1234; still open in round 2 as R2-F1; later answer: reported fixed in abcdef0") }
   let legacy = '''
     {"workstream":{"id":"typo","title":"Test","repo":"vito/fab","phase":"gate"},"round":{"gate":1},
@@ -192,12 +196,12 @@ let checkCarry(f: Dagger.Factory!, blocked: String!): Void {
   let mixed = nextState(stepOf(f, rerun, ev("tick"), """
     {"head":"h2","review":{"run":"clean","complete":true,"answered":1,"body":"none","findings":[]}}
   """))
-  let public = deliverPlanOf(f, mixed, "")[0]!.body
+  let public = f.reviewFooter(state: mixed)
   assert(message: public) { !public.contains("private") and public.contains("Status: declined; not restated in round 3") and public.contains("Status: no answer recorded; not restated in round 3") }
   let settled = nextState(stepOf(f, back, ev("tick"), """
     {"head":"h2","review":{"run":"clean","complete":true,"answered":1,"body":"none","findings":[]}}
   """))
-  assert { settled.contains("RESOLVED_OR_ANSWERED") and deliverPlanOf(f, settled, "")[0]!.body.contains("Status: reported fixed in abc1234; not restated in round 2") }
+  assert { settled.contains("RESOLVED_OR_ANSWERED") and f.reviewFooter(state: settled).contains("Status: reported fixed in abc1234; not restated in round 2") }
   null
 }
 
@@ -285,7 +289,7 @@ let checkMixedTriage(source: Workspace!, f: Dagger.Factory!, blocked: String!): 
   checkPair(pair, "record", "DECISION", "PASS")
   checkPair(pair, "", "IMPORTANT", "BLOCK")
 
-  let back = nextState(stepOf(f, blocked, settledEv(builderH), JSON.encode({{builderState: "IDLE", head: "h2", baseHead: "b0",
+  let back = nextState(stepOf(f, blocked, pushedEvent(blocked, "h2"), JSON.encode({{builderState: "IDLE", handoff: "checked", head: "h2", baseHead: "b0",
     answers: [{{round: 1, finding: 1, status: "FIXED", commit: "abc1234"}}]}})))
   ["\"previous\":1", "\"regression\":\"1:1\""].each { link, i =>
     let advice = decision("IMPORTANT").replace("\"claim\":", link + ",\"claim\":")
@@ -294,7 +298,7 @@ let checkMixedTriage(source: Workspace!, f: Dagger.Factory!, blocked: String!): 
     let after = nextState(stepOf(f, back, ev("tick"), "{\"head\":\"h2\",\"review\":" + review + "}"))
     assert(message: review) { phaseOf(after) == "deliver" and review.contains("ADVISORY") and review.contains("DECISIONS TO RECORD") }
     if (i == 0) {
-      assert { deliverPlanOf(f, after, "")[0]!.body.contains("reported fixed in abc1234; still open in round 2 as R2-") }
+      assert { f.reviewFooter(state: after).contains("reported fixed in abc1234; still open in round 2 as R2-") }
     } else {
       assert { review.contains("\"regressions\":[\"1:1\"]") }
     }
@@ -362,8 +366,39 @@ let checkReplay(source: Workspace!, svc: Service!, f: Dagger.Factory!, blocked: 
   clean
 }
 
+# The old blocker is on top, but both layers were reviewed. A title
+# edit and two declines must not turn unchanged code into a fresh diff.
+let checkStackRecheck(source: Workspace!, f: Dagger.Factory!): Void {
+  let base = source.git.head
+  let lower = probeTip(source)
+  let tip = lower.withCommit(changes: directory.withNewFile("upper", "upper line\n").changes(directory), message: "upper", date: "2026-01-02T00:00:00Z", authorName: "test", authorEmail: "test@example.org")
+  let low = `{"repo":"vito/fab","headRepo":"vito/fab","number":1,"branch":"lower","base":"main","baseOid":"${base.commitSha}","head":"${lower.commitSha}","state":"OPEN","createdHere":true,"draft":true}`
+  let high = `{"repo":"vito/fab","headRepo":"vito/fab","number":2,"branch":"upper","base":"lower","baseOid":"${lower.commitSha}","head":"${tip.commitSha}","state":"OPEN","createdHere":true,"draft":true}`
+  let build = nextState(stepOf(f, ws0, ev("created"), JSON.encode({{spawned: builderH}})))
+  let first = nextState(stepOf(f, build, settledEv(builderH), `{"builderState":"IDLE","handoff":"opened both","pulls":[${low},${high}]}`))
+  let issue(layer: Int!, tier: String!, claim: String!): String! {
+    let path = if (layer == 1) { "new-file.txt" } else { "upper" }
+    let evidence = if (layer == 1) { "probe" } else { "upper line" }
+    JSON.encode({{actor: "one", kind: "finding", finding: {{layer, claim, worth: "impact", severity: tier, fixKind: "change", fix: "fix", causedByChange: false, locations: [{{path, line: 1, evidence}}]}}}})
+  }
+  let journal = `{"run":"both","head":"${tip.commitSha}","base":"${base.commitSha}","round":1,"sealed":true,"labels":["one"],"entries":[${issue(1,"NIT","minor")},${issue(2,"IMPORTANT","blocker")},{"actor":"one","kind":"complete"}]}`
+  let review = reviewer.tally(source: source, head: tip, base: base, journal: journal)
+  let blocked = nextState(stepOf(f, first, ev("tick"), `{"head":"${tip.commitSha}","review":${review}}`))
+  let repair = nextState(stepOf(f, blocked, ev("tick"), none))
+  let edited = high.trimSuffix("}") + `,"title":"updated"}`
+  let again = nextState(stepOf(f, repair, receiptEvent("update", high, edited), `{"builderState":"IDLE","handoff":"checked both","answers":[{"round":1,"finding":1,"status":"DECLINED","note":"covered"},{"round":1,"finding":2,"status":"DECLINED","note":"intentional"}]}`))
+  let scope: {{mode: String!, since: String!, layers: [{{branch: String!}}!]!}}! = JSON.decode(f.gateScope(again))
+  assert(message: f.gateScope(again)) { scope.mode == "full" and scope.since == tip.commitSha and scope.layers.length == 2 }
+  let second = `{"run":"recheck","head":"${tip.commitSha}","base":"${base.commitSha}","since":"${scope.since}","policy":1,"round":2,"priorRound":1,"previousNumbers":[1,2],"previousBlockers":[1],"sealed":true,"labels":["one"],"entries":[${issue(2,"IMPORTANT","new discovery")},{"actor":"one","kind":"complete"}]}`
+  let checked = reviewer.tally(source: source, head: tip, base: base, since: tip, journal: second)
+  let outcome = stepOf(f, again, ev("tick"), `{"head":"${tip.commitSha}","review":${checked}}`)
+  assert(message: checked) { checked.contains("ADVISORY") and parsed(outcome).state.lastGate.verdict == "PASS" and phaseOf(nextState(outcome)) == "deliver" }
+  null
+}
+
 # Two sibling commits: a rewritten fix changed only one of the two files.
 let checkReviewDelta(source: Workspace!, f: Dagger.Factory!): String! {
+  checkStackRecheck(source, f)
   let base = source.git.head
   let heads = ["before", "after"].map { value =>
     let files = directory.withNewFile("stable", "same\nb\nc\nd\ne\nf\n").withNewFile("changed", value + "\n")
@@ -389,6 +424,23 @@ let checkReviewDelta(source: Workspace!, f: Dagger.Factory!): String! {
   let back = nextState(stepOf(f, blocked, settledEv(builderH), idle("fixed", "h2")))
   let changed = journal.replace("before", "after")
   let carried = journal.replace("\"claim\"", "\"previous\":1,\"claim\"")
+  # An external rebase reviewed against the real base, then a stopped
+  # repair and a fresh no-edit Steer. Restating the blocker still blocks.
+  let original = JSON.encode({{repo: "vito/fab", headRepo: "vito/fab", number: 42, branch: "topic", baseOid: source.git.head.commitSha, base: "main",
+    head: tip.commitSha, ownership: "external", state: "OPEN"}})
+  let launch = nextState(stepOf(f, ws0.trimSuffix("}") + `,"prs":[${original}]}`, ev("created"), JSON.encode({{spawned: builderH}})))
+  let rewrite = receiptEvent("push", original, original.replace(tip.commitSha, since.commitSha), since.commitSha).replace(`"key":"fixture"`, `"key":"fixture","rewrite":true`)
+  let rebased = nextState(stepOf(f, launch, rewrite, submittedPR("rebased", since.commitSha)))
+  assert { f.gateScope(rebased).contains(`"mode":"rebase"`) and f.gateScope(rebased).contains(`"rebaseOldHead":"${tip.commitSha}"`) }
+  let repair = nextState(stepOf(f, rebased, ev("tick"), `{"head":"${since.commitSha}","review":${old}}`))
+  let stopped = nextState(stepOf(f, repair, settledEv(builderH), `{"builderState":"STOPPED"}`))
+  let resumed = nextState(stepOf(f, stopped, steerEv("Take a second look"), none))
+  let retry = nextState(stepOf(f, resumed, settledEv(builderH), submittedPR("No edits needed", since.commitSha)))
+  let scope: {{baseOverride: String!, since: String!}}! = JSON.decode(f.gateScope(retry))
+  assert(message: retry) { phaseOf(retry) == "gate" and scope.baseOverride == "" and scope.since == since.commitSha and f.reviewTask(retry).contains("private issue") }
+  let restated = replay(since, since, carried.replace("true", "false"), base.commitSha)
+  let still = stepOf(f, retry, ev("tick"), `{"head":"${since.commitSha}","review":${restated}}`)
+  assert(message: still) { parsed(still).state.lastGate.verdict == "BLOCK" and phaseOf(nextState(still)) == "build" and still.contains("RESTATED") }
   let regression = changed.replace("\"claim\"", "\"regression\":\"1:1\",\"claim\"")
   [journal, carried, regression, changed.replace("true", "false")].each { j, i =>
     let review = replay(tip, since, j, base.commitSha)

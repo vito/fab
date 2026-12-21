@@ -151,8 +151,31 @@ func (t *upgradeTarget) checkIdle(ctx context.Context) error {
 	return nil
 }
 
-type branchReader interface {
-	BranchHead(ctx context.Context, repo, branch string) (string, error)
+// Upgrade still verifies saved heads from pre-cutover sessions.
+func latestPull(prs []trackedPull, branch string) *trackedPull {
+	for i := len(prs) - 1; i >= 0; i-- {
+		p := &prs[i]
+		if p.Branch == branch && p.Number != nil && *p.Number > 0 {
+			return p
+		}
+	}
+	return nil
+}
+
+type planHeads struct {
+	Layers []struct{ Branch, Head string }
+}
+
+func (plan planHeads) mergedPrefix(prs []trackedPull) int {
+	n := 0
+	for n < len(plan.Layers)-1 {
+		p := latestPull(prs, plan.Layers[n].Branch)
+		if p == nil || p.State != "MERGED" {
+			break
+		}
+		n++
+	}
+	return n
 }
 
 // The factory records the remote heads it observed, not the workspace it
@@ -175,6 +198,13 @@ func (r *Runner) checkPushed(ctx context.Context, w Workstream, raw []byte, c *C
 	f := state.Failure
 	if len(state.PendingSteers) > 0 || f.Pending != "" || len(f.Steers) > 0 || len(f.Guidance) > 0 {
 		return errors.New("messages pending for the builder")
+	}
+	if len(state.Plan.Layers) == 0 {
+		for _, p := range state.PRs {
+			if p.Number != nil && !p.Retired {
+				state.Plan.Layers = append(state.Plan.Layers, struct{ Branch, Head string }{p.Branch, p.Head})
+			}
+		}
 	}
 	layers := state.Plan.Layers
 	if len(layers) == 0 && (len(builders) > 0 || state.LastBuild.Head != "") {
@@ -207,11 +237,15 @@ func (r *Runner) checkPushed(ctx context.Context, w Workstream, raw []byte, c *C
 		if !planBranch.MatchString(layer.Branch) || layer.Head == "" {
 			return fmt.Errorf("no pushed head for %s", layer.Branch)
 		}
-		gh, ok := r.GitHub.(branchReader)
+		gh, ok := r.GitHub.(BranchHeadReader)
 		if !ok {
 			return errors.New("cannot verify pushed heads without gh")
 		}
-		head, err := gh.BranchHead(ctx, repoName(w.Repo), layer.Branch)
+		repo := repoName(w.Repo)
+		if p := latestPull(state.PRs, layer.Branch); p != nil && p.HeadRepo != "" {
+			repo = repoName(p.HeadRepo)
+		}
+		head, err := gh.BranchHead(ctx, repo, layer.Branch)
 		// After the final merge, the deleted tip still needs proof of
 		// the exact push. Never substitute a cached PR head or relax the
 		// workspace check below. A moved ref still fails as before.

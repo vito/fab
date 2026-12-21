@@ -29,12 +29,15 @@ func abandons(q Question, answer string) bool {
 		return a == "Abandon"
 	case "failed":
 		return strings.EqualFold(a, "b") || strings.EqualFold(a, "Abandon")
-	case "pr-closed":
-		return strings.EqualFold(a, "c") || strings.EqualFold(a, "Abandon")
-	case "delivery-preview":
-		return strings.EqualFold(a, "c") || strings.EqualFold(a, "Abandon")
-	case "gate-cap":
-		return strings.EqualFold(a, "c") || strings.EqualFold(a, "Stop")
+	case "pr-closed", "gate-cap":
+		if strings.EqualFold(a, "Abandon") || strings.EqualFold(a, "Stop") {
+			return true
+		}
+		for i, opt := range q.Options {
+			if strings.EqualFold(a, string(rune('A'+i))) {
+				return opt == "Abandon" || opt == "Stop"
+			}
+		}
 	}
 	return false
 }

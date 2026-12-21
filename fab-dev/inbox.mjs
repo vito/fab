@@ -578,14 +578,14 @@ try {
 
   // A gate-cap repair accepts guidance. Switching to delivery must not
   // silently attach that guidance or turn it into the selected action.
-  const cap = { ...first, kind:'gate-cap', options:['Kick back once more','Accept risk and deliver a draft','Stop'] };
+  const cap = { ...first, kind:'gate-cap', options:['Keep fixing','Mark ready anyway','Leave as draft','Abandon'] };
   await page.route('**/v1/needs', route => route.fulfill({json:{needs:[{kind:'question',id:cap.id,ws,question:cap}]}}));
   await page.route('**/v1/questions/*/answer', route => route.fulfill({json:{}}));
   await page.goto('/#answer-' + cap.id);
   await checkJump(pane.locator('[data-q]'));
-  await pane.getByRole('radio',{name:/Kick back/}).check();
+  await pane.getByRole('radio',{name:/Keep fixing/}).check();
   await answer.fill('Focus on API compatibility');
-  await pane.getByRole('radio',{name:/Accept risk/}).check();
+  await pane.getByRole('radio',{name:/Mark ready anyway/}).check();
   await answer.waitFor({state:'detached'});
   const delivery = page.waitForRequest(r => r.url().endsWith('/answer'));
   await send.click();

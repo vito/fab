@@ -121,6 +121,12 @@ with sqlite3.connect('/tmp/probe/fab.db') as db:
 PY
 echo "One BLOCK, one repair send, one kick-back"
 
+create metadata
+waitfor '.workstream.phase=="deliver" and (.log|tostring|contains("Delivered once"))'
+jq -e '.state.round.gate==0 and .state.lastGate==null and (.agents|length)==1' /tmp/detail || fail
+curl -sf "$ws/reviews" | jq -e 'length==0' || fail
+echo 'Unchanged handoff reached delivery with no reviewer launch or verdict'
+
 for id in drift drift-block; do
   create "$id"
   waitfor '.workstream.phase=="failed" and (.state.failure.error|contains("moved since Gate"))'

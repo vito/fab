@@ -3,7 +3,6 @@ package fab
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"strings"
 )
@@ -13,47 +12,15 @@ import (
 // the new blocker or terminal state. HTML never leaves the journal on a step.
 func checkFinish(ctx context.Context, tx *sql.Tx, ws string, cur deliveryState, f *finishSnapshot) error {
 	var planned bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM submissions WHERE ws=? AND slot='plan')`, ws).Scan(&planned); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM submissions WHERE ws=? AND (slot='plan' OR slot LIKE 'receipt:%' OR (slot='handoff' AND attempt=?)))`, ws, cur.attempt()).Scan(&planned); err != nil {
 		return err
-	}
-	if !planned {
-		rows, err := tx.QueryContext(ctx, `SELECT payload FROM submissions WHERE ws=? AND slot LIKE 'op:%' ORDER BY seq`, ws)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		opens := map[string]bool{}
-		for rows.Next() {
-			var raw []byte
-			if err := rows.Scan(&raw); err != nil {
-				return err
-			}
-			var op deliveryOp
-			if err := json.Unmarshal(raw, &op); err != nil {
-				return err
-			}
-			switch op.Op {
-			case "open":
-				opens[op.Branch] = true
-			case "withdraw":
-				delete(opens, op.Branch)
-			case "update", "close":
-				planned = true
-			}
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		if len(opens) > 0 {
-			planned = true
-		}
 	}
 	for _, pr := range cur.PRs {
 		planned = planned || pr.Number != nil
 	}
-	if planned || cur.Plan.ByBuilder || cur.Round.Gate != 0 ||
+	if planned || cur.Round.Gate != 0 ||
 		cur.Round.RepairGate != 0 || cur.LastGate != nil || len(cur.Questions) != 0 {
-		f.Problem = "cannot replace a PR plan, review or pending question with results"
+		f.Problem = "cannot replace PR work, review or pending question with results"
 		return nil
 	}
 	// An earlier tick may be in front of the settle event. The latest

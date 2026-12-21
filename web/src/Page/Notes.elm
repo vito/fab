@@ -221,7 +221,7 @@ update shared msg model =
                 ( cards, previewCmd ) =
                     case result of
                         Ok ns ->
-                            Needs.sync ns model.cards |> Needs.loadPreviews ns
+                            ( Needs.sync ns model.cards, Cmd.none )
 
                         Err _ ->
                             ( model.cards, Cmd.none )

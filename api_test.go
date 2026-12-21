@@ -108,6 +108,25 @@ type wsDetail struct {
 	ResultsSince string `json:"resultsSince"`
 }
 
+func TestSkippedDeliverySummary(t *testing.T) {
+	st := openTestStore(t)
+	if _, _, err := st.CreateWorkstream(t.Context(), Workstream{ID: "rename", Title: "Rename", Repo: "sample/atlas"}); err != nil {
+		t.Fatal(err)
+	}
+	const state = `{"round":{"gate":1},"gates":[{"round":1,"verdict":"PASS"}],"publication":"No code changes"}`
+	if _, err := st.db.Exec(`UPDATE workstreams SET phase='deliver',state=? WHERE id='rename'`, state); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(Handler(st, &Runner{Store: st}))
+	defer srv.Close()
+	var list struct{ Workstreams []WorkstreamSummary }
+	call(t, srv, "GET", "/v1/workstreams", nil, 200, &list)
+	w := list.Workstreams[0]
+	if w.Publication != "No code changes" || len(w.Gates) != 1 || w.Gates[0] != (GateSummary{Round: 1, Verdict: "PASS"}) {
+		t.Fatalf("missing skip marker or prior verdict: %+v", w)
+	}
+}
+
 func TestAPIWorkstreamLifecycle(t *testing.T) {
 	srv, r, e := apiServerWith(t)
 
@@ -149,15 +168,15 @@ func TestAPIWorkstreamLifecycle(t *testing.T) {
 		t.Fatalf("question id %q", open.Questions[0].ID)
 	}
 	call(t, srv, "POST", "/v1/questions/"+open.Questions[0].ID+"/answer", map[string]string{"answer": ""}, 400, nil)
-	call(t, srv, "POST", "/v1/questions/"+open.Questions[0].ID+"/answer", map[string]string{"answer": "Deliver anyway"}, 200, nil)
+	call(t, srv, "POST", "/v1/questions/"+open.Questions[0].ID+"/answer", map[string]string{"answer": "Rerun the gate"}, 200, nil)
 	call(t, srv, "POST", "/v1/questions/"+open.Questions[0].ID+"/answer", map[string]string{"answer": "again"}, 409, nil)
 	// Delivered waits on the merge; a tick sees the demo owner merged it.
 	eventually(t, "delivering", func() bool {
 		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)
-		return d.Workstream.Phase == "deliver" && strings.Contains(string(d.State), `"state":"OPEN"`)
+		return d.Workstream.Phase == "deliver" && strings.Contains(string(d.State), `"state":"OPEN"`) && strings.Contains(string(d.State), `"draft":false`)
 	})
 	call(t, srv, "GET", "/v1/workstreams", nil, 200, &list)
-	if gates := list.Workstreams[0].Gates; len(gates) != 0 {
+	if gates := list.Workstreams[0].Gates; len(gates) != 1 || gates[0].Verdict != "PASS" {
 		t.Fatalf("delivery without a verdict: %+v", gates)
 	}
 	// The final report, served from /r/ as a page that may not run scripts.
@@ -193,13 +212,13 @@ func TestAPIWorkstreamLifecycle(t *testing.T) {
 	call(t, srv, "POST", "/v1/workstreams/"+id+"/steer", map[string]string{"text": "use tabs"}, 202, nil)
 	eventually(t, "delivering again", func() bool {
 		call(t, srv, "GET", "/v1/workstreams/"+id, nil, 200, &d)
-		return d.Workstream.Phase == "deliver" && len(d.Agents) == 4 && strings.Count(string(d.State), `"number"`) == 2
+		return d.Workstream.Phase == "deliver" && len(d.Agents) == 5 && strings.Count(string(d.State), `"number"`) == 2 && len(d.Reports) > 0 && d.Reports[0].At.After(first)
 	})
 	call(t, srv, "GET", "/v1/workstreams", nil, 200, &list)
 	if cutoff := parseT(d.ResultsSince); !cutoff.After(first) || !cutoff.Before(d.Reports[0].At) {
 		t.Fatalf("expected result cutoff %q between publications %v and %v", d.ResultsSince, first, d.Reports[0].At)
 	}
-	if gates := list.Workstreams[0].Gates; len(gates) != 1 || gates[0] != (GateSummary{Round: 2, Verdict: "PASS"}) {
+	if gates := list.Workstreams[0].Gates; len(gates) != 2 || gates[1] != (GateSummary{Round: 3, Verdict: "PASS"}) {
 		t.Fatalf("delivery after steer: %+v", gates)
 	}
 	notes := 0
@@ -359,9 +378,10 @@ func TestAPIResumeAwaitedAgents(t *testing.T) {
 	if _, err := r.Answer(ctx, w.ID+":Q-1", "B"); err != nil {
 		t.Fatal(err)
 	}
-	interrupt("DEMO-resume-report-3", "deliver", true)
+	interrupt("DEMO-resume-gate-3", "gate", false)
+	interrupt("DEMO-resume-report-4", "deliver", true)
 	eventually(t, "report saved", func() bool { reports, _ := r.Store.Reports(ctx, w.ID); return len(reports) == 1 })
-	if agents, _ := r.Store.Agents(ctx, w.ID); len(agents) != 3 || phaseOf(t, r, w.ID) != "deliver" {
+	if agents, _ := r.Store.Agents(ctx, w.ID); len(agents) != 4 || phaseOf(t, r, w.ID) != "deliver" {
 		t.Fatalf("unexpected rebuild: %+v", agents)
 	}
 }

@@ -47,7 +47,7 @@ func (NoSessions) Session(context.Context, string) (*Client, error) {
 func (NoSessions) Release(string) {}
 
 // demoMachine is factory.machine's table.
-var demoMachine = Machine{
+var demoMachine = Machine{DraftFirst: true,
 	Phases: Phases,
 	Next: map[string][]string{
 		"intake":  {"build", "gate", "failed"},
@@ -101,11 +101,7 @@ type demoState struct {
 		Gate      int `json:"gate"`
 		Kickbacks int `json:"kickbacks"`
 	} `json:"round"`
-	Asked int `json:"asked"`
-	Plan  *struct {
-		Layers    []demoLayer `json:"layers"`
-		ByBuilder bool        `json:"byBuilder"`
-	} `json:"plan,omitempty"`
+	Asked   int              `json:"asked"`
 	Gates   []demoGate       `json:"gates"`
 	Answers []map[string]any `json:"answers"`
 	Synced  int              `json:"synced"`
@@ -119,11 +115,10 @@ type demoState struct {
 		Phase string `json:"phase"`
 		Error string `json:"error"`
 	} `json:"failure,omitempty"`
-	WaitingOn     []string          `json:"waitingOn,omitempty"`
-	PendingSteers []string          `json:"pendingSteers,omitempty"`
-	PendingImages []ImageRef        `json:"pendingImages,omitempty"`
-	PendingOps    []pendingOpRecord `json:"pendingOps,omitempty"`
-	Waiting       string            `json:"waiting,omitempty"` // the agent in force, demo-only
+	WaitingOn     []string   `json:"waitingOn,omitempty"`
+	PendingSteers []string   `json:"pendingSteers,omitempty"`
+	PendingImages []ImageRef `json:"pendingImages,omitempty"`
+	Waiting       string     `json:"waiting,omitempty"` // the agent in force, demo-only
 }
 
 // demoLayers is the builder's plan for the demo: a stack of two when the
@@ -183,10 +178,6 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 		s.Asked++
 		rec := options[0]
 		design := false
-		if kind == "delivery-preview" {
-			rec = ""
-			design = true
-		}
 		q := QuestionSpec{ID: fmt.Sprintf("Q-%d", s.Asked), Kind: kind, Text: text, Options: options, Recommended: rec, Design: design}
 		s.Questions = append(s.Questions, q)
 		res.Questions = append(res.Questions, q)
@@ -211,13 +202,21 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 		return ""
 	}
 	layers := func() []demoLayer {
-		if s.Plan != nil && len(s.Plan.Layers) > 0 {
-			return s.Plan.Layers
-		}
 		return demoLayers(ws, s.Workstream.Title, s.Workstream.Brief, s.Round.Build)
 	}
 	top := func() string { ls := layers(); return ls[len(ls)-1].Branch }
 	spawnBuilder := func(task string) {
+		if !f.NoToken && (len(s.PRs) == 0 || s.PRs[len(s.PRs)-1]["state"] == "MERGED") {
+			for _, l := range layers() {
+				n := 1000 + 10*len(ws) + len(s.PRs) + 1
+				base := s.Workstream.Base
+				if l.Layer > 1 {
+					base = layers()[l.Layer-2].Branch
+				}
+				repo := deliveryRepo(s.Workstream.Repo)
+				s.PRs = append(s.PRs, map[string]any{"repo": repo, "branch": l.Branch, "layer": l.Layer, "base": base, "number": n, "url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, n), "title": l.Title, "state": "OPEN", "draft": true, "head": l.Head, "createdHere": true})
+			}
+		}
 		spawn("builder", "U1")
 		res.Sends = append(res.Sends, SendSpec{Agent: s.Waiting, Message: task, Images: s.Workstream.Images, Resume: true})
 		note(fmt.Sprintf("builder %s spawned on %s (round %d)", s.Waiting, top(), s.Round.Build))
@@ -256,7 +255,7 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 		res.Reports = append(res.Reports, ReportSpec{Name: finalName, Submission: "demo"})
 		note(fmt.Sprintf("the final report for gate round %d is written (report.html)", s.Round.Gate))
 	}
-	gateOpts := []string{"Rerun the gate", "Deliver anyway"}
+	gateOpts := []string{"Rerun the gate"}
 	if ev.Kind == "tick" && s.Workstream.Phase == "intake" && len(s.Questions) == 0 {
 		ev.Kind = "created" // a tick in intake retries the spawn
 	}
@@ -285,11 +284,6 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 		}
 		move("build", "trivial lane: the brief names one unit")
 		s.Round.Build = 1
-		// Simulate a plan while the builder is still running.
-		s.Plan = &struct {
-			Layers    []demoLayer `json:"layers"`
-			ByBuilder bool        `json:"byBuilder"`
-		}{demoLayers(ws, s.Workstream.Title, s.Workstream.Brief, 1), true}
 		spawnBuilder(s.Workstream.Brief)
 	case "agent-settled":
 		if ev.Handle == s.Waiting {
@@ -306,40 +300,25 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 				note("builder waiting on you: " + strings.Join(s.WaitingOn, ", "))
 				break
 			}
-			if isDemoPreviewBrief(s.Workstream.Brief) {
-				seedDemoDeliveryPreview(&s, ws)
-				move("gate", fmt.Sprintf("build round %d queued delivery preview ops", s.Round.Build))
-				res.Again = true
-				break
-			}
-			// The builder's plan, with the heads it pushed this round.
-			s.Plan = &struct {
-				Layers    []demoLayer `json:"layers"`
-				ByBuilder bool        `json:"byBuilder"`
-			}{demoLayers(ws, s.Workstream.Title, s.Workstream.Brief, s.Round.Build), true}
 			if len(s.Gates) > 0 {
 				// Its answer to the nit the first verdict found.
 				s.Answers = append(s.Answers, map[string]any{"round": s.Gates[0].Round, "finding": 1, "status": "FIXED", "commit": "d0c5f1a", "note": ""})
 			}
-			for _, l := range s.Plan.Layers {
-				if latest(l.Branch) == nil && !hasBranch(s.PRs, l.Branch) {
-					base := s.Workstream.Base
-					if l.Layer > 1 {
-						base = s.Plan.Layers[l.Layer-2].Branch
-					}
-					s.PRs = append(s.PRs, map[string]any{"repo": deliveryRepo(s.Workstream.Repo), "branch": l.Branch, "base": base, "layer": l.Layer, "title": l.Title})
+			for _, l := range layers() {
+				if pr := latest(l.Branch); pr != nil {
+					pr["head"] = l.Head
 				}
 			}
 			what := top()
-			if n := len(s.Plan.Layers); n > 1 {
+			if n := len(layers()); n > 1 {
 				what = fmt.Sprintf("a stack of %d", n)
 			}
 			move("gate", fmt.Sprintf("build round %d pushed %s", s.Round.Build, what))
 			res.Again = true // the gate runs in its own tick
 		case "gate":
-			incomplete := !f.NoToken && !s.Workstream.ReviewOnly && !isDemoPreviewBrief(s.Workstream.Brief) && s.Round.Gate == 1 && len(s.Gates) == 0
+			incomplete := !f.NoToken && !s.Workstream.ReviewOnly && s.Round.Gate == 1 && len(s.Gates) == 0
 			if incomplete {
-				ask("gate-incomplete", "The gate reached no verdict. Rerun it, or deliver anyway?", gateOpts...)
+				ask("gate-incomplete", "The gate reached no verdict. Retry review.", gateOpts...)
 				break
 			}
 			stack := len(layers()) > 1
@@ -361,11 +340,7 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 				break
 			}
 			move("deliver", fmt.Sprintf("gate round %d PASS", s.Round.Gate))
-			if len(s.PendingOps) > 0 && isDemoPreviewBrief(s.Workstream.Brief) {
-				ask("delivery-preview", demoPreviewQuestionText(s.PendingOps), "Deliver", "Steer", "Abandon")
-				break
-			}
-			res.Again = true // the PRs open in their own tick
+			res.Again = true // the PRs become ready in their own tick
 		case "report":
 			if s.Report != nil && s.Report.Status == "writing" && s.Report.Handle == ev.Handle && s.Report.Round == s.Round.Gate {
 				keepReport()
@@ -391,48 +366,17 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 				fail("deliver", fmt.Sprintf("gh: %q is not a repository (want owner/name)", s.Workstream.Repo))
 				break
 			}
-			if len(s.PendingOps) > 0 {
-				applyDemoPendingOps(&s, ws, note)
-				s.Synced = s.Round.Gate
-				if s.Report == nil || s.Report.Round < s.Round.Gate {
-					keepReport()
-				}
-				if demoExternalOnly(s.PRs) {
-					move("done", "updated external pull request")
-				}
-				break
-			}
-			// As factory/ does: open each layer's draft, bottom-up, link a
-			// stack, and wait for the owner to merge them (here, MergeAfter
-			// after they opened).
 			var opened []string
 			merged := 0
 			for _, l := range layers() {
 				pr := latest(l.Branch)
-				if pr != nil && pr["state"] == "MERGED" && s.Synced < s.Round.Gate {
-					pr = nil // new work after a merge: a new pull request beside it
-				}
 				if pr == nil {
-					for _, p := range s.PRs {
-						if p["branch"] == l.Branch && p["number"] == nil {
-							pr = p
-						}
-					}
-					if pr == nil {
-						base := s.Workstream.Base
-						if l.Layer > 1 {
-							base = layers()[l.Layer-2].Branch
-						}
-						pr = map[string]any{"branch": l.Branch, "base": base, "layer": l.Layer, "title": l.Title}
-						s.PRs = append(s.PRs, pr)
-					}
-					n := 1000 + 10*len(ws) + countNumbered(s.PRs) + 1
-					pr["number"] = n
-					pr["repo"] = deliveryRepo(s.Workstream.Repo)
-					pr["url"] = fmt.Sprintf("https://github.com/%s/pull/%d", pr["repo"], n)
-					pr["state"], pr["draft"], pr["head"] = "OPEN", true, l.Head
+					continue
+				}
+				if pr["draft"] == true {
+					pr["draft"] = false
 					pr["openedAt"] = time.Now().UTC().Format(time.RFC3339Nano)
-					opened = append(opened, fmt.Sprintf("#%d", n))
+					opened = append(opened, fmt.Sprintf("#%v", pr["number"]))
 					continue
 				}
 				openedAt, _ := time.Parse(time.RFC3339Nano, fmt.Sprint(pr["openedAt"]))
@@ -445,7 +389,7 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 			}
 			s.Synced = s.Round.Gate
 			if len(opened) > 0 {
-				note("draft pull requests " + strings.Join(opened, ", ") + " are open: waiting on you to mark them ready and merge")
+				note("pull requests " + strings.Join(opened, ", ") + " are ready: waiting on you to merge")
 				if len(layers()) > 1 {
 					s.Stack = "linked"
 					note("linked the pull requests as a stack (gh stack link)")
@@ -481,21 +425,9 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 	case "answered":
 		switch questionKind(ev.Question) {
 		case "gate-incomplete":
-			if picked(1, gateOpts...) {
-				move("deliver", "you: deliver anyway")
-				res.Again = true
-				break
-			}
 			s.Questions = nil
 			s.Round.Gate++
 			spawn("gate", "")
-		case "delivery-preview":
-			if picked(2, "Deliver", "Steer", "Abandon") {
-				move("abandoned", "abandoned by the owner")
-				break
-			}
-			s.Questions = nil
-			res.Again = true
 		case "failed":
 			if picked(1, "Retry", "Abandon") {
 				move("abandoned", "abandoned by the owner")
@@ -548,23 +480,6 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 			s.Round.Kickbacks = 0
 			s.Report = nil
 		}
-		if len(s.PendingOps) > 0 {
-			fromPreview := false
-			for _, q := range s.Questions {
-				if q.Kind == "delivery-preview" {
-					fromPreview = true
-					break
-				}
-			}
-			kept := make([]pendingOpRecord, 0, len(s.PendingOps))
-			for _, op := range s.PendingOps {
-				if op.Applied || op.Op == "close" || (fromPreview && op.Op == "update") {
-					continue
-				}
-				kept = append(kept, op)
-			}
-			s.PendingOps = kept
-		}
 		s.Round.Build++
 		s.Failure = nil
 		if s.Workstream.Phase != "build" {
@@ -595,266 +510,6 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 	}
 	res.State = raw
 	return json.Marshal(res)
-}
-
-func hasBranch(prs []map[string]any, branch string) bool {
-	for _, p := range prs {
-		if p["branch"] == branch {
-			return true
-		}
-	}
-	return false
-}
-
-func countNumbered(prs []map[string]any) int {
-	n := 0
-	for _, p := range prs {
-		if p["number"] != nil {
-			n++
-		}
-	}
-	return n
-}
-
-func isDemoPreviewBrief(brief string) bool {
-	return strings.Contains(strings.ToLower(brief), "delivery preview")
-}
-
-func demoPreviewQuestionText(ops []pendingOpRecord) string {
-	if len(ops) == 1 {
-		return "Delivery preview: confirm 1 pull request operation before applying."
-	}
-	return fmt.Sprintf("Delivery preview: confirm %d pull request operations before applying.", len(ops))
-}
-
-func seedDemoDeliveryPreview(s *demoState, ws string) {
-	repo := deliveryRepo(s.Workstream.Repo)
-	if repo == "" {
-		repo = "vito/fab"
-	}
-	base := s.Workstream.Base
-	if base == "" {
-		base = "main"
-	}
-	externalOnly := strings.Contains(strings.ToLower(s.Workstream.Brief), "external-only")
-	roundHex := fmt.Sprintf("%02d", max(1, s.Round.Build))
-	extOld := "a1b2c3d4e5f60000000000000000000000000001"
-	extNew := "d1e2f3a4b5c600000000000000000000000000" + roundHex
-	prereqNew := "c1d2e3f4a5b600000000000000000000000000" + roundHex
-	readyOld := "b1c2d3e4f5a60000000000000000000000000002"
-	extNum := 15509
-	readyNum := 15510
-	hasNum := func(n int) bool {
-		for _, p := range s.PRs {
-			if fmt.Sprint(p["number"]) == fmt.Sprint(n) {
-				return true
-			}
-		}
-		return false
-	}
-	if !hasNum(extNum) {
-		s.PRs = append(s.PRs, map[string]any{
-			"id":                fmt.Sprintf("pr:%s#%d", repo, extNum),
-			"repo":              repo,
-			"headRepo":          "vito/fork-" + strings.Split(repo, "/")[len(strings.Split(repo, "/"))-1],
-			"branch":            "fix-inline-receiver",
-			"base":              base,
-			"title":             "Fix inline module receiver",
-			"body":              "Original external PR description.\n\nKeep the public API stable.",
-			"number":            extNum,
-			"url":               fmt.Sprintf("https://github.com/%s/pull/%d", repo, extNum),
-			"state":             "OPEN",
-			"draft":             false,
-			"head":              extOld,
-			"pinnedHead":        extOld,
-			"ownership":         "external",
-			"descriptionPolicy": "preserve",
-			"createdBranch":     false,
-			"assigned":          true,
-		})
-	}
-	headRepo := "vito/fork-" + strings.Split(repo, "/")[len(strings.Split(repo, "/"))-1]
-	if externalOnly {
-		s.PendingOps = []pendingOpRecord{
-			{
-				Op:           "update",
-				ID:           fmt.Sprintf("pr:%s#%d", repo, extNum),
-				Branch:       "fix-inline-receiver",
-				Repo:         repo,
-				HeadRepo:     headRepo,
-				Number:       &extNum,
-				From:         "fab/" + ws + "/stage-1",
-				FromHead:     extNew,
-				ExpectedHead: extOld,
-				Rebase:       true,
-			},
-		}
-		s.Plan = &struct {
-			Layers    []demoLayer `json:"layers"`
-			ByBuilder bool        `json:"byBuilder"`
-		}{[]demoLayer{{Layer: 1, Branch: "fix-inline-receiver", Title: "Fix inline module receiver", Head: extNew}}, true}
-		return
-	}
-	if !hasNum(readyNum) {
-		s.PRs = append(s.PRs, map[string]any{
-			"id":                fmt.Sprintf("pr:%s#%d", repo, readyNum),
-			"repo":              repo,
-			"headRepo":          repo,
-			"branch":            "fab/" + ws + "/legacy-cleanup",
-			"base":              base,
-			"title":             "Legacy cleanup PR",
-			"body":              "Previous cleanup attempt.",
-			"number":            readyNum,
-			"url":               fmt.Sprintf("https://github.com/%s/pull/%d", repo, readyNum),
-			"state":             "OPEN",
-			"draft":             false,
-			"head":              readyOld,
-			"pinnedHead":        readyOld,
-			"ownership":         "owned",
-			"descriptionPolicy": "managed",
-			"createdBranch":     true,
-		})
-	}
-	prereqBranch := "fab/" + ws + "/1-prereq"
-	prereqTitle := "core: extract shared helper"
-	prereqBody := "Extracted helper prerequisite.\n\n- Adds unit tests\n- Keeps existing callers unchanged"
-	newExtBase := prereqBranch
-	newExtTitle := "Fix inline module receiver on shared helper"
-	newExtBody := "Updated external PR description.\n\nRebased onto extracted helper and verified edge cases."
-	s.PendingOps = []pendingOpRecord{
-		{
-			Op:       "open",
-			ID:       "new:" + prereqBranch,
-			Branch:   prereqBranch,
-			Repo:     repo,
-			HeadRepo: repo,
-			Base:     &base,
-			Title:    &prereqTitle,
-			Body:     &prereqBody,
-			FromHead: prereqNew,
-			Pushed:   true,
-			Cleaned:  true,
-		},
-		{
-			Op:           "update",
-			ID:           fmt.Sprintf("pr:%s#%d", repo, extNum),
-			Branch:       "fix-inline-receiver",
-			Repo:         repo,
-			HeadRepo:     headRepo,
-			Number:       &extNum,
-			From:         "fab/" + ws + "/stage-1",
-			FromHead:     extNew,
-			ExpectedHead: extOld,
-			Rebase:       true,
-			Base:         &newExtBase,
-			Title:        &newExtTitle,
-			Body:         &newExtBody,
-		},
-		{
-			Op:       "close",
-			ID:       fmt.Sprintf("pr:%s#%d", repo, readyNum),
-			Branch:   "fab/" + ws + "/legacy-cleanup",
-			Repo:     repo,
-			HeadRepo: repo,
-			Number:   &readyNum,
-			Reason:   "Superseded by the extracted helper PR.",
-			Pushed:   true,
-			Cleaned:  true,
-		},
-	}
-	s.Plan = &struct {
-		Layers    []demoLayer `json:"layers"`
-		ByBuilder bool        `json:"byBuilder"`
-	}{
-		Layers: []demoLayer{
-			{Layer: 1, Branch: prereqBranch, Title: prereqTitle, Body: prereqBody, Head: prereqNew},
-			{Layer: 2, Branch: "fix-inline-receiver", Title: newExtTitle, Body: newExtBody, Head: extNew},
-		},
-		ByBuilder: true,
-	}
-}
-
-func applyDemoPendingOps(s *demoState, ws string, note func(string)) {
-	repo := deliveryRepo(s.Workstream.Repo)
-	for _, op := range s.PendingOps {
-		switch op.Op {
-		case "open":
-			n := 1000 + 10*len(ws) + countNumbered(s.PRs) + 1
-			base := s.Workstream.Base
-			if op.Base != nil && *op.Base != "" {
-				base = *op.Base
-			}
-			title := ""
-			if op.Title != nil {
-				title = *op.Title
-			}
-			body := ""
-			if op.Body != nil {
-				body = *op.Body
-			}
-			s.PRs = append(s.PRs, map[string]any{
-				"id":                fmt.Sprintf("pr:%s#%d", repo, n),
-				"repo":              repo,
-				"headRepo":          repo,
-				"branch":            op.Branch,
-				"base":              base,
-				"title":             title,
-				"body":              body,
-				"number":            n,
-				"url":               fmt.Sprintf("https://github.com/%s/pull/%d", repo, n),
-				"state":             "OPEN",
-				"draft":             true,
-				"head":              op.FromHead,
-				"pinnedHead":        op.FromHead,
-				"ownership":         "owned",
-				"descriptionPolicy": "managed",
-				"createdBranch":     true,
-				"openedAt":          time.Now().UTC().Format(time.RFC3339Nano),
-			})
-			note(fmt.Sprintf("draft pull request #%d is open: waiting on you to mark it ready and merge", n))
-		case "update":
-			for _, p := range s.PRs {
-				if op.Number != nil && fmt.Sprint(p["number"]) == fmt.Sprint(*op.Number) {
-					if op.FromHead != "" {
-						p["head"], p["pinnedHead"] = op.FromHead, op.FromHead
-					}
-					if op.Base != nil && *op.Base != "" {
-						p["base"] = *op.Base
-					}
-					if op.Title != nil {
-						p["title"] = *op.Title
-					}
-					if op.Body != nil {
-						p["body"] = *op.Body
-					}
-					note(fmt.Sprintf("updated #%d", *op.Number))
-				}
-			}
-		case "close":
-			for _, p := range s.PRs {
-				if op.Number != nil && fmt.Sprint(p["number"]) == fmt.Sprint(*op.Number) {
-					p["state"], p["retired"] = "CLOSED", true
-					note(fmt.Sprintf("closed #%d (%s)", *op.Number, op.Branch))
-				}
-			}
-		}
-	}
-	s.PendingOps = nil
-}
-
-func demoExternalOnly(prs []map[string]any) bool {
-	hasExt := false
-	for _, p := range prs {
-		if retired, _ := p["retired"].(bool); retired {
-			continue
-		}
-		if fmt.Sprint(p["ownership"]) == "external" {
-			hasExt = true
-		} else {
-			return false
-		}
-	}
-	return hasExt
 }
 
 // Preview the first stack verdict in the demo report. There is no GitHub
@@ -906,8 +561,8 @@ func demoReport(s demoState) string {
 		}
 		prs = append(prs, fmt.Sprintf(`<tr><td><code>%s</code></td><td>#%v</td><td>%s</td></tr>`,
 			e(fmt.Sprint(p["branch"])), p["number"], e(fmt.Sprint(p["title"]))))
-		if s.Plan != nil && len(s.Gates) > 0 && s.Gates[0].Stack {
-			for _, l := range s.Plan.Layers {
+		if len(s.Gates) > 0 && s.Gates[0].Stack {
+			for _, l := range demoLayers(s.Workstream.ID, s.Workstream.Title, s.Workstream.Brief, s.Round.Build) {
 				if l.Branch == p["branch"] {
 					prs = append(prs, fmt.Sprintf(`<tr><td colspan="3"><details><summary>Draft footer · round %d (Markdown)</summary><pre style="white-space:pre-wrap">%s</pre></details></td></tr>`,
 						s.Gates[0].Round, e(demoStackFindings(s, l.Layer))))
@@ -925,7 +580,7 @@ summary{cursor:pointer}
 </style></head><body>
 <p>Simulated delivery · %[2]s</p>
 <h1>%[1]s</h1>
-<table><tr><th>Branch</th><th>Draft</th><th>Title</th></tr>
+<table><tr><th>Branch</th><th>PR</th><th>Title</th></tr>
 %[3]s</table>
 <p>For a sample report, start another demo with the brief <code>report: structured-findings</code> or <code>report: page-width</code>.</p>
 </body></html>

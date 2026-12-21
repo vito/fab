@@ -37,7 +37,7 @@ type GitHubPull struct {
 	HeadRepo string `json:"headRepo,omitempty"`
 }
 
-// PullDetails is the full PR metadata resolved at workstream intake and delivery preview.
+// PullDetails is the full PR metadata resolved at workstream intake .
 type PullDetails struct {
 	Repo     string `json:"repo"`     // base PR repository ("owner/name")
 	HeadRepo string `json:"headRepo"` // push repository ("owner/name"), fork or same as Repo
@@ -180,16 +180,16 @@ func (g GHPulls) PullDetails(ctx context.Context, repo string, number int) (Pull
 		return PullDetails{}, err
 	}
 	var pr struct {
-		Number              int    `json:"number"`
-		URL                 string `json:"url"`
-		State               string `json:"state"`
-		IsDraft             bool   `json:"isDraft"`
-		Title               string `json:"title"`
-		Body                string `json:"body"`
-		BaseRefName         string `json:"baseRefName"`
-		HeadRefName         string `json:"headRefName"`
-		HeadRefOid          string `json:"headRefOid"`
-		HeadRepository      *struct {
+		Number         int    `json:"number"`
+		URL            string `json:"url"`
+		State          string `json:"state"`
+		IsDraft        bool   `json:"isDraft"`
+		Title          string `json:"title"`
+		Body           string `json:"body"`
+		BaseRefName    string `json:"baseRefName"`
+		HeadRefName    string `json:"headRefName"`
+		HeadRefOid     string `json:"headRefOid"`
+		HeadRepository *struct {
 			Name          string `json:"name"`
 			NameWithOwner string `json:"nameWithOwner"`
 		} `json:"headRepository"`
@@ -411,30 +411,11 @@ func (d *DemoGitHub) BranchHead(ctx context.Context, repo, branch string) (strin
 		var f struct {
 			Workstream struct{ Repo string } `json:"workstream"`
 			PRs        []trackedPull         `json:"prs"`
-			PendingOps []pendingOpRecord     `json:"pendingOps"`
 		}
 		if json.Unmarshal(st, &f) != nil {
 			continue
 		}
 		wsRepo := deliveryRepo(f.Workstream.Repo)
-		for _, op := range f.PendingOps {
-			hr := deliveryRepo(op.HeadRepo)
-			if hr == "" {
-				hr = deliveryRepo(op.Repo)
-			}
-			if hr == "" {
-				hr = wsRepo
-			}
-			if !strings.EqualFold(hr, repo) {
-				continue
-			}
-			if op.From == branch && op.FromHead != "" {
-				return op.FromHead, nil
-			}
-			if op.Branch == branch && op.FromHead != "" {
-				return op.FromHead, nil
-			}
-		}
 		for _, p := range f.PRs {
 			hr := deliveryRepo(p.HeadRepo)
 			if hr == "" {

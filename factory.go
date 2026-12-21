@@ -226,6 +226,7 @@ func stepAgents(res StepResult) []StepAgent {
 type Machine struct {
 	Phases      []string            `json:"phases"`
 	Next        map[string][]string `json:"next"`
+	DraftFirst  bool                `json:"draftFirst,omitempty"`
 	SteerImages bool                `json:"steerImages,omitempty"`
 }
 
@@ -272,6 +273,7 @@ func ParseMachine(raw []byte) (Machine, error) {
 		return m, fmt.Errorf("machine: %w", err)
 	}
 	if o, ok := v.(map[string]any); ok {
+		m.DraftFirst, _ = o["draftFirst"].(bool)
 		m.SteerImages, _ = o["steerImages"].(bool)
 		if ps, ok := o["phases"].([]any); ok {
 			for _, p := range ps {

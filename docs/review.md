@@ -5,40 +5,50 @@
 The gate reviews the pushed change against the brief and scoped decisions.
 Look at the verdict for the current head, not just the number of findings.
 
-- **PASS** means no in-scope merge blocker was found. Fab proceeds to draft
-  delivery. Concerns, nits, pre-existing issues and advisories can remain.
+- **PASS** means no in-scope merge blocker was found. Deliver checks the
+  reviewed PR numbers, head repositories, branches, bases and SHAs before
+  updating managed footers and marking eligible drafts ready. This does not
+  wait for GitHub CI. If the base advances before publication, steer for
+  re-review without another push. Once delivery has completed, a later
+  base advance alone doesn't trigger review on a metadata-only handoff.
+  A replaced or reverted head needs inspection, not a readiness override.
 - **BLOCK** means at least one in-scope IMPORTANT defect: evidence is
   reproducible or near-certain and the impact warrants holding the merge.
   Fab sends the first two blocks back for repairs automatically. After
   that, review the remaining blockers, their impact and earlier answers in
-  Needs you. Request another repair with guidance, accept the risk and
-  deliver a draft anyway, or stop without delivery. Another block asks
-  again. Accepting risk doesn't change the verdict or erase history.
-- **INCOMPLETE** means missing review work, not a pass. Rerun the gate or
-  explicitly deliver without a verdict. If no finder finished, the step
+  Needs you. **Keep fixing** requests another repair, with optional guidance.
+  For eligible drafts, **Mark ready anyway** explicitly accepts the risk;
+  **Leave as draft** ends repairs but still waits in Deliver for your merge.
+  Neither changes BLOCK or its evidence. **Abandon** opens the cleanup preview.
+- **INCOMPLETE** isn't a pass. Rerun the gate. If no finder finished, the step
   fails instead. Resuming a paused reviewer continues the same attempt.
 
 ## Operation-aware gate scoping
 
-The gate scopes review automatically to what the current round's delivery
-operations actually changed over the workstream's single linear PR chain:
+Gate reviews code, not PR metadata. After an explicit handoff with no new
+code or outstanding Build blockers, Deliver verifies the live PRs without
+launching reviewers. This is not a PASS and does not mark drafts ready,
+even if you adopt a PR. An unresolved Build blocker still gets rechecked
+without new commits. A private review-only finding is not a Build blocker.
+
+Gate reviews the actual PRs as one chain, not one run per PR:
 
 - **New PR or full stack:** reviews `base..top` across all active layers.
-- **Incremental fix on an external PR (`rebase: false`):** reviews
-  `pinnedHead..stagedHead` with the full PR tree checked out in the reviewer
+- **Incremental fix on an external PR:** reviews
+  `pinnedHead..currentHead` with the full PR tree checked out in the reviewer
   workspace for context, so Fab gates the new fix without re-reviewing
-  pre-existing lines.
+  pre-existing lines. Rechecking the same fix after the base advances
+  repeats that range, not the whole external PR.
 - **Partial stack edit (e.g., layers 2–3 of 3):** reviews
   `unchangedBelowHead..top`, omitting untouched lower layers from the diff
-  range and layer list (unless an untouched lower layer still holds an open
-  BLOCK finding from the prior round).
-- **Rebase (`rebase: true`):** computes and supplies a `git range-diff`
+  range and layer list unless needed to recheck a blocker or cover a draft
+  before publication. With the same blocked snapshot, Gate rechecks the
+  original range. An assigned blocker follows the remaining stack even if
+  its original layer merges.
+- **Rebase:** computes and supplies a `git range-diff`
   against the pre-rebase commits so reviewers focus on conflict resolutions,
   altered or dropped hunks, and semantic drift rather than re-reviewing
   unchanged commits.
-- **Metadata-only edit (no commit changes):** skips code review finders and
-  proceeds straight to Delivery Preview or Deliver (when there is no prior
-  BLOCK to recheck).
 - **Review-only run (`reviewOnly: true`):** reviews the full PR or stack diff
   (`pr.base..pr.head`) without spawning a builder, writes the private final
   report, and transitions directly to Done with zero GitHub writes (on PASS or
@@ -53,24 +63,11 @@ more work if needed.
 
 ## Know what gets published
 
-**Low-risk draft and fast-forward operations auto-deliver after PASS;
-consequential operations pause in Delivery Preview.**
-
-- **Auto-deliver (no extra prompt):** opening new owned draft PRs, updating
-  owned draft PRs, fast-forwarding (`rebase: false`) an assigned external or
-  ready PR, and closing owned drafts created by this workstream.
-- **Delivery Preview (owner approval in Needs you):** force-pushing
-  (`rebase: true`) an external or ready PR, retargeting an external PR's base,
-  editing the title or body of an external or `preserve` PR, closing an
-  external or ready PR, or mutating any PR not in the workstream's initial
-  assignment. Delivery Preview verifies live GitHub state before applying and
-  offers **Deliver**, **Steer**, or **Abandon**; if the PR drifts before
-  confirmation, Fab refreshes the preview rather than writing blindly.
-
-Treat descriptions and screenshots on managed PRs as public. Set any
-attachment restrictions in the brief before starting work. For branches
-without a PR, **Planned** can show proposed body text, including image paths,
-not the images. It isn't an approval step.
+Build publishes a draft when there's a coherent change, before checks
+necessarily finish. Treat PR text and screenshots as public from that point.
+Set restrictions before starting. GitHub is the record; there's no batch to
+confirm later. An interrupted write is checked against GitHub, never a list
+of edits to run on Retry. Already-ready PRs stay ready during re-review.
 
 The footer includes trace links, then the latest verdict with every open
 finding: an identifier like `R4-F1` (round 4, finding 1), its location at
@@ -82,16 +79,13 @@ brief, steers, builder reports or answers. Otherwise only its location
 and status appear. Statuses never call a finding fixed: "reported fixed"
 is the builder's claim, and "not restated" means a later round didn't
 raise it again. Each layer of a stack gets its own findings; unattributed
-ones appear on top. If reusing a ready PR after a BLOCK, convert it back
-to draft on GitHub first.
+ones appear on top.
 
 On managed PRs, Fab owns only the generated footer inside hidden
 `fab:footer:start` and `fab:footer:end` markers. When only findings or
 traces change after a gate round, Fab refreshes the footer without
 rewriting the PR title, description, or screenshots, so manual edits stay
-intact. Existing PRs with legacy `fab:start`/`fab:end` markers or a
-pre-marker "Built by fab" footer migrate cleanly without losing prose
-outside the markers. External (`preserve`) PRs keep their title and
+intact. External (`preserve`) PRs keep their title and
 description with no injected footer.
 
 Under **Results**, **Final report note** opens the private summary, evidence

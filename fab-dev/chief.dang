@@ -551,12 +551,12 @@ let checkChief(fabSvc: Service!): String! {
   assert(message: retirement) { retirement.contains("UI only") and retirement.contains("confirm Abandon") }
   let rejected = f.answerQuestion(id: qid, answer: "ship") rescue { err: Error! => err.message }
   assert(message: rejected) { rejected.contains("Use an offered option") }
-  let qualified = f.answerQuestion(id: qid, answer: "Deliver anyway\nOnly after tests pass") rescue { err: Error! => err.message }
+  let qualified = f.answerQuestion(id: qid, answer: "Rerun the gate\nOnly after tests pass") rescue { err: Error! => err.message }
   assert(message: qualified) { qualified.contains("doesn't take builder guidance") }
-  let fq = f.answerQuestion(id: qid, answer: "Deliver anyway")
-  assert(message: fq) { fq.contains("answered " + qid + ": Deliver anyway") }
+  let fq = f.answerQuestion(id: qid, answer: "Rerun the gate")
+  assert(message: fq) { fq.contains("answered " + qid + ": Rerun the gate") }
   let after = f.workstream(id: "fab/chief/later")
-  assert(message: after) { after.contains("QUESTIONS · 0 open") and after.contains("question.answered: Q-1: Deliver anyway") and !after.contains("{\"") }
+  assert(message: after) { after.contains("QUESTIONS · 0 open") and after.contains("question.answered: Q-1: Rerun the gate") and !after.contains("{\"") }
 
   assert(message: after) { after.contains(" · model gpt-5.3-codex · effort high · ") }
 
@@ -578,30 +578,6 @@ let checkChief(fabSvc: Service!): String! {
   assert(message: roNoPr) { roNoPr.contains("reviewOnly requires prs") }
   let roPr = f.startWorkstream(path: "fab/chief/ro-pr", title: "Review PR only", brief: "Audit PR.", prs: [prRef], reviewOnly: true)
   assert(message: roPr) { roPr.contains("started fab/chief/ro-pr: Review PR only · vito/fab@main") }
-
-  # Delivery Preview questions advertise UI-only Deliver/Abandon + steer(), and
-  # answerQuestion refuses them before posting.
-  let dpStarted = f.startWorkstream(path: "fab/chief/dp", title: "Preview chief check", brief: "Exercise external-only delivery preview.", repo: "dagger/dagger")
-  assert(message: dpStarted) { dpStarted.contains("started fab/chief/dp") }
-  let dpNeeds = ""
-  [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].each { _ =>
-    if (dpNeeds == "") {
-      let cur = f.needs
-      if (cur.contains("[delivery-preview]")) {
-        dpNeeds = cur
-      } else {
-        container.from("alpine:3.22").withEnvVariable("NONCE", Random.string).withExec(["sleep", "2"]).sync
-      }
-    }
-  }
-  assert(message: dpNeeds) {
-    dpNeeds.contains("[delivery-preview]")
-      and dpNeeds.contains("Deliver / Abandon: UI only")
-      and dpNeeds.contains(`steer(workstream: "fab/chief/dp"`)
-      and !dpNeeds.contains(`answerQuestion(id: "fab/chief/dp:Q-1"`)
-  }
-  let dpRefused = f.answerQuestion(id: "fab/chief/dp:Q-1", answer: "Deliver") rescue { err: Error! => err.message }
-  assert(message: dpRefused) { dpRefused.contains("UI only") and dpRefused.contains("Delivery Preview") }
 
   checkChiefHistory()
   [ov, w, n, after.split("RECENT EVENTS")[0]!].join("\n\n────────\n\n")

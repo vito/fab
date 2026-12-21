@@ -325,7 +325,7 @@ receivedNeeds : List Need -> Model -> ( Model, Cmd Msg )
 receivedNeeds needs model =
     let
         ( syncedCards, previewCmd ) =
-            Needs.sync needs model.cards |> Needs.loadPreviews needs
+            ( Needs.sync needs model.cards, Cmd.none )
 
         fresh = { model | needs = needs, cards = syncedCards, jumpTarget = "" }
         target = model.jumpTarget
@@ -1001,9 +1001,6 @@ needText n =
             , if q.kind == "failed" then
                 "Retry or abandon"
 
-              else if q.kind == "delivery-preview" then
-                "Delivery preview"
-
               else
                 "Factory question"
             )
@@ -1345,11 +1342,10 @@ workDetail shared w =
         ]
 
 
--- Open PRs survive a steer. Until delivery the last gate round can
--- still refer to the old head. An incomplete round has no entry.
+-- A skipped handoff keeps the previous round for history only.
 deliveryVerdict : Summary -> Maybe String
 deliveryVerdict w =
-    if w.ws.phase == "deliver" then
+    if w.ws.phase == "deliver" && w.publication /= "No code changes" then
         Dict.get w.round.gate w.verdicts
 
     else

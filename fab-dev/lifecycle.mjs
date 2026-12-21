@@ -144,10 +144,10 @@ try {
   await selectRepo();
   const trace = JSON.parse(process.env.TRACE_PHASES);
   const frames = [/adopted/, /Builder/, /Lee.*Jo.*42.*Automatic kick-back/s, /"Lee, Jo"/, /PASS/,
-    /Open draft/, /Mark ready & merge on GitHub/, /Merged/, /docs\/help.*Ready/s, /#42 in history.*blocked/s];
+    /Mark ready/, /Merge on GitHub/, /Merged/, /docs\/help.*Ready/s, /#42 in history.*blocked/s];
   assert.equal(trace.length, frames.length);
   for (const [i, expected] of frames.entries()) {
-    await press(({0:'Start', 7:'Mark ready & merge on GitHub', 9:'Steer · add refunds'})[i] || 'Next frame');
+    await press(({0:'Start', 7:'Merge on GitHub', 9:'Steer · add refunds'})[i] || 'Next frame');
     await phase(trace[i]);
     assert.match(await activity.innerText(), expected);
     assert.equal(await guide.locator('.origin .evidence:visible').count(), Number(i === 8));
@@ -178,7 +178,8 @@ try {
     }));
     assert.equal(paths.length, await guide.locator('.cause:visible').count());
     assert(await guide.locator('.hold').innerText());
-    if (from === 'deliver') assert.match(await guide.locator('.hold').innerText(), /ready PR.*Convert to draft before Retry/);
+    if (from === 'gate') assert.match(await guide.locator('.hold').innerText(), /skip review without marking drafts ready/);
+    if (from === 'deliver') assert.match(await guide.locator('.hold').innerText(), /Already-ready PRs stay ready/);
     for (const p of paths) {
       assert.equal(p.from, from);
       assert(p.drawn, `${from} → ${p.to} disconnected`);
@@ -215,19 +216,18 @@ try {
     await phase('gate');
     await press(action);
     await phase(to);
-    if (to === 'abandoned') await dropped('gate', 'Stop');
-    if (to === 'deliver') await override('Accept risk · BLOCK');
+    if (to === 'abandoned') await dropped('gate', 'Abandon');
+    if (to === 'deliver') await override('Owner choice · BLOCK');
     if (to === 'build') assert((await pathLabels()).includes('Kick back'));
   }
   const pullUrl = number => `https://github.com/sample/atlas/pull/${number}`;
-  for (const [action, number] of [['Reopen', 42], ['Open a new PR', 43]]) {
+  for (const [action, number] of [['Retry after reopening', 42]]) {
     await press('PR closed');
     assert.equal(await activity.locator('.chip-closed').innerText(), 'atlas #42');
     await press(action);
     await phase('deliver');
-    if (action === 'Open a new PR') await press('Next frame');
-    assert.equal(await activity.locator('.chip-draft').innerText(), `atlas #${number}`);
-    await press('Mark ready & merge on GitHub');
+    assert.equal(await activity.locator('.chip-open').innerText(), `atlas #${number}`);
+    await press('Merge on GitHub');
     await press('Next frame');
     await phase('done');
     assert.equal(await guide.locator('.origin .evidence').innerText(), `sample/atlas#${number}`);
@@ -236,7 +236,6 @@ try {
     await press('Workstreams');
   }
   for (const [scenario, action, to] of [['Waiting on you','Yes','build'], ['No verdict','Rerun the gate','gate'],
-      ['No verdict','Deliver anyway as a draft','deliver'],
       ['PR closed','Abandon','abandoned'], ['Failure','Retry','build'], ['Failure','Abandon','abandoned']]) {
     await press(scenario);
     if (action === 'Yes') await choose(action); else await press(action);
@@ -244,11 +243,6 @@ try {
     if (scenario === 'PR closed' && to === 'abandoned') await dropped('deliver','Abandon');
     if (scenario === 'Failure' && to === 'abandoned') await dropped('failed','Abandon');
     if (action === 'Retry') assert.equal(await edge('failed','build').count(), 1);
-    if (scenario === 'No verdict' && to === 'deliver') {
-      await override('No verdict · deliver');
-      await press('Next frame');
-      await override('No verdict · deliver');
-    }
     if (action === 'Yes') {
       await activity.getByRole('img', {name:'DECISION'}).waitFor();
       assert.match(await activity.innerText(), /Include cancelled orders\?.*Yes/s);
@@ -326,7 +320,7 @@ try {
   await press('Workstreams');
   await phase('build');
   for (let i = 0; i < 3; i++) await press('Next frame');
-  await press('Mark ready & merge on GitHub');
+  await press('Merge on GitHub');
   await press('Next frame');
   for (const chapter of ['Notes', 'Scopes', 'Workstreams']) {
     await press(chapter);
@@ -337,7 +331,7 @@ try {
   assert.match(await activity.innerText(), /Brief · add refunds/);
   assert.equal(await guide.locator('.origin .evidence').count(), 0);
   for (let i = 0; i < 3; i++) await press('Next frame');
-  await press('Mark ready & merge on GitHub');
+  await press('Merge on GitHub');
   await press('Next frame');
   await phase('done');
   await press('Notes');

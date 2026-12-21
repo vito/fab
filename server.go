@@ -72,8 +72,6 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("POST /v1/workstreams/{ws}/steer/images", s.needRunner(s.steer))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/tick", s.needRunner(s.tick))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/adopt", s.needRunner(s.adopt))
-	mux.HandleFunc("GET /v1/workstreams/{ws}/delivery-preview", s.needRunner(s.deliveryPreview))
-	mux.HandleFunc("POST /v1/workstreams/{ws}/delivery-preview", s.needRunner(s.deliveryPreview))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/abandon", s.needRunner(s.abandon))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/abandon", s.needRunner(s.abandon))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/upgrade", s.needRunner(s.previewUpgrade))
@@ -282,7 +280,7 @@ func storeError(w http.ResponseWriter, err error) {
 		httpError(w, http.StatusNotFound, err)
 	case errors.Is(err, errDispatchChoice):
 		httpError(w, http.StatusBadRequest, err)
-	case errors.Is(err, ErrAnswered), errors.Is(err, errQuestionChanged), errors.Is(err, errAbandoned), errors.Is(err, errPreviewAbandon), errors.Is(err, errPreviewDelivery):
+	case errors.Is(err, ErrAnswered), errors.Is(err, errQuestionChanged), errors.Is(err, errAbandoned), errors.Is(err, errPreviewAbandon):
 		httpError(w, http.StatusConflict, err)
 	default:
 		log.Printf("api: %v", err)
@@ -352,6 +350,7 @@ type WorkstreamSummary struct {
 	PRs           []json.RawMessage `json:"prs"`   // state.prs, verbatim
 	Round         json.RawMessage   `json:"round"` // state.round, verbatim
 	Gates         []GateSummary     `json:"gates"`
+	Publication   string            `json:"publication,omitempty"`
 	// Blocked: its TASK note is held up (derived: an open blocking
 	// question in its scope, or an unresolved blockedBy); BlockedOn says
 	// by what.
@@ -406,9 +405,10 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 	out := make([]WorkstreamSummary, len(wss))
 	for i, ws := range wss {
 		var st struct {
-			PRs   []json.RawMessage `json:"prs"`
-			Round json.RawMessage   `json:"round"`
-			Gates []GateSummary     `json:"gates"`
+			PRs         []json.RawMessage `json:"prs"`
+			Round       json.RawMessage   `json:"round"`
+			Gates       []GateSummary     `json:"gates"`
+			Publication string            `json:"publication"`
 		}
 		json.Unmarshal(states[ws.ID], &st)
 		if st.Gates == nil {
@@ -420,7 +420,7 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 		if st.Round == nil {
 			st.Round = json.RawMessage("{}")
 		}
-		out[i] = WorkstreamSummary{Workstream: ws, Agents: []AgentRow{}, PRs: st.PRs, Round: st.Round, Gates: st.Gates,
+		out[i] = WorkstreamSummary{Workstream: ws, Agents: []AgentRow{}, PRs: st.PRs, Round: st.Round, Gates: st.Gates, Publication: st.Publication,
 			Blocked: x.Blocked(ws.ID), BlockedOn: x.Blockers(ws.ID), ScopeLinks: scopeLinks[ws.ID]}
 		for _, a := range agents {
 			if a.WS == ws.ID {

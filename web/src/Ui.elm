@@ -437,8 +437,7 @@ prChip pr =
         pullBadge (\attrs -> a (href pr.url :: target "_blank" :: rel "noopener" :: attrs)) pr
 
     else
-        span [ class "chip chip-planned", title (pr.branch ++ ": no pull request yet") ]
-            [ icon Icon.gitBranch, text (String.split "/" pr.branch |> List.reverse |> List.head |> Maybe.withDefault "branch") ]
+        none
 
 
 verdict : String -> Html msg

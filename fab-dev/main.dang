@@ -113,20 +113,6 @@ type FabDev {
   }
 
   """
-  Exercise the post-gate Delivery Preview card in Needs You and on the
-  workstream page (Deliver, Steer, stale-preview 409 conflict, Abandon modal)
-  across desktop and narrow mobile viewports.
-  """
-  deliveryPreviewWeb(source: Workspace!): Void @check {
-    print(browser
-      .withFile("delivery-preview.mjs", source.file("fab-dev/delivery-preview.mjs"))
-      .withServiceBinding("fab", demo(source, settle: "200ms", instance: Random.string))
-      .withExec(["node", "delivery-preview.mjs"])
-      .stdout)
-    null
-  }
-
-  """
   Completed and incomplete gate histories for review and follow-up checks.
   """
   findingsDemo(source: Workspace!): Service! {
@@ -414,7 +400,7 @@ type FabDev {
 
   """
   Two automatic kick-backs, then wait for the owner: continue with
-  guidance, accept the risk and deliver a draft, or stop.
+  guidance, override, leave in draft or abandon.
   """
   factoryKickBacks(source: Workspace!): Void @check {
     print(
@@ -448,9 +434,20 @@ type FabDev {
     null
   }
 
-  factoryNoPlan(source: Workspace!): Void @check {
-    print(checkFactoryNoPlan(factory(ws: source)))
+  factoryFooter(source: Workspace!): Void @check {
+    print(checkPublicFindings(factory(ws: source)))
     null
+  }
+
+  factoryHandoff(source: Workspace!): Void @check {
+    checkHandoff(factory(ws: source))
+    checkSettlement(source, factory(ws: source))
+    checkFactoryRespawns(factory(ws: source))
+    null
+  }
+
+  factoryDrafts(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    checkDrafts(source)
   }
 
   factoryResults(source: Workspace!): Void @check {
@@ -478,55 +475,6 @@ type FabDev {
     checkSteerImages(source, demo(source, settle: "1h", instance: Random.string))
   }
 
-  """
-  Delivery lasts until the owner merges: open waits, merged is done, closed
-  asks (reopen, abandon); a later round rewrites the open pull request.
-  """
-  factoryDelivery(source: Workspace!): Void @check {
-    print(checkFactoryDelivery(factory(ws: source)))
-    null
-  }
-
-  """
-  A stack of pull requests: the builder's plan checked, its layers
-  delivered bottom-up on each other, "Depends on" where stacks are off,
-  done when every layer merged.
-  """
-  factoryStack(source: Workspace!): Void @check {
-    print(checkFactoryStack(factory(ws: source)))
-    null
-  }
-
-  """
-  Patch-style delivery ops, cross-fork external PRs, topological delivery,
-  single-linear-chain enforcement, explicit close, partial-delivery resume,
-  and PR adoption.
-  """
-  factoryPatchOps(source: Workspace!): Void @check {
-    print(checkFactoryPatchOps(factory(ws: source)))
-    null
-  }
-
-  """
-  Post-gate Delivery Preview policy classification (auto-deliver vs pause for
-  approval across owned/external, draft/ready, preserve, and unassigned PRs),
-  confirmation, steer back to build, and abandon.
-  """
-  factoryDeliveryPreview(source: Workspace!): Void @check {
-    print(checkFactoryDeliveryPreview(factory(ws: source)))
-    null
-  }
-
-  """
-  Operation-aware Gate scoping (incremental external delta, partial-stack lower
-  layer omission, rebase git range-diff, metadata-only finder bypass) and
-  review-only workstream entry (intake -> gate -> done with zero GitHub writes,
-  plus steering afterward into build).
-  """
-  factoryGateScopingAndReviewOnly(source: Workspace!): Void @check {
-    print(checkFactoryGateScopingAndReviewOnly(factory(ws: source), source))
-    null
-  }
 
   """
   Internal helper invoked inside an isolated prompt-queued engine session by
@@ -559,68 +507,11 @@ type FabDev {
   }
 
   """
-  The pull requests' footer: Dagger Cloud trace links, every gate round's
-  findings with how each was addressed, "Built by fab"; never the brief,
-  never a link to fab.
-  """
-  factoryFooter(source: Workspace!): Void @check {
-    print(checkFactoryFooter(factory(ws: source)))
-    print(checkStackFooters(factory(ws: source)))
-    print(checkPublicFindings(factory(ws: source)))
-    null
-  }
-
-  """
-  The delivery and report tools fab gives its agents refuse bad plans,
-  answers and reports.
-  """
-  factoryTools(source: Workspace!): Void @check {
-    print(checkFactoryTools(source))
-    null
-  }
-
-  """
-  Rewriting an open pull request, against a fake gh: the base changes
-  only when it differs, a stacked one keeps its base and gets its title
-  and body, and a gh failure says what gh said.
-  """
-  factoryGhEdits(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
-    print(checkFactoryGhEdits(source))
-    null
-  }
-
-  """
-  Images a pull request body references: carried per-PR to a real fab (`fab serve
-  --demo`) by openPullRequest, read back; fakes and missing files refused.
-  """
-  factoryImages(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
-    print(checkFactoryImages(source))
-    null
-  }
-
-  """
-  Direct plan, answer and report submissions with no agent messages.
-  """
-  factoryHandoff(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
-    print(checkFactoryHandoff(source))
-    null
-  }
-
-  """
   The final report: the reporter's report becomes report.html; none is
   noted; a later round gets a new one.
   """
   factoryReport(source: Workspace!): Void @check {
     print(checkFactoryReport(factory(ws: source)))
-    null
-  }
-
-  """
-  Respawns: a tick in intake retries the builder's spawn; a kick-back to a
-  builder whose session ended goes to a new one.
-  """
-  factoryRespawns(source: Workspace!): Void @check {
-    print(checkFactoryRespawns(factory(ws: source)))
     null
   }
 
@@ -771,7 +662,8 @@ type FabDev {
   decisions, read from a fab the probe serves; under a recorded model
   (recording/…) the builder loads its tools, then, under a recording
   chosen as the workstream's model (not the session's default), calls
-  writeNote and openPullRequest for real. Verify both in the ledger.
+  writeNote and openPullRequest. Verify the note in the ledger and the
+  scoped refusal on the base branch, without writing to GitHub.
   """
   holderSpawnsBuilder(
     source: Workspace!,

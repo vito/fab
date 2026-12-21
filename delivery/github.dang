@@ -1,0 +1,258 @@
+# A receipt deliberately cannot execute a write: no proposed text, close
+# comment, credentials or source ref. The marker distinguishes our lost
+# create response from a different PR on the same branch.
+type Receipt {
+  key: String!
+  kind: String!
+  actor: String!
+  target: Remote!
+  sha: String! = ""
+  digests: [String!]! = []
+  fields: [String!]! = []
+  uploads: [Int!]! = []
+  rewrite: Boolean! = false
+  observed: Remote = null
+  rejected: Boolean! = false
+}
+
+type Inventory {
+  attempt: String!
+  prs: [Remote!]! = []
+  receipts: [Receipt!]! = []
+}
+
+type Remote {
+  partial: String! = ""
+  repo: String!
+  headRepo: String! = ""
+  branch: String!
+  base: String! = ""
+  baseOid: String! = ""
+  number: Int = null
+  url: String = null
+  head: String! = ""
+  title: String! = ""
+  body: String! = ""
+  draft: Boolean! = false
+  state: String! = ""
+  author: String! = ""
+  assigned: Boolean = null
+  createdHere: Boolean! = false
+  createdBranch: Boolean = null
+  retired: Boolean! = false
+}
+
+let matches(p: Remote!, selector: String!): Boolean! {
+  let n = toString(p.number ?? 0)
+  selector == p.branch or selector == "#" + n or selector == p.repo + "#" + n or selector.trimSuffix("/") == p.url
+}
+
+let checked(expected: Remote!, actual: Remote!, exact: Boolean! = true): Remote! {
+  if (actual.number != expected.number or actual.repo.toLower != expected.repo.toLower or actual.branch != expected.branch or actual.headRepo.toLower != expected.headRepo.toLower) {
+    raise "PR identity changed; verify assignment"
+  }
+  if (exact and (actual.head != expected.head or actual.base != expected.base or actual.state != "OPEN")) {
+    raise `PR drift on ${expected.branch}: expected ${expected.head} -> ${expected.base}, observed ${actual.state} ${actual.head} -> ${actual.base}`
+  }
+  actual.assigned = expected.assigned
+  actual.createdHere = expected.createdHere
+  actual.createdBranch = expected.createdBranch
+  actual.retired = expected.retired
+  actual
+}
+
+let needsConfirmation(p: Remote!, actor: String!, kind: String!): Boolean! {
+  if (!p.createdHere and p.assigned != true) {
+    raise `assign this PR first: have the owner verify ${p.repo}#${p.number!} and POST {"pr":"#${p.number!}"} to the workstream's /adopt endpoint before steering`
+  }
+  actor == "" or p.author.toLower != actor.toLower or (kind == "close" and (!p.createdHere or !p.draft))
+}
+
+let authorize(p: Remote!, actor: String!, kind: String!, key: String!, detail: String!): Void {
+  if (needsConfirmation(p, actor, kind)) {
+    let text = `Allow ${actor} to ${kind} ${p.repo}#${p.number!} by ${p.author} (${p.headRepo}:${p.branch}@${p.head})? ${detail} [${key}]`
+    let answer = prompt(text, key: key).withChoice("deny", "Cancel").withChoice("allow", "Allow this operation").choice
+    if (answer.choice != "allow") { raise "operation not approved" }
+  }
+  null
+}
+
+let startMarker = "<!-- fab:footer:start -->"
+let endMarker = "<!-- fab:footer:end -->"
+let existingFooter(body: String!): String! {
+  if (!body.contains(startMarker)) { return "" }
+  let rest = body.split(startMarker)
+  if (rest.length != 2 or rest[1]!.split(endMarker).length != 2) { raise "ambiguous managed footer; inspect PR body" }
+  "\n\n" + startMarker + rest[1]!.split(endMarker)[0]! + endMarker
+}
+
+let run(c: Container!, script: String!): String! {
+  let result = c.withEnvVariable("INVOCATION", Random.string)
+    .withExec(["sh", "-c", "export GH_TOKEN=$(printf %s \"$GH_TOKEN\" | tr -d '[:space:]'); sh -ec \"$1\" || exit 1", "sh", script], expect: ReturnType.ANY)
+  if (result.exitCode != 0) { raise "GitHub: " + result.stderr.trimSpace.truncate(1200) }
+  result.stdout.trimSpace
+}
+
+let readPR(c: Container!, n: Int!): Remote! {
+  JSON.decode(run(c.withEnvVariable("NUM", toString(n)), readScript)) :: Remote!
+}
+
+let readScript = '''
+  gh api "repos/$REPO/pulls/$NUM" --jq '{repo:.base.repo.full_name,headRepo:(.head.repo.full_name // ""),number,url:.html_url,branch:.head.ref,head:.head.sha,base:.base.ref,baseOid:.base.sha,draft,author:(.user.login // ""),title,body:(.body // ""),state:(if .merged then "MERGED" else (.state|ascii_upcase) end)}'
+'''
+
+# The PR resource may lag a push or retain a deleted head.
+let verifyRefs(c: Container!, p: Remote!): Void {
+  if (p.head == "" or branchHead(c, p) != p.head) { raise `Head ${p.branch} moved since Gate or assignment` }
+  if (p.baseOid != "") {
+    let base = Remote(repo: p.repo, headRepo: p.repo, branch: p.base)
+    if (branchHead(c, base) != p.baseOid) { raise `Base ${p.base} moved since Gate or assignment` }
+  }
+  null
+}
+
+let verifyOpen(c: Container!, prs: [Remote!]!): [Remote!]! {
+  prs.map { p =>
+    let live = checked(p, readPR(c, p.number!))
+    if (live.author != p.author or live.baseOid != p.baseOid or p.baseOid == "") { raise "stack changed before publication" }
+    verifyRefs(c, live)
+    live
+  }
+}
+
+let branchHead(c: Container!, p: Remote!): String! {
+  run(c.withEnvVariable("HR", p.headRepo).withEnvVariable("BR", p.branch), '''
+    set -o pipefail
+    gh api "repos/$HR/git/matching-refs/heads/$BR" | jq -r '.[] | select(.ref == ("refs/heads/" + env.BR)) | .object.sha'
+  ''')
+}
+
+# Hash requested fields independently: gh may write the title/base even
+# when no upload succeeds. The same image linked twice must have the same
+# hosted URL, so normalize each reference to its first occurrence.
+let metadataDigests(r: Receipt!, base: String!, title: String!, body: String!, sending: Boolean! = false): [String!]! {
+  if (!r.uploads.isEmpty) {
+    let seen: [String!]! = []
+    let i = -1
+    body = body.rewriteMatches(imageRef) { m =>
+      i += 1
+      let dest = m.captures[1]!
+      if (r.uploads.contains(i) and (sending or dest.containsMatch(`^https://[^/]+/.+`))) {
+        seen += [dest]
+        m.captures[0]! + `upload:${seen.indexOf(dest)!}` + m.captures[2]!
+      } else { m.string }
+    }
+  }
+  r.fields.map { field =>
+    let value = if (field == "base") { base } else if (field == "title") { title } else { body }
+    directory.withNewFile(field, value).file(field).digest
+  }
+}
+
+let checkMetadata(r: Receipt!, live: Remote!): Remote! {
+  let actual = metadataDigests(r, live.base, live.title, live.body)
+  if (r.digests == actual) { return live }
+  let before = r.target
+  let missing: [String!]! = []
+  let applied = r.kind == "open" or (!r.uploads.isEmpty and live.body.contains(attachmentMarker(r.key)))
+  r.fields.each { field, i =>
+    if (r.digests[i] != actual[i]) {
+      missing += [field]
+    } else if ((field == "title" and before.title != live.title) or
+               (field == "base" and before.base != live.base) or
+               (field == "body" and before.body != live.body)) {
+      applied = true
+    }
+  }
+  if (applied) {
+    live.partial = `Partial ${r.kind} on ${live.repo}#${live.number!}: inspect GitHub and correct ${missing.join(", ")} with updatePullRequest. Preserve successful fields and uploaded URLs.`
+    return live
+  }
+  raise `Unresolved update to ${live.repo}#${live.number!}: the requested metadata has not been confirmed.`
+}
+
+let attachmentMarker(key: String!): String! { `<!-- attachment-edit:${key} -->` }
+
+let observeReceipt(c: Container!, receipt: Receipt!): Remote {
+  if (receipt.rejected) { return null }
+  if (receipt.observed != null) { return receipt.observed }
+  let p = receipt.target
+  if (receipt.kind == "open") {
+    let n = run(c.withEnvVariable("MARKER", "<!-- draft:" + receipt.key + " -->")
+      .withEnvVariable("SPEC", p.headRepo.split("/")[0]! + ":" + p.branch), '''
+      set -o pipefail
+      gh api -X GET "repos/$REPO/pulls" -f state=all -f head="$SPEC" | jq -r '.[] | select((.body // "") | contains(env.MARKER)) | .number'
+    ''')
+    if (n == "") {
+      raise `Unresolved create on ${p.headRepo}:${p.branch}. Retry reads GitHub again; it does not create another PR. Verify any same-branch PR manually. If the original description was replaced, restore its marker <!-- draft:${receipt.key} --> only on the verified original draft.`
+    }
+    p.number = n.toInt
+    let found = checked(p, readPR(c, p.number!), false)
+    if (found.author.toLower != receipt.actor.toLower or !found.body.contains("<!-- draft:" + receipt.key + " -->")) { raise "cannot identify created draft" }
+    found.createdHere = true
+    if (!receipt.uploads.isEmpty) { return checkMetadata(receipt, found) }
+    return found
+  }
+  if (p.number == null) {
+    if (branchHead(c, p) != receipt.sha) { return null }
+    p.head = receipt.sha
+    return p
+  }
+  let live = checked(p, readPR(c, p.number!), false)
+  if (receipt.kind == "push") {
+    let ref = branchHead(c, p)
+    if (ref != receipt.sha or live.head != receipt.sha) {
+      raise `Unresolved push on ${p.headRepo}:${p.branch}: expected ${receipt.sha}, branch ${ref}, PR ${live.head}. Retry to refresh both.`
+    }
+  }
+  if (receipt.kind == "update") { return checkMetadata(receipt, live) }
+  if (receipt.kind == "close") {
+    if (live.state != "CLOSED") { raise `Unresolved close on ${p.repo}#${p.number!}: ${live.state}. Check GitHub before deciding whether to close.` }
+    live.retired = true
+  }
+  live
+}
+
+let validateImages = '''
+  for image in $IMAGES; do
+    ext=$(printf '%s' "${image##*.}" | tr A-Z a-z)
+    header=$(od -An -tx1 -N12 "$image" | tr -d '[:space:]')
+    case "$ext:$header" in
+      png:89504e470d0a1a0a*|jpg:ffd8ff*|jpeg:ffd8ff*|gif:474946383761*|gif:474946383961*|webp:52494646????????57454250) ;;
+      *) echo "Not a matching image: $image" >&2; exit 1 ;;
+    esac
+  done
+'''
+
+let editScript = '''
+  set --
+  for image in $IMAGES; do set -- "$@" --attach "$image"; done
+  if [ "$KIND" = open ]; then
+    gh pr create --draft --repo "$REPO" --head "$SPEC" --base "$BASE" --title "$TITLE" --body-file /body "$@"
+  elif [ "$KIND" = close ]; then
+    gh pr close "$NUM" --repo "$REPO" --comment "$REASON"
+  else
+    if [ -n "$BASE" ]; then set -- "$@" --base "$BASE"; fi
+    if [ -n "$TITLE" ]; then set -- "$@" --title "$TITLE"; fi
+    if [ -f /body ]; then set -- "$@" --body-file /body; fi
+    if [ "$#" -gt 0 ]; then gh pr edit "$NUM" --repo "$REPO" "$@"; fi
+  fi
+'''
+
+let linkScript: String! = '''
+  GH_TOKEN=$(printf '%s' "$GH_TOKEN" | tr -d '[:space:]')
+  export GH_TOKEN
+  export GH_REPO="$REPO"
+  cd "$(mktemp -d)"
+  gh extension install github/gh-stack >/dev/null 2>&1 || true
+  set +e
+  out=$(gh stack link --base "$BASE" $URLS 2>&1)
+  code=$?
+  if [ "$code" -eq 0 ]; then
+    echo linked
+  elif [ "$code" -eq 9 ]; then
+    echo unsupported
+  else
+    printf 'exit %s: %s\n' "$code" "$out" | tr '\n' ' ' | cut -c1-300
+  fi
+'''

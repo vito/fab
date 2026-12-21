@@ -14,10 +14,10 @@ in `factory/types.dang`.
 `step(state, event, provenance?, observed?)` runs in three parts:
 
 1. **Observe** (`main.dang`): effects only. Spawn or read the builder, read
-   its plan and answers from the runner's delivery snapshot, read branch heads, run the gate,
-   open or read PRs, spawn or read the reporter. The result is an `Observed`.
+   its write receipts and answers from the runner's delivery snapshot, read branch heads, run the gate,
+   publish or read PRs, spawn or read the reporter. The result is an `Observed`.
 2. **Decide** (`rules.dang`): pure functions from (state, event, observed) to
-   a result. No engine calls, except the plan rules shared with `delivery/`.
+   a result. No engine calls.
 3. **Deliver:** send the messages the decision asks for (kick-backs, steers,
    retries).
 
@@ -79,7 +79,7 @@ in the README. Explain shortcuts in context.
 
 - **Builder** (`spawnBuilder`): bound to `git(repo).ref(head).asWorkspace`.
   - Expertise from the tools workspace: `dag://editor/agent`,
-    `dag://committer/agent`.
+    `dag://committer/readonly` (scoped `push` comes from delivery).
   - Read-only GitHub, from `builderGithub`.
   - `notes(fab:, scope: <ws path>, labels: ["branch:…"])` (note ids
     relative to the workstream's path) and `delivery(workstream:, fab:)`
@@ -94,7 +94,7 @@ in the README. Explain shortcuts in context.
   for a new agent and `event.delivery` with accepted submissions. Bind the
   grant in the delivery constructor, never in the prompt or state. Tools
   use callback.request with an invocation nonce. Inspect transcripts for
-  context only. Check `fab-dev/{factory-handoff,delivery-web,test}`.
+  context only. Check `fab-dev/{factory-drafts,delivery-web,test}`.
 - **Gate:** `reviewer/`'s gate, which reports its finder and editor handles,
   which the step returns as `agents` with `r<N>/` names.
 - **Reading agents:** `Dagger.agent(handle:)` gives state, messages
@@ -130,7 +130,8 @@ the factory decides what happens next.
 ## Answering a kick-back
 
 Answer each assigned finding with `answerFinding`, even as a replacement
-builder. Don't answer historical rounds. Compare against the merge base:
+builder. Call `submitForReview` after the answers and verification, even
+for a no-code repair. Don't answer historical rounds. Compare against the merge base:
 fix regressions from this work or an earlier fix (`FIXED`, pushed SHA),
 decline incorrect findings or noise (`DECLINED`, reason, no TASK), and
 defer worthwhile independent issues unless essential or explicitly requested.
@@ -152,6 +153,6 @@ dagger check fab-dev/holder-spawns-builder-check   # real spawn, isolated engine
 dagger check fab-dev/notes-module fab-dev/notes-host-tunnel fab-dev/scopes-api
 ```
 
-Add a canned case for every new rule, a fake-`gh` case (`Factory.pullWith`)
+Add a canned case for every new rule, a fake-`gh` case (`Factory.deliverWith`)
 for every new gh behaviour, and a real-path case whenever agent composition
 changes.

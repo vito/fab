@@ -26,9 +26,10 @@ paths to check, even if all three use the same `gh` login:
   organization SSO for private repos) and permission to open and edit PRs.
   It also supplies agents' read-only `gh` tools. A Git helper or SSH agent
   alone doesn't authenticate a private Dagger checkout.
-- **Builder pushes:** configure Git to push to the target's HTTPS origin.
-  If you rewrite pushes to SSH, ensure the service user has working SSH
-  authentication. Never put credentials in a URL, brief or conversation.
+- **Builder pushes:** the scoped push tool uses the same factory credential
+  for actor verification and HTTPS Git writes. Grant contents write access
+  in the push repository (including forks). Never put credentials in a URL,
+  brief or conversation.
 - **Host:** keep `gh` logged in for merge polling, checking pushed heads
   on upgrade and optional GitHub cleanup. `fab serve --gh` selects the
   polling command.
@@ -53,7 +54,7 @@ even when the agent's `gh` tools are read-only.
 ## Decide what needs approval
 
 Check the generated `[[prompts.rules]]` before starting work. By default
-Fab answers `git-push` approvals for the committer's `fab/<workstream>/*`
+Fab answers `git-push` approvals for the builder's `fab/<workstream>/*`
 branches in that workstream's repo. This doesn't cover a separate remote
 approval (`git-push-remote`) or a force-push prompt. To disable the rule,
 remove its block, not the file: a missing file restores defaults at startup.
