@@ -530,6 +530,17 @@ try {
     assert((await row(id).innerText()).includes(verdict));
     assert.equal(await card(id).locator('.tags').innerText(), `Gate: ${verdict}`);
   }
+  // A skip keeps round 3 in history, not as this handoff's verdict.
+  for (const id of ['export', 'import']) {
+    workstreams.find(w => w.id === `atlas/${id}`).publication = 'No code changes';
+  }
+  await refresh();
+  for (const [id, number] of [['export', 21], ['import', 22]]) {
+    await row(id).getByText(`#${number} · no verdict`, {exact:true}).waitFor();
+    await row(id).click();
+    assert.equal(await card(id).locator('.tags').innerText(), 'Gate: no verdict');
+    assert.equal(await page.locator(`[data-card="atlas/${id}"] .floor-pr`).innerText(), `#${number} · no verdict`);
+  }
   assert.doesNotMatch(await column.innerText(), /ready to merge/i);
   await page.setViewportSize({width: 375, height: 800});
   await page.getByRole('dialog', {name:'Details'}).getByLabel('Close', {exact:true}).click();

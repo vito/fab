@@ -108,6 +108,25 @@ type wsDetail struct {
 	ResultsSince string `json:"resultsSince"`
 }
 
+func TestSkippedDeliverySummary(t *testing.T) {
+	st := openTestStore(t)
+	if _, _, err := st.CreateWorkstream(t.Context(), Workstream{ID: "rename", Title: "Rename", Repo: "sample/atlas"}); err != nil {
+		t.Fatal(err)
+	}
+	const state = `{"round":{"gate":1},"gates":[{"round":1,"verdict":"PASS"}],"publication":"No code changes"}`
+	if _, err := st.db.Exec(`UPDATE workstreams SET phase='deliver',state=? WHERE id='rename'`, state); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(Handler(st, &Runner{Store: st}))
+	defer srv.Close()
+	var list struct{ Workstreams []WorkstreamSummary }
+	call(t, srv, "GET", "/v1/workstreams", nil, 200, &list)
+	w := list.Workstreams[0]
+	if w.Publication != "No code changes" || len(w.Gates) != 1 || w.Gates[0] != (GateSummary{Round: 1, Verdict: "PASS"}) {
+		t.Fatalf("missing skip marker or prior verdict: %+v", w)
+	}
+}
+
 func TestAPIWorkstreamLifecycle(t *testing.T) {
 	srv, r, e := apiServerWith(t)
 

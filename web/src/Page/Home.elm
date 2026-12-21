@@ -1342,11 +1342,10 @@ workDetail shared w =
         ]
 
 
--- Open PRs survive a steer. Until delivery the last gate round can
--- still refer to the old head. An incomplete round has no entry.
+-- A skipped handoff keeps the previous round for history only.
 deliveryVerdict : Summary -> Maybe String
 deliveryVerdict w =
-    if w.ws.phase == "deliver" then
+    if w.ws.phase == "deliver" && w.publication /= "No code changes" then
         Dict.get w.round.gate w.verdicts
 
     else
