@@ -134,6 +134,7 @@ let checkChiefSkills(source: Workspace!, svc: Service!): Void {
   ["every TASK you compose or revise", "kick-backs and retry guidance",
     "compare the actual tool arguments", "omit one of our examples",
     "behavior tables, repro steps and checks", "include it as such",
+    "Label it as proposed unless the owner adopted it",
     "preserve unaffected requirements and owner edits", "when to stop and ask",
     "supplied wording verbatim", "start an accepted TASK unchanged"].each { phrase =>
     assert(message: "missing chief instruction: " + phrase) { prompt.contains(phrase) }

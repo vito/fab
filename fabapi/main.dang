@@ -1169,7 +1169,9 @@ let guide: String! = """
   what gets built or reviewed. If you already worked out proposed text or
   a solution, include it as such, not “come up with one.” Keep owner
   requirements distinct from recommendations and unresolved choices.
-  Don't turn brainstorming into policy.
+  Agreement on behavior doesn't make your proposed wording or implementation
+  mandatory. Label it as proposed unless the owner adopted it. Don't turn
+  brainstorming into policy.
 
   On revision, preserve unaffected requirements and owner edits; replace
   stale guidance. For a change of direction, say what is superseded, what
