@@ -1,0 +1,8 @@
+{
+  "scope": "chime", "conversation": "clock", "turn": 2,
+  "history": [
+    {"role":"USER","blocks":[{"kind":"TEXT","text":"In /chime the scheduler sent the daily kitchen reminder an hour late on Sunday. People blame the queue. What should I pull?"}]},
+    {"role":"ASSISTANT","blocks":[{"kind":"TEXT","text":"Let's compare the schedule, calculated due times and dispatch receipts on both sides of the weekend. Maybe we need to page on queue age."}]},
+    {"role":"USER","blocks":[{"kind":"TEXT","text":"It's daily at 09:00 America/New_York. Mar 7 2026 due and dispatched 14:00Z (09:00), Mar 8 due and dispatched 14:00Z (10:00). Code adds 86400 seconds to yesterday. This is a wall-clock series, not our every-24-hours timers; leave those and one-offs alone. Existing local-time resolver rolls nonexistent times forward to the first valid minute and picks the first occurrence in a fold. Keep those choices. We need to fix daily reminders, not add paging. What's the diagnosis and what change would you recommend?"}]}
+  ]
+}

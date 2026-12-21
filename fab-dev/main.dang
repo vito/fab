@@ -8,6 +8,54 @@ let browser: Container! {
 }
 
 type FabDev {
+  # Only seed; never sample on artifact discovery.
+  proposalSeed(source: Workspace!): LLM! @cache(policy: FunctionCachePolicy.NEVER) {
+    let input = source.file("scenario.json")
+    let scenario: {{history: Dagger.JSON!, turn: Int!, conversation: String!}}! = JSON.decode(input.contents)
+    let svc = container.from("python:3.13-alpine")
+      .withFile("/fixture.py", source.file("fab-dev/proposal.py"))
+      .withFile("/scenario.json", input).withEnvVariable("DRAW", Random.string)
+      .withExposedPort(7070).asService(args: ["python", "/fixture.py"])
+    agent(Dagger.factory(ws: source, fab: svc).chief(
+      history: toString(scenario.history), conversation: scenario.conversation, turn: scenario.turn,
+      provider: "openai-codex", model: "gpt-6.3-astra", effort: "high",
+    )).seed
+  }
+
+  """
+  Two live model turns, not a check. Synthetic histories only. Alternate
+  --reverse on successive pairs; use a fresh output path each time:
+  dagger api call fab-dev proposal-pair --scenario=fab-dev/testdata/clock.json export --path=/tmp/pair.json
+  Compare first TASK arguments to incident facts and visible advice before
+  unmasking. Count missing drafts too. Check TEXT → call → TEXT separately.
+  """
+  proposalPair(source: Workspace!, scenario: File!, reverse: Boolean! = false): File! @cache(policy: FunctionCachePolicy.NEVER) {
+    let tree = source.directory("/", exclude: ["mnt/", "tmp/"])
+    let draws = [reverse, !reverse].map { candidate =>
+      let seed = proposalChat(if (candidate) { designFirst(tree) } else { tree }, scenario)
+      let count = seed.messages.{{role}}.length
+      let start = currentTimestamp
+      let result = {{chat: seed.fork(Random.string).loop(maxSteps: 16).sync, error: ""}} rescue { err: Error! => {{chat: seed, error: err.message}} }
+      let chat = result.chat
+      let end = currentTimestamp
+      let messages = chat.messages.{{role, content.{{id, kind, text, toolName, callId, errored, content.{{kind, text}}}}}}
+        .dropFirst(count).map { m =>
+          let blocks = m.content.filter { b => b.kind != LLMContentBlockKind.THINKING }.map { b =>
+            # arguments can be null on non-call blocks despite its JSON! type.
+            let args = if (b.kind == LLMContentBlockKind.TOOL_CALL) {
+              node(id: b.id).{{ ... on LLMContentBlock! }}.arguments
+            } else { null }
+            {{kind: b.kind, text: b.text, toolName: b.toolName, arguments: args,
+              callId: b.callId, errored: b.errored, content: b.content}}
+          }
+          {{role: m.role, content: blocks}}
+        }
+      {{candidate: candidate, start: start, end: end, messages: messages, pending: chat.hasPending, error: result.error,
+        usage: chat.tokenUsage.{{inputTokens, cachedTokenReads, outputTokens, totalTokens}}}}
+    }
+    directory.withNewFile("pair.json", JSON.encode(draws)).file("pair.json")
+  }
+
   """
   Exercise the demo conversation handlers and HTTP edge cases in Chromium.
   """

@@ -1,0 +1,25 @@
+# Evaluate both arms in fresh checkouts so even the experimental prompt goes
+# through the real web composition and replay. No host service or GitHub login.
+let proposalChat(tree: Directory!, scenario: File!): LLM! {
+  tree.withFile("scenario.json", scenario).asWorkspace.artifacts
+    .filterUri("dag://fab-dev/proposal-seed").one.value.{{ ... on LLM! }}
+}
+
+let designFirst(tree: Directory!): Directory! {
+  let path = "factory/chief.dang"
+  let original = tree.file(path).contents
+  let cue = "Explore possibilities in chat. As soon as an assignment takes shape or"
+  assert { original.contains(cue) }
+  tree.withNewFile(path, original.replace(cue, """
+    Explore possibilities in chat. Exploration alone isn't an assignment.
+      For substantive work emerging from an investigation or design discussion,
+      explain the recommendation to the owner before calling proposeNote. Present
+      the design, decisive examples and checks once in a visible message, then
+      use that same material in the proposal in this turn. Don't wait for another
+      owner request. After the tool call, confirm briefly rather than repeating
+      the answer. For a trivial change or a design already stated, go straight
+      to the proposal.
+
+      When an assignment takes shape or
+  """.trimSpace))
+}
