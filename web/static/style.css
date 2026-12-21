@@ -304,6 +304,7 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .chat-document .markdown { margin-block: 14px; }
 .chat-document .row { flex-wrap: wrap; }
 .chat-history .btn.draft-jump { white-space: normal; overflow-wrap: anywhere; text-align: left; height: auto; padding-block: 6px; }
+.chat-document fieldset { margin: 0; padding: 0; border: none; min-width: 0; }
 .chat-document .need-actions { margin-block: 12px; }
 .chat-document .need-warn { display: block; margin-block: 8px; }
 .chat-document .need-warn .prose { margin-top: 4px; color: var(--fg); }

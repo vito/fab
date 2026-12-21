@@ -648,6 +648,7 @@ document.addEventListener('keydown', e => {
           // Live catches up the chat index. The new stream has no cursor,
           // so refresh the current page too, once we're listening again.
           app.ports.live.send(true);
+          app.ports.questionChange.send("");
           if (catchUp) {
             catchUp = false;
             app.ports.feed.send("resume");
@@ -657,7 +658,16 @@ document.addEventListener('keydown', e => {
           if (source === current) app.ports.live.send(false);
         };
         var kick = function (e) {
-          if (source === current) app.ports.feed.send(e.type || "message");
+          if (source !== current) return;
+          if (['note', 'note.recorded', 'note.answered'].includes(e.type)) {
+            // Only the path is needed for targeted inline question reads.
+            let path;
+            try { path = JSON.parse(e.data).data.id; } catch (_) {}
+            app.ports.questionChange.send(typeof path === 'string' ? path : '');
+          } else if (e.type === 'scope.moved' || e.type === 'deleted') {
+            app.ports.questionChange.send('');
+          }
+          app.ports.feed.send(e.type || "message");
         };
         // A new consumer can write several events in the same batch.
         let needsTimer;

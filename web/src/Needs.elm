@@ -21,6 +21,8 @@ module Needs exposing
     , labeledChoices
     , readerAnswer
     , inlineAnswer
+    , showingAnswer
+    , answerAccepted
     , openQuestion
     , deleteNote
     , cardKey
@@ -837,7 +839,8 @@ noteControls surface model n =
             else if Dict.member key model.sent then
                 Ui.none
             else
-                choices (surface ++ key) options n.recommended pick (Pick key) field (AnswerNote n) (String.trim answer == "")
+                labeledChoices (if surface == "chat:" then "Answer" else "Send answer")
+                    (surface ++ key) options n.recommended pick (Pick key) field (AnswerNote n) (String.trim answer == "")
           )
         , ( "status", status key model )
         ]
@@ -848,22 +851,57 @@ readerAnswer =
     answerView "reader:"
 
 
-inlineAnswer : Bool -> Model -> Note -> Html Msg
-inlineAnswer editing model n =
+-- Continue an explicit Save answer only with the exact accepted question.
+-- Use the same in-flight key, retry fields, revision guard and receipts as
+-- a direct answer. Never replace a choice already made in the reader.
+answerAccepted : Note -> String -> String -> Model -> Maybe ( Model, Cmd Msg )
+answerAccepted n pick context model =
+    let
+        key = noteKey n
+        synced = syncNotes [ n ] model
+        prepared =
+            { synced | drafts = Dict.insert key context synced.drafts, picks = Dict.insert key pick synced.picks }
+        ( next, cmd, _ ) = update (AnswerNote n) prepared
+    in
+    if Dict.member key model.drafts || Dict.member key model.picks || Dict.member key model.sent || not (Set.member key next.sending) then
+        Nothing
+    else
+        Just ( next, cmd )
+
+
+showingAnswer : Model -> Note -> Bool
+showingAnswer model n =
+    Set.member (noteKey n) model.sending || List.any (\x -> noteKey x.note == noteKey n) model.answered
+
+
+inlineAnswer : Bool -> Bool -> Model -> Note -> Html Msg
+inlineAnswer editing questionVisible model n =
     let
         -- A new revision needs its own choice. Keep any unsent text on
         -- screen for copying, never silently target the new question.
-        stale key context =
+        stale key _ =
             String.startsWith ("n:" ++ n.id ++ "@" ++ n.createdAtRaw ++ ":") key
-                && key /= noteKey n && not (Dict.member key model.sent) && String.trim context /= ""
+                && key /= noteKey n && not (Dict.member key model.sent)
 
-        saved = Dict.filter stale model.drafts |> Dict.values
+        saved =
+            Dict.union model.drafts model.picks
+                |> Dict.filter stale
+                |> Dict.keys
+                |> List.map (\key -> String.trim (withNote (Dict.get key model.picks |> Maybe.withDefault "") (draft key model)))
+                |> List.filter ((/=) "")
     in
     div []
         [ Ui.when (saved /= [])
             (div [ class "need-warn" ]
                 (text "Question changed. Your earlier text was not applied to this revision:" :: List.map Ui.textLines saved))
-        , answerView "chat:" editing model n
+        , case List.filter (\x -> questionVisible && noteKey x.note == noteKey n) model.answered of
+            receipt :: _ ->
+                div []
+                    [ div [ class "answer-quote" ] [ Ui.textLines receipt.answer ]
+                    , receiptView editing True receipt
+                    ]
+
+            [] -> answerView "chat:" editing model n
         ]
 
 

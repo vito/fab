@@ -82,6 +82,10 @@ port watchReply : Maybe ( String, Int, Int ) -> Cmd msg
 port replyFrame : (( Int, D.Value ) -> msg) -> Sub msg
 
 
+-- An empty path invalidates all visible questions (e.g. reconnect).
+port questionChange : (String -> msg) -> Sub msg
+
+
 type alias Preview =
     { base : Int, blocks : List Api.Block, tools : Int }
 
@@ -100,23 +104,47 @@ type OrganizationState
     | SaveFailed String
 
 
+-- A question's version does not change when the enclosing TASK changes.
+type alias ReplyKey =
+    ( String, String, String )
+
+
 type alias Answer =
     { slot : Int, pick : String, context : String }
 
 
+-- Keep the position and last open question across detail refreshes: a
+-- write can change Related to DECISION before the answer receipt arrives.
+type alias Recorded =
+    { turn : Int
+    , question : Maybe Api.Note
+    , result : Maybe (Result Api.Error Api.Note)
+    , loading : Bool
+    , again : Bool
+    }
+
+
+type Availability
+    = Available
+    | SavingQuestion String
+    | Unavailable String
+
+
 type alias Questions =
-    { drafts : Dict String Answer
-    , recorded : Dict String (Result Api.Error Api.Note)
+    { drafts : Dict ReplyKey Answer
+    , recorded : Dict String Recorded
     , cards : Needs.Model
-    , unavailable : String
+    , review : Proposals.Model
+    , availability : Availability
     }
 
 
 type alias Model =
     { cards : Needs.Model
     , questionSerial : Int
-    , recorded : Dict String (Result Api.Error Api.Note)
-    , answers : Dict String Answer
+    , recorded : Dict String Recorded
+    , answers : Dict ReplyKey Answer
+    , savingAnswer : Maybe ( Int, ReplyKey )
     , active : Maybe Target
     , titles : Dict String TitleEdit
     , uploads : Dict String (List String)
@@ -167,7 +195,7 @@ init flags =
         stored =
             D.decodeValue (D.field "drafts" draftsDecoder) flags
     in
-    { cards = Needs.init, questionSerial = 0, recorded = Dict.empty, answers = Dict.empty
+    { cards = Needs.init, questionSerial = 0, recorded = Dict.empty, answers = Dict.empty, savingAnswer = Nothing
     , active = Nothing, titles = Dict.empty, uploads = Dict.empty, drafts = Result.withDefault Dict.empty stored, storageFailed = Result.toMaybe stored == Nothing
     , documentId = D.decodeValue (D.field "documentId" D.string) flags |> Result.withDefault ""
     , paths = Paths.init, search = Search.init, archived = False, organizing = Dict.empty
@@ -220,10 +248,11 @@ type Msg
     | Receipt Target String (Result Api.Error ConversationDetail)
     | Reading String Bool
     | Review Proposals.Msg
-    | PickAnswer Api.Proposal String
-    | AnswerContext Api.Proposal String
-    | ChatAnswer String String
-    | RecordedAnswer Needs.Msg
+    | PickAnswer ReplyKey Int String
+    | AnswerContext ReplyKey Int String
+    | SaveQuestion ReplyKey Bool
+    | RecordedAnswer String Needs.Msg
+    | RefreshQuestions String
     | GotQuestion Int String (Result Api.Error Api.NoteHistory)
     | JumpToDraft String
     | Search Search.Msg
@@ -244,6 +273,7 @@ subscriptions m =
         [ draftStorageFailed (always StorageFailed)
         , restoreDrafts RestoreDrafts
         , replyFrame PreviewChanged
+        , questionChange RefreshQuestions
         , if m.active /= Nothing then
             Time.every 5000 (always Refresh)
 
@@ -296,7 +326,7 @@ reset : Model -> Model
 reset m =
     let
         cleared =
-            invalidate { m | active = Nothing, questionSerial = m.questionSerial + 1, recorded = Dict.empty, answers = Dict.empty, modelSearch = Nothing, paths = Paths.close m.paths, review = Proposals.init, detail = Nothing, detailError = "", pendingTurn = 0, atEnd = True }
+            invalidate { m | active = Nothing, questionSerial = m.questionSerial + 1, recorded = Dict.empty, answers = Dict.empty, savingAnswer = Nothing, modelSearch = Nothing, paths = Paths.close m.paths, review = Proposals.init, detail = Nothing, detailError = "", pendingTurn = 0, atEnd = True }
     in
     case m.active of
         Just (Thread name) ->
@@ -412,7 +442,7 @@ update shared msg m =
                 refresh stay
 
             else
-                refresh (update shared (Review Proposals.PollReadiness) m) |> loadQuestions
+                refresh (update shared (Review Proposals.PollReadiness) m)
 
         GotThreads gen result ->
             if gen /= m.generation then
@@ -690,60 +720,74 @@ update shared msg m =
 
         -- Two inputs can arrive before the next animation frame. Merge
         -- against the model, not a selection captured by the old view.
-        PickAnswer p pick ->
-            let
-                answer = selectedAnswer m.answers p
-            in
-            ( { m | answers = Dict.insert p.version { answer | pick = pick } m.answers }, Cmd.none )
+        PickAnswer key slot pick ->
+            changeAnswer m key slot (\answer -> { answer | pick = pick })
 
-        AnswerContext p context ->
-            let
-                answer = selectedAnswer m.answers p
-            in
-            ( { m | answers = Dict.insert p.version { answer | context = context } m.answers }, Cmd.none )
+        AnswerContext key slot context ->
+            changeAnswer m key slot (\answer -> { answer | context = context })
 
-        ChatAnswer name version ->
-            let
-                target = Thread name
-                draft = draftFor target m
-            in
+        SaveQuestion key withAnswer ->
             case m.detail of
                 Just d ->
-                    case List.filter (\p -> p.version == version && replyEligible d.proposals p) d.proposals of
+                    case List.filter (\p -> replyKey p == Just key) d.proposals of
                         [ p ] ->
                             let
-                                answer = selectedAnswer m.answers p |> answerBody
-                                body = replyPrefix p ++ "\n\n" ++ p.note.text ++ "\n\nMy answer: " ++ answer
+                                answer = Dict.get key m.answers |> Maybe.map answerBody |> Maybe.withDefault ""
+                                attempt = if withAnswer then Just ( m.reviewSerial + 1, key ) else Nothing
                             in
-                            if answer == "" || replyUnavailable target m /= "" || replied d.messages p.version then
+                            if answerAvailability m /= Available || (withAnswer && answer == "") || not (reviewed m.review p) then
                                 stay
                             else
-                                -- Go through normal send, including reload/uncertain-send recovery.
-                                update shared (Send target) { m | drafts = Dict.insert (url target) { draft | body = body } m.drafts }
+                                update shared (Review (Proposals.Submit "accept" p)) { m | savingAnswer = attempt }
 
                         _ -> stay
 
                 Nothing -> stay
 
-        RecordedAnswer event ->
+        RecordedAnswer path event ->
             let
                 ( cards, cmd, outs ) = Needs.update event m.cards
-                next = { m | cards = cards }
+                next = ( { m | cards = cards }, Cmd.map (RecordedAnswer path) cmd )
             in
             if List.member Needs.Reload outs then
-                loadQuestions ( next, Cmd.map RecordedAnswer cmd )
+                refreshQuestion path next
             else
-                ( next, Cmd.map RecordedAnswer cmd )
+                next
+
+        RefreshQuestions path ->
+            if path == "" then
+                List.foldl refreshQuestion stay (Dict.keys m.recorded)
+            else
+                refreshQuestion path stay
 
         GotQuestion serial path result ->
-            if serial /= m.questionSerial || Dict.get path m.recorded == Just (Result.map .note result) then
-                stay
-            else
-                let
-                    note = Result.map .note result
-                    cards = Needs.syncNotes (Result.toMaybe note |> Maybe.map List.singleton |> Maybe.withDefault []) m.cards
-                in
-                ( { m | recorded = Dict.insert path note m.recorded, cards = cards }, Cmd.none )
+            case Dict.get path m.recorded of
+                Just entry ->
+                    if serial /= m.questionSerial then
+                        stay
+                    else if entry.again then
+                        -- An invalidation raced this read. Discard it and
+                        -- coalesce all changes into one trailing refresh.
+                        ( { m | recorded = Dict.insert path { entry | again = False } m.recorded }
+                        , Api.getNote path (GotQuestion serial path)
+                        )
+                    else
+                        let
+                            note = Result.map .note result
+                            saved = { entry | loading = False, result = Just note }
+                            store value cards =
+                                ( { m | recorded = Dict.insert path value m.recorded, cards = cards }, Cmd.none )
+                        in
+                        case note of
+                            Ok n ->
+                                if Needs.openQuestion n && n.id == path then
+                                    store { saved | question = Just n } (Needs.syncNotes [ n ] m.cards)
+                                else
+                                    store saved m.cards
+
+                            Err _ -> store saved m.cards
+
+                Nothing -> stay
 
         Review action ->
             let
@@ -784,7 +828,7 @@ update shared msg m =
                 Proposals.CheckAcceptance ->
                     fetch thread next
 
-                Proposals.Saved name _ _ _ _ ->
+                Proposals.Saved name attempt draft _ result ->
                     -- Fence the old projection immediately. The fresh detail
                     -- requests readiness for its versions, not the old list.
                     (if thread == name then
@@ -794,6 +838,7 @@ update shared msg m =
                         refresh (update shared (Review Proposals.RefreshReadiness) next)
                     )
                         |> withCmd (Cmd.map Review cmd)
+                        |> afterAcceptance attempt draft result
 
                 _ ->
                     ( next, Cmd.map Review cmd )
@@ -959,9 +1004,6 @@ show d m =
             serial =
                 m.reviewSerial + 1
 
-            unsent version _ =
-                not (replied d.messages version)
-
             ( review, poll ) =
                 if d.conversation.pending == 0 && Dict.isEmpty m.review.edits && Dict.isEmpty m.review.starts then
                     ( Proposals.init, Cmd.none )
@@ -971,7 +1013,6 @@ show d m =
         in
         ( { m | detail = Just d, detailError = "", preview = matchingPreview d m.preview, outgoing = Nothing
               , review = review, reviewSerial = serial
-              , answers = Dict.filter unsent m.answers
               , pendingTurn = if jump then 0 else m.pendingTurn
           }
         , Cmd.batch
@@ -1510,8 +1551,8 @@ threadView target m =
                         ]
                     , Lazy.lazy3 related c.id d.related (not (Dict.isEmpty m.review.edits))
                     ]
-                , Lazy.lazy8 history d (visiblePreview d m) hit (not (Dict.isEmpty m.review.edits))
-                    m.answers m.recorded m.cards (replyUnavailable target m)
+                , Lazy.lazy8 history d (visiblePreview d m) hit m.review
+                    m.answers m.recorded m.cards (answerAvailability m)
                 , div [ class "chat-foot" ]
                     [ Ui.when (m.detailError /= "") (warning ("Showing last update. Refresh failed: " ++ m.detailError))
                     , progress (Dict.member (url target) m.sending || m.detailError /= "") d
@@ -1687,43 +1728,40 @@ splitReceipts messages =
     split (List.reverse messages) []
 
 
-replyEligible : List Api.Proposal -> Api.Proposal -> Bool
-replyEligible proposals p =
-    p.state == "pending" && p.operation == Api.Draft && p.base == Nothing && Needs.openQuestion p.note
-        && List.any (\parent -> parent.note.id == p.prerequisite && parent.state == "pending" && parent.note.kind == "TASK") proposals
-
-
-replyPrefix : Api.Proposal -> String
-replyPrefix p =
-    "Reply to draft QUESTION /" ++ p.note.id ++ " (version " ++ p.version ++ ") for TASK /" ++ p.prerequisite ++ ". Draft only; don't record or start anything. Question (quoted data):"
-
-
-replied : List Api.Transcript -> String -> Bool
-replied messages version =
-    let
-        matches b =
-            b.kind == "TEXT" && String.startsWith "Reply to draft QUESTION /" b.text
-                && String.contains ("(version " ++ version ++ ") for TASK /") b.text
-    in
-    List.any (\m -> m.role == "USER" && m.sendState == "" && List.any matches m.blocks) messages
-
-
-replyUnavailable : Target -> Model -> String
-replyUnavailable target m =
-    if not (Dict.isEmpty m.review.edits) then
-        "Finish your proposal edits first."
-    else if (draftFor target m).body /= "" || imagesFor target m /= [] then
-        "Finish the message in the composer first."
-    else if not (canSend target m) || Dict.member (url target) m.sending || not (Dict.isEmpty m.review.busy)
-        || Maybe.map (\d -> List.member d.conversation.state [ "idle", "interrupted", "failed" ]) m.detail /= Just True then
-        "Finish the current turn before replying here."
+replyKey : Api.Proposal -> Maybe ReplyKey
+replyKey p =
+    if p.state == "pending" && p.operation == Api.Draft && p.base == Nothing && Needs.openQuestion p.note
+        && p.prerequisite == "" && p.parentTask /= "" && p.parentSince /= "" then
+        Just ( p.version, p.parentTask, p.parentSince )
     else
-        ""
+        Nothing
 
 
-selectedAnswer : Dict String Answer -> Api.Proposal -> Answer
-selectedAnswer answers p =
-    Dict.get p.version answers |> Maybe.withDefault (Answer p.slot "" "")
+answerAvailability : Model -> Availability
+answerAvailability m =
+    let
+        -- Review keeps settled slots locked to prevent double approval.
+        pendingWrite p = p.state == "pending" && Dict.member p.slot m.review.busy
+    in
+    case m.savingAnswer of
+        Just ( _, ( version, _, _ ) ) -> SavingQuestion version
+        Nothing ->
+            if not (Dict.isEmpty m.review.edits) then
+                Unavailable "Finish your proposal edits first."
+            else if m.detailError /= "" then
+                Unavailable "Refresh the conversation before saving."
+            else if Maybe.map (\d -> List.any pendingWrite d.proposals) m.detail == Just True then
+                Unavailable "Waiting for review to finish…"
+            else
+                Available
+
+
+changeAnswer : Model -> ReplyKey -> Int -> (Answer -> Answer) -> ( Model, Cmd Msg )
+changeAnswer m key slot change =
+    if m.savingAnswer /= Nothing then
+        ( m, Cmd.none )
+    else
+        ( { m | answers = Dict.update key (Maybe.withDefault (Answer slot "" "") >> change >> Just) m.answers }, Cmd.none )
 
 
 answerBody : Answer -> String
@@ -1731,25 +1769,88 @@ answerBody answer =
     String.trim (answer.pick ++ "\n\n" ++ answer.context)
 
 
-draftControls : String -> Questions -> Api.Proposal -> Html Msg
-draftControls name questions p =
+reviewed : Proposals.Model -> Api.Proposal -> Bool
+reviewed review p =
+    not review.open || Dict.get p.note.id review.seen == Just p.version
+
+
+draftControls : Questions -> Api.Proposal -> ReplyKey -> Html Msg
+draftControls questions p key =
     let
+        ( version, path, since ) = key
+        group = version ++ ":" ++ path ++ ":" ++ since
         n = p.note
-        answer = selectedAnswer questions.drafts p
+        selected = Dict.get key questions.drafts
+        answer = Maybe.withDefault (Answer p.slot "" "") selected
         field =
             Html.textarea
-                [ class "input", rows 2, attribute "aria-label" "Draft reply", value answer.context
+                [ class "input", rows 2, attribute "aria-label" "Answer", value answer.context
                 , placeholder (if answer.pick == "" then "Write your answer…" else "Add context (optional)…")
-                , onInput (AnswerContext p)
+                , onInput (AnswerContext key p.slot)
                 ] []
     in
-    div []
-        [ div [ class "small" ] [ text ("Reply to refine /" ++ p.prerequisite ++ " in chat. This won’t save either note.") ]
-        , Needs.labeledChoices "Reply in chat" p.version (if n.options == [] then [] else n.options ++ [ "" ]) n.recommended (Dict.get p.version questions.drafts |> Maybe.map .pick)
-            (PickAnswer p) field (ChatAnswer name p.version)
-            (questions.unavailable /= "" || answerBody answer == "")
-        , div [ class "small muted" ] [ text questions.unavailable ]
-        ]
+    if not (reviewed questions.review p) then
+        div [ class "small muted" ] [ text "Review the updated question first." ]
+    else
+        Keyed.node "div" []
+            [ ( group, Html.fieldset [ disabled (questions.availability /= Available) ]
+                  [ div [ class "small" ]
+                        [ text ("Save answer records this question under /" ++ path ++ " and then answers it. This can steer or reopen work. No chat message.") ]
+                  , Needs.labeledChoices "Save answer" group (if n.options == [] then [] else n.options ++ [ "" ]) n.recommended (Maybe.map .pick selected)
+                        (PickAnswer key p.slot) field (SaveQuestion key True) (answerBody answer == "")
+                  , Ui.btn "" [ onClick (SaveQuestion key False) ] [ text "Save question for later" ]
+                  , case questions.availability of
+                        SavingQuestion _ -> div [ class "small muted" ] [ text "Saving question and answer…" ]
+                        Unavailable message -> div [ class "small muted" ] [ text message ]
+                        Available -> Ui.none
+                  , Dict.get n.id questions.review.errors |> Maybe.map warning |> Maybe.withDefault Ui.none
+                  ]
+              )
+            ]
+
+
+-- Never infer acceptance from refreshed detail. Only the response to the
+-- owner's exact Save answer attempt can authorize the second request.
+afterAcceptance : Int -> Api.Proposal -> Result Api.Error Api.Proposal -> ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
+afterAcceptance attempt draft result ( m, cmd ) =
+    case m.savingAnswer of
+        Just ( pending, key ) ->
+            if pending /= attempt || replyKey draft /= Just key then
+                ( m, cmd )
+            else
+                let
+                    done = { m | savingAnswer = Nothing }
+                in
+                case ( result, Dict.get key m.answers ) of
+                    ( Ok saved, Just answer ) ->
+                        if saved.state == "accepted" && saved.acceptedFrom == draft.version && saved.note.id == draft.note.id && Needs.openQuestion saved.note then
+                            saveAcceptedAnswer key saved answer ( done, cmd )
+                        else
+                            ( done, cmd )
+
+                    _ -> ( done, cmd )
+
+        Nothing -> ( m, cmd )
+
+
+saveAcceptedAnswer : ReplyKey -> Api.Proposal -> Answer -> ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
+saveAcceptedAnswer key saved answer ( m, cmd ) =
+    let
+        n = saved.note
+
+        -- Acceptance is already an authoritative read. Keep the receipt
+        -- reachable even if the subsequent note refresh fails.
+        anchor old =
+            case old of
+                Just entry -> Just { entry | question = Just n }
+                Nothing -> Just (Recorded (Maybe.withDefault 0 (List.maximum saved.turns)) (Just n) (Just (Ok n)) False False)
+    in
+    case Needs.answerAccepted n answer.pick answer.context m.cards of
+        Nothing -> ( m, cmd )
+        Just ( cards, send ) ->
+            ( { m | cards = cards, answers = Dict.remove key m.answers, recorded = Dict.update n.id anchor m.recorded }
+            , Cmd.batch [ cmd, Cmd.map (RecordedAnswer n.id) send ]
+            )
 
 
 -- The ledger can change without any change to this conversation. Resolve
@@ -1767,46 +1868,92 @@ questionPaths proposals links =
         |> (\paths -> List.foldl add paths proposals)
 
 
+-- Discover anchors once. The normal conversation poll (including every
+-- running checkpoint) must not trigger full note-history reads.
 loadQuestions : ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
 loadQuestions ( m, cmd ) =
-    case m.detail of
-        Just d ->
-            let
-                serial = m.questionSerial + 1
-                fetchNote path = Api.getNote path (GotQuestion serial path)
-                paths = questionPaths d.proposals d.related |> Dict.keys
-            in
-            ( { m | questionSerial = serial }, Cmd.batch (cmd :: List.map fetchNote paths) )
+    let
+        add path turn ( model, pending ) =
+            case Dict.get path model.recorded of
+                Just entry ->
+                    if entry.turn == turn || answerAnchor model.cards entry /= Nothing then
+                        ( model, pending )
+                    else
+                        ( { model | recorded = Dict.insert path { entry | turn = turn } model.recorded }, pending )
 
+                Nothing ->
+                    refreshQuestion path
+                        ( { model | recorded = Dict.insert path (Recorded turn Nothing Nothing False False) model.recorded }, pending )
+    in
+    case m.detail of
+        Just d -> Dict.foldl add ( m, cmd ) (questionPaths d.proposals d.related)
         Nothing -> ( m, cmd )
+
+
+refreshQuestion : String -> ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
+refreshQuestion path ( m, cmd ) =
+    case Dict.get path m.recorded of
+        Nothing -> ( m, cmd )
+        Just entry ->
+            if entry.loading then
+                ( { m | recorded = Dict.insert path { entry | again = True } m.recorded }, cmd )
+            else
+                ( { m | recorded = Dict.insert path { entry | loading = True } m.recorded }
+                , Cmd.batch [ cmd, Api.getNote path (GotQuestion m.questionSerial path) ]
+                )
+
+
+answerAnchor : Needs.Model -> Recorded -> Maybe Api.Note
+answerAnchor cards entry =
+    entry.question |> Maybe.andThen (\n -> if Needs.showingAnswer cards n then Just n else Nothing)
 
 
 recordedControls : Bool -> Questions -> Maybe Api.Note -> String -> Html Msg
 recordedControls editing questions accepted path =
-    case Dict.get path questions.recorded of
+    let
+        -- Match the submitted question even if the live read already
+        -- contains a decision. Never attach its receipt to another instance.
+        display entry =
+            case answerAnchor questions.cards entry of
+                Just n -> Just (Ok n)
+                Nothing -> entry.result
+    in
+    case Dict.get path questions.recorded |> Maybe.andThen display of
         Nothing -> text "Checking question…"
-        Just (Err e) -> warning ("Can’t refresh /" ++ path ++ ": " ++ e.message)
+        Just (Err e) ->
+            div []
+                [ warning ("Can’t refresh /" ++ path ++ ": " ++ e.message)
+                , Ui.btn "" [ onClick (RefreshQuestions path) ] [ text "Retry question" ]
+                ]
         Just (Ok n) ->
             if n.id /= path || Maybe.map (\old -> old.createdAtRaw /= n.createdAtRaw) accepted == Just True then
                 warning "The original question is no longer here."
             else
                 div [ class "recorded-question", attribute "data-question" path ]
-                    [ if Needs.openQuestion n then
+                    [ if Needs.showingAnswer questions.cards n then
+                        Ui.none
+                      else if Needs.openQuestion n then
                         div []
                             [ Ui.when (Maybe.map .rev accepted /= Just n.rev)
                                 (div [] [ NoteRef.link n.kind n.id, Prose.note editing n, Images.gallery n.images ])
                             , div [ class "small" ]
                                 [ text ("Recorded · r" ++ String.fromInt n.rev ++ (if n.blocking then " · Blocking" else "") ++ ". Sending records a decision and can steer or reopen work. No chat message.") ]
                             ]
+                      else if n.kind == "DECISION" then
+                        div []
+                            [ div [ class "small" ] [ NoteRef.link n.kind path, text (" · Answered · r" ++ String.fromInt n.rev) ]
+                            , div [ class "answer-quote" ] [ Ui.textLines n.text ]
+                            ]
                       else
-                        div [ class "small" ] [ NoteRef.link n.kind path, text (if n.kind == "DECISION" then " · Answered" else " · No longer open") ]
-                    , Html.map RecordedAnswer (Needs.inlineAnswer editing questions.cards n)
+                        div [ class "small" ] [ NoteRef.link n.kind path, text " · No longer open" ]
+                    , Html.map (RecordedAnswer path) (Needs.inlineAnswer editing (Maybe.map .rev accepted == Just n.rev) questions.cards n)
                     ]
 
 
-history : ConversationDetail -> Maybe Preview -> Maybe Api.ConversationHit -> Bool -> Dict String Answer -> Dict String (Result Api.Error Api.Note) -> Needs.Model -> String -> Html Msg
-history d preview selected editing answers recorded cards unavailable =
+history : ConversationDetail -> Maybe Preview -> Maybe Api.ConversationHit -> Proposals.Model -> Dict ReplyKey Answer -> Dict String Recorded -> Needs.Model -> Availability -> Html Msg
+history d preview selected review answers recorded cards availability =
     let
+        editing = not (Dict.isEmpty review.edits)
         name = d.conversation.id
         messages = d.messages
         hit =
@@ -1823,7 +1970,7 @@ history d preview selected editing answers recorded cards unavailable =
                     (D.field "scrollHeight" D.float)
     in
     div [ class "chat-history", id ("history-" ++ name), attribute "tabindex" "0", Html.Events.on "scroll" scroll ]
-        [ Lazy.lazy8 committed d saved hit editing answers recorded cards unavailable
+        [ Lazy.lazy8 committed d saved hit review answers recorded cards availability
         , case preview of
             Just frame ->
                 let
@@ -1842,7 +1989,7 @@ history d preview selected editing answers recorded cards unavailable =
           else
             -- Search positions count the entire detail, not the live preview.
             committed { d | proposals = [], related = [] } receipts
-                (Maybe.map (\h -> { h | message = h.message - List.length saved }) hit) editing answers recorded cards unavailable
+                (Maybe.map (\h -> { h | message = h.message - List.length saved }) hit) review answers recorded cards availability
         ]
 
 
@@ -1856,10 +2003,11 @@ turnId name turn =
     "turn-" ++ name ++ "-" ++ String.fromInt turn
 
 
-committed : ConversationDetail -> List Api.Transcript -> Maybe Api.ConversationHit -> Bool -> Dict String Answer -> Dict String (Result Api.Error Api.Note) -> Needs.Model -> String -> Html Msg
-committed d messages hit editing answers current cards unavailable =
+committed : ConversationDetail -> List Api.Transcript -> Maybe Api.ConversationHit -> Proposals.Model -> Dict ReplyKey Answer -> Dict String Recorded -> Needs.Model -> Availability -> Html Msg
+committed d messages hit review answers current cards availability =
     let
-        questions = Questions answers current cards unavailable
+        editing = not (Dict.isEmpty review.edits)
+        questions = Questions answers current cards review availability
         name = d.conversation.id
         proposals = d.proposals
         links = d.related
@@ -1887,7 +2035,12 @@ committed d messages hit editing answers current cards unavailable =
                 _ ->
                     article True label [ body, warning "Delivery uncertain. Check before sending again." ]
 
-        recorded = questionPaths proposals links
+        retained =
+            current
+                |> Dict.filter (\_ entry -> answerAnchor cards entry /= Nothing)
+                |> Dict.map (\_ entry -> entry.turn)
+
+        recorded = Dict.union retained (questionPaths proposals links)
 
         latestQuestion path =
             proposals
@@ -1896,14 +2049,15 @@ committed d messages hit editing answers current cards unavailable =
 
         earlierReplies p =
             answers
-                |> Dict.filter (\version a -> a.slot == p.slot && (version /= p.version || not (replyEligible proposals p)))
+                |> Dict.filter (\key a -> a.slot == p.slot && replyKey p /= Just key)
                 |> Dict.values
                 |> List.map answerBody
                 |> List.filter ((/=) "")
 
         card p =
             let
-                earlier = earlierReplies p
+                awaiting = availability == SavingQuestion p.acceptedFrom
+                earlier = if awaiting then [] else earlierReplies p
                 reference = Html.map Review (Proposals.reference editing p)
             in
             if p.operation /= Api.Draft then
@@ -1916,19 +2070,29 @@ committed d messages hit editing answers current cards unavailable =
                     [ reference
                     , Lazy.lazy Proposals.document p
                     , Ui.when (earlier /= [])
-                        (div [ class "need-warn" ] (text "Draft changed. Your earlier input for copying:" :: List.map Ui.textLines earlier))
-                    , if replyEligible proposals p then
-                        if replied messages p.version then
-                            div [ class "small" ] [ text "Replied in chat · not recorded. Check the revised brief before accepting." ]
-                        else
-                            draftControls name questions p
-                      else if p.note.kind == "QUESTION" && latestQuestion p.note.id == Just p then
-                        recordedControls editing questions (Just p.note) p.note.id
+                        (div [ class "need-warn" ] (text "Question or parent changed. Your unsaved answer for copying:" :: List.map Ui.textLines earlier))
+                    , case replyKey p of
+                        Just key ->
+                            draftControls questions p key
+
+                        Nothing ->
+                            if awaiting then
+                                div [ class "small muted" ] [ text "Question saved. Waiting for confirmation before answering…" ]
+                            else if p.note.kind == "QUESTION" && latestQuestion p.note.id == Just p then
+                                recordedControls editing questions (Just p.note) p.note.id
+                            else
+                                Ui.none
+                    , if p.state == "pending" && p.note.kind == "QUESTION" && p.base == Nothing && p.prerequisite /= "" then
+                        case List.filter (\t -> t.note.id == p.prerequisite && t.state == "pending") proposals |> List.head of
+                            Just parent ->
+                                div [ class "small" ]
+                                    [ text "Accept the TASK first without starting it. Then save your answer here or keep the question for later. "
+                                    , Ui.btn "" [ onClick (Review (Proposals.Open parent.version)) ] [ text ("Review TASK /" ++ parent.note.id) ]
+                                    ]
+
+                            Nothing -> Ui.none
                       else
                         Ui.none
-                    , Ui.when (p.state == "pending" && p.note.kind == "QUESTION")
-                        (div [ class "small muted" ]
-                            [ text (if p.prerequisite == "" then "Review to save this question for later." else "To track for later, accept /" ++ p.prerequisite ++ " first, then review this question.") ])
                     ]
 
         anchored =
