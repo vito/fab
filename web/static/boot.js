@@ -521,22 +521,52 @@ document.addEventListener('keydown', e => {
 
   window.fab = {
     start: function () {
-      // An anchor can disappear even without auto-follow. A stationary
-      // mouse must not activate a different button that took its place.
-      // Wheel and keyboard scrolling, unlike reflow, can intentionally
-      // position a new target under the cursor.
-      let aimed;
-      const reviewButton = e => e.target.closest?.('.chat-document button');
+      // Live reflow can put an approval under a stationary pointer, even
+      // when it was on a disclosure, link or prose. Only user movement
+      // (including scrolling) should establish a new target.
+      const reviewControl = '.chat-document :is(button, input, select, textarea, summary, a[href], label)';
+      const reviewTarget = el => el?.closest(reviewControl) || el?.closest('.chat-history');
+      let mouse, scrollTimer;
+      function aim(e) {
+        const target = reviewTarget(e.target);
+        mouse = target ? { x: e.clientX, y: e.clientY, target } : null;
+      }
       document.addEventListener('pointermove', e => {
-        aimed = e.pointerType === 'mouse' && reviewButton(e);
+        if (e.pointerType === 'mouse') aim(e);
       }, true);
-      document.addEventListener('wheel', () => { aimed = null; }, {capture: true, passive: true});
+      function scrollIntent() {
+        if (!mouse) return;
+        // Expire no-op gestures at the scroll boundary as well as browsers
+        // without scrollend. Never drop the last aim while waiting.
+        clearTimeout(scrollTimer);
+        scrollTimer = setTimeout(endScroll, 500);
+      }
+      function endScroll() {
+        clearTimeout(scrollTimer);
+        scrollTimer = null;
+      }
+      document.addEventListener('wheel', e => {
+        if (!mouse?.target.isConnected || mouse.x !== e.clientX || mouse.y !== e.clientY) aim(e);
+        scrollIntent();
+      }, {capture: true, passive: true});
       document.addEventListener('keydown', e => {
-        if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' '].includes(e.key)) aimed = null;
+        if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' '].includes(e.key)) scrollIntent();
       }, true);
-      const displaced = e => aimed && reviewButton(e) && aimed !== reviewButton(e);
+      document.addEventListener('scroll', e => {
+        // A live anchor replacement may itself scroll the history. Never
+        // re-arm from a scroll that outlived its original review target.
+        if (!scrollTimer || !mouse || !e.target.matches?.('.chat-history') || !e.target.contains(mouse.target)) return;
+        mouse.target = reviewTarget(document.elementFromPoint(mouse.x, mouse.y));
+        if (!mouse.target) mouse = null;
+      }, true);
+      document.addEventListener('scrollend', endScroll, true);
+      function displaced(e) {
+        const control = e.target.closest?.(reviewControl);
+        return mouse && control && mouse.target !== control;
+      }
       document.addEventListener('pointerdown', e => {
-        if (e.pointerType !== 'mouse') aimed = null;
+        endScroll();
+        if (e.pointerType !== 'mouse') mouse = null;
         if (displaced(e)) e.preventDefault(); // don't transfer focus either
       }, true);
 
@@ -550,8 +580,8 @@ document.addEventListener('keydown', e => {
         reviewClick = null;
         if (!e.detail) return;
         const moved = displaced(e);
-        aimed = null;
-        if (!e.target.closest?.(".chat-document button, button.proposal-ref")) return;
+        if (e.pointerType === 'mouse') aim(e);
+        if (!moved && !e.target.closest?.(".chat-document button, button.proposal-ref")) return;
         reviewClick = { x: e.clientX, y: e.clientY, at: e.timeStamp };
         if (moved || e.detail > 1 || (previous && e.timeStamp - previous.at < 600 &&
             Math.hypot(e.clientX - previous.x, e.clientY - previous.y) < 12)) {
@@ -648,7 +678,16 @@ document.addEventListener('keydown', e => {
       // or disable the control, and focus can arrive after the request.
       app.ports.followChat.subscribe(function (name) {
         const history = document.getElementById('history-' + name);
-        const reviewing = () => history.querySelector('.chat-document:focus-within, .chat-document :is(button, input, select, textarea, summary):hover');
+        const reviewing = () => {
+          if (history.querySelector(reviewControl + ':hover')) return true;
+          const focus = document.activeElement;
+          if (!history.contains(focus) || !focus.closest('.chat-document')) return false;
+          if (!focus.matches('.draft-heading')) return true;
+          // A reference jump focuses the heading. Once the reader scrolls
+          // back to Latest it may still have focus far above the viewport.
+          const heading = focus.getBoundingClientRect(), view = history.getBoundingClientRect();
+          return heading.bottom > view.top && heading.top < view.bottom;
+        };
         if (!history || reviewing()) return;
         requestAnimationFrame(() => {
           if (history.isConnected && !reviewing()) history.scrollTop = history.scrollHeight;
