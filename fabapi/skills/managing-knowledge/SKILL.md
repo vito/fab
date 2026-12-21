@@ -75,6 +75,22 @@ what you recommend.
   Force a failed send, verify that message, then retry successfully and
   check it clears.
 
+For a change of direction, suppose Atlas's builder was told to retain
+write credit as proof of completion. Compare two steers:
+
+- **Insufficient:** Simplify completion tracking. Preserve safety and
+  handle no-edit cases.
+- **Actionable:** This supersedes the instruction to retain write credit.
+  Delete the changed flag and credit carry/reset rules; don't replace them
+  with another proof mechanism or move the audit into review. Keep operation
+  receipts for recovery. Use explicit submission: denied required write →
+  report blocked, not complete; already fixed → submit with explanation, no
+  artificial edit. With no changed code or outstanding blockers, skip code
+  review; skip is not PASS and cannot authorize publication. Recheck
+  outstanding blockers even without a new commit. Test through actual
+  settlement and publication. If this requires a new reviewer responsibility,
+  stop and explain the trade-off first.
+
 Include exact copy when it matters. Separate owner requirements from your
 suggestions and open questions. Don't prescribe an implementation unless
 agreed. Cite accessible evidence for depth, but don't substitute links,

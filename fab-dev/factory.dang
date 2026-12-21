@@ -721,6 +721,7 @@ let checkFactoryFindingScope(f: Dagger.Factory!): String! {
   let live = parsed(again).sends[0]!.message
   let fresh = f.replacementTask(state: nextState(again), kickback: true)
   assert(message: fresh) { fresh.contains(live) and !fresh.contains("Historical review") and !fresh.contains("Fix the IMPORTANT findings") }
+  assert { fresh.contains("could a fresh builder follow its text literally") and fresh.contains("Preserve owner edits") }
   [
     "#1 abc1234 rejects legacy answers", "answerFinding(round: 2", "Round 1 #2: deferred: " + why,
     "merge base abc0000", "including earlier gate fixes", "FIXED with the pushed SHA",
@@ -728,6 +729,8 @@ let checkFactoryFindingScope(f: Dagger.Factory!): String! {
     "DECLINED with a concrete reason, no TASK", "DEFERRED with why", "plain TASK id",
     "Reuse a matching open TASK", "brief(scope: <candidate id>)", "DROPPED", "writeNote(id: ..., kind: TASK, by: AGENT",
     "repo:vito/fab", "reproduction", "evidence:", "source fab/notes/lifecycle round 2 #",
+    "Could a fresh builder act on that text alone", "settled boundaries and exclusions",
+    "decisive wording, examples and checks", "Label proposed fixes as suggestions",
     "Never start follow-ups", "notes are unavailable",
   ].each { phrase =>
     assert(message: `missing ${phrase} in:\n${live}`) { live.contains(phrase) }
