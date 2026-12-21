@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
+import { test } from '../fixtures.mjs';
 
 // Keep the same mix of new material and occasional full reads of fresh
 // context, but remove a recurring warm-call input cost halfway through.
@@ -54,10 +54,11 @@ function activity(sparse = false) {
   return { since, until, total, agents, streams, archives: agents.length, omitted: 0, invalid: 0, live: 0, unavailable: 0 };
 }
 
-const browser = await chromium.launch({ executablePath: '/usr/bin/chromium', args: ['--no-sandbox'] });
-try {
+test.use({ demo: { settle: '200ms' } });
+
+test('token rankings and individual gate rounds', async ({ browser, fab }) => {
   // Exercise both inputs on the same chart, independent of viewport size.
-  const page = await browser.newPage({ baseURL: 'http://fab:7070', hasTouch: true });
+  const page = await browser.newPage({ baseURL: fab, hasTouch: true });
   page.setDefaultTimeout(7000);
   const post = async (path, data) => {
     const res = await page.request.post('/v1/' + path, { data });
@@ -308,7 +309,7 @@ try {
   // missing column. Step through neighbours without losing the cursor.
   const phone = await browser.newPage({ viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true });
   await phone.route('**/v1/token-usage/summary?**', route => route.fulfill({ json: report }));
-  await phone.goto('http://fab:7070/usage?window=24h');
+  await phone.goto(`${fab}/usage?window=24h`);
   const bars = phone.locator('.usage-column');
   await bars.first().waitFor();
   assert.equal(await bars.count(), 240);
@@ -336,6 +337,4 @@ try {
   assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await phone.close();
   console.log('Gate rerun, ordered calls, normalized stacks, drill-down, sparse coverage, model filters and touch passed.');
-} finally {
-  await browser.close();
-}
+});

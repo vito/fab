@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
+import { test } from '../fixtures.mjs';
 
-const browser = await chromium.launch({ executablePath: '/usr/bin/chromium', args: ['--no-sandbox'] });
-try {
-  const page = await browser.newPage({ baseURL: 'http://fab:7070', viewport: { width: 1320, height: 1260 } });
+// Completed and incomplete gate histories, seeded by fab-dev/testdata/findings_test.go.
+test.use({ demo: { settle: '2s', seed: 'findings', manual: true } });
+
+test('review and follow-up findings', async ({ browser, fab, screens }) => {
+  const page = await browser.newPage({ baseURL: fab, viewport: { width: 1320, height: 1260 } });
   const ws = '/ws/atlas/conversations/streaming';
   const rows = page.locator('.finding');
   const reopened = rows.filter({ hasText: 'Inactive tabs' });
@@ -40,8 +42,8 @@ try {
     await page.waitForSelector(`html[data-variant="${colorScheme}"]`);
     await checkPalette();
     await page.evaluate(() => document.fonts.ready);
-    await page.screenshot({ path: `screens/workstream-${colorScheme}.png`, fullPage: true });
-    await page.locator('.rail').screenshot({ path: `screens/sidebar-${colorScheme}.png` });
+    await page.screenshot({ path: `${screens}/workstream-${colorScheme}.png`, fullPage: true });
+    await page.locator('.rail').screenshot({ path: `${screens}/sidebar-${colorScheme}.png` });
   }
   await page.locator('.round summary').first().click();
   await page.getByText('Latest review report', { exact: true }).waitFor();
@@ -202,6 +204,4 @@ try {
   await active.locator('summary').first().click();
   assert.match(await active.innerText(), /Round 6 #1 · INCOMPLETE.*last verdict: Round 5 #1 · PASS/);
   console.log('✔ incomplete rounds, distinct partial observations, search, promotion and latest attempt');
-} finally {
-  await browser.close();
-}
+});

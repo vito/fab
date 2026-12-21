@@ -25,7 +25,7 @@ func (s recordedSession) Release(string)                                   {}
 // The two turns share nothing in Dagger: even the system prompt changes.
 func TestRecordedChief(t *testing.T) {
 	if os.Getenv("FAB_RECORDED_CHIEF") != "1" {
-		t.Skip("run fab-dev/recorded-chief")
+		t.Skip("run `dagger check fab-dev/chief/test --fab-dev-chief-case=recorded`")
 	}
 	t.Run("interrupt", func(t *testing.T) { runRecordedChief(t, true) })
 	t.Run("replay", func(t *testing.T) { runRecordedChief(t, false) })

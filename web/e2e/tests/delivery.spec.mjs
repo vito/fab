@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { chromium } from 'playwright-core';
+import { test } from '../fixtures.mjs';
 
-const browser = await chromium.launch({ executablePath: '/usr/bin/chromium', args: ['--no-sandbox'] });
-try {
-  const page = await browser.newPage({ baseURL: 'http://fab:7070', timezoneId: 'UTC', viewport: { width: 1320, height: 960 } });
+// Delivery fixtures seeded by fab-dev/testdata/delivery_test.go.
+test.use({ demo: { settle: '2s', seed: 'delivery', manual: true } });
+
+test('live delivery submissions and a demo stack through draft creation', async ({ browser, fab, screens }) => {
+  const page = await browser.newPage({ baseURL: fab, timezoneId: 'UTC', viewport: { width: 1320, height: 960 } });
   const visit = path => page.goto(path, {waitUntil:'domcontentloaded'});
   page.setDefaultTimeout(10000);
   const post = async (path, data) => {
@@ -24,7 +26,7 @@ try {
       await page.emulateMedia({ colorScheme });
       await page.waitForSelector(`html[data-variant="${colorScheme}"]`);
       await page.evaluate(() => document.fonts.ready);
-      await page.screenshot({ path: `screens/${name}-${colorScheme}.png` });
+      await page.screenshot({ path: `${screens}/${name}-${colorScheme}.png` });
     }
   };
   // Replay the direct finish projection. Unlike the demo stack below,
@@ -548,7 +550,7 @@ try {
     await page.evaluate(() => document.fonts.ready);
     await column.evaluate(el => el.scrollIntoView({ block: 'center' }));
     assert(await column.evaluate(el => el.scrollWidth <= el.clientWidth));
-    await column.screenshot({ path: `screens/gate-${theme}.png` });
+    await column.screenshot({ path: `${screens}/gate-${theme}.png` });
   };
   for (const colorScheme of ['light', 'dark']) {
     await page.emulateMedia({ colorScheme });
@@ -563,6 +565,4 @@ try {
   await deliver();
   await shot('gruvbox');
   console.log('✔ open PRs show the current gate result, not merge readiness');
-} finally {
-  await browser.close();
-}
+});

@@ -1,10 +1,11 @@
-// Run by fab-dev/lifecycle against a fresh demo ledger, never a live server.
+// Against a fresh demo ledger, never a live server. MACHINE, TRACE_PHASES and
+// GATE_CHOICES come from the factory itself (fab-dev/browser-base).
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
+import { test } from '../fixtures.mjs';
 
-const url = 'http://fab:7070';
-const browser = await chromium.launch({ executablePath: '/usr/bin/chromium', args: ['--no-sandbox'] });
-try {
+test.use({ demo: { settle: '1s' } });
+
+test('How it works against the machine, then the demo through the owner merge', async ({ browser, fab: url, screens }) => {
   const page = await browser.newPage({ baseURL: url, viewport: { width: 1280, height: 900 } });
   page.setDefaultTimeout(10000);
   const errors = [];
@@ -43,7 +44,7 @@ try {
     await page.emulateMedia({ colorScheme });
     await page.waitForSelector(`html[data-variant="${colorScheme}"]`);
     await page.evaluate(() => document.fonts.ready);
-    await page.screenshot({ path: `screens/how-${colorScheme}.png`, fullPage: true });
+    await page.screenshot({ path: `${screens}/how-${colorScheme}.png`, fullPage: true });
   }
   // Walk with just the keyboard. Check results on the linked views, including
   // the no-phase-change steps, before writing anything to the demo ledger.
@@ -775,7 +776,7 @@ try {
     const { top, bottom } = el.getBoundingClientRect();
     return top >= document.querySelector('.topbar').getBoundingClientRect().bottom && bottom <= innerHeight;
   }), 'guide heading must be visible below the mobile nav');
-  await page.screenshot({ path: 'screens/how-mobile.png' });
+  await page.screenshot({ path: `${screens}/how-mobile.png` });
   console.log('✔ scrolled mobile Notes → How it works opens at the top');
 
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -799,7 +800,7 @@ try {
   for (const colorScheme of ['light', 'dark']) {
     await page.emulateMedia({ colorScheme });
     await page.waitForSelector(`html[data-variant="${colorScheme}"]`);
-    await page.screenshot({ path: `screens/move-${colorScheme}.png` });
+    await page.screenshot({ path: `${screens}/move-${colorScheme}.png` });
   }
   await move.click();
   await page.waitForURL(u => u.searchParams.get('scope') === destination);
@@ -935,7 +936,7 @@ try {
     for (const colorScheme of ['light', 'dark']) {
       await page.emulateMedia({ colorScheme });
       await page.waitForSelector(`html[data-variant="${colorScheme}"]`);
-      await page.screenshot({ path: `screens/${view}-${colorScheme}.png`, animations: 'disabled' });
+      await page.screenshot({ path: `${screens}/${view}-${colorScheme}.png`, animations: 'disabled' });
     }
     await link.click();
     if (view === 'inbox') {
@@ -1369,6 +1370,4 @@ try {
   assert.equal(new URL(page.url()).searchParams.has('scope'), false);
   assert.deepEqual(errors, []);
   console.log('✔ complete current-body search, scoped label intersection, excerpts and cold reader return');
-} finally {
-  await browser.close();
-}
+});

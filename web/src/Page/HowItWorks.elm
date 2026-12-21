@@ -1,7 +1,7 @@
 module Page.HowItWorks exposing (Model, Msg, init, update, view)
 
 {-| Local-only illustration. Keep these scenes and routes in step with the
-product; see fab-dev/lifecycle and the lifecycle walkthrough in
+product; see web/e2e/tests/lifecycle.spec.mjs and the lifecycle walkthrough in
 .agents/skills/fab-ui/SKILL.md.
 -}
 

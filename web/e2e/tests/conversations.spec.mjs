@@ -2,14 +2,17 @@
 // timing and failure cases. One mobile check also delays and expands the board.
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { chromium } from 'playwright-core';
+import { test } from '../fixtures.mjs';
 
-const browser = await chromium.launch({
-  executablePath: '/usr/bin/chromium', args: ['--no-sandbox'],
-  ignoreDefaultArgs: ['--disable-back-forward-cache'],
+// Conversations seeded by fab-dev/testdata/conversation_test.go. Back and
+// Forward need the back/forward cache Playwright disables by default.
+test.use({
+  demo: { settle: '4s', seed: 'conversations' },
+  launchOptions: { ignoreDefaultArgs: ['--disable-back-forward-cache'] },
 });
-try {
-  const page = await browser.newPage({ baseURL: 'http://fab:7070', viewport: { width: 1280, height: 840 }, colorScheme: 'light' });
+
+test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens }) => {
+  const page = await browser.newPage({ baseURL: fab, viewport: { width: 1280, height: 840 }, colorScheme: 'light' });
   page.setDefaultTimeout(10000);
   const errors = [], writes = [], otherWrites = [], reads = [];
   await page.addInitScript(() => {
@@ -47,7 +50,7 @@ try {
   const shot = async name => {
     await page.evaluate(() => document.fonts.ready);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `overflow: ${name}`);
-    await page.screenshot({ path: `screens/${name}.png` });
+    await page.screenshot({ path: `${screens}/${name}.png` });
   };
   // No routes installed: these requests go to the demo's real database.
   const posts = [];
@@ -406,7 +409,7 @@ try {
   const [homeTab] = await Promise.all([
     page.context().waitForEvent('page'), page.locator('.chat-new a[href="/"]').press('Control+Enter'),
   ]);
-  await homeTab.waitForURL('http://fab:7070/');
+  await homeTab.waitForURL(`${fab}/`);
   await homeTab.close();
   assert.deepEqual(posts, []);
 
@@ -960,7 +963,7 @@ try {
   const summaryWS = (await (await page.request.get('/v1/workstreams/orders%2Fsummary')).json()).workstream;
   assert.deepEqual([summaryWS.id, summaryWS.title, summaryWS.brief, summaryWS.repo, summaryWS.base],
     [startDraft.id, startDraft.text, details, 'sample/atlas', 'main']);
-  const startsURL = 'http://fab:7070/v1/workstreams';
+  const startsURL = `${fab}/v1/workstreams`;
   assert.deepEqual(otherWrites.splice(0), [startsURL]);
 
   const prerequisite = { id: 'orders/before', kind: 'TASK', text: 'Before grouping' };
@@ -1346,7 +1349,7 @@ try {
   await page.keyboard.press('Escape');
   await questionReader.waitFor({state:'hidden'});
   assert.equal(await unsaved.inputValue(), 'Unsaved words');
-  assert.deepEqual(otherWrites.splice(0), ['http://fab:7070/v1/notes/fab%2Fintake%2Ftriage-box%2Fshape/answer']);
+  assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/fab%2Fintake%2Ftriage-box%2Fshape/answer']);
   console.log('✔ steered receipt opens separately without losing proposal edits');
   const withdraw = async (path, { note, version }, reason) => {
     const res = await page.request.post(path + '/withdraw', {
@@ -1531,7 +1534,7 @@ try {
   assert.equal(await button('Accept and delete').count(), 0);
   await button('Preview deletion').click();
   await panel.getByText('orders/ship stops waiting on orders/draft').waitFor();
-  assert.deepEqual(otherWrites.splice(0), ['http://fab:7070/v1/notes/orders%2Fdraft?preview=1']);
+  assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/orders%2Fdraft?preview=1']);
   assert.equal((await page.request.get('/v1/notes/orders%2Fdraft')).status(), 200);
   await button('Accept and delete').click();
   await button('Proposals · 1').waitFor();
@@ -1724,7 +1727,7 @@ try {
     assert.equal((await noteAt(refunds.note.id)).rev, 2);
     assert.equal(await box.inputValue(), 'Do not replace');
     assert.deepEqual(messagesSent.splice(0), [clarification]);
-    assert.deepEqual(otherWrites.splice(0), ['http://fab:7070/v1/notes/shore%2Fcsv%2Frefunds/answer']);
+    assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/shore%2Fcsv%2Frefunds/answer']);
     await reload();
     await refund.locator('.answer-quote').getByText('Refunds since April only.').waitFor();
     assert.equal(await refund.locator('.answered-question').count(), 0); // original wording already visible
@@ -1801,7 +1804,7 @@ try {
     assert.match(await color.innerText(), /Green instead/);
     assert.deepEqual((await (await page.request.get(drafts)).json()).map(p => p.state), ['pending', 'dismissed', 'pending', 'accepted', 'accepted']);
     assert.deepEqual(messagesSent, []);
-    assert.deepEqual(otherWrites.splice(0), Array(2).fill('http://fab:7070/v1/notes/book%2Fcolor/answer'));
+    assert.deepEqual(otherWrites.splice(0), Array(2).fill(fab + '/v1/notes/book%2Fcolor/answer'));
     // A nearer recorded parent can appear without changing the proposal
     // version. Reject the stale click and require a new choice.
     const saveIntro = intro.getByText('Save answer', { exact: true });
@@ -1825,7 +1828,7 @@ try {
     assert.deepEqual(result.history.map(n => n.kind).sort(), ['DECISION', 'QUESTION']);
     assert.equal(result.note.text, 'Include');
     assert.deepEqual(messagesSent, []);
-    assert.deepEqual(otherWrites.splice(0), ['http://fab:7070/v1/notes/book%2Fintro%2Fcount/answer']);
+    assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/book%2Fintro%2Fcount/answer']);
     console.log('✔ amendment and sibling review, refused acceptance, Save answer with exact parent and version, retry only the answer');
   }
 
@@ -1866,7 +1869,7 @@ try {
     assert.equal(await card.locator('[data-answered]').count(), 1);
     await card.locator('[title="dismiss"]').click();
     await card.waitFor({ state: 'hidden' });
-    assert.deepEqual(otherWrites.splice(0), ['http://fab:7070/v1/notes/print%2Fbinding/answer']);
+    assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/print%2Fbinding/answer']);
     console.log('✔ referenced question: live revision, receipt after detail refresh, no idle history polling');
   }
 
@@ -1913,7 +1916,7 @@ try {
     assert.match(await format.innerText(), /Include formatting\?[^]*Exclude formatting\?[^]*Answered · r3[^]*Yes/);
     assert.doesNotMatch(await format.innerText(), /Later policy change/);
     await page.setViewportSize({ width: 1280, height: 840 });
-    assert.deepEqual(otherWrites.splice(0), ['http://fab:7070/v1/notes/edition%2Fformat/answer']);
+    assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/edition%2Fformat/answer']);
     console.log('✔ live blocking replacement needs its own review; reload pairs the exact answer and question, not a later policy');
 
     for (const id of ['cover', 'index']) {
@@ -1955,7 +1958,7 @@ try {
     await index.locator('[data-answered]').waitFor();
     assert.equal(await index.locator('.need-warn').count(), 0);
     assert.match(await index.locator('.answer-quote').innerText(), /No[^]*Omit index this time/);
-    assert.deepEqual(otherWrites.splice(0), ['http://fab:7070/v1/notes/edition%2Findex/answer']);
+    assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/edition%2Findex/answer']);
     console.log('✔ lost acceptance and navigation retain the submitted choice without sending or defaulting');
 
     // Deliver the revision event before the initial acceptance reaches Elm.
@@ -1993,7 +1996,7 @@ try {
     await price.getByText('Hide price?').waitFor();
     await price.locator('.need-warn').getByText(/Ask before printing prices/).waitFor();
     assert(await answer(price).isDisabled());
-    assert.deepEqual(otherWrites.splice(0), ['http://fab:7070/v1/notes/edition%2Fprice/answer']);
+    assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/edition%2Fprice/answer']);
     assert.deepEqual(messagesSent, []);
     console.log('✔ answer conflict refreshes the recorded revision without repeating the write');
 
@@ -2011,7 +2014,7 @@ try {
     await tax.getByText(/You left while this answer was sending/).waitFor();
     assert.match(await tax.innerText(), /No[^]*Omit taxes too/);
     assert(await answer(tax).isDisabled());
-    assert.deepEqual(otherWrites.splice(0), ['http://fab:7070/v1/notes/edition%2Ftax/answer']);
+    assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/edition%2Ftax/answer']);
     console.log('✔ navigation after dispatch retains the unconfirmed answer without resubmitting');
   }
 
@@ -2080,7 +2083,7 @@ try {
     await answer(legacy).waitFor();
     assert.match(await legacy.innerText(), /You left while this answer was sending[^]*No[^]*Keep legacy behavior/);
     assert(await answer(legacy).isDisabled());
-    assert.deepEqual(otherWrites.splice(0), ['http://fab:7070/v1/notes/proof%2Flegacy/answer']);
+    assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/proof%2Flegacy/answer']);
     console.log('✔ sidebar switch parks the submitted choice in its thread, without retrying after 409');
 
     for (const id of ['b', 'c']) {
@@ -2114,7 +2117,7 @@ try {
       await page.goBack();
       await el.getByText('Answered · r2').waitFor();
       await checkRecovery();
-      assert.deepEqual(otherWrites.splice(0), [`http://fab:7070/v1/notes/proof%2F${id}/answer`]);
+      assert.deepEqual(otherWrites.splice(0), [`${fab}/v1/notes/proof%2F${id}/answer`]);
     }
     console.log('✔ reader confirmation retires only matching recovery text, including after returning');
 
@@ -2138,7 +2141,7 @@ try {
     await reload();
     await design.getByText(/Decision updated since/).waitFor();
     assert.equal(await quote.locator('img').getAttribute('src'), src);
-    assert.deepEqual(otherWrites.splice(0), ['http://fab:7070/v1/notes/proof%2Fimage/answer']);
+    assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/proof%2Fimage/answer']);
     assert.deepEqual(messagesSent, []);
     console.log('✔ historical Yes quotes blue after an attachment-only revision, not original red or later green');
 
@@ -2882,14 +2885,12 @@ try {
   console.log('✔ delayed receipt preserves the next draft across Back, Forward and reload');
   assert.deepEqual(errors, []);
   console.log('✔ pending prompt link, missing conversation, alternate scheme, real demo Start');
-  await liveTabs(browser);
-} finally {
-  await browser.close();
-}
+  await liveTabs(browser, fab);
+});
 
 // Real, long-lived HTTP/1.1 responses sharing one browser connection pool.
 // Headless pages don't background each other, so drive visibility explicitly.
-async function liveTabs(browser) {
+async function liveTabs(browser, fab) {
   const context = await browser.newContext();
   context.setDefaultTimeout(5000);
   const conversation = { id: 'stream', title: 'Timing', state: 'running', model: 'fixture', updatedAt: new Date().toISOString() };
@@ -2939,7 +2940,7 @@ async function liveTabs(browser) {
       res.end(JSON.stringify(path === '/v1/conversations' ? { conversations: [conversation] } : { conversation, messages }));
       return;
     }
-    const upstream = await fetch(`http://fab:7070${req.url}`);
+    const upstream = await fetch(`${fab}${req.url}`);
     res.writeHead(upstream.status, { 'Content-Type': upstream.headers.get('content-type') || 'application/octet-stream' });
     res.end(Buffer.from(await upstream.arrayBuffer()));
   });

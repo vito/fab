@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
+import { test } from '../fixtures.mjs';
 
-const browser = await chromium.launch({ executablePath: '/usr/bin/chromium', args: ['--no-sandbox'] });
-try {
-  const page = await browser.newPage({ baseURL: 'http://fab:7070' });
+test.use({ demo: { settle: '200ms' } });
+
+test('question notices, activity history and answer links', async ({ browser, fab }) => {
+  const page = await browser.newPage({ baseURL: fab });
   page.setDefaultTimeout(7000);
   const post = async (path, data) => {
     const res = await page.request.post('/v1/' + path, { data });
@@ -262,6 +263,4 @@ try {
     await notice.filter({hasText:'Blocking question'}).waitFor({state:'detached'});
   }
   console.log('✔ cross-scope Live promotions and focused edits in both directions on both rails');
-} finally {
-  await browser.close();
-}
+});
