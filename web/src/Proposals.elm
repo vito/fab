@@ -1,19 +1,19 @@
-module Proposals exposing (Model, Msg(..), Starts, detail, document, init, invalidate, navigator, reconcile, resume, reviewed, target, uncertain, update)
+module Proposals exposing (Model, Msg(..), Starts, detail, document, init, invalidate, navigator, reconcile, resume, canSubmit, target, uncertain, update)
 
 import Api exposing (Note, Operation(..), Proposal)
 import Delete
-import Images
-import Icon
-import NoteReader
-import Set exposing (Set)
 import Dict exposing (Dict)
 import Html exposing (Html, a, div, span, text)
 import Html.Attributes exposing (attribute, checked, class, disabled, href, id, rows, selected, type_)
 import Html.Events exposing (onCheck, onClick, onInput)
 import Html.Keyed as Keyed
 import Html.Lazy as Lazy
-import Related
+import Icon
+import Images
+import NoteReader
 import NoteRef
+import Related
+import Set exposing (Set)
 import Ui
 
 
@@ -35,8 +35,8 @@ type alias Starts =
     Dict Int ( Proposal, Start )
 
 
--- Only start receipts and outstanding accepts follow the conversation.
--- Never restore seen versions, edits or deletion confirmations here.
+-- Restore only outstanding Accept and start requests here. The parent
+-- separately parks unsaved inputs. Never carry deletion confirmations.
 resume : Starts -> Model
 resume starts =
     let
@@ -226,23 +226,18 @@ update serial thread proposals msg m =
                         failed e.message
 
         Submit action p ->
-            let
-                token =
-                    Dict.get p.version m.previews |> Maybe.map .token |> Maybe.withDefault ""
-            in
-            ( { m | busy = Dict.insert p.slot serial m.busy, errors = Dict.remove p.slot m.errors, starts = Dict.remove p.slot m.starts }
-            , Api.reviewProposal thread action p token (Saved thread serial p False)
-            )
+            submit serial thread proposals m False action p
 
         AcceptAndStart p ->
-            ( { m | busy = Dict.insert p.slot serial m.busy, errors = Dict.remove p.slot m.errors, starts = Dict.insert p.slot ( p, Accepting serial ) m.starts }
-            , Api.reviewProposal thread "accept" p "" (Saved thread serial p True)
-            )
+            submit serial thread proposals m True "accept" p
 
         RetryStart p ->
-            ( { m | starts = Dict.insert p.slot ( p, Starting ) m.starts }
-            , Api.startAccepted p (StartResult thread p)
-            )
+            if Dict.get p.slot m.starts == Just ( p, Starting ) then
+                ( m, Cmd.none )
+            else
+                ( { m | starts = Dict.insert p.slot ( p, Starting ) m.starts }
+                , Api.startAccepted p (StartResult thread p)
+                )
 
         StartResult owner p result ->
             let
@@ -302,6 +297,41 @@ update serial thread proposals msg m =
                         ( m, Cmd.none )
 
 
+-- The DOM can deliver another activation before the disabled or replaced
+-- button paints. Don't supersede an outstanding request (and its receipt).
+submit : Int -> String -> List Proposal -> Model -> Bool -> String -> Proposal -> ( Model, Cmd Msg )
+submit serial thread proposals m start action p =
+    let
+        current candidate =
+            candidate.slot == p.slot && candidate.state == "pending" && candidate.version == p.version
+
+        starts =
+            if start then
+                Dict.insert p.slot ( p, Accepting serial ) m.starts
+            else
+                Dict.remove p.slot m.starts
+
+        token =
+            Dict.get p.version m.previews |> Maybe.map .token |> Maybe.withDefault ""
+    in
+    if not (canSubmit m p && List.any current proposals) then
+        ( m, Cmd.none )
+    else
+        ( { m | busy = Dict.insert p.slot serial m.busy, errors = Dict.remove p.slot m.errors, starts = starts }
+        , Api.reviewProposal thread action p token (Saved thread serial p start)
+        )
+
+
+canSubmit : Model -> Proposal -> Bool
+canSubmit m p =
+    reviewed m p && not (Set.member p.slot m.folded || busySlot m p)
+
+
+busySlot : Model -> Proposal -> Bool
+busySlot m p =
+    Dict.member p.slot m.busy || (Dict.get p.slot m.starts |> Maybe.map Tuple.second) == Just Unconfirmed
+
+
 receiptLink : Bool -> String -> String -> Html msg
 receiptLink editing url label =
     a (href url :: Related.protect editing) [ text label ]
@@ -332,25 +362,29 @@ proposalLabel p =
 navigator : (Int -> msg) -> Model -> List Proposal -> Html msg
 navigator jump m proposals =
     let
-        reference p =
+        references p =
             let
-                item suffix style =
-                    Just ( String.fromInt p.slot
-                         , Ui.btn "" [ class style, onClick (jump p.slot) ] [ proposalLabel p, span [] [ text suffix ] ]
-                         )
+                item key style suffix =
+                    ( key ++ String.fromInt p.slot
+                    , Ui.btn "" [ class style, onClick (jump p.slot) ] [ proposalLabel p, span [] [ text suffix ] ]
+                    )
+
+                recovery key suffix =
+                    [ item key "proposal-ref recovery" suffix ]
             in
             if p.state == "pending" then
-                item (if p.operation == Draft then "· Proposed → Review" else "→ Review") "proposal-ref"
-            else if Dict.member p.slot m.edits then
-                item "· Unsaved edits" "proposal-ref recovery"
+                [ item "pending" "proposal-ref" (if p.operation == Draft then "· Proposed → Review" else "→ Review") ]
             else
-                case Dict.get p.slot m.starts |> Maybe.map Tuple.second of
-                    Just (Failed _) -> item "· Check start" "proposal-ref recovery"
-                    Just Unconfirmed -> item "· Check acceptance" "proposal-ref recovery"
-                    Just NotAccepted -> item "· Not started" "proposal-ref recovery"
-                    _ -> Nothing
+                -- A lost reply can leave both an unsaved rewrite and a
+                -- failed start at one accepted slot. Keep both reachable.
+                (if Dict.member p.slot m.edits then recovery "edit" "· Unsaved edits" else [])
+                    ++ (case Dict.get p.slot m.starts |> Maybe.map Tuple.second of
+                            Just (Failed _) -> recovery "start" "· Check start"
+                            Just Unconfirmed -> recovery "start" "· Check acceptance"
+                            _ -> []
+                       )
     in
-    case List.filterMap (withReceipt m >> reference) proposals of
+    case List.concatMap (withReceipt m >> references) proposals of
         [] -> Ui.none
         items -> Keyed.node "nav" [ class "proposal-refs", attribute "aria-label" "Review proposals" ] items
 
@@ -421,6 +455,7 @@ document send m original answer extra =
             [ Ui.icon Icon.chevronRight, proposalLabel p
             , span [ class "small" ] [ text (state p) ]
             , span [ class "small muted" ] [ text (revision p ++ (if p.ownerEdit then " · Edited by owner" else "")) ]
+            , Ui.when (folded && edit /= Nothing) (span [ class "small" ] [ text "Unsaved edits" ])
             , Ui.when changed (span [ class "draft-changed small" ] [ text "Draft changed" ])
             ]
         , if folded then
@@ -551,7 +586,7 @@ fullBody n =
 metadata : Note -> Html msg
 metadata n =
     div [ class "note-body small" ]
-        [ comparison False Nothing { n | labels = [], evidence = [], options = [], recommended = "" }
+        [ comparison Nothing n
         , NoteReader.extras 0 True n
         ]
 
@@ -561,7 +596,7 @@ changes heading before n =
     div [ class "proposal-diff small" ]
         [ Html.strong [] [ text heading ]
         , div [ class "draft-changes" ] (textDiff (String.lines before.text) (String.lines n.text))
-        , comparison True (Just before) n
+        , comparison (Just before) n
         ]
 
 
@@ -618,7 +653,7 @@ actions answering m p =
         n = p.note
         additions = List.filter (\l -> not (List.member l (inheritedLabels p))) n.labels
         reason = Dict.get p.version m.readiness |> Maybe.withDefault "Checking readiness…"
-        busy = Dict.member p.slot m.busy || (Dict.get p.slot m.starts |> Maybe.map Tuple.second) == Just Unconfirmed
+        busy = busySlot m p
         confirm style msg name = Ui.btn style [ disabled busy, onClick msg ] [ text name ]
         acceptLabel =
             if n.kind == "QUESTION" && p.base == Nothing then "Save question for later"
@@ -630,7 +665,9 @@ actions answering m p =
                     [ confirm "primary" (Submit "accept" p) ("Accept " ++ String.toLower (moveVerb n.id to)) ]
                 DeleteNoteProposal ->
                     if Dict.member p.version m.previews then
-                        [ confirm "danger" (Submit "accept" p) "Accept and delete" ]
+                        [ Ui.btn "danger" [ class "confirm-delete", disabled busy, onClick (Submit "accept" p) ]
+                            [ Ui.icon Icon.trash2, text "Accept and delete" ]
+                        ]
                     else
                         [ confirm "" (Preview p) "Preview deletion" ]
                 Draft ->
@@ -690,8 +727,10 @@ sourceText n =
         [ Html.summary [] [ text "Source" ], Ui.textLines n.text ]
 
 
-comparison : Bool -> Maybe Note -> Note -> Html msg
-comparison changesOnly base n =
+-- The reader already renders options, labels and evidence. Include those
+-- fields here only for a comparison, where removals matter too.
+comparison : Maybe Note -> Note -> Html msg
+comparison base n =
     let
         change name get =
             let
@@ -701,13 +740,13 @@ comparison changesOnly base n =
                 after =
                     get n
             in
-            if (changesOnly && before == after) || (before == "" && after == "") then
+            if before == after then
                 Ui.none
 
             else
                 div [ class "proposal-field" ]
                     [ span [ class "muted" ] [ text name ]
-                    , if base /= Nothing && before /= after then
+                    , if base /= Nothing then
                         div [] [ Html.del [] [ text ("− " ++ blank before) ], Html.ins [] [ text ("+ " ++ blank after) ] ]
 
                       else
@@ -731,13 +770,13 @@ comparison changesOnly base n =
                             List.map (\s -> div [ class "proposal-item" ] [ text (mark ++ s) ]) values
                         )
             in
-            if (changesOnly && before == after) || (List.isEmpty before && List.isEmpty after) then
+            if before == after then
                 Ui.none
 
             else
                 div [ class "proposal-field" ]
                     [ span [ class "muted" ] [ text name ]
-                    , if base /= Nothing && before /= after then
+                    , if base /= Nothing then
                         div [] [ show Html.del "− " before, show Html.ins "+ " after ]
 
                       else
@@ -760,11 +799,15 @@ comparison changesOnly base n =
         , items "Context" .context
         , change "Blocking" (flag .blocking)
         , change "Design" (flag .design)
-        , items "Options" .options
-        , change "Recommend" .recommended
         , change "Recipient" .agent
-        , items "Labels" .labels
-        , items "Evidence" .evidence
+        , Ui.when (base /= Nothing)
+            (div []
+                [ items "Options" .options
+                , change "Recommend" .recommended
+                , items "Labels" .labels
+                , items "Evidence" .evidence
+                ]
+            )
         ]
 
 

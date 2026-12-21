@@ -820,7 +820,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     return heading === document.activeElement && heading.getBoundingClientRect().top >= 0;
   });
   assert((await taskCard.getByText('Accept', { exact: true }).boundingBox()).y > 840);
-  await taskCard.getByText('Edit').click();
+  await taskCard.getByText('Edit', { exact: true }).click();
   const noteText = taskCard.getByLabel('Note text');
   const restoredHeight = await height(noteText);
   await checkGrowth(noteText);
@@ -856,6 +856,25 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     window.reply.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) }));
   });
   await history.getByText('Checking returns…').waitFor();
+  // A long, unannounced continuation hides both documents, not their paths.
+  const stream = count => page.evaluate(n => {
+    const frame = { base: 3, tools: 0, blocks: [{ kind: 'TEXT', text: 'Checking returns…\n\n' + 'More on refunds.\n\n'.repeat(n) }] };
+    window.reply.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) }));
+  }, count);
+  await stream(60);
+  await button('Latest ↓').click();
+  await page.waitForFunction(() => [...document.querySelectorAll('.chat-document')].every(el =>
+    el.getBoundingClientRect().bottom < document.querySelector('.chat-history').getBoundingClientRect().top));
+  assert.equal(await pendingRefs.count(), 2);
+  await box.fill('Not sent');
+  await pendingRefs.first().press('Enter');
+  await taskCard.locator('.draft-heading:focus').waitFor();
+  await stream(80);
+  await history.locator('.chat-preview p').nth(80).waitFor();
+  assert(await taskCard.evaluate(el => el.getBoundingClientRect().top >= el.closest('.chat-history').getBoundingClientRect().top));
+  await button('Latest ↓').click();
+  assert.equal(await box.inputValue(), 'Not sent');
+  await box.fill('');
   await rename.click();
   await titleInput.fill('Exports and returns');
   await titleInput.press('Enter');
@@ -1081,6 +1100,8 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await rewriteField.fill(rewrite);
   await postJSON(lateURL + '/accept', body);
   await history.getByText(/Acceptance confirmed after a lost reply/).waitFor();
+  assert.equal(await pendingRefs.count(), 0);
+  assert.equal(await refs.locator('.recovery').count(), 2); // unsaved rewrite and failed start
   const followReceipt = async link => {
     const originalURL = page.url();
     const destination = new URL(await link.getAttribute('href'), originalURL).href;
@@ -1183,7 +1204,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await button('Retry Start').click();
   await raceCard.getByText('Workstream started →').waitFor();
   assert.deepEqual(otherWrites.splice(0), [startsURL, startsURL]);
-  console.log('✔ old conflict cannot swallow a newer Start; Back restores only pending drafts and the focused receipt');
+  console.log('✔ old conflict cannot swallow a newer Start; Back restores history and a jump to the failed start');
 
   await postJSON('/v1/notes', { id: 'jump/here', kind: 'TASK', text: 'Move this later' });
   await probe([{ id: 'jump/draft', kind: 'TASK', text: 'First version' }], `Review /jump/here ([source](/conversations/${savedID}?turn=1))`);
@@ -1378,7 +1399,8 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   assert.equal(await history.getByLabel('Note text').inputValue(), 'Unsaved words');
   assert.equal(await button('Save draft').count(), 0);
   await button('Discard local edits').click();
-  const receipt = history.locator('[data-draft="probe/csv"]');
+  await refs.locator('.recovery').waitFor({state: 'detached'});
+  const receipt = draftCard('probe/csv');
   await receipt.locator('.proposal-receipt').getByText(/Covered by/).waitFor();
   assert.equal(await receipt.locator('button:not(.draft-heading,.draft-collapse)').count(), 0);
   await page.reload();
@@ -1392,6 +1414,39 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await history.locator('.proposal-text').getByText('Support both formats').waitFor();
   assert.equal(await documents.count(), 2);
   console.log('✔ chief withdrawal keeps unsaved edits and draft history; only the replacement awaits review');
+
+  // Appending and retiring drafts must not replace the composer or hide the
+  // survivors behind a count. Include a path wider than the phone.
+  const alternatives = ['csv', 'receipts', 'archive-' + 'a'.repeat(48)].map(name =>
+    ({ id: 'shipping-options/' + name, kind: 'TASK', text: 'Explore ' + name }));
+  const pile = await probe(alternatives);
+  await page.setViewportSize({ width: 375, height: 740 });
+  await box.fill('Still deciding');
+  const originalDrafts = await (await page.request.get(pile)).json();
+  const combined = { id: 'shipping-options/together', kind: 'TASK', text: 'Share one implementation' };
+  await postJSON(pile, { turn: 1, note: combined });
+  const remaining = [...alternatives, combined].map(n => '/' + n.id);
+  const checkPile = async () => {
+    await pendingCount(remaining.length);
+    assert.deepEqual(await pendingRefs.locator('.note-path').allTextContents(), remaining);
+    assert(await refs.evaluate(el => el.scrollWidth <= el.clientWidth && el.nextElementSibling.classList.contains('chat-composer')));
+    assert(await box.evaluate(el => document.activeElement === el && el.getBoundingClientRect().bottom <= innerHeight));
+    assert.equal(await documents.count(), 4);
+  };
+  await checkPile();
+  assert(await refs.evaluate(el => el.scrollHeight > el.clientHeight));
+  for (const draft of originalDrafts) {
+    await withdraw(pile, draft, 'Covered by the shared implementation.');
+    remaining.shift();
+    await checkPile();
+  }
+  await pendingRefs.first().press('Enter');
+  await draftCard(combined.id).getByText('Dismiss', { exact: true }).click();
+  await refs.waitFor({state:'detached'});
+  assert.equal(await box.inputValue(), 'Still deciding');
+  assert.equal(await documents.count(), 4);
+  await page.setViewportSize({ width: 1280, height: 840 });
+  console.log('✔ every pending path stays above the composer; withdrawal closes gaps and retains history');
 
   const oldPath = 'atlas/factory/flexible-lifecycle';
   const newPath = 'atlas/gate/review-existing-pr';
@@ -1467,6 +1522,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await noteCards.first().getByText('Collapse').click();
   await pendingCount(1);
   await refs.getByText(/Unsaved edits/).click();
+  await noteCards.first().locator('.draft-heading:focus[aria-expanded=true]').waitFor();
   assert.equal(await noteCards.first().getByLabel('Note text').inputValue(), 'Keep these local edits');
   assert(await warning.evaluate(el => el.getBoundingClientRect().top >= 0 && el.getBoundingClientRect().bottom <= innerHeight));
   await button('Discard local edits').click();
@@ -1545,6 +1601,8 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await postJSON(ops + '/proposals', { turn: 1, note: { id: 'orders/draft' }, operation: 'deletion', reason: 'The spreadsheet experiment was superseded by CSV.' });
   await visit('/conversations/' + cleanup.id);
   await pendingCount(2);
+  await reference('orders/draft').click();
+  await draftCard('orders/draft').locator('.draft-heading:focus').waitFor();
   await history.getByText('/orders/export/privacy → /reports/orders/privacy').waitFor();
   assert.equal(await history.getByText('Edit').count(), 0);
   assert.equal(await button('Accept and delete').count(), 0);

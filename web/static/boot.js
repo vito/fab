@@ -527,8 +527,9 @@ document.addEventListener('keydown', e => {
       // and time across controls. Keyboard clicks have no pointer detail.
       let reviewClick;
       document.addEventListener("click", function (e) {
-        if (!e.detail || !e.target.closest?.(".chat-document button, button.proposal-ref")) return;
         const previous = reviewClick;
+        reviewClick = null;
+        if (!e.detail || !e.target.closest?.(".chat-document button, button.proposal-ref")) return;
         reviewClick = { x: e.clientX, y: e.clientY, at: e.timeStamp };
         if (e.detail > 1 || (previous && e.timeStamp - previous.at < 600 &&
             Math.hypot(e.clientX - previous.x, e.clientY - previous.y) < 12)) {

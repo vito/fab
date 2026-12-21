@@ -324,6 +324,8 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .draft-review .row { margin-block: 8px; }
 .draft-review .btn { height: auto; min-height: 32px; padding-block: 5px; white-space: normal; }
 .draft-review .draft-collapse { display: flex; margin: 8px 0 -6px auto; }
+/* Keep confirmation out from under the click that requested the preview. */
+.draft-review .confirm-delete { margin-left: auto; }
 .draft-review details { margin-block: 12px; }
 .draft-review summary { width: fit-content; color: var(--fg-muted); }
 .chat-document .draft-changes { font: 13px/1.6 var(--mono); }
@@ -331,7 +333,10 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .proposal-diff :is(ins, del) { display: block; padding-inline: 6px; text-decoration: none; }
 .proposal-diff ins { background: color-mix(in srgb, var(--green) 16%, transparent); }
 .proposal-diff del { background: color-mix(in srgb, var(--red) 16%, transparent); }
-.proposal-refs { display: flex; flex-wrap: wrap; gap: 6px; max-height: min(22dvh, 12rem); overflow: auto; overscroll-behavior: contain; padding: 3px; margin: 0 -3px 6px; }
+.proposal-refs {
+  display: flex; flex-wrap: wrap; gap: 6px; padding: 3px; margin: 0 -3px 6px;
+  max-height: clamp(5rem, 60dvh - 290px, 12rem); overflow: auto; overscroll-behavior: contain;
+}
 .btn.proposal-ref {
   gap: 2px 9px; flex-wrap: wrap; justify-content: flex-start; max-width: 100%;
   white-space: normal; overflow-wrap: anywhere; text-align: left; font-size: 12px;

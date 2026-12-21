@@ -796,7 +796,7 @@ update shared msg m =
                                 answer = Dict.get key m.answers |> Maybe.map answerBody |> Maybe.withDefault ""
                                 attempt = if withAnswer then Just ( m.reviewSerial + 1, key ) else Nothing
                             in
-                            if answerAvailability m /= Available || (withAnswer && answer == "") || not (Proposals.reviewed m.review p) then
+                            if answerAvailability m /= Available || (withAnswer && answer == "") || not (Proposals.canSubmit m.review p) then
                                 stay
                             else
                                 update shared (Review (Proposals.Submit "accept" p)) { m | savingAnswer = attempt }
@@ -1872,24 +1872,24 @@ draftControls questions p key =
                 , onInput (AnswerContext key p.slot)
                 ] []
     in
-        Keyed.node "div" []
-            [ ( group, Html.fieldset [ disabled (questions.availability /= Available) ]
-                  [ div [ class "small" ]
-                        [ text ("Save answer records this question under /" ++ path ++ " and then answers it. This can steer or reopen work. No chat message.") ]
-                  , Needs.labeledChoices "Save answer" group (if n.options == [] then [] else n.options ++ [ "" ]) n.recommended (Maybe.map .pick selected)
-                        (PickAnswer key p.slot) field (SaveQuestion key True) (answerBody answer == "")
-                  , div [ class "row" ]
-                        [ Ui.btn "" [ onClick (SaveQuestion key False) ] [ text "Save question for later" ]
-                        , span [ class "small" ] [ text (if n.blocking then "Blocks this task until answered" else "Nonblocking") ]
-                        ]
-                  , case questions.availability of
-                        SavingQuestion active ->
-                            Ui.when (version == active) (div [ class "small muted" ] [ text "Saving question and answer…" ])
-                        Unavailable message -> div [ class "small muted" ] [ text message ]
-                        Available -> Ui.none
-                  ]
-              )
-            ]
+    Keyed.node "div" []
+        [ ( group, Html.fieldset [ disabled (questions.availability /= Available) ]
+              [ div [ class "small" ]
+                    [ text ("Save answer records this question under /" ++ path ++ " and then answers it. This can steer or reopen work. No chat message.") ]
+              , Needs.labeledChoices "Save answer" group (if n.options == [] then [] else n.options ++ [ "" ]) n.recommended (Maybe.map .pick selected)
+                    (PickAnswer key p.slot) field (SaveQuestion key True) (answerBody answer == "")
+              , div [ class "row" ]
+                    [ Ui.btn "" [ onClick (SaveQuestion key False) ] [ text "Save question for later" ]
+                    , span [ class "small" ] [ text (if n.blocking then "Blocks this task until answered" else "Nonblocking") ]
+                    ]
+              , case questions.availability of
+                    SavingQuestion active ->
+                        Ui.when (version == active) (div [ class "small muted" ] [ text "Saving question and answer…" ])
+                    Unavailable message -> div [ class "small muted" ] [ text message ]
+                    Available -> Ui.none
+              ]
+          )
+        ]
 
 
 -- Never infer acceptance from refreshed detail. Only the response to the
