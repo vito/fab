@@ -30,6 +30,8 @@ type proposal struct {
 	Withdrawal   string       `json:"withdrawal,omitempty"` // distinct from the operation's rationale
 	Move         *movePreview `json:"move,omitempty"`
 	Prerequisite string       `json:"prerequisite,omitempty"` // derived on read
+	ParentTask   string       `json:"parentTask,omitempty"`   // existing owner of a new question
+	ParentSince  string       `json:"parentSince,omitempty"`  // distinguish a recreated TASK
 
 	// One comparison, not a second draft or a replay log. Owner actions
 	// change Version but keep the last chief receipt as a display anchor.
@@ -55,6 +57,8 @@ func (p proposal) needsParent() bool {
 type proposalRequest struct {
 	Edits        []proposalEdit `json:"edits,omitempty"`
 	BaseCitation string         `json:"baseCitation,omitempty"`
+	ParentTask   string         `json:"parentTask,omitempty"`
+	ParentSince  string         `json:"parentSince,omitempty"`
 
 	Rejected  []string  `json:"rejected"`
 	Finding   string    `json:"finding"`
@@ -126,9 +130,14 @@ func readProposals(ctx context.Context, db interface {
 	}
 	for i, p := range out {
 		if p.State == "pending" && p.needsParent() {
-			out[i].Prerequisite, err = proposedParent(ctx, db, id, p.Note.ID)
+			parent, since, err := proposedParent(ctx, db, id, p.Note.ID)
 			if err != nil {
 				return nil, err
+			}
+			if since == "" {
+				out[i].Prerequisite = parent
+			} else if p.Note.Kind == "QUESTION" {
+				out[i].ParentTask, out[i].ParentSince = parent, since
 			}
 		}
 	}
@@ -137,23 +146,21 @@ func readProposals(ctx context.Context, db interface {
 
 // Check ancestors nearest first. A real TASK wins over a proposal revising
 // it. Don't let accepting a question first give it to a more distant TASK:
-// that ownership would then prevent inserting the intended TASK.
+// that ownership would then prevent inserting the intended TASK. Only a
+// recorded TASK has a creation timestamp, identifying the reviewed owner.
 func proposedParent(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, conversation, path string) (string, error) {
+}, conversation, path string) (parent, since string, err error) {
 	for _, id := range Ancestors(path) {
-		var actual, pending bool
-		err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notes WHERE id=? AND kind='TASK'),
+		var pending bool
+		err = q.QueryRowContext(ctx, `SELECT coalesce((SELECT created_at FROM notes WHERE id=? AND kind='TASK'), ''),
 			EXISTS(SELECT 1 FROM conversation_proposals WHERE conversation=? AND target=? AND pending
-			AND json_extract(record,'$.operation') IS NULL AND json_extract(record,'$.note.kind')='TASK')`, id, conversation, id).Scan(&actual, &pending)
-		if err != nil || actual {
-			return "", err
-		}
-		if pending {
-			return id, nil
+			AND json_extract(record,'$.operation') IS NULL AND json_extract(record,'$.note.kind')='TASK')`, id, conversation, id).Scan(&since, &pending)
+		if err != nil || since != "" || pending {
+			return id, since, err
 		}
 	}
-	return "", nil
+	return "", "", nil
 }
 
 // Materialize defaults now so the owner reviews the effective revision.
@@ -453,11 +460,14 @@ func (r *Runner) reviewDraft(ctx context.Context, tx *sql.Tx, id, target, action
 			return p, err
 		}
 		if p.needsParent() {
-			parent, err := proposedParent(ctx, tx, id, target)
+			parent, since, err := proposedParent(ctx, tx, id, target)
 			if err != nil {
 				return p, err
 			}
-			if parent != "" {
+			if req.ParentTask != "" && (parent != req.ParentTask || since != req.ParentSince) {
+				return p, errProposalChanged
+			}
+			if parent != "" && since == "" {
 				return p, ErrInvalidNote{"accept TASK /" + parent + " first"}
 			}
 		}
@@ -564,6 +574,7 @@ func pruneUnfulfilledContext(ctx context.Context, tx *sql.Tx, convID, retired st
 
 func saveDraft(ctx context.Context, tx *sql.Tx, id, target string, p proposal, fresh bool) (proposal, error) {
 	p.Prerequisite, p.MoveVersion = "", ""
+	p.ParentTask, p.ParentSince = "", ""
 	p.Version = rand.Text()
 	data, err := json.Marshal(p)
 	if err != nil {
