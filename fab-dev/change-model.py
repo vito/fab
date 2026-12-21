@@ -23,15 +23,26 @@ class Provider(BaseHTTPRequestHandler):
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         self.calls.append([self.path, data['model'], data.get('reasoning'), data.get('messages')])
-        if self.path.startswith('/old/'):
+        # The failed step has pending tool output, not just the initial prompt.
+        # After Retry, read back an uncommitted file before asking the owner.
+        n = len(self.calls)
+        if n == 1:
+            tool, args = 'write', dict(filePath='probe.txt', contents='kept-in-workspace')
+        elif n == 2:
             self.send_error(400, 'synthetic provider failure')
             return
-        if len(self.calls) == 2:
-            # Use the retained builder's real tools to park for an answer.
-            name = next(t['function']['name'] for t in data['tools'] if t['function']['name'].endswith('writeNote'))
+        elif n == 3:
+            tool, args = 'read', dict(filePath='probe.txt')
+        elif n == 4:
+            tool = 'writeNote'
             args = dict(id='pick', kind='QUESTION', text='Which?', blocking=True,
                         options=['alpha', 'beta'], recommended='alpha')
-            delta = dict(tool_calls=[dict(index=0, id='call_pick', type='function',
+        else:
+            tool = None
+        if tool:
+            name = next(t['function']['name'] for t in data['tools']
+                        if t['function']['name'].split('_')[-1] == tool)
+            delta = dict(tool_calls=[dict(index=0, id=f'call_{n}', type='function',
                                           function=dict(name=name, arguments=json.dumps(args)))])
             finish = 'tool_calls'
         else:
@@ -121,33 +132,37 @@ server.wait(timeout=60)
 server = serve()
 assert info.read_bytes() == original
 route = dict(model='fixture-model', provider='openrouter')
-save(dict(**route, effort='high'), 1)
+save(dict(**route, effort='high'), 2)
 call(api + 'questions/' + quote(d['questions'][0]['id'], safe='') + '/answer', {'answer': 'Retry'})
 d = wait(lambda d: d['workstream'].get('waitingOn'))
 assert d['agents'][0]['handle'] == h and d['agents'][0]['state'] == 'IDLE'
-path, model, reasoning, messages = call(provider)[1]
+calls = call(provider)
+path, model, reasoning, messages = calls[2]
 assert path.startswith('/new/') and model == 'fixture-model' and reasoning == {'effort': 'high'}
 for marker in ('original-fixture-input', 'The owner asked you to try again'):
     assert json.dumps(messages).count(marker) == 1, marker
-print('Failed → Save → Retry: same holder and handle; one copy of input and guidance')
-save(dict(**route, effort='none'), 3)
+pending = calls[1][3][-1]
+assert pending['role'] == 'tool' and messages.count(pending) == 1
+assert 'kept-in-workspace' in calls[3][3][-1]['content'], calls[3][3][-1]
+print('Failed → Save → Retry: same holder, workspace and handle; one copy of input and guidance')
+save(dict(**route, effort='none'), 5)
 call(api + 'notes/switch%2Fpick/answer', {'answer': 'alpha-fixture-answer'})
 d = wait(failed)  # no handoff from the synthetic assistant
-_, model, reasoning, messages = call(provider)[3]
+_, model, reasoning, messages = call(provider)[5]
 assert model == 'fixture-model' and reasoning == {'effort': 'none'}
 assert len(d['agents']) == 1 and json.dumps(messages).count('alpha-fixture-answer') == 1
 print('Idle → effort only → answer: same builder, one answer')
-save({}, 4)
+save({}, 6)
 call(ws + '/steer', {'text': 'reset-check'})
-wait(lambda d: failed(d) and len(call(provider)) == 5)
-assert call(provider)[4][1:3] == ['fixture-default', {'effort': 'medium'}]
+wait(lambda d: failed(d) and len(call(provider)) == 7)
+assert call(provider)[6][1:3] == ['fixture-default', {'effort': 'medium'}]
 call(api + 'agents/' + h + '/stop', {})
 wait(lambda d: d['agents'][0]['state'] == 'STOPPED')
-save(route, 5)
+save(route, 7)
 call(ws + '/steer', {'text': 'replacement-check'})
 d = wait(lambda d: failed(d) and len(d['agents']) == 2)
 assert d['state']['agents'][0]['handle'] != h
 calls = call(provider)
-assert len(calls) == 6 and calls[5][1:3] == ['fixture-model', {'effort': 'medium'}]
-assert json.dumps(calls[5][3]).count('replacement-check') == 1
+assert len(calls) == 8 and calls[7][1:3] == ['fixture-model', {'effort': 'medium'}]
+assert json.dumps(calls[7][3]).count('replacement-check') == 1
 print('Reset on retained builder; Stop → Save → Steer: new builder, inherited effort')
