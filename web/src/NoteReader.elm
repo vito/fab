@@ -1,4 +1,4 @@
-module NoteReader exposing (Field(..), author, reader, embedded, noteBody, evidence, annotatedCard, card, answerRevision)
+module NoteReader exposing (Field(..), author, reader, embedded, noteBody, fullContent, extras, evidence, annotatedCard, card, answerRevision)
 
 import Images
 import Api exposing (Note)
@@ -242,11 +242,15 @@ noteBody =
 bodyWith : Bool -> Int -> Bool -> Note -> Html msg
 bodyWith editing imageNumber pinned r =
     div [ class "note-body" ]
-        [ Ui.when (imageNumber > 0) (Images.pinned imageNumber r.images)
-        , content (if editing then Prose.prose True (Related.index []) else Prose.markdown) (Prose.note editing r) Ui.none r
-        , Ui.when (imageNumber == 0) (Images.gallery r.images)
-        , extras imageNumber pinned r
-        ]
+        (fullContent editing imageNumber r ++ [ extras imageNumber pinned r ])
+
+
+fullContent : Bool -> Int -> Note -> List (Html msg)
+fullContent editing imageNumber r =
+    [ Ui.when (imageNumber > 0) (Images.pinned imageNumber r.images)
+    , content (if editing then Prose.prose True (Related.index []) else Prose.markdown) (Prose.note editing r) Ui.none r
+    , Ui.when (imageNumber == 0) (Images.gallery r.images)
+    ]
 
 
 extras : Int -> Bool -> Note -> Html msg

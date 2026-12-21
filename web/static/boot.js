@@ -527,7 +527,7 @@ document.addEventListener('keydown', e => {
       // and time across controls. Keyboard clicks have no pointer detail.
       let reviewClick;
       document.addEventListener("click", function (e) {
-        if (!e.detail || !e.target.closest?.(".proposal-panel button, button.proposal-ref, #proposal-toggle")) return;
+        if (!e.detail || !e.target.closest?.(".chat-document button, button.proposal-ref")) return;
         const previous = reviewClick;
         reviewClick = { x: e.clientX, y: e.clientY, at: e.timeStamp };
         if (e.detail > 1 || (previous && e.timeStamp - previous.at < 600 &&
@@ -630,7 +630,15 @@ document.addEventListener('keydown', e => {
             if (node.tagName === 'DETAILS') node.open = true;
           }
           target.focus({ preventScroll: true });
-          target.scrollIntoView({ block: 'center' });
+          if (target.matches('.draft-heading')) {
+            // Scroll the history, not the phone page (where the sticky
+            // navigation would cover the folded row and hide Latest).
+            const history = target.closest('.chat-history');
+            history.scrollTop += target.getBoundingClientRect().top - history.getBoundingClientRect().top - 24;
+            target.closest('.chat-thread').scrollIntoView({ block: 'nearest' });
+          } else {
+            target.scrollIntoView({ block: 'center' });
+          }
         });
       });
 

@@ -291,7 +291,6 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .chat-title .row { flex-wrap: nowrap; min-height: 34px; margin-bottom: 4px; }
 .chat-title .input { flex: 1; min-width: 0; font-size: 16px; }
 .chat-heading h1 { overflow-wrap: anywhere; font-size: 20px; min-width: 0; }
-#proposal-toggle { flex-shrink: 0; }
 .chat-document {
   margin: 12px 0 18px;
   padding: clamp(12px, 2vw, 22px);
@@ -310,51 +309,44 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .chat-document .need-warn .prose { margin-top: 4px; color: var(--fg); }
 .chat-document summary { cursor: pointer; list-style: disclosure-closed inside; }
 .chat-document details[open] > summary { list-style-type: disclosure-open; }
-.chat-document .proposal-diff { max-height: 14rem; overflow: auto; }
+.draft-heading {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 9px;
+  width: 100%; border: none; background: none; padding: 0; text-align: left;
+  cursor: pointer; color: var(--green); scroll-margin-top: 24px;
+}
+.draft-heading:hover .note-path { text-decoration: underline; }
+.draft-heading:focus { outline: 2px solid var(--accent); outline-offset: 5px; border-radius: 3px; }
+.draft-heading > .note-ref { max-width: calc(100% - 30px); font-size: 14px; }
+.draft-heading[aria-expanded=true] > .icon { transform: rotate(90deg); }
+.draft-collapse .icon { transform: rotate(-90deg); }
+.draft-changed, .btn.proposal-ref.recovery { color: var(--red); }
+.draft-review { margin-top: 14px; }
+.draft-review .row { margin-block: 8px; }
+.draft-review .btn { height: auto; min-height: 32px; padding-block: 5px; white-space: normal; }
+.draft-review .draft-collapse { display: flex; margin: 8px 0 -6px auto; }
+.draft-review details { margin-block: 12px; }
+.draft-review summary { width: fit-content; color: var(--fg-muted); }
 .chat-document .draft-changes { font: 13px/1.6 var(--mono); }
-.chat-document .proposal-diff :is(ins, del) { display: block; padding-inline: 6px; text-decoration: none; }
-.chat-document ins { background: color-mix(in srgb, var(--green) 16%, transparent); }
-.chat-document .proposal-diff del { background: color-mix(in srgb, var(--red) 16%, transparent); }
-.proposal-count { background: var(--green); color: var(--bg); padding: 1px 7px; border-radius: 12px; font-weight: 600; }
-.proposal-ref, .btn.proposal-ref { display: flex; gap: 10px; flex-wrap: wrap; width: fit-content; max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; font-size: 12px; margin-bottom: 6px; }
-.btn.proposal-ref { height: auto; padding-block: 6px; color: var(--green); border-color: color-mix(in srgb, var(--green) 35%, transparent); }
-.withdrawal { margin-bottom: 10px; color: var(--fg-muted); overflow-wrap: anywhere; }
-.withdrawal summary { width: fit-content; color: var(--accent); cursor: pointer; list-style: disclosure-closed inside; }
-.withdrawal [open] summary { list-style-type: disclosure-open; }
-.withdrawal .proposal { margin-top: 6px; color: var(--fg); }
-.proposal-panel { display: flex; flex-direction: column; min-height: 0; gap: 8px; border-left: 1px solid var(--border); padding-left: 16px; }
-.proposal-panel h2 { font-size: 17px; }
-.proposal-cards { overflow: auto; overscroll-behavior: contain; padding: 4px; }
-.proposal { padding: 14px; margin-bottom: 14px; overflow-wrap: anywhere; font-size: 13px; }
-.proposal-receipt > strong { min-height: 32px; }
-.proposal-receipt .proposal-diff { opacity: .7; }
-.proposal-recovery { margin: -10px 0 14px; }
-.proposal-recovery .chat-warning { min-height: calc(2lh + 12px); }
-.proposal-retry { margin-left: auto; }
-.proposal:has(> :focus) { outline: 2px solid var(--accent); outline-offset: 1px; }
-.proposal .row { flex-wrap: wrap; gap: 6px; }
-.proposal details { margin-block: 10px; }
-.proposal summary { cursor: pointer; list-style: disclosure-closed inside; }
-.proposal details[open] summary { list-style-type: disclosure-open; }
-.proposal-diff > .hint, .proposal-diff > ins { margin-block: 6px; }
-.proposal strong:not(.markdown *) { display: block; margin-top: 6px; }
 .proposal-diff { margin: 12px 0; white-space: pre-wrap; }
+.proposal-diff :is(ins, del) { display: block; padding-inline: 6px; text-decoration: none; }
+.proposal-diff ins { background: color-mix(in srgb, var(--green) 16%, transparent); }
+.proposal-diff del { background: color-mix(in srgb, var(--red) 16%, transparent); }
+.proposal-refs { display: flex; flex-wrap: wrap; gap: 6px; max-height: min(22dvh, 12rem); overflow: auto; overscroll-behavior: contain; padding: 3px; margin: 0 -3px 6px; }
+.btn.proposal-ref {
+  gap: 2px 9px; flex-wrap: wrap; justify-content: flex-start; max-width: 100%;
+  white-space: normal; overflow-wrap: anywhere; text-align: left; font-size: 12px;
+  height: auto; padding: 6px 10px; color: var(--green); border-color: color-mix(in srgb, var(--green) 35%, transparent);
+}
+.proposal-count { background: var(--green); color: var(--bg); padding: 1px 7px; border-radius: 12px; font-weight: 600; }
+.proposal { padding: 14px; margin-bottom: 14px; overflow-wrap: anywhere; font-size: 13px; }
+.proposal .row { flex-wrap: wrap; gap: 6px; }
 .proposal-text { line-height: 1.55; font-size: 14px; margin-bottom: 10px; }
 .proposal-field { display: grid; grid-template-columns: 94px minmax(0, 1fr); border-top: 1px solid var(--border-soft); padding: 4px 0; }
 .proposal-source .prose { margin-top: 6px; font: 13px/1.5 var(--mono); }
-.proposal :is(del, ins):not(.markdown *) { display: block; padding-inline: 5px; text-decoration: none; }
-.proposal del:not(.markdown *) { background: color-mix(in srgb, var(--red) 16%, transparent); }
-.proposal ins:not(.markdown *) { background: color-mix(in srgb, var(--green) 16%, transparent); }
 .proposal-item { border-left: 2px solid var(--border); padding-left: 5px; margin-block: 2px; }
 .proposal-items { margin-block: 10px; }
 .proposal-items > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 .proposal-editor label { display: block; margin: 10px 0; }
-@media (min-width: 1060px) {
-  .chats:has(.proposal-panel) { max-width: 1520px; grid-template-columns: minmax(220px, 20%) minmax(0, 1fr) minmax(350px, 31%); gap: 20px; }
-}
-@media (max-width: 1059px) {
-  .proposal-panel { position: fixed; inset: 0 0 0 auto; z-index: 100; width: min(440px, 96vw); padding: 16px 8px; background: var(--bg); box-shadow: var(--shadow-lg), 0 0 0 100vmax color-mix(in srgb, var(--fg) 16%, transparent); }
-}
 .chat-heading .mono { font-size: 12px; max-width: 45%; }
 .chat-history { overflow-y: auto; padding: 8px 14px 16px 2px; flex: 1; min-height: 100px; }
 /* The preview node moves below the saved reply on handoff. Anchor to the
