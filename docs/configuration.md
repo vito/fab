@@ -9,6 +9,12 @@ the matching engine. [Building the assets](../README.md#build-from-a-checkout)
 requires a Linux amd64 engine even for the demo. Once built, the demo runs
 without Dagger.
 
+To run Fab's checks (`dagger check`), also put [ripgrep](https://github.com/BurntSushi/ripgrep)
+(`rg`) on the PATH. The Playwright module finds the browser tests with a
+workspace search, which this release runs with the client's `rg`; without
+it, `dagger check -l --all` lists no `PlaywrightTestFile.test` items and the
+browser tests don't run.
+
 The release includes cross-session agent lookup and the prompt queue for
 approvals and questions. Keep all live sessions on **one engine**, including
 across server restarts. Don't replace an engine holding active sessions;

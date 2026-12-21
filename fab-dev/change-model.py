@@ -1,4 +1,4 @@
-"""Only in the isolated changeModel check. The engine calls this fake provider."""
+"""Only in the isolated change-model probe. The engine calls this fake provider."""
 import json
 import os
 import signal

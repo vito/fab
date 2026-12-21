@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
+import { test } from '../fixtures.mjs';
 
-const browser = await chromium.launch({ executablePath: '/usr/bin/chromium', args: ['--no-sandbox'] });
-try {
-  const page = await browser.newPage({ baseURL: 'http://fab:7070' });
+test.use({ demo: { settle: '200ms' } });
+
+test("Home's factory floor and its queues", async ({ browser, fab }) => {
+  const page = await browser.newPage({ baseURL: fab });
   page.setDefaultTimeout(8000);
   const id = 'fab/intake/region';
   const ask = async text => {
@@ -851,7 +852,7 @@ try {
   console.log('✔ 1280 Done + 30 Build: lanes capped, Ready in reach, search, older work and Start…');
 
   // A quiet workstream, via the real API (not the large-history routes).
-  const settings = await browser.newPage({ baseURL: 'http://fab:7070' });
+  const settings = await browser.newPage({ baseURL: fab });
   settings.setDefaultTimeout(8000);
   const modelURL = '/v1/workstreams/' + encodeURIComponent(checkout) + '/model';
   const explicit = { model: 'gpt-5', provider: 'openai', effort: 'high' };
@@ -888,6 +889,4 @@ try {
   await panel.getByText('Cancel').click();
   await edit.filter({ hasText: 'Engine default' }).waitFor();
   console.log('✔ effort-only save, explicit → inferred, defaults and Cancel');
-} finally {
-  await browser.close();
-}
+});

@@ -22,8 +22,9 @@ in `factory/types.dang`.
    retries).
 
 `step(observed:)` skips observing and decides from canned observations. That's
-how `fab-dev/factory-*` checks the rules without a model or GitHub. A rule
-change needs a canned case in `fab-dev/factory.dang`.
+how the `fab-dev/rules` suite checks the rules without a model or GitHub. A
+rule change needs a canned case in `fab-dev/factory.dang`, run from
+`runRule` in `fab-dev/suites.dang`.
 
 `machine` is derived from `edges` in `factory/rules.dang`. Adding a
 transition means adding the Edge there, updating `main.dang`'s header, and
@@ -50,7 +51,7 @@ in the README. Explain shortcuts in context.
   chain through `Query.delivery` / `Query.notes`, never `Query.factory`.
 - **Test the real path.** Calling a tool function directly in a check misses
   failures that only happen when an agent spawned from a plain-GraphQL session
-  loads its tools. Use `holder-spawns-builder-check` (`fab probe --spawn`),
+  loads its tools. Use the `holder-spawns-builder` probe (`fab probe --spawn`),
   which uses a recorded model, no real one.
 - **Settings and secrets.** `githubToken` comes from user config, and user
   config matches a workspace by its git origin. Synthetic workspaces have none.
@@ -94,7 +95,8 @@ in the README. Explain shortcuts in context.
   for a new agent and `event.delivery` with accepted submissions. Bind the
   grant in the delivery constructor, never in the prompt or state. Tools
   use callback.request with an invocation nonce. Inspect transcripts for
-  context only. Check `fab-dev/{factory-drafts,delivery-web,test}`.
+  context only. Check the `drafts` api case, the `delivery` browser spec
+  and the Go tests (see [Checks](#checks)).
 - **Gate:** `reviewer/`'s gate, which reports its finder and editor handles,
   which the step returns as `agents` with `r<N>/` names.
 - **Reading agents:** `Dagger.agent(handle:)` gives state, messages
@@ -148,11 +150,15 @@ that limitation and report the details instead. Don't start the follow-up.
 ## Checks
 
 ```sh
-dagger check 'fab-dev/factory-*'          # rules on canned state, model-free
-dagger check fab-dev/holder-spawns-builder-check   # real spawn, isolated engine, recorded model
-dagger check fab-dev/notes-module fab-dev/notes-host-tunnel fab-dev/scopes-api
+dagger check fab-dev/rules                    # rules on canned state, model-free
+dagger check fab-dev/rules/test --fab-dev-rule=kick-backs
+dagger check fab-dev/probes/test --fab-dev-probe=holder-spawns-builder   # real spawn, isolated engine, recorded model
+dagger check fab-dev/api/test --fab-dev-api-case=notes-module --fab-dev-api-case=scopes
+dagger check fab-dev/api/test --fab-dev-api-case=drafts
+dagger check playwright/projects/tests/test --playwright-test-file=tests/delivery.spec.mjs
 ```
 
 Add a canned case for every new rule, a fake-`gh` case (`Factory.deliverWith`)
 for every new gh behaviour, and a real-path case whenever agent composition
-changes.
+changes. A case is a name in a suite's list and an arm in its run function
+(`fab-dev/suites.dang`).

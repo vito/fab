@@ -7,11 +7,38 @@ source = "github.com/vito/agents/committer"
 [modules.browser]
 source = "github.com/vito/agents/browser"
 
+# fab's own suites: factory rules, API and notes, chief, and engine probes
+# (fab-dev/main.dang), plus the web UI's build.
 [modules.fab-dev]
 source = "fab-dev"
 
 [modules.factory]
 source = "factory"
+
+# Go tests, one check per test: `dagger check go --go-test=TestUIEmbedsDist`.
+[modules.go]
+source = "dagger.io/go@v0.7.0"
+
+[modules.go.settings]
+# Files the tests read beyond Go sources: the embedded UI's placeholder, the
+# demo's example reports, and the agents' modules (TestAgentsCannotDelete).
+includeExtraFiles = [
+  "web/dist/.gitkeep",
+  "fab-dev/reports/*.html",
+  "notes/*.dang",
+  "factory/*.dang",
+  "delivery/*.dang",
+  "fabapi/*.dang",
+]
+
+# The web UI's browser tests (web/e2e), one check per spec file:
+# `dagger check playwright --playwright-test-file=tests/inbox.spec.mjs`.
+# Each spec starts its own `fab serve --demo` from the image fab-dev builds.
+[modules.playwright]
+source = "dagger.io/js/playwright@v0.3.0"
+
+[modules.playwright.settings]
+baseCtr = "dag://#FabDev.browserBase"
 
 # The owner's chief-of-staff tools (fabapi/): `dagger agent --env chief` in
 # this checkout, with fab serving on the owner's machine. Only in this env:

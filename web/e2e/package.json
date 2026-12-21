@@ -1,0 +1,9 @@
+{
+  "name": "fab-web-e2e",
+  "private": true,
+  "type": "module",
+  "description": "The web UI's browser tests: `dagger check playwright`.",
+  "devDependencies": {
+    "@playwright/test": "1.58.2"
+  }
+}

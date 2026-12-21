@@ -3,3 +3,7 @@
 !/web/dist/.gitkeep
 /web/node_modules/
 /web/elm-stuff/
+# The browser tests' dependencies and outputs (dagger check playwright).
+/web/e2e/node_modules/
+/web/e2e/test-results/
+/web/e2e/playwright-report/

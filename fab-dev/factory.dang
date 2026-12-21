@@ -639,10 +639,7 @@ let checkFactoryReport(f: Dagger.Factory!): String! {
 }
 
 let deliveryDb(source: Workspace!): File! {
-  goSource(source)
-    .withFile("seed_test.go", source.file("fab-dev/testdata/delivery_test.go"))
-    .withExec(["go", "test", "-count=1", "-run=^TestSeedDelivery$", "."])
-    .file("/tmp/fab.db")
+  seedLedger(source, "delivery_test.go", "TestSeedDelivery")
 }
 
 let deliveryFixture(source: Workspace!): Service! {

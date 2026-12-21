@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
+import { test } from '../fixtures.mjs';
 
 const A = 'atlas/import', B = 'atlas/export';
 const path = id => `/v1/workstreams/${encodeURIComponent(id)}`;
@@ -19,9 +19,8 @@ const preview = (root, token, count, kind = 'workstream') => ({ preview: {
   github: { checked: true, branches: [{ name: `fab/${root}/1-orders`, deletable: true }] },
 } });
 
-const browser = await chromium.launch({ executablePath: '/usr/bin/chromium', args: ['--no-sandbox'] });
-try {
-  const page = await browser.newPage({ baseURL: 'http://fab:7070', viewport: { width: 1320, height: 960 } });
+test('out-of-order workstream and deletion responses', async ({ browser, fab, screens }) => {
+  const page = await browser.newPage({ baseURL: fab, viewport: { width: 1320, height: 960 } });
   page.setDefaultTimeout(6000);
   const unexpected = [];
   page.on('pageerror', e => unexpected.push(e.message));
@@ -124,7 +123,7 @@ try {
   }
   const shot = async name => {
     await page.evaluate(() => document.fonts.ready);
-    await page.screenshot({ path: `screens/${name}.png` });
+    await page.screenshot({ path: `${screens}/${name}.png` });
   };
 
   const first = await hold(`GET ${path(A)}`, () => page.goto(`/ws/${A}`, { waitUntil: 'domcontentloaded' }));
@@ -534,6 +533,4 @@ try {
   assert.equal(await warnings.count(), 0);
   assert.deepEqual(unexpected, []);
   console.log('✔ scoped queues distinguish failure from empty, preserve focus through retry and respect revisions');
-} finally {
-  await browser.close();
-}
+});

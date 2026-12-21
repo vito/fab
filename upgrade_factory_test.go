@@ -10,11 +10,11 @@ import (
 	"time"
 )
 
-// fab-dev/upgrade-session runs this in a disposable checkout. The original
+// The upgrade-session probe runs this in a disposable checkout. The original
 // factory has a deliberately different machine and a model-free idle agent.
 func TestUpgradeFactory(t *testing.T) {
 	if os.Getenv("FAB_TEST_UPGRADE") != "1" {
-		t.Skip("run fab-dev/upgrade-session")
+		t.Skip("run `dagger check fab-dev/probes/test --fab-dev-probe=upgrade-session`")
 	}
 	ctx := t.Context()
 	git := func(args ...string) string {

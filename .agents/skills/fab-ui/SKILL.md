@@ -13,9 +13,18 @@ page and its assets at `/static/`, from `web/dist`, embedded.
 
 - `web/dist` is built, never committed: [export the assets](../../../README.md#build-from-a-checkout)
   before `go build` on a host. `fab-dev/web`
-  checks it builds; `fabBinaryWithUi` (`demo`, `live`) builds it in, while
-  the API checks' `fabBinary` leaves it out. A fab built
-  without it serves a page saying how to build it.
+  checks it builds; `fabBinaryWithUi` (`demo`, `live`, the browser tests)
+  builds it in, while the API checks' `fabBinary` leaves it out. Both come
+  from the official go module's `cmd/fab` build. A fab built without it
+  serves a page saying how to build it.
+- `web/e2e` is a Playwright Test project, which the official `playwright`
+  module runs (one check per spec) in `fab-dev/browserBase`: fab with its
+  UI, the seeded ledgers in `/fixtures`, and the factory's machine for the
+  lifecycle spec. `fixtures.mjs` gives each spec its own `fab serve --demo`
+  (`test.use({ demo: { settle, seed, manual } })`) and attaches its
+  screenshots (`screens`) to the report. Add a spec under `web/e2e/tests`.
+  Screenshots and fab's logs: `dagger api call playwright project
+  --path=web/e2e report export --path=tmp/playwright-report`.
 - `fab-dev/web.dang` does the build: `elm make --optimize` and esbuild
   (minify, CSS bundling with the Inter and JetBrains Mono fonts), and
   `web/build/themes.mjs` turns tinted-theming/schemes (pinned) into
@@ -173,7 +182,9 @@ or adjust the rules to fit the drawing.
 1. Start with the still. Distinguish recorded notes, derived badges and the
    factory phase. Try a counterexample on paper: answer under completed work
    or drop the last dependency. Surface surprising results for design review.
-2. Run `dagger check 'fab-dev/{lifecycle,factory-kick-backs}'`. Chromium
+2. Run `dagger check playwright/projects/tests/test
+   --playwright-test-file=tests/lifecycle.spec.mjs` and `dagger check
+   fab-dev/rules/test --fab-dev-rule=kick-backs`. Chromium
    compares Explore routes (pills, arrows and gate-cap destinations) with
    `factory.machine` and playback with `step` on canned observations.
 3. Try the local guide with the keyboard on a narrow screen. Edit and accept
@@ -181,7 +192,7 @@ or adjust the rules to fit the drawing.
    and start. Answer the waiting builder and find the same exchange in Notes.
    Check the TASK after merge, steer and a second merge. Try Stop and Abandon,
    and check drafts without PASS. Nothing here should write to the server.
-4. Separately follow `atlas/export` in a fresh demo. `fab-dev/lifecycle.mjs`
+4. Separately follow `atlas/export` in a fresh demo. `web/e2e/tests/lifecycle.spec.mjs`
    creates the six notes with `POST /v1/notes` before comparing them;
    for a manual run, post the same fixtures first. The demo doesn't seed
    `atlas` by default. Check inheritance and sibling exclusion in Brief.
@@ -190,7 +201,7 @@ or adjust the rules to fit the drawing.
    completion evidence. Reload Notes: only the answering revision pairs
    the decision with the question.
    The demo reruns a gate and simulates merge, not an automatic kick-back.
-5. Check causes and waits against `factory/rules.dang`, `fab-dev/factory-*`
+5. Check causes and waits against `factory/rules.dang`, `fab-dev/rules`
    (waiting, steer, kick-backs, closed PRs, retry, abandonment), TASK effects
    in `ledger.go`, routing in `runner.go` and badges in `scopes.go`. Include
    walkthrough results and light/dark and mobile stills for lifecycle UI changes.
@@ -216,10 +227,8 @@ or adjust the rules to fit the drawing.
 - Then mount the images worth showing with `mountArtifacts(run: <handle>,
   path: "light.png")`. Reference the returned paths in the `openPullRequest`
   or `updatePullRequest` body, e.g. `![Light](tmp/browser/<handle>/light.png)`. Don't commit images.
-- `fab-dev/inbox-web` checks live selection, answering and large queues.
-  `fab-dev/prompts-api` checks the prompt endpoints over the demo,
-  `fab-dev/scopes-api` scopes, Needs-you's ranking and answer routing,
-  `fab-dev/ready-api` the Ready list and starting
-  from it,
-  `fab-dev/delete-api` deletion, and
-  `web_test.go` the pages' server side.
+- The `inbox` spec checks live selection, answering and large queues.
+  `fab-dev/api`'s `prompts` case checks the prompt endpoints over the demo,
+  `scopes` scopes, Needs-you's ranking and answer routing, `ready` the
+  Ready list and starting from it, `delete` deletion, and `web_test.go`
+  the pages' server side.

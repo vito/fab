@@ -16,7 +16,8 @@ let webBuilder(source: Workspace!): Container! {
     .withExec(["sh", "-c", "curl -fsSL https://github.com/elm/compiler/releases/download/0.19.1/binary-for-linux-64-bit.gz | gunzip > /usr/local/bin/elm && chmod +x /usr/local/bin/elm"])
     .withMountedCache("/root/.elm", cacheVolume("fab-dev-elm"))
     .withMountedCache("/root/.npm", cacheVolume("fab-dev-npm"))
-    .withDirectory("/web", source.directory("web", exclude: ["dist/", "node_modules/", "elm-stuff/"]))
+    # Not e2e/: the browser tests don't change the UI's build.
+    .withDirectory("/web", source.directory("web", exclude: ["dist/", "node_modules/", "elm-stuff/", "e2e/"]))
     .withWorkdir("/web")
     .withExec(["npm", "ci", "--no-audit", "--no-fund"])
     .withDirectory("/schemes", git(webSchemesRepo).commit(webSchemesCommit).tree)

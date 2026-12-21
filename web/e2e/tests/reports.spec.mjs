@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { chromium } from 'playwright-core';
+import { test } from '../fixtures.mjs';
 
-const browser = await chromium.launch({ executablePath: '/usr/bin/chromium', args: ['--no-sandbox'] });
-try {
-  const page = await browser.newPage({ baseURL: 'http://fab:7070' });
+test.use({ demo: { settle: '200ms' } });
+
+test("the demo's report viewer", async ({ browser, fab, screens }) => {
+  const page = await browser.newPage({ baseURL: fab });
   page.setDefaultTimeout(7000);
   const post = async (url, data) => {
     const res = await page.request.post(url, { data });
@@ -35,7 +36,7 @@ try {
   const unexpected = [];
   await page.route('**/*', route => {
     const req = route.request();
-    if (req.isNavigationRequest() && req.url().startsWith('http://fab:7070/r/')) return route.continue();
+    if (req.isNavigationRequest() && req.url().startsWith(`${fab}/r/`)) return route.continue();
     unexpected.push(req.url());
     return route.abort();
   });
@@ -65,7 +66,7 @@ try {
         const widths = await page.locator('.page > *').evaluateAll(els => els.map(el => el.getBoundingClientRect().width));
         assert(Math.abs(widths[1] - widths[3]) < 1 && widths[2] > widths[0], 'only the main track grows');
       }
-      await page.screenshot({ path: `screens/${name}-${width}.png`, fullPage: true });
+      await page.screenshot({ path: `${screens}/${name}-${width}.png`, fullPage: true });
     }
     console.log(`${name}: delivered, sandboxed and exercised at desktop and mobile widths`);
   }
@@ -87,11 +88,11 @@ try {
       <form action="/probe-form"><button>Submit</button></form>
       <details><summary>Inspect</summary>Inside</details>` });
   });
-  for (const origin of ['http://fab:7070', 'http://other.test']) {
+  for (const origin of [fab, 'http://other.test']) {
     const parent = origin + '/parent';
     await page.route(parent, route => route.fulfill({ contentType: 'text/html',
-      body: `<iframe src="http://fab:7070${path}"></iframe>` }));
-    const denied = origin !== 'http://fab:7070';
+      body: `<iframe src="${fab}${path}"></iframe>` }));
+    const denied = origin !== fab;
     const refusal = denied && page.waitForEvent('console', {predicate: msg => msg.text().includes('frame-ancestors')});
     await page.goto(parent);
     const frame = page.frames()[1];
@@ -111,6 +112,4 @@ try {
   }
   assert.deepEqual(unexpected, []);
   console.log('✔ final report allows same-origin ancestors only, with opaque origin and no scripts or subrequests');
-} finally {
-  await browser.close();
-}
+});

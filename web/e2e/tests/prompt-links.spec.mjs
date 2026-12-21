@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
+import { test } from '../fixtures.mjs';
 
-const browser = await chromium.launch({ executablePath: '/usr/bin/chromium', args: ['--no-sandbox'] });
-try {
-  const page = await browser.newPage({ baseURL: 'http://fab:7070' });
+test('requesting call links on prompt cards and in Activity', async ({ browser, fab }) => {
+  const page = await browser.newPage({ baseURL: fab });
   page.setDefaultTimeout(6000);
   const ws = 'fab/demo/prompts';
   const card = n => page.locator(`[data-prompt^="demo0${n}"]`);
@@ -86,6 +85,4 @@ try {
   await page.locator('#raw-toggle').click();
   await page.locator(`.event a[href="${trace(8)}?span=00f067aa0ba90208"]`).waitFor();
   console.log('Prompt request links, trace fallbacks and resolved activity passed.');
-} finally {
-  await browser.close();
-}
+});
