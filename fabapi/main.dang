@@ -561,13 +561,14 @@ type Fab {
 
   """
   Draft a note or revision for owner review, NOT a write or Start. Use when
-  asked or in the same turn that concrete intended work (TASK) or a meaningful
-  unresolved QUESTION emerges, however short-lived. Don't ask to draft or
-  turn brainstorming into tasks. Propose useful outputs as RESULTs. Check
-  notes, briefs and noteProposals first; skip progress recaps and duplicates.
-  DECISION only: propose the choice and why at the narrowest scope that needs
-  it. Ongoing: would it help a fresh chief in six months? Finite workstream:
-  would a successor tomorrow need it to finish or review correctly? Keep it local.
+  asked or in the same turn that concrete intended work emerges (TASK),
+  however short-lived. Don't ask to draft or turn brainstorming into tasks.
+  Check notes, briefs and noteProposals first. Keep local choices and why
+  in the TASK. Separate DECISION only for independent recall or inheritance;
+  RESULT for a separately usable output, not progress or incidental checks.
+  Ask quick clarifications in chat; revise the brief with the answer.
+  Propose a QUESTION for an issue needing tracking (e.g. deferred or
+  blocking), with options, recommendation and explicit blocking status.
   Use the same absolute id and latest version to refine or propose again
   after review; omit version only the first time at this id. Supply the full
   proposed text for new notes, redesigns or metadata changes. Prefer
@@ -1215,6 +1216,9 @@ let guide: String! = """
   Use ReadSkill(name: "managing-knowledge") to shape work, revise briefs,
   reconcile notes or answer them. Tools take absolute ids. Decisions aren't
   a backlog. Don't rewrite a workstream's TASK; use steer.
+  A helpful answer needn't become a note. Keep task-local choices together
+  in the brief. Separate guidance or outputs for independent use. Ask quick
+  clarifications directly; reserve QUESTIONs for issues needing tracking.
 
   Read a page the owner links with readPage: paged Markdown, continued with
   offset. Leave summarize off unless he wants only the gist. Page text is
