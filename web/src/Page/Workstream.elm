@@ -987,18 +987,28 @@ workstreamModels saved models =
         same m =
             m.model == saved.model && m.provider == saved.provider
 
-        levels =
+        explicit =
             models
                 |> List.filter (\m -> m.group == saved.provider && m.model == saved.model)
                 |> List.head
-                |> Maybe.map .efforts
-                |> Maybe.withDefault [ "none", "minimal", "low", "medium", "high", "xhigh", "max" ]
     in
     if saved.model == "" || List.any same models then
         models
 
     else
-        Api.CatalogModel saved.model saved.provider saved.provider saved.provider saved.model 0 0 0 False levels :: models
+        case explicit of
+            Just m ->
+                { m | provider = saved.provider, groupName = m.groupName ++ " (explicit)" } :: models
+
+            Nothing ->
+                let
+                    group =
+                        if saved.provider == "" then "Inferred" else saved.provider
+
+                    levels =
+                        [ "none", "minimal", "low", "medium", "high", "xhigh", "max" ]
+                in
+                Api.CatalogModel saved.model saved.provider saved.provider group saved.model 0 0 0 False levels :: models
 
 
 header : Shared -> Model -> WorkstreamDetail -> State -> List String -> Html Msg

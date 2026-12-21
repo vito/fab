@@ -849,6 +849,45 @@ try {
   assert.equal(writes.length, unwritten);
   await page.getByText('Cancel', {exact:true}).click();
   console.log('✔ 1280 Done + 30 Build: lanes capped, Ready in reach, search, older work and Start…');
+
+  // A quiet workstream, via the real API (not the large-history routes).
+  const settings = await browser.newPage({ baseURL: 'http://fab:7070' });
+  settings.setDefaultTimeout(8000);
+  const modelURL = '/v1/workstreams/' + encodeURIComponent(checkout) + '/model';
+  const explicit = { model: 'gpt-5', provider: 'openai', effort: 'high' };
+  const set = await settings.request.post(modelURL, { data: { expected: {}, choice: explicit } });
+  assert(set.ok(), await set.text());
+  await settings.goto('/ws/' + checkout);
+  const edit = settings.getByRole('button', { name: /^Change model and effort/ });
+  const panel = settings.locator('.workstream-model');
+  const save = async choice => {
+    const response = settings.waitForResponse(r => r.url().endsWith(modelURL));
+    await panel.getByText('Save', { exact: true }).click();
+    const result = await response;
+    assert(result.ok(), await result.text());
+    assert.deepEqual(result.request().postDataJSON().choice, choice);
+    await edit.waitFor();
+  };
+  await edit.click();
+  await panel.getByText('Model · OpenAI (explicit)').waitFor();
+  assert.equal(await panel.locator('select').inputValue(), 'high');
+  await panel.locator('select').selectOption('low');
+  await save({ ...explicit, effort: 'low' });
+  await settings.reload();
+  await edit.click();
+  assert.equal(await panel.locator('select').inputValue(), 'low');
+  await panel.getByRole('combobox', { name: 'Workstream model' }).fill('gpt-5');
+  await panel.getByRole('option').filter({ has: settings.getByText('OpenAI', { exact: true }) })
+    .filter({ hasText: /gpt-5 ·/ }).first().click();
+  await save({ model: 'gpt-5', effort: 'low' });
+  await edit.click();
+  await panel.getByText('Reset to defaults').click();
+  await save({});
+  await edit.filter({ hasText: 'Engine default' }).click();
+  await panel.locator('select').selectOption('none');
+  await panel.getByText('Cancel').click();
+  await edit.filter({ hasText: 'Engine default' }).waitFor();
+  console.log('✔ effort-only save, explicit → inferred, defaults and Cancel');
 } finally {
   await browser.close();
 }
