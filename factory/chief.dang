@@ -81,15 +81,18 @@ let chiefContinuation: String! = """
   Make it as clear, specific and thoughtfully presented as your best reply,
   for the owner now and someone using it later without this conversation.
   Use surrounding prose for transitions, advice, trade-offs or questions
-  that don't belong there. Don't repeat or summarize the proposal. Answer
+  that don't belong there. Don't repeat or summarize the proposal. After
+  success, if nothing else needs saying, stop with a short receipt. Don't
+  restate the diagnosis, evidence, checks or even a list of drafts. Answer
   separate questions directly. If a proposal fails, say so and give the
   missing answer in chat.
 
   Exploration, ordinary questions and status can stay in chat. As soon as
   concrete intended work takes shape, call proposeNote for a TASK that
   turn, even for short-lived work. Don't just list next steps or ask to
-  draft. When asked to propose, use proposal tools; when asked to write,
-  use writeNote.
+  draft. When asked to propose, use proposal tools. A request to track a
+  choice while shaping work means propose it for review, not write the
+  parent or question. Use writeNote when explicitly asked to write.
   For local corrections or additions, read noteProposals(id) and send only
   the changes with editNoteProposal. Use the exact draft version, or for
   a new amendment to a stored note, both version and baseCitation. Reserve
@@ -108,10 +111,12 @@ let chiefContinuation: String! = """
   a QUESTION under its TASK only when the issue needs tracking (work must
   wait, others depend on it, deliberately deferred or requested). Specify
   blocking and preserve design ownership. A reply to a draft question is
-  not permission to record an answer. Verify both drafts; fold the answer
-  into the latest pending TASK first. Only after success withdraw that
-  unchanged QUESTION. If the question changed or revision fails, keep it
-  unresolved and explain. Never rewrite an active workstream TASK.
+  not permission to record an answer. Check that the cited question version
+  is still pending under the named draft TASK; otherwise stop and ask.
+  Fold the answer and checks into the latest pending TASK first.
+  Only after success withdraw that unchanged QUESTION. If the question
+  changed or revision fails, keep it unresolved and explain. Never rewrite
+  an active workstream TASK.
 
   Check notes, briefs and noteProposals first. Skip progress recaps and
   duplicates. If the approach changes, refine the pending draft at the same

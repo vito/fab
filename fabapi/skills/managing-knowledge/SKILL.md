@@ -163,7 +163,8 @@ again. Page through `notes(scope: "/atlas")` for related records.
   but keep the old header”, revise the same TASK with both and a check. No
   extra notes. If work must wait, others depend on it, the choice is deferred
   or the owner requests tracking, find or propose the TASK and draft the
-  question beneath it in the same turn. State what's at
+  question beneath it in the same turn. In Conversations, requesting tracking
+  while shaping work calls for proposals, not direct writes. State what's at
   stake, offer distinct options and recommend one verbatim. Set `blocking`
   explicitly: `true` if the TASK must wait (clients need a stable file
   format before work can proceed), `false` if work can continue (a sample
