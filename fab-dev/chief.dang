@@ -131,9 +131,25 @@ let checkChiefSkills(source: Workspace!, svc: Service!): Void {
   let prompt = web.messages.{{role, content.{{text}}}}
     .filter { m => m.role == LLMMessageRole.SYSTEM }
     .flatMap { m => m.content }.map { b => b.text }.join("\n")
-  assert { prompt.contains("exact wording, examples or repro steps") and prompt.contains("direct handoff or steer") }
-  let docs = web.tools
-  assert { docs.contains("Give a fresh builder the findings") and docs.contains("label recommendations") }
+  ["every TASK you compose or revise", "kick-backs and retry guidance",
+    "compare the actual tool arguments", "omit one of our examples",
+    "behavior tables, repro steps and checks", "include it as such",
+    "preserve unaffected requirements and owner edits", "when to stop and ask",
+    "supplied wording verbatim", "start an accepted TASK unchanged"].each { phrase =>
+    assert(message: "missing chief instruction: " + phrase) { prompt.contains(phrase) }
+  }
+  let docs = web.tools.split("## ")
+  [
+    ["proposeNote", "exact copy, examples and checks", "Keep owner edits"],
+    ["writeNote", "exact copy, examples and checks", "Keep owner edits"],
+    ["startWorkstream", "Preserve supplied wording verbatim", "checks in the brief itself"],
+    ["steer", "Relay supplied wording verbatim", "precise delta to the current brief"],
+    ["answerQuestion", "offered option verbatim as the first line", "supersedes and preserves"],
+  ].each { row =>
+    let tool = row[0]!
+    let doc = docs.find { d => d.hasPrefix(tool + "\n") }!
+    assert(message: tool) { doc.contains(row[1]!) and doc.contains(row[2]!) }
+  }
 
   # Keep CLI discovery (and its tool prefixes), but bind the disposable
   # service and drop the host login before resolving any expertise.
@@ -176,6 +192,8 @@ let checkChiefSkills(source: Workspace!, svc: Service!): Void {
 
   let skill = source.file("fabapi/skills/managing-knowledge/SKILL.md").contents
   assert { skill.contains("Improve the retry warning") and skill.contains("Saved on this device. Retry to sync.") }
+  assert { skill.contains("Simplify completion tracking") and skill.contains("supersedes the instruction to retain write credit") }
+  assert { skill.contains("skip is not PASS") and skill.contains("stop and explain the trade-off first") }
   let calls = [
     {{kind: "TOOL_CALL", callId: "list", toolName: "ListSkills", arguments: "{}"}},
     {{kind: "TOOL_CALL", callId: "read", toolName: "ReadSkill", arguments: JSON.encode({{name: "managing-knowledge"}})}},

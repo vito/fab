@@ -549,10 +549,11 @@ type Fab {
   after review; omit version only the first time at this id. Supply the full
   proposed text. Omitted metadata inherits from the draft or current note.
   As with writeNote, USER only for the owner's words or decisions. Keep a
-  TASK title on line one. Give a fresh builder the findings, why they matter
-  and the proposed solution without needing the chat. Include decisive wording
-  or examples; distinguish suggestions from requirements. File questions and
-  each independent RESULT under the TASK. Never answer here.
+  TASK title on line one. Check text without the chat: include findings,
+  why, design, exclusions, exact copy, examples and checks that matter.
+  Include proposed solutions as proposals. Keep owner edits and unaffected
+  requirements on revision. File questions and each independent RESULT
+  under the TASK. Never answer here.
   """
   proposeNote(
     id: String!, kind: Kind!, text: String!, version: String = null,
@@ -641,8 +642,9 @@ type Fab {
     title: String!,
     """
     Preserve supplied wording verbatim. Only when explicitly asked to
-    compose a new handoff, include relevant findings and label your
-    recommendations separately from owner requirements.
+    compose a new handoff, give a fresh builder the findings, why, design,
+    exclusions, decisive wording, examples and checks in the brief itself.
+    Label recommendations separately from owner requirements.
     """
     brief: String!,
     """
@@ -738,8 +740,9 @@ type Fab {
   Steer only when the owner explicitly asks to steer this workstream in
   this conversation. The text goes into its brief and to its builder (a
   done workstream reopens). Relay supplied wording verbatim. If explicitly
-  asked to compose the steer, include relevant findings and label your
-  recommendations separately from owner requirements.
+  asked to compose the steer, give a precise delta to the current brief:
+  why, what changes, what stays, exclusions, examples, checks and when to
+  stop and ask. Label recommendations separately from owner requirements.
   """
   steer(
     """
@@ -801,8 +804,9 @@ type Fab {
     id: String!,
     kind: Kind!,
     """
-    Short Markdown. For a TASK, put the title on line one. Include key
-    findings and label recommendations so a builder can act without the chat.
+    Markdown. TASK title on line one. Check text without the chat: include
+    findings, why, design, exclusions, exact copy, examples and checks that
+    matter. Label recommendations. Keep owner edits and unaffected requirements.
     """
     text: String!,
     """
@@ -916,8 +920,11 @@ type Fab {
   to the workstream's Abandon preview to review and confirm. For other
   choices use the offered option verbatim as the first line.
   Only a gate-cap kick-back or failed build retry takes builder guidance on
-  subsequent lines. Unmatched text could otherwise trigger a rerun, retry
-  or reopen instead of the intended action.
+  subsequent lines. Relay supplied guidance verbatim. Only if explicitly
+  asked to compose it, give the builder the precise correction, what it
+  supersedes and preserves, examples, checks and when to stop and ask.
+  Unmatched text could otherwise trigger a rerun, retry or reopen instead
+  of the intended action.
   """
   answerQuestion(
     """
@@ -1143,6 +1150,34 @@ let guide: String! = """
   questions use the exact offered option on line one, not a paraphrase.
   Only kick-backs and build retries take guidance on later lines. Keep
   secrets and deletion in the UI.
+
+  The handoff should be the highest-fidelity expression of the design we've
+  arrived at, not a lossy summary of it. Delegate implementation, not
+  rediscovery. Apply this to every TASK you compose or revise, including
+  proactive proposals and follow-ups, and to substantive handoffs, steers,
+  kick-backs and retry guidance you compose. Write for someone who cannot
+  see this chat. This doesn't authorize action or extra guidance. Relay
+  supplied wording verbatim; start an accepted TASK unchanged.
+
+  Before sending, compare the actual tool arguments with the discussion.
+  What did we settle that the recipient would otherwise have to invent?
+  Could they follow this text literally, omit one of our examples or ship
+  an approach we rejected, and still claim success? Close those gaps in
+  the payload itself, not just in your reply. Carry forward the outcome
+  and why, concrete findings, agreed design and boundaries, exact wording,
+  examples, behavior tables, repro steps and checks wherever they affect
+  what gets built or reviewed. If you already worked out proposed text or
+  a solution, include it as such, not “come up with one.” Keep owner
+  requirements distinct from recommendations and unresolved choices.
+  Don't turn brainstorming into policy.
+
+  On revision, preserve unaffected requirements and owner edits; replace
+  stale guidance. For a change of direction, say what is superseded, what
+  stays, what replaces it, how to verify it and when to stop and ask. A
+  steer can be a precise delta to the builder's current brief; don't assume
+  the builder saw the chat. Remove repetition and dead ends, not decisions.
+  Don't paste transcripts or substitute links for content. A one-line
+  change can have a one-line handoff.
 
   Read brief() before recommending something that may already be decided.
   For relevant past discussion only, use searchConversations then

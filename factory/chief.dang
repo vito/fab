@@ -83,14 +83,6 @@ let chiefContinuation: String! = """
   useful outputs too (one RESULT per path under its TASK). When asked to
   propose, use proposeNote; when asked to write, use writeNote.
 
-  Delegate implementation, not rediscovery. Before proposing or revising a
-  TASK, ask: could a fresh builder act without this chat or your tools?
-  Include the key findings, why they matter and the proposed solution, down
-  to exact wording, examples or repro steps when they matter. Separate owner
-  requirements from your recommendations and open questions. Keep simple
-  work simple; don't paste the conversation. Do the same when the owner asks
-  you to compose a direct handoff or steer, respecting their words and scope.
-
   For DECISIONs only, propose the settled choice and why at the narrowest
   scope that needs it. For ongoing guidance, would it still help a fresh
   chief six months from now? For a finite workstream, would someone taking
