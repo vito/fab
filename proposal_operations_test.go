@@ -49,6 +49,8 @@ func TestOperationReview(t *testing.T) {
 	}
 	req.Version = p.Version
 	req.Operation = ""
+	call(t, srv, "POST", path, proposalRequest{Turn: 1, Version: req.Version, Note: req.Note,
+		Edits: []proposalEdit{{"Source", ptr("New")}}}, 400, nil)
 	call(t, srv, "POST", path+"/accept", req, 409, nil)
 	call(t, srv, "POST", path+"/edit", req, 400, nil)
 	req.Operation = "move"

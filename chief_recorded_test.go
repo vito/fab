@@ -87,6 +87,10 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 	}))
 	defer api.Close()
 	db := filepath.Join(t.TempDir(), "fab.db")
+	const pending = "atlas/gate/review-existing-pr"
+	const stored = "atlas/retry"
+	preserved := "\n\nOwner: retain this table.\n\n| Case | Result |\n| --- | --- |" + strings.Repeat("\n| Empty | OK |", 12)
+	longNote := "Retry" + strings.Repeat(" for a while", 150) + preserved
 	var id string
 	for i, input := range []string{"list please", "what happened?"} {
 		if i == 1 {
@@ -230,6 +234,37 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 					json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"rename","text":"result"}]}`),
 					json.RawMessage(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":"remove","toolName":"proposeNoteDeletion","arguments":"{\"id\":\"/atlas/temp\",\"reason\":\"Obsolete\"}"}]}`),
 					json.RawMessage(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"remove","text":"result"}]}`))
+				// Record only the anchors against two distinct sources. Use the
+				// versions the scoped reads will see, including an owner change.
+				r := &Runner{Store: st}
+				owner, err := r.changeProposal(ctx, id, "edit", proposalRequest{Version: ps[1].Version,
+					Note: NoteInput{ID: pending, Kind: "TASK", Text: "Review existing PR" + preserved}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				putNotes(t, r, NoteInput{ID: stored, Kind: "TASK", Text: longNote})
+				n, _, err := st.Note(ctx, stored)
+				if err != nil {
+					t.Fatal(err)
+				}
+				add := func(tool, call string, args any) {
+					b, err := json.Marshal(args)
+					if err != nil {
+						t.Fatal(err)
+					}
+					msgs = append(msgs,
+						json.RawMessage(fmt.Sprintf(`{"role":"ASSISTANT","content":[{"kind":"TOOL_CALL","callId":%q,"toolName":%q,"arguments":%q}]}`, call, tool, b)),
+						json.RawMessage(fmt.Sprintf(`{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":%q,"text":"result"}]}`, call)))
+				}
+				add("noteProposals", "scope", map[string]string{"id": pending})
+				add("editNoteProposal", "local", map[string]any{"id": pending, "version": owner.Version,
+					"edits": [][]string{{"existing PR", "open PR"}, {"| Case |", "Add a case.\n\n| Case |"}}})
+				add("noteProposals", "current", map[string]string{"id": stored})
+				var first proposalPage
+				call(t, api, "GET", chats+"/"+id+"/proposals?id="+stored, nil, 200, &first)
+				add("noteProposals", "tail", map[string]any{"id": stored, "offset": first.NextOffset})
+				add("editNoteProposal", "amend", map[string]any{"id": stored, "version": "", "baseCitation": n.Citation,
+					"edits": [][]string{{"Retry", "Retry twice"}}})
 				if strings.Contains(string(raw), "PRIVATE_") {
 					t.Fatal("private approval reached replay")
 				}
@@ -315,7 +350,7 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 			deadline := time.Now().Add(5 * time.Second)
 			for {
 				frame, ok := info.display(ctx, "GET", h)
-				if ok && frame.Step == []int{8, 5}[i] && len(frame.Blocks) == 1 && frame.Blocks[0].Text == fmt.Sprintf("reply %d", i) {
+				if ok && frame.Step == []int{8, 10}[i] && len(frame.Blocks) == 1 && frame.Blocks[0].Text == fmt.Sprintf("reply %d", i) {
 					t.Logf("recorded display: %+v", frame)
 					break
 				}
@@ -332,12 +367,34 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 			}
 			if i == 1 {
 				ps, err := st.proposals(ctx, id)
-				if err != nil || len(ps) != 5 || len(ps[2].Note.Images) != 1 || ps[2].Note.Text != "Revised" || ps[2].Note.By != "USER" ||
+				if err != nil || len(ps) != 6 || len(ps[2].Note.Images) != 1 || ps[2].Note.Text != "Revised" || ps[2].Note.By != "USER" ||
 					ps[3].Move == nil || ps[3].Move.To != "atlas/new" || ps[4].Operation != "deletion" || ps[4].Note.ID != "atlas/temp" {
 					t.Fatalf("proposal refinement and operations: %v %v", ps, err)
 				}
-				if len(out) != 9 || len(out[8].Blocks) != 1 || out[8].Blocks[0].Kind != "TEXT" {
+				if len(out) != 19 || len(out[18].Blocks) != 1 || out[18].Blocks[0].Kind != "TEXT" {
 					t.Fatal("unexpected blocks on plain model reply")
+				}
+				page := func(index int) proposalPage {
+					var p proposalPage
+					if err := json.Unmarshal([]byte(out[index].Blocks[0].Text), &p); err != nil {
+						t.Fatal("scoped read", err)
+					}
+					return p
+				}
+				draft, first, tail := page(9), page(13), page(15)
+				if draft.ID != pending || draft.Text != "Review existing PR"+preserved || draft.BaseCitation != "" || first.ID != stored || first.NextOffset == 0 || first.Text+tail.Text != longNote || first.BaseCitation == "" || first.BaseCitation != tail.BaseCitation {
+					t.Fatal("wrong source or truncated chief read")
+				}
+				for index, draft := range map[int]proposal{10: ps[1], 16: ps[5]} {
+					call, result := out[index].Blocks[0], out[index+1].Blocks[0]
+					t.Logf("%s %s → %s", call.ToolName, call.Arguments, result.Text)
+					if call.ToolName != "editNoteProposal" || len(call.Arguments) > 300 || !strings.Contains(string(call.Arguments), "edits") || result.Errored || len(result.Text) > 200 || !strings.Contains(result.Text, draft.Version) {
+						t.Fatal("expected only local edits and a version receipt")
+					}
+				}
+				n, hist, err := st.Note(ctx, stored)
+				if err != nil || len(hist) != 1 || n.Text != longNote || ps[5].Note.Text != strings.Replace(longNote, "Retry", "Retry twice", 1) || ps[1].Note.Text != "Review open PR"+strings.Replace(preserved, "| Case |", "Add a case.\n\n| Case |", 1) {
+					t.Fatal("unexpected pending edits or stored note", err)
 				}
 				var listed []proposal
 				if err := json.Unmarshal([]byte(out[1].Blocks[0].Text), &listed); err != nil || len(listed) != 3 || listed[0].State != "withdrawn" ||

@@ -81,7 +81,11 @@ let chiefContinuation: String! = """
   that turn for a TASK or a QUESTION under its TASK, even for short-lived
   work. Don't just list next steps or ask permission to draft. Propose
   useful outputs too (one RESULT per path under its TASK). When asked to
-  propose, use proposeNote; when asked to write, use writeNote.
+  propose, use proposal tools; when asked to write, use writeNote.
+  For local corrections or additions, read noteProposals(id) and send only
+  the changes with editNoteProposal. Use the exact draft version, or for
+  a new amendment to a stored note, both version and baseCitation. Reserve
+  full proposeNote for new notes, substantial rewrites or metadata changes.
 
   For DECISIONs only, propose the settled choice and why at the narrowest
   scope that needs it. For ongoing guidance, would it still help a fresh

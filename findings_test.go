@@ -313,7 +313,16 @@ func TestRefreshFindingProposal(t *testing.T) {
 	if err != nil || len(p.Suggested) != 1 {
 		t.Fatal(err, p)
 	}
-	req.Version, req.Rejected = p.Version, p.Suggested
+	edit := proposalRequest{Turn: 1, Version: p.Version, Note: NoteInput{ID: p.Note.ID}, Edits: []proposalEdit{{"Historical evidence", ptr("History")}}}
+	if _, err := (&Runner{Store: st}).changeProposal(ctx, id, "propose", edit); err == nil {
+		t.Fatal("edited generated history")
+	}
+	edit.Edits = []proposalEdit{{"Owner: Investigate", ptr("Owner: Investigate\n\nCheck the fix.")}}
+	updated, err := (&Runner{Store: st}).changeProposal(ctx, id, "propose", edit)
+	if err != nil || updated.Note.Text != "Owner: Investigate\n\nCheck the fix."+historyBlock(p.Snapshot) {
+		t.Fatal("unexpected change to generated history", err)
+	}
+	req.Version, req.Rejected = updated.Version, updated.Suggested
 	p, err = (&Runner{Store: st}).changeProposal(ctx, id, "accept", req)
 	if err != nil || len(p.Note.Evidence) != 2 || p.Note.Evidence[0] != "owner link" || !strings.Contains(p.Note.Evidence[1], "DEFERRED") {
 		t.Fatal(err, p)
