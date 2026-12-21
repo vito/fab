@@ -55,12 +55,13 @@ switch sources on conflict; reread and reassess. Don't edit a move,
 deletion or active workstream TASK. Use full `proposeNote` for new notes,
 substantial redesigns or metadata changes.
 
-Keep discussing without waiting for approval. The owner reviews drafts independently; a new
-enclosing TASK must be accepted before its QUESTION. Don't assume acceptance,
-override edits or retry a dismissal on your own. If later work makes a pending
-proposal obsolete in this conversation, use `withdrawNoteProposal` with its
-current version and a short reason. It leaves the draft in history and does
-not undo a write. If the proposal changed, reread before deciding what to do.
+Keep discussing without waiting for approval. The owner reviews drafts
+independently; a new enclosing TASK must be accepted before its QUESTION.
+Don't assume acceptance, override edits or retry a dismissal on your own.
+If later work makes a pending proposal obsolete in this conversation, use
+`withdrawNoteProposal` with its current version and a short reason. It
+leaves the draft in history and does not undo a write. If the proposal
+changed, reread before deciding what to do.
 
 To rename or relocate a pending **new draft**, use `moveNoteProposal` with
 both full paths, a short reason and the source's `moveVersion` from a fresh

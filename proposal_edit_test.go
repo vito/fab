@@ -33,12 +33,15 @@ func TestEditProposal(t *testing.T) {
 		if page.NextOffset == 0 {
 			t.Fatal("missing next page")
 		}
-		var tail proposalPage
-		call(t, srv, "GET", url+"&offset="+strconv.Itoa(page.NextOffset), nil, 200, &tail)
-		if tail.NextOffset != 0 || tail.Version != page.Version || tail.BaseCitation != page.BaseCitation {
-			t.Fatal("inconsistent pages")
+		for page.NextOffset != 0 {
+			var tail proposalPage
+			call(t, srv, "GET", url+"&offset="+strconv.Itoa(page.NextOffset), nil, 200, &tail)
+			if tail.NextOffset != 0 && tail.NextOffset <= page.NextOffset || tail.Version != page.Version || tail.BaseCitation != page.BaseCitation {
+				t.Fatal("inconsistent pages")
+			}
+			page.NextOffset = tail.NextOffset
+			page.Text += tail.Text
 		}
-		page.Text += tail.Text
 		return page
 	}
 	prefix := "Export\n\n```sh\nrun $INPUT\n```\n\n" + strings.Repeat("- Keep café.\n", 800)
@@ -126,6 +129,55 @@ func TestEditProposal(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(stored)
+}
+
+func TestProposalEditSources(t *testing.T) {
+	ctx, s := t.Context(), openTestStore(t)
+	r := &Runner{Store: s}
+	id, err := s.accept(ctx, "", "Revise", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putNotes(t, r, NoteInput{ID: "atlas", Kind: "TASK", Text: "Export"}, NoteInput{
+		ID: "atlas/format", Kind: "QUESTION", Text: "Format?", Agent: "waiting", Design: ptr(false),
+		Blocking: ptr(true), Options: []string{"CSV", "JSON"}, Recommended: "CSV",
+	})
+	page, err := s.proposalSource(ctx, id, "atlas/format")
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := proposalRequest{Turn: 1, Note: NoteInput{ID: page.ID}, BaseCitation: page.BaseCitation, Edits: []proposalEdit{{"Format?", ptr("Which format?")}}}
+	p, err := r.changeProposal(ctx, id, "propose", edit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted, err := r.changeProposal(ctx, id, "accept", proposalRequest{Version: p.Version, Note: edit.Note})
+	if n := accepted.Note; err != nil || n.Text != "Which format?" || n.Design || !n.Blocking || n.Agent != "waiting" || n.Recommended != "CSV" || len(n.Options) != 2 {
+		t.Fatal(n, err)
+	}
+	for _, action := range []string{"dismiss", "withdraw", "move"} {
+		in := NoteInput{ID: "atlas/" + action, Kind: "TASK", Text: "Draft"}
+		p, err := r.changeProposal(ctx, id, "propose", proposalRequest{Turn: 1, Note: in})
+		if err != nil {
+			t.Fatal(err)
+		}
+		review := proposalRequest{Turn: 1, Note: in, Version: p.Version, Reason: "Changed", To: "other"}
+		if action == "move" {
+			ps, err := s.proposals(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			setMoveVersions(ps)
+			review.Version = ps[len(ps)-1].MoveVersion
+		}
+		if _, err := r.changeProposal(ctx, id, action, review); err != nil {
+			t.Fatal(err)
+		}
+		late := proposalRequest{Turn: 1, Note: NoteInput{ID: in.ID}, Version: p.Version, Edits: []proposalEdit{{"Draft", ptr("New")}}}
+		if _, err := r.changeProposal(ctx, id, "propose", late); !errors.Is(err, errProposalChanged) {
+			t.Fatal(action, err)
+		}
+	}
 }
 
 func TestProposalEditConflicts(t *testing.T) {

@@ -20,6 +20,7 @@ let checkChiefSurface(source: Workspace!, svc: Service!): Void {
   assert(message: plain.join(", ")) { plain.contains("## notes") and plain.contains("## answerNote") and !plain.contains("## note") }
   assert(message: plain.join(", ")) { plain.contains("## brief") and plain.contains("## readNote") and plain.contains("## writeNote") }
 
+  assert { !plain.contains("## editNoteProposal") and !plain.contains("## noteProposals") }
   assert { plain.contains("## searchConversations") and plain.contains("## conversationExcerpt") }
   assert { plain.contains("## tokenUsage") and plain.contains("## readOnlyUi") }
   # The CLI chief's checkout supplies the browser module, readPage included.
@@ -142,6 +143,7 @@ let checkChiefSkills(source: Workspace!, svc: Service!): Void {
   let docs = web.tools.split("## ")
   [
     ["proposeNote", "exact copy, examples and checks", "Keep owner edits"],
+    ["editNoteProposal", "[oldText, newText]", "baseCitation"],
     ["writeNote", "exact copy, examples and checks", "Keep owner edits"],
     ["startWorkstream", "Preserve supplied wording verbatim", "checks in the brief itself"],
     ["steer", "Relay supplied wording verbatim", "precise delta to the current brief"],

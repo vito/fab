@@ -515,9 +515,10 @@ type Fab {
   first. Pass its version ("" if none). For a pending draft omit baseCitation;
   for a new amendment to a stored note also pass its exact baseCitation.
   Supply edits as [oldText, newText] pairs. Each nonempty literal oldText must
-  occur exactly once in the same source; no overlaps. Use "" to delete or
-  repeat a heading with added text to insert. One batch, one draft version.
-  On conflict reread and reassess; never blindly retry or revive a dismissal.
+  occur exactly once in the same source; no overlaps. Use "" to remove a
+  passage or repeat a heading with added text to insert. One batch, one
+  draft version. On conflict reread and reassess; never blindly retry or
+  revive a dismissal.
   """
   editNoteProposal(id: String!, version: String!, edits: [[String!]!]!, baseCitation: String = null): String! @cache(policy: FunctionCachePolicy.NEVER) {
     if (proposalPath == "") { raise "Only available in Conversations." }

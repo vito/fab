@@ -123,6 +123,12 @@ func TestStartAcceptedTask(t *testing.T) {
 		t.Fatal(n, err)
 	}
 
+	// Even a fresh read after adoption cannot amend a managed TASK.
+	var source proposalPage
+	call(t, srv, "GET", path+"?id="+task.ID, nil, 200, &source)
+	call(t, srv, "POST", path, proposalRequest{Turn: 1, Version: source.Version, BaseCitation: source.BaseCitation,
+		Note: NoteInput{ID: task.ID}, Edits: []proposalEdit{{"Export", ptr("Publish")}}}, 400, nil)
+
 	// An old retry cannot overwrite a later revision, even if it is ready.
 	task.ID = "atlas/report"
 	call(t, srv, "POST", path, proposalRequest{Turn: 1, Note: task}, 200, &p)

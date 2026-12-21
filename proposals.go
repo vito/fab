@@ -225,7 +225,8 @@ func (p *proposal) revise(in NoteInput) error {
 func (r *Runner) changeProposal(ctx context.Context, id, action string, req proposalRequest) (proposal, error) {
 	var p proposal
 	if req.Edits != nil || req.BaseCitation != "" {
-		if action != "propose" || req.Operation != "" || req.Finding != "" || len(req.Edits) == 0 || !reflect.DeepEqual(req.Note, NoteInput{ID: req.Note.ID}) {
+		if action != "propose" || req.Operation != "" || req.Finding != "" ||
+			len(req.Edits) == 0 || !reflect.DeepEqual(req.Note, NoteInput{ID: req.Note.ID}) {
 			return p, ErrInvalidNote{"supply text edits alone with a note id"}
 		}
 	}
@@ -329,10 +330,15 @@ func (r *Runner) reviewDraft(ctx context.Context, tx *sql.Tx, id, target, action
 		}
 	}
 	if req.Edits != nil {
-		if fresh != (req.BaseCitation != "") || p.Operation != "" {
+		if p.Operation != "" {
+			return p, ErrInvalidNote{"cannot edit the text of a move or deletion proposal"}
+		}
+		// A citation selects stored text, never an existing draft.
+		fromStored := req.BaseCitation != ""
+		if fresh != fromStored {
 			return p, errProposalChanged
 		}
-		if fresh {
+		if fromStored {
 			ref, err := proposalCitation(ctx, tx, p.Base)
 			if err != nil {
 				return p, err
@@ -399,6 +405,9 @@ func (r *Runner) reviewDraft(ctx context.Context, tx *sql.Tx, id, target, action
 				return p, ErrInvalidNote{"a finding follow-up must be an open TASK"}
 			}
 			p.refreshHistory(source)
+			if req.Edits != nil && p.Note.Text != strings.TrimSpace(req.Note.Text) {
+				return p, ErrInvalidNote{"leave generated historical evidence intact; use a full proposal to refresh it"}
+			}
 		}
 		if err = checkImageRefs(ctx, tx, id, p.Base, p.Note.Images); err != nil {
 			return p, err
