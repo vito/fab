@@ -25,6 +25,7 @@ module Needs exposing
     , sendingAnswer
     , answerAccepted
     , failedAnswer
+    , confirmedAnswer
     , openQuestion
     , deleteNote
     , cardKey
@@ -124,6 +125,7 @@ type Msg
     | AnswerQuestion Question String
     | OpenAbandon String (Maybe ( Question, String ))
     | DialogMsg Abandon.Msg
+    | AnswerContext Bool Note String
     | AnswerNote Bool Note
     | AnswerPrompt Prompt Api.PromptAnswer String
     | Answered String String (Result Api.Error ())
@@ -305,6 +307,13 @@ dialog model =
     Html.map DialogMsg (Abandon.view model.abandon)
 
 
+confirmedAnswer : Msg -> Maybe ( Note, String )
+confirmedAnswer msg =
+    case msg of
+        NoteAnswered n answer (Ok _) -> Just ( n, answer )
+        _ -> Nothing
+
+
 failedAnswer : Msg -> Maybe String
 failedAnswer msg =
     case msg of
@@ -351,6 +360,18 @@ update msg model =
                     Abandon.update action model.abandon
             in
             ( { model | abandon = abandon }, Cmd.map DialogMsg cmd, if reload then [ Reload ] else [] )
+
+        AnswerContext explicit n context ->
+            -- Freeze the current choice (including no choice) on first
+            -- edit. Only an untouched card may use its surface's default.
+            let
+                key = noteKey n
+                pick = (selection explicit model n).pick
+            in
+            ( { model | drafts = Dict.insert key context model.drafts, picks = Dict.update key (always pick) model.picks }
+            , Cmd.none
+            , []
+            )
 
         AnswerNote explicit n ->
             let
@@ -784,10 +805,10 @@ labeledChoices caption group options recommended pick select context send unavai
         ]
 
 
-answerText : String -> String -> String -> Html Msg
-answerText key context hint =
+answerText : (String -> Msg) -> String -> String -> String -> Html Msg
+answerText edit key context hint =
     textarea
-        [ class "input", rows 2, value context, onInput (Draft key), attribute "aria-label" "Answer"
+        [ class "input", rows 2, value context, onInput edit, attribute "aria-label" "Answer"
         , attribute "data-answer-key" key, placeholder hint
         ] []
 
@@ -808,7 +829,7 @@ selection explicit model n =
         pick =
             -- Conversation cards may be recovering from an unconfirmed
             -- save. Never substitute a recommendation for an earlier choice.
-            if changed || explicit then
+            if changed || explicit || Dict.member key model.drafts then
                 Dict.get key model.picks
             else
                 Just (Dict.get key model.picks |> Maybe.withDefault (if n.options == [] then "" else n.recommended))
@@ -837,7 +858,7 @@ noteControls surface explicit model n =
                 Just "" -> "Write your answer…"
                 Just _ -> "Add context (optional)…"
 
-        field = answerText key context hint
+        field = answerText (AnswerContext explicit n) key context hint
     in
     Keyed.node "div" []
         [ ( "change"
@@ -954,7 +975,7 @@ inboxCard clock phaseIcon phase nd model =
                 answer = if List.member pick q.options then withNote pick context else ""
             in
             choices key q.options q.recommended (Just pick) (Pick key)
-                (Ui.when guidance (answerText key context "Guidance for the builder (optional)…"))
+                (Ui.when guidance (answerText (Draft key) key context "Guidance for the builder (optional)…"))
                 (AnswerQuestion q answer) (String.trim answer == "" || Set.member key model.sending)
 
         card attrs question body extra =

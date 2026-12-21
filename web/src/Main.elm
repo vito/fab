@@ -462,14 +462,17 @@ changeUrl url model =
 
             Nothing ->
                 let
+                    -- Switching threads reuses chats. Park the outgoing
+                    -- thread before nextVisit drops its in-flight answers.
                     ( fresh, cmd ) =
                         route model.shared url ""
                             |> setPage { next | readerCards = Needs.init, visit = model.visit + 1, gen = model.gen + 1, feedScheduled = False }
+                            |> follow
 
                     ( cards, _ ) = readerState model
                     ( _, store ) = readerState fresh
                 in
-                follow ( store (Needs.nextVisit cards), cmd )
+                ( store (Needs.nextVisit cards), cmd )
     )
         |> loadReader
 
@@ -669,8 +672,11 @@ update msg model =
                 let
                     updated = store next
                 in
-                case updated.page of
-                    Notes m -> Notes.afterWrite m |> Tuple.mapBoth Notes (Cmd.map NotesMsg) |> setPage updated |> loadReader
+                case ( updated.page, Needs.confirmedAnswer event ) of
+                    ( Conversations _ _ _, Just ( n, answer ) ) ->
+                        update (ChatMsg (Chats.AnswerConfirmed n answer)) updated |> loadReader
+
+                    ( Notes m, _ ) -> Notes.afterWrite m |> Tuple.mapBoth Notes (Cmd.map NotesMsg) |> setPage updated |> loadReader
                     _ -> reload updated |> loadReader
             else
                 case ( model.page, Needs.failedAnswer event ) of

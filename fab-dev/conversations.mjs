@@ -2015,6 +2015,145 @@ try {
     console.log('✔ navigation after dispatch retains the unconfirmed answer without resubmitting');
   }
 
+  {
+    const background = color => page.evaluate(color => {
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = color;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      return { type: 'image/png', data: canvas.toDataURL().split(',')[1], caption: color + ' version' };
+    }, color);
+    const question = (id, text) => ({ id: 'proof/' + id, text, kind: 'QUESTION', options: ['Yes', 'No'], recommended: 'Yes' });
+    await postJSON('/v1/notes', { id: 'proof', kind: 'TASK', text: 'Review the proofs' });
+    const sibling = await postJSON(api, { text: 'Another proof' });
+    await postJSON(`${api}/${sibling.conversation.id}/pause`, {});
+    const thread = await postJSON(api, { text: 'Review the design', uploads: [await background('red')] });
+    const path = `${api}/${thread.conversation.id}`;
+    await postJSON(path + '/pause', {});
+    const image = question('image', 'Use the background shown here?');
+    for (const note of [question('a', 'Include A?'), question('b', 'Include B?'), question('c', 'Include C?'),
+      question('legacy', 'Change behavior?'), { ...image, images: thread.messages[0].images }]) {
+      await postJSON(path + '/proposals', { turn: 1, note });
+    }
+    await visit(`/conversations/${thread.conversation.id}`);
+    const card = id => draftCard('proof/' + id);
+    const field = el => el.getByLabel('Answer', { exact: true });
+    const no = el => el.getByRole('radio', { name: 'No', exact: true });
+    const answer = el => el.getByRole('button', { name: 'Answer', exact: true });
+    const record = async el => {
+      await el.getByText('Save question for later').click();
+      await answer(el).waitFor();
+    };
+    const switchThread = async () => {
+      await link(sibling.conversation.id).click();
+      await history.getByText('Another proof', { exact: true }).waitFor();
+    };
+    await record(card('a'));
+    await field(card('a')).fill('No, skip A entirely.');
+    assert(await answer(card('a')).isDisabled());
+    await card('a').getByRole('link', { name: /Accepted QUESTION/ }).click();
+    await questionReader.getByText('Open scope').click();
+    const inScope = page.locator('.need[data-note="proof/a"]');
+    assert.equal(await field(inScope).inputValue(), 'No, skip A entirely.');
+    assert(await inScope.getByText('Send answer').isDisabled());
+    assert.equal(await inScope.locator('input:checked').count(), 0);
+    await page.goBack();
+    await questionReader.getByText('Send answer').waitFor();
+    assert(await questionReader.getByText('Send answer').isDisabled());
+    await page.keyboard.press('Escape');
+    await questionReader.waitFor({ state: 'hidden' });
+    assert.deepEqual(otherWrites, []);
+    console.log('✔ an unselected answer stays unselected in Notes and back in the reader');
+
+    const legacy = card('legacy');
+    await record(legacy);
+    await no(legacy).check();
+    await field(legacy).fill('Keep legacy behavior');
+    const pending = await holdRequest('**/notes/*/answer');
+    await answer(legacy).click();
+    const submitted = await pending.held;
+    assert.equal(submitted.request().postDataJSON().answer, 'No\n\nKeep legacy behavior');
+    await switchThread();
+    await submitted.fulfill({ status: 409, json: { error: 'Conflict' } });
+    assert.doesNotMatch(await history.innerText(), /Keep legacy behavior/);
+    await page.goBack();
+    await answer(legacy).waitFor();
+    assert.match(await legacy.innerText(), /You left while this answer was sending[^]*No[^]*Keep legacy behavior/);
+    assert(await answer(legacy).isDisabled());
+    assert.deepEqual(otherWrites.splice(0), ['http://fab:7070/v1/notes/proof%2Flegacy/answer']);
+    console.log('✔ sidebar switch parks the submitted choice in its thread, without retrying after 409');
+
+    for (const id of ['b', 'c']) {
+      const el = card(id);
+      await no(el).check();
+      await field(el).fill(id === 'b' ? 'B exception' : 'Different unsent text');
+      const pendingAccept = await holdRequest('**/proposals/accept');
+      await el.getByText('Save answer', { exact: true }).click();
+      const accept = await pendingAccept.held;
+      assert.equal((await accept.fetch()).status(), 200);
+      await accept.abort('failed');
+      await answer(el).waitFor();
+      await el.getByText(/Your answer was not sent/).waitFor();
+      assert.equal(await el.locator('[data-answered]').count(), 0);
+      assert.deepEqual(otherWrites, []);
+      await el.getByRole('link', { name: /Accepted QUESTION/ }).click();
+      await no(questionReader).check();
+      await field(questionReader).fill('B exception');
+      await questionReader.getByText('Send answer').click();
+      await questionReader.locator('[data-answered]').waitFor();
+      await page.keyboard.press('Escape');
+      await el.locator('[data-answered]').waitFor();
+      const checkRecovery = async () => {
+        assert.match(await el.locator('.answer-quote').innerText(), /No[^]*B exception/);
+        if (id === 'b') assert.equal(await el.locator('.need-warn').count(), 0);
+        else assert.match(await el.locator('.need-warn').innerText(), /Different unsent text/);
+        assert.doesNotMatch(await el.innerText(), /answering again|retry/i);
+      };
+      await checkRecovery();
+      await switchThread();
+      await page.goBack();
+      await el.getByText('Answered · r2').waitFor();
+      await checkRecovery();
+      assert.deepEqual(otherWrites.splice(0), [`http://fab:7070/v1/notes/proof%2F${id}/answer`]);
+    }
+    console.log('✔ reader confirmation retires only matching recovery text, including after returning');
+
+    const design = card('image');
+    await record(design);
+    await postJSON('/v1/notes', { ...image, uploads: [await background('blue')] });
+    const blue = design.locator('.recorded-question img[alt="blue version"]');
+    await blue.waitFor();
+    const src = await blue.getAttribute('src');
+    await design.getByRole('radio', { name: /Yes/ }).check();
+    await answer(design).click();
+    await design.locator('[data-answered]').waitFor();
+    await reload();
+    const quote = design.locator('.answered-question');
+    await quote.getByText(image.text).waitFor();
+    assert.match(await quote.innerText(), /blue version/);
+    assert.equal(await quote.locator('img').getAttribute('src'), src);
+    assert.equal(await design.locator('img[alt="red version"]').count(), 1);
+    assert.equal(await design.locator('.answer-quote').innerText(), 'Yes');
+    await postJSON('/v1/notes', { id: image.id, kind: 'DECISION', by: 'USER', text: 'Later design', uploads: [await background('green')] });
+    await reload();
+    await design.getByText(/Decision updated since/).waitFor();
+    assert.equal(await quote.locator('img').getAttribute('src'), src);
+    assert.deepEqual(otherWrites.splice(0), ['http://fab:7070/v1/notes/proof%2Fimage/answer']);
+    assert.deepEqual(messagesSent, []);
+    console.log('✔ historical Yes quotes blue after an attachment-only revision, not original red or later green');
+
+    await postJSON('/v1/notes', question('fresh', 'Include endnotes?'));
+    await visit('/notes?scope=proof%2Ffresh');
+    const freshCard = page.locator('.need[data-note="proof/fresh"]');
+    const recommended = freshCard.getByRole('radio', { name: /Yes/ });
+    assert(await recommended.isChecked());
+    await field(freshCard).fill('At the very end');
+    assert(await recommended.isChecked());
+    assert(await freshCard.getByText('Send answer').isEnabled());
+    assert.deepEqual(otherWrites, []);
+    console.log('✔ fresh Notes cards retain their recommended default while adding context');
+  }
+
   const msg = (role, text) => ({ role, text, blocks: [{ kind: 'TEXT', text }] });
   const thread = (id, title, state, age) => ({
     conversation: { id, title, state, model: 'gpt-5', updatedAt: new Date(Date.now() - age * 60000).toISOString() },

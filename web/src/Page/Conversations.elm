@@ -268,6 +268,8 @@ type Msg
     | AnswerContext ReplyKey Int String
     | SaveQuestion ReplyKey Bool
     | RecordedAnswer String Needs.Msg
+    | AnswerResult Int String Needs.Msg
+    | AnswerConfirmed Api.Note String
     | RefreshQuestions String
     | GotQuestion Int String (Result Api.Error Api.NoteHistory)
     | JumpToDraft String
@@ -796,29 +798,27 @@ update shared msg m =
 
                 Nothing -> stay
 
+        AnswerResult serial path event ->
+            if serial == m.questionSerial then
+                update shared (RecordedAnswer path event) m
+            else
+                stay
+
         RecordedAnswer path event ->
             let
-                ( cards, cmd, outs ) = Needs.update event m.cards
-                -- A successful explicit retry retires the unsent recovery
-                -- only for the matching accepted slot in this thread.
-                clearRecovery p acc =
-                    if p.state == "accepted" && p.note.id == path && Needs.showingAnswer cards p.note then
-                        Dict.filter (\( version, _, _ ) _ -> version /= p.acceptedFrom) acc
-                    else
-                        acc
-
-                answers =
-                    if List.member Needs.Reload outs then
-                        List.foldl clearRecovery m.answers (Maybe.map .proposals m.detail |> Maybe.withDefault [])
-                    else
-                        m.answers
-
-                next = ( { m | cards = cards, answers = answers }, Cmd.map (RecordedAnswer path) cmd )
+                ( cards, cmd, _ ) = Needs.update event m.cards
+                next = { m | cards = cards }
             in
-            if List.member Needs.Reload outs || Needs.failedAnswer event == Just path then
-                refreshQuestion path next
-            else
-                next
+            case Needs.confirmedAnswer event of
+                Just ( n, answer ) -> update shared (AnswerConfirmed n answer) next
+                Nothing ->
+                    if Needs.failedAnswer event == Just path then
+                        refreshQuestion path ( next, Cmd.none )
+                    else
+                        ( next, Cmd.map (AnswerResult m.questionSerial path) cmd )
+
+        AnswerConfirmed n answer ->
+            refreshQuestion n.id ( clearRecovery n n.rev answer m, Cmd.none )
 
         RefreshQuestions path ->
             if path == "" then
@@ -851,6 +851,11 @@ update shared msg m =
                                     store { saved | question = Just n } (Needs.syncNotes [ n ] m.cards)
                                 else
                                     store { saved | interrupted = Nothing } m.cards
+                                        |> Tuple.mapFirst
+                                            (case saved.answer of
+                                                Just r -> clearRecovery r (r.rev - 1) r.text
+                                                Nothing -> identity
+                                            )
 
                             Err _ -> store saved m.cards
 
@@ -1838,7 +1843,22 @@ recoverAnswer key reason =
 
 answerBody : Answer -> String
 answerBody answer =
-    String.trim (answer.pick ++ "\n\n" ++ answer.context)
+    String.trim (answer.pick ++ "\n\n" ++ String.trim answer.context)
+
+
+-- An acceptance alone doesn't confirm an answer. Both reader and inline
+-- receipts (or the adjacent decision on return) retire only the same text
+-- submitted for this exact accepted revision.
+clearRecovery : Api.Note -> Int -> String -> Model -> Model
+clearRecovery n questionRev answer m =
+    let
+        clear p drafts =
+            if p.state == "accepted" && p.note.id == n.id && p.note.createdAtRaw == n.createdAtRaw && p.note.rev == questionRev then
+                Dict.filter (\( version, _, _ ) a -> version /= p.acceptedFrom || a.slot /= p.slot || answerBody a /= answer) drafts
+            else
+                drafts
+    in
+    { m | answers = List.foldl clear m.answers (Maybe.map .proposals m.detail |> Maybe.withDefault []) }
 
 
 reviewed : Proposals.Model -> Api.Proposal -> Bool
@@ -1933,7 +1953,7 @@ saveAcceptedAnswer key saved answer ( m, cmd ) =
         Nothing -> ( m, cmd )
         Just ( cards, send ) ->
             ( { m | cards = cards, answers = Dict.remove key m.answers, recorded = Dict.update n.id anchor m.recorded }
-            , Cmd.batch [ cmd, Cmd.map (RecordedAnswer n.id) send ]
+            , Cmd.batch [ cmd, Cmd.map (AnswerResult m.questionSerial n.id) send ]
             )
 
 
@@ -2012,6 +2032,7 @@ recordedDecision editing accepted current answer =
                         (div [ class "answered-question" ]
                             [ div [ class "small muted" ] [ text ("Question answered · r" ++ String.fromInt (r.rev - 1)) ]
                             , Prose.prose editing (Related.index []) r.answeredQuestion
+                            , Images.gallery r.images
                             ])
                     , div [ class "small" ] [ text ("Answered · r" ++ String.fromInt r.rev) ]
                     , div [ class "answer-quote" ] [ Ui.textLines r.text ]
@@ -2178,8 +2199,10 @@ committed d messages hit review answers current cards availability =
                     (\( ( version, _, _ ), a ) ->
                         let
                             why =
-                                if p.acceptedFrom == version && a.recovery /= "" then
-                                    a.recovery ++ " Review before answering again."
+                                if p.acceptedFrom == version && (Needs.showingAnswer cards p.note || (Dict.get p.note.id current |> Maybe.andThen .answer) /= Nothing) then
+                                    "Your earlier draft for copying:"
+                                else if p.acceptedFrom == version && a.recovery /= "" then
+                                    a.recovery
                                 else
                                     "Question or parent changed. Your unsaved answer for copying:"
                         in
