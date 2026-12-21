@@ -2,6 +2,7 @@
 // timing and failure cases. One mobile check also delays and expands the board.
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { randomUUID } from 'node:crypto';
 import { test } from '../fixtures.mjs';
 
 // Conversations seeded by fab-dev/testdata/conversation_test.go. Back and
@@ -94,6 +95,53 @@ test('appending proposals cannot scroll a different action under the pointer', a
     const h = document.querySelector('.chat-history');
     return h.scrollTop + h.clientHeight >= h.scrollHeight - 1;
   });
+});
+
+test('proposal metadata before approval and in historical snapshots', async ({ browser, fab }) => {
+  const page = await browser.newPage({ baseURL: fab });
+  const post = async (path, data) => {
+    const res = await page.request.post(path, { data });
+    assert(res.ok(), await res.text());
+    return res;
+  };
+  for (const id of ['schedule', 'audit']) await post('/v1/notes', { kind: 'TASK', id, text: id });
+  const note = {kind:'TASK', id:'schedule/old', text:'Archive draft'};
+  const report = 'initial schedule';
+  const manifest = {note, files:[{name:'report.txt', size:report.length, caption:'Original report'}]};
+  await post(`/v1/note-uploads/${randomUUID()}`, Buffer.from(JSON.stringify(manifest) + '\n' + report));
+  const { conversation } = await (await post('/v1/conversations', {text:'Plan the schedule'})).json();
+  const path = `/v1/conversations/${conversation.id}`;
+  await post(path + '/pause', {});
+  const question = {kind:'QUESTION', id:'schedule/date', text:'Which date?', blockedBy:['audit'], blocking:true, recommended:'Use last week'};
+  const { version } = await (await post(path + '/proposals', {turn:1, note:question})).json();
+  await post(path + '/proposals', {turn:1, version, note:{...question, recommended:'Use this week'}});
+  await post(path + '/proposals', {turn:1, operation:'deletion', note:{id:note.id}, reason:'Old schedule'});
+  await page.goto(path.slice(3));
+  const card = page.locator('[data-draft="schedule/date"]');
+  const later = card.getByText('Save question for later');
+  await later.waitFor();
+  assert.match(await card.innerText(), /Blocked by: audit[^]*Save answer[^]*Blocks this task until answered/);
+  assert.match(await card.locator('fieldset').innerText(), /Use this week/);
+  assert.equal(await card.getByLabel('Answer', {exact:true}).inputValue(), '');
+  await card.getByText('Details', {exact:true}).click();
+  const details = card.locator('.draft-details');
+  assert.match(await details.innerText(), /Use this week/);
+  await details.getByText('Previous draft').click();
+  assert.match(await details.innerText(), /Use last week/);
+  await later.click();
+  await card.getByRole('link', {name:/Accepted QUESTION/}).waitFor();
+  const saved = (await (await page.request.get('/v1/notes/schedule%2Fdate')).json()).note;
+  assert.deepEqual(saved.blockedBy, ['audit']);
+  assert.equal(saved.recommended, 'Use this week');
+
+  const source = page.locator('[data-draft="schedule/old"]');
+  await source.getByText('Source note').click();
+  const file = source.locator('.note-file');
+  assert.match(await file.innerText(), /report.txt[^]*Original report/);
+  assert.equal(await file.locator('a').count(), 0);
+  await page.goto('/notes#note=schedule%2Fold');
+  const url = await page.getByRole('link', {name:'Download report.txt'}).getAttribute('href');
+  assert.equal(await (await page.request.get(url)).text(), report);
 });
 
 test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens }) => {
@@ -1506,7 +1554,8 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     ({ id: 'shipping-options/' + name, kind: 'TASK', text: 'Explore ' + name }));
   const pile = await probe(alternatives);
   await page.setViewportSize({ width: 375, height: 740 });
-  await box.fill('Still deciding');
+  const deciding = 'Still deciding\nFirst option\nSecond option\nThird option\nMore later';
+  await box.fill(deciding);
   const originalDrafts = await (await page.request.get(pile)).json();
   const combined = { id: 'shipping-options/together', kind: 'TASK', text: 'Share one implementation' };
   await postJSON(pile, { turn: 1, note: combined });
@@ -1516,6 +1565,9 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     assert.deepEqual(await pendingRefs.locator('.note-path').allTextContents(), remaining);
     assert(await refs.evaluate(el => el.scrollWidth <= el.clientWidth && el.nextElementSibling.classList.contains('chat-composer')));
     assert(await box.evaluate(el => document.activeElement === el && el.getBoundingClientRect().bottom <= innerHeight));
+    assert(await send.evaluate(inFooter));
+    assert(await upload.evaluate(inFooter));
+    assert(await refs.evaluate(el => el.clientHeight >= 38 && el.closest('.chat-foot').scrollTop === 0));
     assert.equal(await documents.count(), 4);
   };
   await checkPile();
@@ -1528,7 +1580,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await pendingRefs.first().press('Enter');
   await draftCard(combined.id).getByText('Dismiss', { exact: true }).click();
   await refs.waitFor({state:'detached'});
-  assert.equal(await box.inputValue(), 'Still deciding');
+  assert.equal(await box.inputValue(), deciding);
   assert.equal(await documents.count(), 4);
   await page.setViewportSize({ width: 1280, height: 840 });
   console.log('✔ every pending path stays above the composer; withdrawal closes gaps and retains history');

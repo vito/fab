@@ -283,12 +283,16 @@ extras imageNumber pinned r =
             in
             div [ class "note-file" ]
                 [ div []
-                    [ a
-                        [ href ("/v1/note-files/" ++ ref ++ "/" ++ number)
-                        , attribute "download" file.name
-                        , title ("SHA-256: " ++ file.sha256)
-                        ]
-                        [ text ("Download " ++ file.name) ]
+                    [ if ref == "" then
+                        -- Proposal snapshots don't identify a downloadable revision.
+                        span [ title ("SHA-256: " ++ file.sha256) ] [ text file.name ]
+                      else
+                        a
+                            [ href ("/v1/note-files/" ++ ref ++ "/" ++ number)
+                            , attribute "download" file.name
+                            , title ("SHA-256: " ++ file.sha256)
+                            ]
+                            [ text ("Download " ++ file.name) ]
                     , span [ class "muted" ] [ text (" · " ++ file.mediaType ++ " · " ++ String.fromInt file.size ++ " bytes") ]
                     ]
                 , Ui.when (file.caption /= "") (div [] [ text file.caption ])

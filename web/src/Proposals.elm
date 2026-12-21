@@ -442,7 +442,9 @@ document send m original answer extra =
                             Ui.btn "" [ onClick (send (ReviewUpdate p)) ] [ text "Review update ↑" ]
                           else
                             div []
-                                [ Maybe.withDefault Ui.none answer
+                                [ Ui.when (p.operation == Draft && p.note.blockedBy /= [])
+                                    (div [ class "small" ] [ text ("Blocked by: " ++ String.join ", " p.note.blockedBy) ])
+                                , Maybe.withDefault Ui.none answer
                                 , Html.map send (actions (answer /= Nothing) m p)
                                 ]
                         ]
@@ -689,7 +691,6 @@ actions answering m p =
         [ if p.operation == Draft && not answering then
             div [ class "small" ]
                 [ Ui.when (n.status /= "OPEN") (Html.strong [] [ text n.status ])
-                , Ui.when (n.blockedBy /= []) (div [] [ text ("Blocked by: " ++ String.join ", " n.blockedBy) ])
                 , Ui.when (n.kind == "QUESTION")
                     (div [] [ text (if n.blocking then "Blocking question" else "Nonblocking question")
                             , text (if n.options == [] then "" else " · " ++ String.join " / " n.options)
@@ -806,10 +807,10 @@ comparison base n =
         , change "Blocking" (flag .blocking)
         , change "Design" (flag .design)
         , change "Recipient" .agent
+        , Ui.when (base /= Nothing || List.isEmpty n.options) (change "Recommend" .recommended)
         , Ui.when (base /= Nothing)
             (div []
                 [ items "Options" .options
-                , change "Recommend" .recommended
                 , items "Labels" .labels
                 , items "Evidence" .evidence
                 ]

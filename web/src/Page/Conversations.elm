@@ -1883,6 +1883,8 @@ draftControls questions p key =
         [ ( group, Html.fieldset [ disabled (questions.availability /= Available) ]
               [ div [ class "small" ]
                     [ text ("Save answer records this question under /" ++ path ++ " and then answers it. This can steer or reopen work. No chat message.") ]
+              , Ui.when (List.isEmpty n.options && n.recommended /= "")
+                    (div [ class "hint" ] [ text ("Recommended: " ++ n.recommended) ])
               , Needs.labeledChoices "Save answer" group (if n.options == [] then [] else n.options ++ [ "" ]) n.recommended (Maybe.map .pick selected)
                     (PickAnswer key p.slot) field (SaveQuestion key True) (answerBody answer == "")
               , div [ class "row" ]

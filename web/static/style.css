@@ -335,7 +335,7 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .proposal-diff del { background: color-mix(in srgb, var(--red) 16%, transparent); }
 .proposal-refs {
   display: flex; flex-wrap: wrap; gap: 6px; padding: 3px; margin: 0 -3px 6px;
-  max-height: clamp(5rem, 60dvh - 290px, 12rem); overflow: auto; overscroll-behavior: contain;
+  min-height: 38px; max-height: 12rem; overflow: auto; overscroll-behavior: contain;
 }
 .btn.proposal-ref {
   gap: 2px 9px; flex-wrap: wrap; justify-content: flex-start; max-width: 100%;
@@ -412,7 +412,10 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .markdown .chat-code { border-radius: var(--radius); }
 .chat-detail.reasoning { border-color: var(--accent); }
 .chat-detail.reasoning, .chat-detail.reasoning pre { font: 14px/1.6 var(--sans); }
-.chat-foot { max-height: 60%; overflow: auto; padding: 4px; }
+/* Let the references give up space as the message grows. Keep at least
+   one row and scroll the whole footer only if even that won't fit. */
+.chat-foot { display: flex; flex-direction: column; max-height: 60%; overflow: auto; padding: 4px; }
+.chat-foot > :not(.proposal-refs) { flex: none; }
 .chat-progress { font-size: 13px; padding: 6px 4px; color: var(--fg-muted); }
 .chat-warning { color: var(--red); padding: 6px 0; overflow-wrap: anywhere; font-size: 13px; white-space: pre-wrap; max-height: 20vh; overflow: auto; }
 .chat-box { padding: 12px; }
