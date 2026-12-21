@@ -75,7 +75,7 @@ type Fab {
   The chief-of-staff tools: monitor fab, act on the owner's instructions.
   """
   agent(base: LLM!): LLM! @agent {
-    let hidden = if (proposalPath == "") { ["proposeNote", "noteProposals", "moveNoteProposal", "withdrawNoteProposal", "proposeNoteMove", "proposeNoteDeletion"] } else { [] }
+    let hidden = if (proposalPath == "") { ["proposeNote", "editNoteProposal", "noteProposals", "moveNoteProposal", "withdrawNoteProposal", "proposeNoteMove", "proposeNoteDeletion"] } else { [] }
     let chief = base.withTools(currentNode, except: hidden)
     # Conversations have no checkout, so no workspace modules: give them the
     # browser's page reader alone. The CLI chief's checkout already has the
@@ -498,14 +498,36 @@ type Fab {
   }
 
   """
-  This conversation's note drafts and outcomes, oldest first. Check before
-  refining: the owner can edit, accept or dismiss between calls. Only
-  pending entries are drafts. Use the latest version for the target id,
-  except for moveNoteProposal which needs its moveVersion from this list.
+  With id: latest proposal state and version at one path, and text for
+  editNoteProposal. Pending means draft text; otherwise baseCitation and
+  text are from the current stored note if any. Follow nextOffset in offset
+  (characters), checking version and baseCitation across pages. Without id:
+  all drafts and outcomes oldest first, including moveVersion for moves.
   """
-  noteProposals: String! @cache(policy: FunctionCachePolicy.NEVER) {
+  noteProposals(id: String = null, offset: Int! = 0): String! @cache(policy: FunctionCachePolicy.NEVER) {
     if (proposalPath == "") { raise "Only available in Conversations." }
-    get(proposalPath)
+    if (id == null) { return get(proposalPath) }
+    get(proposalPath + "?id=" + esc(clean(id!)) + "&offset=" + toString(offset))
+  }
+
+  """
+  Propose local text changes for owner review, not a write. Read noteProposals(id)
+  first. Pass its version ("" if none). For a pending draft omit baseCitation;
+  for a new amendment to a stored note also pass its exact baseCitation.
+  Supply edits as [oldText, newText] pairs. Each nonempty literal oldText must
+  occur exactly once in the same source; no overlaps. Use "" to delete or
+  repeat a heading with added text to insert. One batch, one draft version.
+  On conflict reread and reassess; never blindly retry or revive a dismissal.
+  """
+  editNoteProposal(id: String!, version: String!, edits: [[String!]!]!, baseCitation: String = null): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    if (proposalPath == "") { raise "Only available in Conversations." }
+    let changes = edits.map { pair =>
+      if (pair.length != 2) { raise "Each edit must be [oldText, newText]." }
+      {{oldText: pair[0]!, newText: pair[1]!}}
+    }
+    let body = JSON.encode({{turn: turnNumber, version: version, baseCitation: baseCitation, note: {{id: clean(id)}}, edits: changes}})
+    let saved = decode(post(proposalPath, body))
+    "Pending owner review, not written: " + clean(id) + " · version " + str(saved, "version")
   }
 
   """
@@ -547,7 +569,9 @@ type Fab {
   would a successor tomorrow need it to finish or review correctly? Keep it local.
   Use the same absolute id and latest version to refine or propose again
   after review; omit version only the first time at this id. Supply the full
-  proposed text. Omitted metadata inherits from the draft or current note.
+  proposed text for new notes, redesigns or metadata changes. Prefer
+  editNoteProposal for local text changes. Omitted metadata inherits from
+  the draft or current note.
   As with writeNote, USER only for the owner's words or decisions. Keep a
   TASK title on line one. Check text without the chat: include findings,
   why, design, exclusions, exact copy, examples and checks that matter.

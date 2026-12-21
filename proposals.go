@@ -48,6 +48,9 @@ func (p proposal) needsParent() bool {
 }
 
 type proposalRequest struct {
+	Edits        []proposalEdit `json:"edits,omitempty"`
+	BaseCitation string         `json:"baseCitation,omitempty"`
+
 	Rejected  []string  `json:"rejected"`
 	Finding   string    `json:"finding"`
 	Turn      int       `json:"turn"`
@@ -221,6 +224,11 @@ func (p *proposal) revise(in NoteInput) error {
 // a late retry must not resurrect a dismissed or accepted draft.
 func (r *Runner) changeProposal(ctx context.Context, id, action string, req proposalRequest) (proposal, error) {
 	var p proposal
+	if req.Edits != nil || req.BaseCitation != "" {
+		if action != "propose" || req.Operation != "" || req.Finding != "" || len(req.Edits) == 0 || !reflect.DeepEqual(req.Note, NoteInput{ID: req.Note.ID}) {
+			return p, ErrInvalidNote{"supply text edits alone with a note id"}
+		}
+	}
 	// Operation acceptance requires an explicit, matching discriminator.
 	// Take the same lock as a direct move/delete before starting the tx.
 	if action == "accept" && req.Operation != "" {
@@ -265,14 +273,30 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 	return p, tx.Commit()
 }
 
-func (r *Runner) reviewDraft(ctx context.Context, tx *sql.Tx, id, target, action string, turn int, req proposalRequest) (proposal, error) {
+func latestProposal(ctx context.Context, tx *sql.Tx, id, target string) (proposal, error) {
 	var p proposal
 	var raw string
 	err := tx.QueryRowContext(ctx, `SELECT record FROM conversation_proposals WHERE conversation=? AND target=? ORDER BY seq DESC LIMIT 1`, id, target).Scan(&raw)
 	if err == nil {
 		err = unmarshalProposal([]byte(raw), &p)
 	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, nil
+	}
+	return p, err
+}
+
+func proposalBase(ctx context.Context, tx *sql.Tx, target string) (*Note, error) {
+	n, err := scanNote(tx.QueryRowContext(ctx, `SELECT `+noteCols+` FROM notes WHERE id=?`, target))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return &n, err
+}
+
+func (r *Runner) reviewDraft(ctx context.Context, tx *sql.Tx, id, target, action string, turn int, req proposalRequest) (proposal, error) {
+	p, err := latestProposal(ctx, tx, id, target)
+	if err != nil {
 		return p, err
 	}
 	fresh := p.State != "pending"
@@ -282,14 +306,11 @@ func (r *Runner) reviewDraft(ctx context.Context, tx *sql.Tx, id, target, action
 	// Retiring a draft doesn't depend on the note or finding still being current.
 	retire := action == "dismiss" || action == "withdraw"
 	if !retire {
-		var base *Note
-		n, err := scanNote(tx.QueryRowContext(ctx, `SELECT `+noteCols+` FROM notes WHERE id=?`, target))
-		if err == nil {
-			base = &n
-		} else if !errors.Is(err, sql.ErrNoRows) {
+		base, err := proposalBase(ctx, tx, target)
+		if err != nil {
 			return p, err
 		}
-		if fresh {
+		if fresh || req.Edits != nil {
 			var managed bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM workstreams WHERE id=?)`, target).Scan(&managed); err != nil {
 				return p, err
@@ -297,10 +318,34 @@ func (r *Runner) reviewDraft(ctx context.Context, tx *sql.Tx, id, target, action
 			if managed {
 				return p, ErrInvalidNote{"cannot propose a revision to a workstream's TASK"}
 			}
-			p = proposal{State: "pending", Base: base, Note: n}
+		}
+		if fresh {
+			p = proposal{State: "pending", Base: base}
+			if base != nil {
+				p.Note = *base
+			}
 		} else if !reflect.DeepEqual(p.Base, base) {
 			return p, errBaseChanged
 		}
+	}
+	if req.Edits != nil {
+		if fresh != (req.BaseCitation != "") || p.Operation != "" {
+			return p, errProposalChanged
+		}
+		if fresh {
+			ref, err := proposalCitation(ctx, tx, p.Base)
+			if err != nil {
+				return p, err
+			}
+			if req.BaseCitation != ref {
+				return p, errEditBaseChanged
+			}
+		}
+		text, err := editProposalText(p.Note.Text, req.Edits)
+		if err != nil {
+			return p, err
+		}
+		req.Note = NoteInput{ID: target, Kind: p.Note.Kind, Text: text}
 	}
 	if action == "propose" && req.Finding != "" {
 		if p.Finding != "" && req.Finding != p.Finding {
@@ -517,6 +562,10 @@ func (s *server) listProposals(w http.ResponseWriter, r *http.Request) {
 		s.proposalReadiness(w, r, id)
 		return
 	}
+	if r.URL.Query().Has("id") {
+		s.proposalSource(w, r, id)
+		return
+	}
 	ps, err := s.st.proposals(r.Context(), id)
 	if err != nil {
 		storeError(w, err)
@@ -565,13 +614,17 @@ func (s *server) changeProposal(w http.ResponseWriter, r *http.Request, action s
 		httpError(w, 409, err)
 	case errors.As(err, &bad):
 		httpError(w, 400, err)
-	case errors.Is(err, errProposalChanged), errors.Is(err, errBaseChanged):
+	case errors.Is(err, errProposalChanged), errors.Is(err, errBaseChanged), errors.Is(err, errEditBaseChanged):
 		httpError(w, 409, err)
 	case err != nil:
 		conversationError(w, err)
 	default:
 		if action == "accept" {
 			s.r.publish()
+		}
+		if req.Edits != nil {
+			writeJSON(w, 200, map[string]string{"version": p.Version, "state": p.State})
+			return
 		}
 		writeJSON(w, 200, p)
 	}

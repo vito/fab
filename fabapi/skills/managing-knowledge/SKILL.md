@@ -17,7 +17,7 @@ For example, propose a TASK to run upstream's fixtures against Atlas and
 report mismatches, and a TASK to swap writers without breaking existing
 exports. If handling a mismatch needs a choice, propose a QUESTION under
 the affected TASK. Propose useful outputs as RESULTs, too. When asked to
-draft, use `proposeNote`; when asked to write, use `writeNote` directly.
+draft, use proposal tools; when asked to write, use `writeNote` directly.
 
 Skip progress recaps and anything already covered by notes, briefs or
 drafts. If a cleanup workstream already covers removing a tool, don't
@@ -35,9 +35,27 @@ the narrowest scope that needs them:
   `/atlas/export/rollback`, not at project scope. It can expire with the work.
 
 A proposal isn't a write. Before drafting, check `brief` and `readNote` for
-existing notes and `noteProposals()` for edits and outcomes. Refine the same path
-with the latest proposal version and full revised text. Keep discussing
-without waiting for approval. The owner reviews drafts independently; a new
+existing notes and `noteProposals()` for drafts and outcomes. For a local
+change, read `noteProposals(id: "/atlas/export")` and send only the edits.
+Follow `nextOffset` with `offset` for more text, checking the same version
+and citation throughout. For a pending draft use its exact version:
+
+```
+editNoteProposal(id: "/atlas/export", version: "<version>", edits: [
+  ["Retry every 30 seconds.", "Retry every 60 seconds."],
+  ["## Checks", "- Include empty exports.\n\n## Checks"]
+])
+```
+
+Use unique, non-overlapping literal anchors from the **same** source.
+Replace with `""` to delete. Without a pending draft, an amendment needs
+both the latest proposal `version` (`""` if none) and `baseCitation` from
+that read: start from today's stored text, not an old proposal. Never
+switch sources on conflict; reread and reassess. Don't edit a move,
+deletion or active workstream TASK. Use full `proposeNote` for new notes,
+substantial redesigns or metadata changes.
+
+Keep discussing without waiting for approval. The owner reviews drafts independently; a new
 enclosing TASK must be accepted before its QUESTION. Don't assume acceptance,
 override edits or retry a dismissal on your own. If later work makes a pending
 proposal obsolete in this conversation, use `withdrawNoteProposal` with its
@@ -152,7 +170,7 @@ writeNote(id: "/atlas/export/format", kind: QUESTION, by: AGENT,
 ```
 
 **Before `answerNote`**, check `noteProposals()` in Conversations. If the
-owner answers while the QUESTION is only a draft, use `proposeNote` to fold
+owner answers while the QUESTION is only a draft, use `editNoteProposal` to fold
 the answer into the pending TASK at its latest version. Once that succeeds,
 use `withdrawNoteProposal` on the obsolete QUESTION with its current version
 and a short reason (e.g. “CSV is now in the export brief”). If either draft
