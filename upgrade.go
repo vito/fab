@@ -10,15 +10,15 @@ import (
 	"time"
 )
 
-// Steps, ordinary releases and direct agent operations share access. Only
-// upgrade needs exclusive use, and it must never wait for a safe point. A
+// Steps, ordinary releases and direct agent operations share access.
+// Upgrades and model changes need exclusive use without waiting. A
 // later event is durable as usual; its step uses the replacement session.
 func (r *Runner) sessionLock(ws string) *sync.RWMutex {
 	v, _ := r.sessionUse.LoadOrStore(ws, new(sync.RWMutex))
 	return v.(*sync.RWMutex)
 }
 
-var errUpgrading = errors.New("session upgrade in progress")
+var errUpgrading = errors.New("session change in progress")
 
 type upgradeTarget struct {
 	client *Client

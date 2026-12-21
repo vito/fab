@@ -144,6 +144,7 @@ var migrations = []string{
 	`ALTER TABLE workstreams ADD COLUMN model TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE workstreams ADD COLUMN provider TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE workstreams ADD COLUMN effort TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE workstreams ADD COLUMN model_uncertain INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE conversation_turns ADD COLUMN provider TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE conversation_turns ADD COLUMN effort TEXT NOT NULL DEFAULT ''`,
 }
@@ -162,11 +163,11 @@ type Workstream struct {
 	UpdatedAt time.Time  `json:"updatedAt"`
 	// Model is what its agents (builders, the gate's, the reporter)
 	// converse with, as Dagger's llm(model:) takes it; "" for the engine's
-	// default. Provider serves it ("": inferred from its name). Chosen at
-	// creation (see Models).
-	Model    string `json:"model,omitempty"`
-	Provider string `json:"provider,omitempty"`
-	Effort   string `json:"effort,omitempty"` // "": engine default; "none": clear engine effort
+	// default. Provider serves it ("": inferred from its name).
+	Model          string `json:"model,omitempty"`
+	Provider       string `json:"provider,omitempty"`
+	Effort         string `json:"effort,omitempty"` // "": engine default; "none": clear engine effort
+	ModelUncertain bool   `json:"modelUncertain,omitempty"`
 	// BlockedBy, given at creation only, are notes in other scopes the
 	// workstream waits on: its TASK note's blockedBy, where they are kept.
 	BlockedBy []string `json:"blockedBy,omitempty"`
@@ -697,7 +698,7 @@ func (s *Store) strings(ctx context.Context, q string, args ...any) ([]string, e
 	return out, rows.Err()
 }
 
-const wsCols = `id, title, brief, repo, base, phase, error, created_at, updated_at, model, provider, effort,
+const wsCols = `id, title, brief, repo, base, phase, error, created_at, updated_at, model, provider, effort, model_uncertain,
 	coalesce((SELECT old FROM former_paths WHERE id = workstreams.id AND files), ''),
 	CASE WHEN phase = 'build' THEN json_extract(state, '$.waitingOn') END, coalesce(json_extract(state,'$.workstream.images'),'null')`
 
@@ -706,7 +707,7 @@ func scanWS(sc interface{ Scan(...any) error }, extra ...any) (Workstream, error
 	var c, u string
 	var images string
 	var waiting sql.NullString
-	cols := []any{&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u, &w.Model, &w.Provider, &w.Effort, &w.original, &waiting, &images}
+	cols := []any{&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u, &w.Model, &w.Provider, &w.Effort, &w.ModelUncertain, &w.original, &waiting, &images}
 	err := sc.Scan(append(cols, extra...)...)
 	if err == nil {
 		err = json.Unmarshal([]byte(images), &w.Images)

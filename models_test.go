@@ -2,9 +2,13 @@ package fab
 
 import (
 	"encoding/json"
+	"errors"
+	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestModels(t *testing.T) {
@@ -106,6 +110,158 @@ func TestCheckModel(t *testing.T) {
 		if err := CheckModel(bad[0], bad[1]); err == nil {
 			t.Errorf("CheckModel(%q, %q) passed", bad[0], bad[1])
 		}
+	}
+}
+
+func TestChangeModel(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	r, ctx := newTestRunner(t, e)
+	failedGate(t, r, "builder", strings.Repeat("a", 40))
+	srv := httptest.NewServer(Handler(r.Store, r))
+	defer srv.Close()
+	path := "/v1/workstreams/" + url.PathEscape(upgradeWS)
+	var saved modelChoice
+	save := func(choice modelChoice, status int) {
+		t.Helper()
+		call(t, srv, "POST", path+"/model", map[string]modelChoice{"expected": saved, "choice": choice}, status, nil)
+		if status == 200 {
+			saved = choice
+		}
+	}
+	check := func() {
+		t.Helper()
+		var d wsDetail
+		call(t, srv, "GET", path, nil, 200, &d)
+		w := d.Workstream
+		var state struct{ Workstream modelChoice }
+		if err := json.Unmarshal(d.State, &state); err != nil || state.Workstream != saved || (modelChoice{w.Model, w.Provider, w.Effort}) != saved || w.ModelUncertain {
+			t.Fatalf("want %+v: row %+v, state %s: %v", saved, w, d.State, err)
+		}
+		if w.Phase != "failed" || len(d.Questions) != 1 || !strings.Contains(string(d.State), `"images":"keep"`) {
+			t.Fatalf("changed existing work: %+v", d)
+		}
+		if events, err := r.Store.PendingEvents(ctx, upgradeWS); err != nil || len(events) > 0 {
+			t.Fatal(events, err)
+		}
+	}
+	for _, invalid := range []modelChoice{{Provider: "openai"}, {Model: "gpt-5", Provider: "bad"}, {Model: "gpt-4.1", Effort: "high"}} {
+		save(invalid, 400)
+	}
+	check()
+	// A stale RUNNING row in a released session doesn't require opening one.
+	explicit := modelChoice{Model: "gpt-5", Provider: "openai", Effort: "high"}
+	save(explicit, 200)
+	check()
+	if e.Held(upgradeWS) {
+		t.Fatal("Save opened a session")
+	}
+	call(t, srv, "POST", path+"/model", map[string]modelChoice{"expected": {}, "choice": {}}, 409, nil)
+	if _, err := e.Session(ctx, upgradeWS); err != nil {
+		t.Fatal(err)
+	}
+	// Check live even when the ledger says STOPPED.
+	if _, err := r.Store.SetAgentState(ctx, "builder", "STOPPED", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{"PAUSED", "RUNNING", "WAITING_INPUT"} {
+		e.agents["builder"] = state
+		save(modelChoice{}, 409)
+	}
+	e.agents["builder"] = "STOPPED"
+	check() // becoming quiet didn't apply a rejected choice
+	save(modelChoice{Model: "gpt-5"}, 200)
+	check()
+	e.lose("builder")
+	save(modelChoice{}, 200)
+	check()
+	if e.callsTo(upgradeWS, "snapshot") != 0 || e.callsTo(upgradeWS, "reseed") != 0 {
+		t.Fatal("attempted a change on a busy, stopped or gone agent")
+	}
+	for _, sql := range []string{
+		`UPDATE workstreams SET state=json_set(state,'$.gateWork',json('{}'))`,
+		`UPDATE workstreams SET state=json_remove(state,'$.gateWork'), phase='abandoned'`,
+	} {
+		if _, err := r.Store.db.ExecContext(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+		save(explicit, 409)
+	}
+}
+
+func TestChangeModelDoesNotWaitForStep(t *testing.T) {
+	e := newFakeGQL(t, scriptFactory{})
+	r, ctx := newTestRunner(t, e)
+	w, _, err := r.Store.CreateWorkstream(ctx, Workstream{Title: "Changing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Steer(ctx, w.ID, "go"); err != nil {
+		t.Fatal(err)
+	}
+	hold := make(chan struct{})
+	e.holdSteer = hold
+	defer close(hold)
+	stepped := make(chan error, 1)
+	go func() { stepped <- r.Drain(ctx, w.ID) }()
+	eventually(t, "step in flight", func() bool { e.mu.Lock(); defer e.mu.Unlock(); return e.held })
+	saved := make(chan error, 1)
+	go func() { saved <- r.changeModel(ctx, w.ID, modelChoice{}, modelChoice{Effort: "high"}) }()
+	select {
+	case err = <-saved:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Save waited for the factory")
+	}
+	hold <- struct{}{}
+	if err == nil || !strings.Contains(err.Error(), "step") {
+		t.Fatalf("expected busy step, got %v", err)
+	}
+	if err := <-stepped; err != nil {
+		t.Fatal(err)
+	}
+	if after, _, err := r.Store.Workstream(ctx, w.ID); err != nil || after.Effort != "" {
+		t.Fatalf("after step: %+v, %v", after, err)
+	}
+}
+
+func TestModelSaveFailureAfterReseed(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{})
+	r, ctx := newTestRunner(t, e)
+	if _, err := e.Session(ctx, upgradeWS); err != nil {
+		t.Fatal(err)
+	}
+	failedGate(t, r, "builder", strings.Repeat("a", 40))
+	if _, err := r.Store.db.ExecContext(ctx, `CREATE TRIGGER fail_save BEFORE UPDATE OF model ON workstreams
+		BEGIN SELECT RAISE(ABORT,'write failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	// Race a direct control against Save after the engine has accepted it.
+	e.onReseed = func() {
+		if _, err := r.StopAgent(ctx, "builder"); !errors.Is(err, errUpgrading) {
+			t.Errorf("concurrent stop: %v", err)
+		}
+	}
+	if err := r.changeModel(ctx, upgradeWS, modelChoice{}, modelChoice{Effort: "high"}); !errors.Is(err, errModelUncertain) {
+		t.Fatalf("failed save: %v", err)
+	}
+	w, _, err := r.Store.Workstream(ctx, upgradeWS)
+	if err != nil || !w.ModelUncertain || w.Effort != "" {
+		t.Fatal(w, err)
+	}
+	if _, err := r.Send(ctx, "builder", "hello", false); !errors.Is(err, errModelUncertain) {
+		t.Fatalf("send after failed save: %v", err)
+	}
+	if _, err := r.Tick(ctx, upgradeWS); err != nil || !errors.Is(r.Drain(ctx, upgradeWS), errModelUncertain) {
+		t.Fatalf("step not fenced: %v", err)
+	}
+	if _, err := r.Store.db.ExecContext(ctx, `DROP TRIGGER fail_save`); err != nil {
+		t.Fatal(err)
+	}
+	// An explicit confirmation of the original choice must also reseed.
+	if err := r.changeModel(ctx, upgradeWS, modelChoice{}, modelChoice{}); err != nil {
+		t.Fatal(err)
+	}
+	if e.callsTo(upgradeWS, "reseed") != 2 || r.canMessage(ctx, upgradeWS) != nil {
+		t.Fatal("not repaired")
 	}
 }
 

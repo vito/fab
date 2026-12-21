@@ -50,6 +50,12 @@ curl -fsS "$api/brief?scope=fab&fold=decisions"
   for up to 50 events. Omit `kind` for all; while `more` is true, pass the
   last sequence as the exclusive `since`. `GET /events?ws=atlas%2Fexport`
   streams new events (SSE); resume with `Last-Event-ID` or `since`.
+- `POST /workstreams/{ws}/model` with e.g. `{"expected":{},"choice":{"effort":"high"}}`.
+  Send the current and desired settings as complete sets of `model`, `provider`
+  and `effort` (omitted fields mean defaults). Save changes the retained builder
+  and future spawns without starting work. A busy session or stale selection
+  returns 409, never a queued change. If `modelUncertain` is true after an
+  interrupted save, save again to confirm the settings before continuing.
 - `GET /workstreams/{ws}/abandon` previews delivery PRs and questions.
   Confirm with `POST` to the same URL and `{"token":"…","closeDraftPRs":true}`.
   Set `closeDraftPRs` to `false` to leave the listed drafts open. Ready PRs

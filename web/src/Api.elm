@@ -118,6 +118,7 @@ module Api exposing
     , previewAbandon
     , abandon
     , tick
+    , changeModel
     , upgradeSession
     , wsHref
     , scopeHref
@@ -407,6 +408,7 @@ type alias Workstream =
     , createdAt : Int
     , updatedAt : Int
     , choice : ModelChoice
+    , modelUncertain : Bool
     , waitingOn : List String
     }
 
@@ -424,6 +426,7 @@ workstream =
         |> andMap (time "createdAt")
         |> andMap (time "updatedAt")
         |> andMap modelChoice
+        |> andMap (bool "modelUncertain")
         |> andMap (strs "waitingOn")
 
 
@@ -809,6 +812,13 @@ getWorkstream id =
 steer : String -> String -> (Result Error () -> msg) -> Cmd msg
 steer id text =
     post ("/v1/workstreams/" ++ escape id ++ "/steer") (E.object [ ( "text", E.string text ) ]) (D.succeed ())
+
+
+changeModel : String -> ModelChoice -> ModelChoice -> (Result Error ModelChoice -> msg) -> Cmd msg
+changeModel id expected route =
+    post ("/v1/workstreams/" ++ escape id ++ "/model")
+        (E.object [ ( "expected", E.object (modelFields expected) ), ( "choice", E.object (modelFields route) ) ])
+        modelChoice
 
 
 previewUpgrade : String -> (Result Error String -> msg) -> Cmd msg

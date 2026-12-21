@@ -189,6 +189,32 @@ type FabDev {
     null
   }
 
+  # Observe the requests the isolated engine actually sends, not just the
+  # model fields on a seed. Keep the original holder across a serve restart.
+  changeModel(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let provider = container.from("python:3.13-alpine")
+      .withFile("/probe.py", source.file("fab-dev/change-model.py"))
+      .withEnvVariable("INSTANCE", Random.string)
+      .withExposedPort(8080)
+      .asService(args: ["python", "/probe.py", "provider"])
+    print(devClient(source, provider: provider)
+      .withServiceBinding("provider", provider)
+      .withExec(["apk", "add", "git", "python3"])
+      .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
+      .withWorkdir("/fab")
+      .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
+      .withEnvVariable("FAB_HOME", "/tmp/change-model")
+      .withEnvVariable("OPENAI_BASE_URL", "http://provider:8080/old/")
+      .withEnvVariable("OPENAI_API_KEY", "fixture")
+      .withEnvVariable("OPENROUTER_BASE_URL", "http://provider:8080/new/")
+      .withEnvVariable("OPENROUTER_API_KEY", "fixture")
+      .withEnvVariable("OPENROUTER_MODEL", "fixture-default")
+      .withEnvVariable("OPENROUTER_REASONING_EFFORT", "medium")
+      .withExec(["python3", "-u", "fab-dev/change-model.py"], disableDaggerInDagger: true)
+      .stdout)
+    null
+  }
+
   # Real holder, serve and agent sessions. Only the model and the two
   # outside boundaries (the push and publishing a PR) are fixtures.
   gateRestart(source: Workspace!): Container! {
@@ -1117,8 +1143,9 @@ let buildEngine(engineRef: String!): Container! {
 }
 
 # Keep new sessions and prompt queues off the caller's engine.
-let devClient(source: Workspace!, engineRef: String = null): Container! {
+let devClient(source: Workspace!, engineRef: String = null, provider: Service = null): Container! {
   let image = if (engineRef == null) { releaseEngine } else { buildEngine(engineRef!) }
+  if (provider != null) { image = image.withServiceBinding("provider", provider!) }
   let engine = image
     .withMountedCache("/var/lib/dagger", cacheVolume("fab-dev-probe-engine-" + Random.string))
     .withExposedPort(1234)
