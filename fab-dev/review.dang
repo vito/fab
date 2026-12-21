@@ -366,8 +366,39 @@ let checkReplay(source: Workspace!, svc: Service!, f: Dagger.Factory!, blocked: 
   clean
 }
 
+# The old blocker is on top, but both layers were reviewed. A title
+# edit and two declines must not turn unchanged code into a fresh diff.
+let checkStackRecheck(source: Workspace!, f: Dagger.Factory!): Void {
+  let base = source.git.head
+  let lower = probeTip(source)
+  let tip = lower.withCommit(changes: directory.withNewFile("upper", "upper line\n").changes(directory), message: "upper", date: "2026-01-02T00:00:00Z", authorName: "test", authorEmail: "test@example.org")
+  let low = `{"repo":"vito/fab","headRepo":"vito/fab","number":1,"branch":"lower","base":"main","baseOid":"${base.commitSha}","head":"${lower.commitSha}","state":"OPEN","createdHere":true,"draft":true}`
+  let high = `{"repo":"vito/fab","headRepo":"vito/fab","number":2,"branch":"upper","base":"lower","baseOid":"${lower.commitSha}","head":"${tip.commitSha}","state":"OPEN","createdHere":true,"draft":true}`
+  let build = nextState(stepOf(f, ws0, ev("created"), JSON.encode({{spawned: builderH}})))
+  let first = nextState(stepOf(f, build, settledEv(builderH), `{"builderState":"IDLE","handoff":"opened both","pulls":[${low},${high}]}`))
+  let issue(layer: Int!, tier: String!, claim: String!): String! {
+    let path = if (layer == 1) { "new-file.txt" } else { "upper" }
+    let evidence = if (layer == 1) { "probe" } else { "upper line" }
+    JSON.encode({{actor: "one", kind: "finding", finding: {{layer, claim, worth: "impact", severity: tier, fixKind: "change", fix: "fix", causedByChange: false, locations: [{{path, line: 1, evidence}}]}}}})
+  }
+  let journal = `{"run":"both","head":"${tip.commitSha}","base":"${base.commitSha}","round":1,"sealed":true,"labels":["one"],"entries":[${issue(1,"NIT","minor")},${issue(2,"IMPORTANT","blocker")},{"actor":"one","kind":"complete"}]}`
+  let review = reviewer.tally(source: source, head: tip, base: base, journal: journal)
+  let blocked = nextState(stepOf(f, first, ev("tick"), `{"head":"${tip.commitSha}","review":${review}}`))
+  let repair = nextState(stepOf(f, blocked, ev("tick"), none))
+  let edited = high.trimSuffix("}") + `,"title":"updated"}`
+  let again = nextState(stepOf(f, repair, receiptEvent("update", high, edited), `{"builderState":"IDLE","handoff":"checked both","answers":[{"round":1,"finding":1,"status":"DECLINED","note":"covered"},{"round":1,"finding":2,"status":"DECLINED","note":"intentional"}]}`))
+  let scope: {{mode: String!, since: String!, layers: [{{branch: String!}}!]!}}! = JSON.decode(f.gateScope(again))
+  assert(message: f.gateScope(again)) { scope.mode == "full" and scope.since == tip.commitSha and scope.layers.length == 2 }
+  let second = `{"run":"recheck","head":"${tip.commitSha}","base":"${base.commitSha}","since":"${scope.since}","policy":1,"round":2,"priorRound":1,"previousNumbers":[1,2],"previousBlockers":[1],"sealed":true,"labels":["one"],"entries":[${issue(2,"IMPORTANT","new discovery")},{"actor":"one","kind":"complete"}]}`
+  let checked = reviewer.tally(source: source, head: tip, base: base, since: tip, journal: second)
+  let outcome = stepOf(f, again, ev("tick"), `{"head":"${tip.commitSha}","review":${checked}}`)
+  assert(message: checked) { checked.contains("ADVISORY") and parsed(outcome).state.lastGate.verdict == "PASS" and phaseOf(nextState(outcome)) == "deliver" }
+  null
+}
+
 # Two sibling commits: a rewritten fix changed only one of the two files.
 let checkReviewDelta(source: Workspace!, f: Dagger.Factory!): String! {
+  checkStackRecheck(source, f)
   let base = source.git.head
   let heads = ["before", "after"].map { value =>
     let files = directory.withNewFile("stable", "same\nb\nc\nd\ne\nf\n").withNewFile("changed", value + "\n")

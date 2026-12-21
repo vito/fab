@@ -133,7 +133,15 @@ let checkDrafts(source: Workspace!): Void {
     let handoff = if (when == "after") { nextState(stepOf(f, nextState(settled), adopt, none)) } else { nextState(settled) }
     let stale = remote.withNewFile("/usr/local/bin/gh", githubFixture.replace(`"sha":"b0"`, `"sha":"stale"`), permissions: 493)
     assert { parsed(f.deliverWith(handoff, stale)).state.workstream.phase == "failed" }
-    let result = f.deliverWith(handoff, remote)
+    # A temporary close must not replace the pending verification snapshot.
+    inspect(`cp pr initial; jq '.state="CLOSED"' initial > pr`)
+    let question = f.deliverWith(handoff, remote)
+    assert { parsed(question).questions[0]!.kind == "pr-closed" }
+    let retry = nextState(stepOf(f, nextState(question), answerEv("Q-1", "Retry"), none))
+    inspect(`jq '.head="other"' initial > pr`)
+    assert { parsed(f.deliverWith(retry, remote)).state.workstream.phase == "failed" }
+    inspect("mv initial pr")
+    let result = f.deliverWith(retry, remote)
     assert(message: result) { parsed(result).state.workstream.phase == (if (when == "external") { "done" } else { "deliver" }) and parsed(result).state.lastGate == null }
     assert { inspect("cat writes") == "create\nedit" and inspect("jq .draft pr") == "true" }
   }
@@ -298,6 +306,28 @@ let checkDrafts(source: Workspace!): Void {
   let blocked = nextState(stepOf(f, full, ev("tick"), `{"head":"u1","review":{"run":"both","complete":true,"answered":1,"body":"issue","findings":[{"layer":2,"path":"upper.go","line":1,"claim":"upper issue","worth":"impact","evidence":"bad","fix":"fix","fixKind":"change","reproduction":"","severity":"IMPORTANT","anchored":true,"causedByChange":true,"finders":["one"],"sources":[1]}]}}`))
   let back = nextState(stepOf(f, blocked, ev("tick"), none))
   let repaired = inspect(`jq '.head="u2"' upper > next; mv next upper; echo u2 > top-ref; cat upper`)
+  # An upper-only push must include the unreviewed adopted draft below
+  # it. With coverage already established the same edit stays partial.
+  let stackSeed = inspect(`jq -sc 'map(.createdHere=false | .assigned=true | .ownership="external" | .descriptionPolicy="preserve")' pr upper`).replace(`"head":"u2"`, `"head":"u1"`)
+  let initialStack = nextState(stepOf(f, ws0.trimSuffix("}") + `,"prs":${stackSeed}}`, ev("created"), JSON.encode({{spawned: builderH}})))
+  let adoptedStack = nextState(stepOf(f, initialStack, `{"kind":"adopt"}`, none))
+  let change = receiptEvent("push", upper, repaired, "u2")
+  # Late adoption can also reveal missing coverage after the first PASS.
+  # Publication refuses it, but Steer must provide a way to recover.
+  let narrow = nextState(stepOf(f, initialStack, change, submittedPR("external fix", "u2")))
+  let narrowPass = nextState(stepOf(f, narrow, ev("tick"), gateSaid("u2", "PASS")))
+  let late = nextState(stepOf(f, narrowPass, `{"kind":"adopt"}`, none))
+  let withheld = nextState(f.deliverWith(late, remote))
+  assert { phaseOf(withheld) == "failed" and withheld.contains("No review covers") }
+  let steer = nextState(stepOf(f, withheld, steerEv("Review the adopted stack"), none))
+  let recoveredStack = nextState(stepOf(f, steer, settledEv(builderH), submittedPR("verified stack", "u2")))
+  assert { phaseOf(recoveredStack) == "gate" and f.gateScope(recoveredStack).contains(`"mode":"full"`) }
+  let updated = nextState(stepOf(f, adoptedStack, change, submittedPR("changed upper", "u2")))
+  assert(message: f.gateScope(updated)) { f.gateScope(updated).contains(`"mode":"full"`) }
+  let approved = nextState(stepOf(f, updated, ev("tick"), gateSaid("u2", "PASS")))
+  let promoted = nextState(f.deliverWith(nextState(f.deliverWith(approved, remote)), remote))
+  assert { inspect("tail -2 writes") == "ready 42\nready 43" and parsed(f.deliverWith(promoted, remote)).state.synced == 1 }
+  inspect(`for p in pr upper; do jq '.draft=true' "$p" > next; mv next "$p"; done`)
   let second = nextState(stepOf(f, back, receiptEvent("push", upper, repaired, "u2"), submittedPR("fixed", "u2")))
   assert(message: f.gateScope(second)) { f.gateScope(second).contains(`"mode":"partial"`) }
   let passed = nextState(stepOf(f, second, ev("tick"), gateSaid("u2", "PASS")))
@@ -342,7 +372,7 @@ let pushedEvent(state: String!, sha: String!): String! {
 }
 
 let checkSettlement(source: Workspace!, f: Dagger.Factory!): Void {
-  let seed = `{"repo":"vito/fab","headRepo":"vito/fab","branch":"topic","base":"main","baseOid":"base","number":42,"url":"https://github.com/vito/fab/pull/42","head":"initial","state":"OPEN","assigned":true,"ownership":"external"}`
+  let seed = `{"repo":"vito/fab","headRepo":"vito/fab","branch":"topic","base":"main","baseOid":"base","number":42,"url":"https://github.com/vito/fab/pull/42","head":"initial","state":"OPEN","draft":true,"assigned":true,"ownership":"external"}`
   let start = stepOf(f, ws0.trimSuffix("}") + `,"prs":[${seed}]}`, ev("created"), JSON.encode({{spawned: builderH}}))
   let build = nextState(start)
   let refused = `{"builderState":"IDLE","builderReply":"Could not push: operation not approved"}`
@@ -396,6 +426,26 @@ let checkSettlement(source: Workspace!, f: Dagger.Factory!): Void {
   let recheck = stepOf(f, nextState(inspect), settledEv(builderH), `{"builderState":"IDLE","handoff":"checked against advanced base","pulls":[${advanced}]}`)
   let scope = f.gateScope(nextState(recheck))
   assert(message: scope) { scope.contains(`"mode":"delta"`) and scope.contains(`"baseOverride":"initial"`) and scope.contains(`"since":""`) and scope.contains(`"baseOid":"advanced"`) }
+  # Pending publication and a completed delivery have different obligations,
+  # independent of adoption. A later rename after Done is still a skip.
+  let adopt = `{"kind":"adopt","pr":"#42"}`
+  let owned = nextState(stepOf(f, build, adopt, none))
+  let ownedGate = nextState(stepOf(f, owned, pushed, submittedPR("fixed", "fix")))
+  let ownedPass = nextState(stepOf(f, ownedGate, ev("tick"), gateSaid("fix", passReport)))
+  let pending = nextState(stepOf(f, ownedPass, ev("tick"), `{"pulls":[${advanced}]}`))
+  let resumed = nextState(stepOf(f, pending, steerEv("Recheck"), none))
+  let newReview = nextState(stepOf(f, resumed, settledEv(builderH), `{"builderState":"IDLE","handoff":"verified","pulls":[${advanced}]}`))
+  assert { phaseOf(newReview) == "gate" and f.gateScope(newReview).contains(`"mode":"full"`) }
+  [nextState(pass), ownedPass].each { reviewed =>
+    let complete = nextState(stepOf(f, reviewed, ev("tick"), `{"pulls":[${fix}]}`))
+    let rename = nextState(stepOf(f, complete, steerEv("Title only"), none))
+    let title = advanced.trimSuffix("}") + `,"title":"renamed"}`
+    let skipped = stepOf(f, rename, receiptEvent("update", advanced, title), submittedPR("verified title", "fix"))
+    assert(message: skipped) { phaseOf(nextState(skipped)) == "deliver" and parsed(skipped).state.round.gate == 1 and skipped.contains("No code changes") }
+    let adopted = nextState(stepOf(f, nextState(skipped), adopt, none))
+    let verified = stepOf(f, adopted, ev("tick"), `{"pulls":[${title}]}`)
+    assert { parsed(verified).state.synced == 1 and verified.contains("No code changes") }
+  }
   let rebase = stepOf(f, nextState(drift), steerEv("Rebase on main"), none)
   let refusedRebase = stepOf(f, nextState(rebase), settledEv(builderH), refused)
   assert { parsed(refusedRebase).state.failure!.error.contains("submitForReview") }
@@ -426,7 +476,12 @@ let checkHandoff(f: Dagger.Factory!): Void {
   let retargeted = top.replace(`"low"`, `"mid"`).replace(`"a"`, `"b2"`)
   let inserted = settle(`${low},${retargeted},${middle}`)
   assert { parsed(inserted).state.prs.map { p => p.number } == [1, 2, 3] }
-  let partial = f.gateScope(nextState(inserted))
+  # A remembered head alone is not coverage. With a verified snapshot
+  # of the same lower layer the insertion need only review the suffix.
+  let inventory = nextState(inserted)
+  assert { f.gateScope(inventory).contains(`"mode":"full"`) }
+  let prior = `{"round":1,"verdict":"PASS","head":"a","branches":["low"],"snapshot":[${low}]}`
+  let partial = f.gateScope(inventory.replace(`"lastGate":null`, `"lastGate":${prior}`))
   assert(message: partial) { partial.contains(`"mode":"partial"`) and partial.contains(`"baseOverride":"a"`) }
   let merged = low.replace("OPEN", "MERGED")
   # Retarget during Build, then GitHub retargets again on parent merge.
@@ -471,10 +526,34 @@ let checkHandoff(f: Dagger.Factory!): Void {
   assert { f.gateScope(reviewGate).contains(`"mode":"full"`) }
   let reviewed = parsed(stepOf(f, reviewGate, ev("tick"), gateSaid("c", blockReport)))
   assert { reviewed.state.workstream.phase == "done" and !reviewed.again and reviewed.sends.isEmpty }
-  # The lower layer's private BLOCK is not a repair assignment. A title
-  # edit skips the gate and an upper push reviews only the new commit.
   let lower = low.replace(`"createdHere":true`, `"ownership":"external"`)
   let upper = top.replace(`"createdHere":true`, `"ownership":"external"`)
+  # The owner assigned the lower blocker explicitly. Its branch is still
+  # the upper base after merge; no push or retarget forces a new review.
+  let lowerBlock = defect.replace(`"path":"a"`, `"layer":1,"path":"a"`)
+  let opened = nextState(stepOf(f, ws0.trimSuffix("}") + `,"prs":[${lower},${upper}]}`, ev("created"), JSON.encode({{spawned: builderH}})))
+  let lowerFix = lower.replace(`"head":"a"`, `"head":"new"`)
+  let stacked = upper.replace(`"baseOid":"a"`, `"baseOid":"new"`)
+  let current = nextState(stepOf(f, opened, receiptEvent("push", lower, lowerFix, "new"), `{"builderState":"IDLE","handoff":"restacked","pulls":[${stacked}]}`))
+  [1,2].each { n =>
+    let checkpoint = nextState(stepOf(f, current, ev("tick"), lowerBlock))
+    assert { checkpoint.contains(`"gate":${n}`) }
+    let kicked = nextState(stepOf(f, checkpoint, ev("tick"), none))
+    let mergedParent = lowerFix.replace("OPEN", "MERGED")
+    let surviving = nextState(stepOf(f, kicked, settledEv(builderH), `{"builderState":"IDLE","handoff":"checked parent","pulls":[${mergedParent},${stacked}]}`))
+    assert { phaseOf(surviving) == "gate" and f.reviewTask(surviving).contains("bad input") }
+    current = nextState(stepOf(f, kicked, settledEv(builderH), submittedPR("rechecked", "c")))
+  }
+  let cap = nextState(stepOf(f, current, ev("tick"), lowerBlock))
+  let fixing = nextState(stepOf(f, cap, answerEv("Q-1", "Keep fixing"), none))
+  let noTarget = stepOf(f, fixing, settledEv(builderH), `{"builderState":"IDLE","handoff":"merged","pulls":[${lowerFix.replace("OPEN", "MERGED")},${stacked.replace("OPEN", "MERGED")}]}`)
+  assert { parsed(noTarget).state.failure!.error.contains("replacement draft") }
+  let declined = nextState(stepOf(f, fixing, settledEv(builderH), `{"builderState":"IDLE","handoff":"checked answer","pulls":[${lowerFix.replace("OPEN", "MERGED")},${stacked}],"answers":[{"round":3,"finding":1,"status":"DECLINED","note":"covered"}]}`))
+  assert(message: declined) { phaseOf(declined) == "gate" and f.reviewTask(declined).contains("bad input") and f.reviewTask(declined).contains("covered") }
+  let remains = stepOf(f, declined, ev("tick"), restated.replace("fix2", "c"))
+  assert { parsed(remains).state.lastGate.verdict == "BLOCK" and remains.contains("RESTATED") }
+  # A lower-layer private BLOCK is not a repair assignment. A title edit
+  # skips the gate and an upper push reviews only the new commit.
   let stack = nextState(stepOf(f, review.replace(ext, `${lower},${upper}`), ev("created"), none))
   assert { f.gateScope(stack).contains(`"mode":"full"`) }
   let history = nextState(stepOf(f, stack, ev("tick"), defect.replace(`"path":"a"`, `"layer":1,"path":"a"`)))

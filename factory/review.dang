@@ -131,15 +131,19 @@ let rechecks(s: State!, gate: LastGate, scope: GateScope = null): LastGate {
   }
   let review = gate.review
   if (review == null) { return gate }
-  let active = activeLayers(s).map { l => l.branch }
+  let layers = activeLayers(s)
+  let active = layers.map { l => l.branch }
   let retired = gate.branches.filter { b => !active.contains(b) and latestPull(s, b).state == "MERGED" }
   let omitted = if (scope != null) { scope!.omittedLayers.map { l => l.branch } } else { [] }
   let excluded = (retired + omitted).uniq
   if (excluded.isEmpty) { return gate }
   let hadFindings = !review.findings.isEmpty
-  # Shared findings still apply to a surviving suffix, not an unrelated
-  # fresh plan after every reviewed branch has retired.
-  review.findings = review.findings.reject { f => retired.length == gate.branches.length or excluded.contains(findingBranch(gate, f.layer)) }
+  # A surviving stack must still answer its blockers, including those
+  # on a merged parent. Don't transfer them to unrelated new PRs.
+  let continuing = gate.verdict == "BLOCK" and layers.any { l => gate.snapshot.any { old => old.number == l.number and old.repo == l.repo } }
+  review.findings = review.findings.reject { f =>
+    !(continuing and f.section == "IMPORTANT") and (retired.length == gate.branches.length or excluded.contains(findingBranch(gate, f.layer)))
+  }
   if (hadFindings and review.findings.isEmpty and !omitted.isEmpty) {
     return null
   }

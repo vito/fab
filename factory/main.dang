@@ -943,6 +943,7 @@ type Factory {
     let live = readPulls(s, gh) rescue { err: Error! => return Observed(pollError: plain(err.message)) }
     let problem = drift(s, live)
     if (problem != "") { return Observed(pulls: live) }
+    if (live.any { p => p.state == "CLOSED" }) { return Observed(pulls: live) }
     let view = withPulls(s, live)
     let open = orderedActivePulls(view)
     let gate = s.lastGate
@@ -951,11 +952,9 @@ type Factory {
         if (open.length > 1) { verifyHistory(activeLayers(view), open.map { p => repoFor(view, p.headRepo).ref(p.head) }) }
         let verified = github(s, gh).verifySnapshot(JSON.encode(open))
       }
-    } else if (s.mergedBefore == "" and s.synced < s.round.gate and gate != null and !open.isEmpty and !live.any { p => p.state == "CLOSED" }) {
-      let eligible = open.filter { p => isOwnedPull(p) and (p.createdHere or p.assigned == true) }
-      let uncovered = gate.snapshot.find { l =>
-        eligible.any { p => p.number == l.number } and !gatesOf(s).any { g => coveredBy(g, l) }
-      }
+    } else if (s.mergedBefore == "" and s.synced < s.round.gate and gate != null and !open.isEmpty) {
+      let eligible = open.filter { p => publicationTarget(p) }
+      let uncovered = activeLayers(view).find { l => lacksCoverage(view, l) }
       if (uncovered != null) { raise `No review covers ${uncovered.branch} at ${uncovered.head}. Steer for review.` }
       if (s.stack == "" and open.length > 1 and open.any { p => p.createdHere } and open.all { p => p.createdHere or p.assigned == true }) {
         let result = github(s, gh).linkStack(JSON.encode(open))
@@ -985,7 +984,7 @@ type Factory {
       let verified = github(s, gh).verifySnapshot(JSON.encode(open))
     }
     let o = Observed(pulls: live)
-    if (gh == null and needsReport(view) and !live.any { p => p.state == "CLOSED" }) {
+    if (gh == null and needsReport(view)) {
       let reportHead = if (s.publication == "No code changes") { tipPull(view).head ?? "" } else if (s.mergedBefore == "") { gate.head ?? "" } else { "" }
       let h = spawnReporter(view, view.prs, reportHead) rescue { err: Error! => return Observed(pulls: live, reporterError: plain(err.message)) }
       o.reporter = h

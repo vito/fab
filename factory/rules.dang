@@ -537,6 +537,9 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = [], handoff: String
   r.state = withPulls(r.state, o.pulls)
   let open = activeOpenPulls(r.state)
   if (open.isEmpty) {
+    if (r.state.ownerRepair != null) {
+      return r.fail("build", "The assigned repair still needs review. Open a replacement draft for the repair before submitting.")
+    }
     let finished = !r.state.prs.isEmpty and r.state.prs.all { p => p.retired or p.state == "MERGED" }
     if (finished) {
       # Build → Done is reserved for a validated private finish. There is
@@ -584,6 +587,9 @@ let gating(d: Step!, o: Observed!): Step! {
   # A Gate retry can discover the final merge, even at an owner-updated
   # head. Record it without inventing a review or advancing its baseline.
   if (completedStack(d.state)) {
+    if (d.state.ownerRepair != null) {
+      return d.fail("gate", "The stack merged before the assigned repair was reviewed. Steer to continue on a new draft.")
+    }
     d.state.mergedBefore = "review"
     return d.move("deliver", "the entire stack merged before review").andTick
   }
@@ -652,7 +658,7 @@ let gating(d: Step!, o: Observed!): Step! {
     }
     let checked = g.review
     let blockers = if (checked != null) { reviewAttention(r.state, checked, false) } else { g.report }
-    let eligible = activeOpenPulls(r.state).any { p => isOwnedPull(p) and (p.createdHere or p.assigned == true) and p.draft }
+    let eligible = activeOpenPulls(r.state).any { p => publicationTarget(p) and p.draft }
     let options = if (eligible) { ["Mark ready anyway", "Leave as draft"] } else { [] }
     return r.ask(
       "gate-cap",
@@ -739,12 +745,16 @@ let delivering(d: Step!, o: Observed!, prov: Provenance! = Provenance()): Step! 
   if (problem != "") {
     return d.fail("deliver", problem)
   }
-  d.state = withPulls(d.state, o.pulls)
-  if (o.stackLink != null) { d.state.stack = o.stackLink! }
-  if (o.more) { return d.andTick }
-  if (d.state.prs.any { p => !p.retired and p.state == "CLOSED" and (isOwnedPull(p) or d.state.synced < d.state.round.gate) }) {
+  let view = withPulls(d.state, o.pulls)
+  if (view.prs.any { p => !p.retired and p.state == "CLOSED" and (isOwnedPull(p) or view.synced < view.round.gate) }) {
+    # Until verification succeeds the skipped handoff's inventory is its
+    # snapshot. A temporary close must not remove a layer from Retry.
+    if (d.state.synced >= 0) { d.state = view }
     return d.ask("pr-closed", "A tracked PR closed without merging. Reopen on GitHub and retry, steer, or abandon.", ["Retry", "Abandon"], "Retry", true)
   }
+  d.state = view
+  if (o.stackLink != null) { d.state.stack = o.stackLink! }
+  if (o.more) { return d.andTick }
   d.state.synced = d.state.round.gate
   if (!activeOpenPulls(d.state).any { p => isOwnedPull(p) }) {
     d = d.move("done", "verified delivery; no owned PRs awaiting merge")
@@ -943,6 +953,8 @@ let forRetry(s: State!): State! {
 let forSteer(s: State!): State! {
   s.pendingKickback = false
   s.mergedBefore = ""
+  # -1 belongs only to the superseded verify-only handoff.
+  if (s.synced < 0) { s.synced = s.round.gate }
   s.publication = ""
   s.round.assignment += 1
   if (s.workstream.phase != "build") {

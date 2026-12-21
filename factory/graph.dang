@@ -231,20 +231,29 @@ let layerBaseChanged(s: State!, l: Layer!): Boolean! {
   p.priorBase != "" and p.priorBase != p.base
 }
 
+let sameRevision(old: Layer!, l: Layer!): Boolean! {
+  old.number == l.number and old.repo == l.repo and old.branch == l.branch and old.headRepo == l.headRepo and
+    old.base == l.base and old.baseOid == l.baseOid and old.head == l.head
+}
+
 # A snapshot includes omitted PRs too; only a scoped layer was reviewed.
 let coveredBy(g: LastGate!, l: Layer!): Boolean! {
   if (g.reviewOnly or g.review.emptyRange == true or g.deltaBase == g.head) { return false }
-  g.branches.contains(l.branch) and g.snapshot.any { old =>
-    old.number == l.number and old.repo == l.repo and old.branch == l.branch and old.headRepo == l.headRepo and
-      old.base == l.base and old.baseOid == l.baseOid and old.head == l.head
-  }
+  g.branches.contains(l.branch) and g.snapshot.any { old => sameRevision(old, l) }
+}
+
+# Only layers eligible for a footer or promotion need publication coverage.
+let publicationTarget(p: Pull!): Boolean! {
+  isOwnedPull(p) and (p.createdHere or p.assigned == true) and (p.draft or p.descriptionPolicy == "managed")
+}
+
+let lacksCoverage(s: State!, l: Layer!): Boolean! {
+  publicationTarget(latestPull(s, l.branch)!) and !gatesOf(s).any { g => coveredBy(g, l) }
 }
 
 let layerCommitsChanged(s: State!, l: Layer!): Boolean! {
   let p = latestPull(s, l.branch)!
-  # Adoption changes merge policy, not whether this is a new code change.
-  let uncovered = p.createdHere and (p.lastReviewedHead == "" or (s.lastGate != null and !gatesOf(s).any { g => coveredBy(g, l) }))
-  p.rewritten or layerBaseChanged(s, l) or uncovered or layerPreRebaseHead(s, l) != l.head
+  p.rewritten or layerBaseChanged(s, l) or (p.createdHere and p.lastReviewedHead == "") or layerPreRebaseHead(s, l) != l.head
 }
 
 let gateScopeOf(s: State!): GateScope! {
@@ -263,27 +272,36 @@ let gateScopeOf(s: State!): GateScope! {
   }
 
   let g = rechecks(s, s.lastGate)
-  let priorFindingBranches = if (g != null and g.verdict == "BLOCK") {
-    gateFindings(g).filter { f => f.section == "IMPORTANT" }.map { f => findingBranch(g, f.layer) }
+  let blocked = g != null and g.verdict == "BLOCK"
+  let blockers = if (blocked) {
+    gateFindings(g!).filter { f => f.section == "IMPORTANT" }.map { f => findingBranch(g!, f.layer) }
   } else { [] }
-  let priorUnattributed = priorFindingBranches.contains("") or
-    (g != null and g.verdict == "BLOCK" and g.review == null and priorFindingBranches.isEmpty)
+  let branches = ls.map { l => l.branch }
+  let unchanged = g != null and g.snapshot.length == ls.length and ls.all { l => sameRevision(g!.snapshot[l.layer - 1]!, l) }
+  let recheck = blocked and unchanged
+  let pending = g != null and g.verdict == "PASS" and s.synced < g.round and s.synced >= 0
 
-  # A repeat review of the same external fix still starts at its pin,
-  # even if main advanced and there is no new commit since the verdict.
-  let delta = if (g != null and g.deltaBase != "") { g.snapshot.find { l => l.branch == g.branches[0] } } else { null }
+  # First decide whether review is owed. A retained blocker without a
+  # destination (including a merged parent) follows the surviving stack.
+  # An unchanged BLOCK keeps the exact suffix, even its advisory layers.
   let firstChanged: Int = null
+  if (recheck) {
+    firstChanged = branches.indexOf(g!.branches[0] ?? "") ?? 0
+  } else if (blockers.any { b => !branches.contains(b) } or (blocked and g.review == null and blockers.isEmpty)) {
+    firstChanged = 0
+  }
   ls.each { l, i =>
-    if (firstChanged == null) {
-      let changed = layerCommitsChanged(s, l)
-      let needsRecheck = priorUnattributed or priorFindingBranches.contains(l.branch) or
-        (delta != null and delta.number == l.number and delta.head == l.head and delta.baseOid != l.baseOid)
-      if (changed or needsRecheck) {
-        firstChanged = i
-      }
-    }
+    let movedBase = pending and g!.snapshot.any { old => old.number == l.number and old.baseOid != l.baseOid }
+    if (firstChanged == null and (layerCommitsChanged(s, l) or blockers.contains(l.branch) or movedBase)) { firstChanged = i }
   }
 
+  # Only widen an actual review or an unfinished publication. Adoption
+  # alone and upstream movement after synchronization are not new work.
+  if (!recheck and (firstChanged != null or pending)) {
+    ls.each { l, i =>
+      if ((firstChanged == null or i < firstChanged!) and lacksCoverage(s, l)) { firstChanged = i }
+    }
+  }
   if (firstChanged == null) { return GateScope(mode: "skip") }
 
   let omitted = if (firstChanged! > 0) { ls.takeFirst(firstChanged!) } else { [] }
@@ -298,7 +316,7 @@ let gateScopeOf(s: State!): GateScope! {
 
   let rebasedLayer: Layer = null
   reviewed.each { l =>
-    if (latestPull(s, l.branch).rewritten == true) { rebasedLayer = l }
+    if (!recheck and latestPull(s, l.branch).rewritten == true) { rebasedLayer = l }
   }
   if (rebasedLayer != null) {
     let oldHead = layerPreRebaseHead(s, rebasedLayer!)
@@ -320,13 +338,12 @@ let gateScopeOf(s: State!): GateScope! {
   }
   let bottom = reviewed[0]!
   let bottomPr = latestPull(s, bottom.branch)
-  if (bottomPr != null and bottomPr.assigned == true and bottomPr.ownership == "external" and !layerBaseChanged(s, bottom)) {
+  let delta = if (g != null and g.deltaBase != "") { g.snapshot.find { l => l.branch == g.branches[0] } } else { null }
+  let retainPin = delta != null and delta.number == bottom.number and (delta.head == bottom.head or blocked)
+  if (bottomPr != null and bottomPr.assigned == true and (bottomPr.ownership == "external" or (recheck and retainPin)) and !layerBaseChanged(s, bottom)) {
     # The last attempt's head is the incremental comparison, not the
     # assignment baseline. Keep the delta range stable through repairs.
-    let pin = layerPreRebaseHead(s, bottom)
-    if (g != null and delta != null and delta.number == bottom.number and (delta.head == bottom.head or g.verdict == "BLOCK")) {
-      pin = g.deltaBase
-    }
+    let pin = if (retainPin) { g!.deltaBase } else { layerPreRebaseHead(s, bottom) }
     let eff = bottom.head
     if (pin != "" and pin != eff) {
       let label = if (bottomPr != null) { pullLabel(bottomPr!) } else { bottom.branch }

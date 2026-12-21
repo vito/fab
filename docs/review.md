@@ -8,8 +8,9 @@ Look at the verdict for the current head, not just the number of findings.
 - **PASS** means no in-scope merge blocker was found. Deliver checks the
   reviewed PR numbers, head repositories, branches, bases and SHAs before
   updating managed footers and marking eligible drafts ready. This does not
-  wait for GitHub CI. If the base advances, steer for re-review. Verified
-  work on unchanged PR heads can be reviewed again without another push.
+  wait for GitHub CI. If the base advances before publication, steer for
+  re-review without another push. Once delivery has completed, a later
+  base advance alone doesn't trigger review on a metadata-only handoff.
   A replaced or reverted head needs inspection, not a readiness override.
 - **BLOCK** means at least one in-scope IMPORTANT defect: evidence is
   reproducible or near-certain and the impact warrants holding the merge.
@@ -40,8 +41,10 @@ Gate reviews the actual PRs as one chain, not one run per PR:
   repeats that range, not the whole external PR.
 - **Partial stack edit (e.g., layers 2–3 of 3):** reviews
   `unchangedBelowHead..top`, omitting untouched lower layers from the diff
-  range and layer list (unless an untouched lower layer still holds an open
-  BLOCK finding from the prior round).
+  range and layer list unless needed to recheck a blocker or cover a draft
+  before publication. With the same blocked snapshot, Gate rechecks the
+  original range. An assigned blocker follows the remaining stack even if
+  its original layer merges.
 - **Rebase:** computes and supplies a `git range-diff`
   against the pre-rebase commits so reviewers focus on conflict resolutions,
   altered or dropped hunks, and semantic drift rather than re-reviewing
