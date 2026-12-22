@@ -423,11 +423,6 @@ func (r *Runner) reviewDraft(ctx context.Context, tx *sql.Tx, id, target, action
 		} else if err := p.revise(req.Note); err != nil {
 			return p, err
 		}
-		if p.Operation != "" {
-			if err := r.noteOperation(ctx, tx, id, &p, req, false); err != nil {
-				return p, err
-			}
-		}
 		if source != nil {
 			if p.Note.Kind != "TASK" || p.Note.Status != "OPEN" {
 				return p, ErrInvalidNote{"a finding follow-up must be an open TASK"}
@@ -437,8 +432,14 @@ func (r *Runner) reviewDraft(ctx context.Context, tx *sql.Tx, id, target, action
 				return p, ErrInvalidNote{"leave generated historical evidence intact; use a full proposal to refresh it"}
 			}
 		}
+		// Resolve omitted image types before comparing move metadata.
 		if err = checkImageRefs(ctx, tx, id, p.Base, p.Note.Images); err != nil {
 			return p, err
+		}
+		if p.Operation != "" {
+			if err := r.noteOperation(ctx, tx, id, &p, req, false); err != nil {
+				return p, err
+			}
 		}
 	case "dismiss":
 		p.State = "dismissed"

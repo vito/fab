@@ -17,6 +17,18 @@ type movePreview struct {
 	Sequences  []int64  `json:"sequences"` // distinguishes reuse of a path
 }
 
+// A repeated branch label may move to the end during inheritance. Compare
+// label sets, not their presentation order. Images retain order and captions.
+func moveMetadata(n Note) NoteInput {
+	in := draftInput(n)
+	in.Text = ""
+	in.Labels = slices.Sorted(slices.Values(n.Labels))
+	if len(n.Images) > 0 {
+		in.Images = n.Images
+	}
+	return in
+}
+
 func (r *Runner) noteOperation(ctx context.Context, tx *sql.Tx, conversation string, p *proposal, req proposalRequest, accept bool) error {
 	from := p.Note.ID
 	if err := ValidPath(from); err != nil {
@@ -26,11 +38,11 @@ func (r *Runner) noteOperation(ctx context.Context, tx *sql.Tx, conversation str
 	case "move":
 		// A real move can carry a text revision, not a change of kind,
 		// ownership or other metadata. Check both refinement orders.
-		draft := *p.Base
-		draft.Text = p.Note.Text
-		if !reflect.DeepEqual(draftInput(draft), draftInput(p.Note)) || !slices.Equal(draft.Images, p.Note.Images) {
+		if !reflect.DeepEqual(moveMetadata(*p.Base), moveMetadata(p.Note)) {
 			return ErrInvalidNote{"only text changes can be combined with a move"}
 		}
+		draft := *p.Base
+		draft.Text = p.Note.Text
 		p.Note = draft
 		retarget := !accept && req.Operation == "move"
 		to := strings.TrimPrefix(strings.TrimSpace(req.To), "/")
@@ -69,11 +81,13 @@ func (r *Runner) noteOperation(ctx context.Context, tx *sql.Tx, conversation str
 			return err
 		}
 		moved.Text = draft.Text
+		moved.Labels = nil // inherit in place rather than reapplying the branch label
 		saved, err := r.Store.recordDraft(ctx, tx, conversation, moved)
 		if err != nil {
 			return err
 		}
-		p.Note.Rev = saved.Rev
+		p.Note = saved
+		p.Note.ID = from
 		return nil
 
 	case "deletion":

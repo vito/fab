@@ -15,7 +15,7 @@ func TestMoveAndRevise(t *testing.T) {
 	const shared = "When a live update shifts controls, don’t use pointer history to guess which one the user meant to click."
 	const keep = "\n\nKeep focus stable and approve only the exact version."
 	n := NoteInput{ID: from, Kind: "DECISION", By: "USER", Text: local + keep,
-		Labels: []string{"policy"}, Evidence: []string{"check"}, Uploads: []ImageUpload{screenshot(t, 1)}}
+		Labels: []string{"branch:fab/atlas/editor/1-ui", "pr:atlas#1"}, Evidence: []string{"check"}, Uploads: []ImageUpload{screenshot(t, 1)}}
 	putNotes(t, r, n, NoteInput{ID: from + "/child", Kind: "TASK", Text: "Child"},
 		NoteInput{ID: "atlas/inbox", Kind: "TASK", Text: "Inbox", BlockedBy: []string{from + "/child"}})
 	id, err := s.accept(ctx, "", "Generalize", "", false)
@@ -92,6 +92,82 @@ func TestMoveAndRevise(t *testing.T) {
 	}
 }
 
+func TestMoveRevisionMetadata(t *testing.T) {
+	for _, field := range []string{"labels", "images"} {
+		for _, order := range []string{"move first", "edit first", "owner edit"} {
+			t.Run(field+"/"+order, func(t *testing.T) {
+				ctx, s := t.Context(), openTestStore(t)
+				r := &Runner{Store: s}
+				in := NoteInput{ID: "atlas/editor/rule", Kind: "DECISION", Text: "Local"}
+				if field == "labels" {
+					in.Labels = []string{"branch:fab/atlas/editor/1-ui", "pr:atlas#1"}
+				} else {
+					img := screenshot(t, 1)
+					img.Caption = "Example"
+					in.Uploads = []ImageUpload{img}
+				}
+				base, err := s.PutNote(ctx, in)
+				if err != nil {
+					t.Fatal(err)
+				}
+				id, err := s.accept(ctx, "", "Share", "", false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var p proposal
+				change := func(action string, req proposalRequest) {
+					t.Helper()
+					req.Turn, req.Version = 1, p.Version
+					p, err = r.changeProposal(ctx, id, action, req)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				move := proposalRequest{Note: NoteInput{ID: in.ID}, Operation: "move", To: "atlas/rule"}
+				edit := NoteInput{ID: in.ID, Kind: in.Kind, Text: "Shared"}
+				changed := edit
+				if field == "images" {
+					// Like proposeNote: repeat id and caption without a MIME type.
+					edit.Images = []ImageRef{{ID: base.Images[0].ID, Caption: "Example"}}
+					changed.Images = []ImageRef{{ID: base.Images[0].ID, Caption: "Changed"}}
+				} else {
+					changed.Labels = []string{"branch:elsewhere"}
+				}
+				refuse := func(req proposalRequest) {
+					t.Helper()
+					req.Turn, req.Version = 1, p.Version
+					if _, err := r.changeProposal(ctx, id, "propose", req); err == nil {
+						t.Fatal("accepted changed metadata")
+					}
+				}
+				if order == "edit first" {
+					change("propose", proposalRequest{Note: changed})
+					refuse(move)
+					edit.Labels = base.Labels
+					change("propose", proposalRequest{Note: edit})
+					change("propose", move)
+				} else {
+					change("propose", move)
+					refuse(proposalRequest{Note: changed})
+					if order == "owner edit" {
+						change("edit", proposalRequest{Note: edit})
+					} else {
+						change("propose", proposalRequest{Note: edit})
+					}
+				}
+				if !slices.Equal(p.Note.Labels, base.Labels) || !slices.Equal(p.Note.Images, base.Images) {
+					t.Fatal("preview changed metadata", p.Note)
+				}
+				change("accept", move)
+				n, _, err := s.Note(ctx, move.To)
+				if err != nil || n.Text != edit.Text || n.Rev != 2 || !slices.Equal(n.Labels, base.Labels) || !slices.Equal(n.Images, base.Images) {
+					t.Fatal(n, err)
+				}
+			})
+		}
+	}
+}
+
 func TestMoveRevisionGuardrails(t *testing.T) {
 	for _, scenario := range []string{"source", "child", "ref", "collision", "revision failure", "dismiss", "withdraw", "revert", "accept early", "rewrite"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -158,6 +234,16 @@ func TestMoveRevisionGuardrails(t *testing.T) {
 				n, hist, err := s.Note(ctx, "b")
 				if err != nil || !slices.Equal(n.BlockedBy, []string{"b/child"}) || n.Text != want || len(hist) != rev {
 					t.Fatal(n, err)
+				}
+				if scenario == "rewrite" {
+					ps, err := s.proposals(ctx, id)
+					if err != nil || len(ps) != 1 {
+						t.Fatal(ps, err)
+					}
+					receipt := ps[0].Note
+					if receipt.ID != "a" || receipt.Rev != n.Rev || !receipt.UpdatedAt.Equal(n.UpdatedAt) || !slices.Equal(receipt.BlockedBy, n.BlockedBy) {
+						t.Fatal("receipt disagrees with saved revision", receipt, n)
+					}
 				}
 				return
 			}
