@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"reflect"
+	"slices"
 	"strings"
 )
 
@@ -16,15 +17,24 @@ type movePreview struct {
 	Sequences  []int64  `json:"sequences"` // distinguishes reuse of a path
 }
 
-func (r *Runner) noteOperation(ctx context.Context, tx *sql.Tx, p *proposal, req proposalRequest, accept bool) error {
+func (r *Runner) noteOperation(ctx context.Context, tx *sql.Tx, conversation string, p *proposal, req proposalRequest, accept bool) error {
 	from := p.Note.ID
 	if err := ValidPath(from); err != nil {
 		return ErrInvalidNote{err.Error()}
 	}
 	switch p.Operation {
 	case "move":
+		// A real move can carry a text revision, not a change of kind,
+		// ownership or other metadata. Check both refinement orders.
+		draft := *p.Base
+		draft.Text = p.Note.Text
+		if !reflect.DeepEqual(draftInput(draft), draftInput(p.Note)) || !slices.Equal(draft.Images, p.Note.Images) {
+			return ErrInvalidNote{"only text changes can be combined with a move"}
+		}
+		p.Note = draft
+		retarget := !accept && req.Operation == "move"
 		to := strings.TrimPrefix(strings.TrimSpace(req.To), "/")
-		if accept {
+		if !retarget {
 			to = p.Move.To
 		}
 		if err := ValidPath(to); err != nil {
@@ -41,14 +51,30 @@ func (r *Runner) noteOperation(ctx context.Context, tx *sql.Tx, p *proposal, req
 		if err != nil {
 			return err
 		}
-		if !accept {
+		if retarget {
 			p.Move = preview
-			return nil
-		}
-		if !reflect.DeepEqual(p.Move, preview) {
+		} else if !reflect.DeepEqual(p.Move, preview) {
 			return errBaseChanged
 		}
-		return applyMove(ctx, tx, from, to, nil)
+		if !accept {
+			return nil
+		}
+		if err := applyMove(ctx, tx, from, to, nil); err != nil || draft.Text == p.Base.Text {
+			return err
+		}
+		// Use the rewritten references, not a pre-move copy. The receipt
+		// stays keyed by source, fencing late calls to that proposal.
+		moved, err := scanNote(tx.QueryRowContext(ctx, `SELECT `+noteCols+` FROM notes WHERE id=?`, to))
+		if err != nil {
+			return err
+		}
+		moved.Text = draft.Text
+		saved, err := r.Store.recordDraft(ctx, tx, conversation, moved)
+		if err != nil {
+			return err
+		}
+		p.Note.Rev = saved.Rev
+		return nil
 
 	case "deletion":
 		if req.To != "" {

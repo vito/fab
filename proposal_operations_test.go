@@ -3,8 +3,162 @@ package fab
 import (
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 )
+
+func TestMoveAndRevise(t *testing.T) {
+	ctx, s := t.Context(), openTestStore(t)
+	r := &Runner{Store: s}
+	const from, via, to = "atlas/editor/review-clicks", "atlas/clicks", "atlas/dont-guess-click-targets"
+	const local = "In the editor, don’t track the pointer to guess which proposal the owner meant to click."
+	const shared = "When a live update shifts controls, don’t use pointer history to guess which one the user meant to click."
+	const keep = "\n\nKeep focus stable and approve only the exact version."
+	n := NoteInput{ID: from, Kind: "DECISION", By: "USER", Text: local + keep,
+		Labels: []string{"policy"}, Evidence: []string{"check"}, Uploads: []ImageUpload{screenshot(t, 1)}}
+	putNotes(t, r, n, NoteInput{ID: from + "/child", Kind: "TASK", Text: "Child"},
+		NoteInput{ID: "atlas/inbox", Kind: "TASK", Text: "Inbox", BlockedBy: []string{from + "/child"}})
+	id, err := s.accept(ctx, "", "Generalize", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(Handler(s, r))
+	defer srv.Close()
+	path := chats + "/" + id + "/proposals"
+	var base proposalPage
+	call(t, srv, "GET", path+"?id="+from, nil, 200, &base)
+	key := NoteInput{ID: from}
+	var p proposal
+	edit := proposalRequest{Turn: 1, Note: key, BaseCitation: base.BaseCitation, Edits: []proposalEdit{{local, ptr(shared)}}}
+	call(t, srv, "POST", path, edit, 200, &p)
+	mv := proposalRequest{Turn: 1, Note: key, Version: p.Version, Operation: "move", To: via, Reason: "Generalize"}
+	call(t, srv, "POST", path, mv, 200, &p)
+	call(t, srv, "POST", path+"/accept", mv, 409, nil)
+	owner := proposalRequest{Version: p.Version, Note: NoteInput{ID: from, Kind: n.Kind, Text: shared + keep + " Owner correction."}}
+	call(t, srv, "POST", path+"/edit", owner, 200, &p)
+	mv.To, mv.Version, mv.Reason = to, p.Version, "Also applies outside the editor"
+	call(t, srv, "POST", path, mv, 200, &p)
+	var page proposalPage
+	call(t, srv, "GET", path+"?id="+from, nil, 200, &page)
+	if page.Text != owner.Note.Text || page.To != to || page.Version != p.Version || page.BaseCitation != "" {
+		t.Fatal(page)
+	}
+	edit.Version, edit.BaseCitation = page.Version, ""
+	edit.Edits = []proposalEdit{{"the", ptr("a")}}
+	call(t, srv, "POST", path, edit, 400, nil)
+	edit.Edits = []proposalEdit{{" Owner correction.", ptr("")}}
+	call(t, srv, "POST", path, edit, 200, &p)
+	var d threadDetail
+	call(t, srv, "GET", chats+"/"+id, nil, 200, &d)
+	if len(d.Proposals) != 1 || d.Conversation.Pending != 1 {
+		t.Fatal(d)
+	}
+	got := d.Proposals[0]
+	if got.Note.ID != from || got.Base.Text != n.Text || got.Note.Text != shared+keep || got.Move.To != to || got.Reason != mv.Reason ||
+		!slices.Equal(got.Move.Notes, []string{from, from + "/child"}) || !slices.Equal(got.Move.References, []string{"atlas/inbox"}) {
+		t.Fatal(got)
+	}
+	x, err := s.NoteIndex(ctx)
+	if err != nil || x.Notes[from].Text != n.Text || x.Notes[to].ID != "" || x.Notes[via].ID != "" || feedHas(t, r, "scope.moved") {
+		t.Fatal(x, err)
+	}
+	mv.Version = p.Version
+	call(t, srv, "POST", path+"/accept", mv, 200, nil)
+	call(t, srv, "POST", path+"/accept", mv, 409, nil)
+	saved, hist, err := s.Note(ctx, to)
+	if err != nil || len(hist) != 2 || saved.Text != shared+keep || saved.By != n.By || !slices.Equal(saved.Labels, n.Labels) ||
+		!slices.Equal(saved.Evidence, n.Evidence) || len(saved.Images) != 1 || !slices.Equal(saved.Images, got.Base.Images) {
+		t.Fatal(saved, err)
+	}
+	var old struct{ Note Note }
+	call(t, srv, "GET", "/v1/notes/"+base.BaseCitation, nil, 200, &old)
+	if old.Note.ID != to || old.Note.Text != n.Text {
+		t.Fatal(old)
+	}
+	x, err = s.NoteIndex(ctx)
+	if err != nil || x.Notes[from].ID != "" || x.Notes[via].ID != "" || x.Notes[to+"/child"].Text != "Child" || !slices.Equal(x.Notes["atlas/inbox"].BlockedBy, []string{to + "/child"}) {
+		t.Fatal(x, err)
+	}
+	b, err := s.Brief(ctx, BriefQuery{Scope: "atlas/inbox", Decisions: true})
+	if err != nil || !strings.Contains(b, shared) || strings.Contains(b, local) {
+		t.Fatal(b, err)
+	}
+}
+
+func TestMoveRevisionGuardrails(t *testing.T) {
+	for _, scenario := range []string{"source", "child", "ref", "collision", "revision failure", "dismiss", "withdraw", "revert", "accept early", "rewrite"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx, s := t.Context(), openTestStore(t)
+			r := &Runner{Store: s}
+			child := NoteInput{ID: "a/child", Kind: "TASK", Text: "Child"}
+			root := NoteInput{ID: "a", Kind: "TASK", Text: "Original", BlockedBy: []string{child.ID}}
+			ref := NoteInput{ID: "ref", Kind: "TASK", Text: "Outside", Context: []string{"a"}}
+			putNotes(t, r, child, root, ref)
+			id, err := s.accept(ctx, "", "Organize", "", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var p proposal
+			change := func(action string, req proposalRequest, success bool) {
+				t.Helper()
+				req.Turn, req.Version, req.Note.ID = 1, p.Version, "a"
+				got, err := r.changeProposal(ctx, id, action, req)
+				if success != (err == nil) {
+					t.Fatalf("%s: %v %v", action, err, got)
+				}
+				if success {
+					p = got
+				}
+			}
+			move := proposalRequest{Operation: "move", To: "b", Reason: "Rename"}
+			change("propose", move, true)
+			late := proposalRequest{Turn: 1, Version: p.Version, Note: NoteInput{ID: "a"}, Edits: []proposalEdit{{"Original", ptr("Late")}}}
+			if scenario != "accept early" {
+				change("propose", proposalRequest{Note: NoteInput{Kind: "TASK", Text: "Revised"}}, true)
+				change("propose", proposalRequest{Operation: "deletion"}, false)
+				change("propose", proposalRequest{Note: NoteInput{Kind: "TASK", Text: "Revised", By: "USER"}}, false)
+			}
+			switch scenario {
+			case "source":
+				putNotes(t, r, root)
+			case "child":
+				putNotes(t, r, child)
+			case "ref":
+				putNotes(t, r, ref)
+			case "collision":
+				putNotes(t, r, NoteInput{ID: "b", Kind: "TASK", Text: "Occupied"})
+			case "revision failure":
+				if _, err := s.db.Exec(`CREATE TRIGGER refuse_revision BEFORE INSERT ON note_revisions WHEN new.id='b' BEGIN SELECT RAISE(ABORT,'revision failed'); END`); err != nil {
+					t.Fatal(err)
+				}
+			case "dismiss", "withdraw":
+				change(scenario, proposalRequest{Reason: "Not needed"}, true)
+			case "revert", "accept early", "rewrite":
+				if scenario == "revert" {
+					change("propose", proposalRequest{Edits: []proposalEdit{{"Revised", ptr("Original")}}}, true)
+				}
+				change("accept", move, true)
+				if _, err := r.changeProposal(ctx, id, "propose", late); err != errProposalChanged {
+					t.Fatal("late edit", err)
+				}
+				n, hist, err := s.Note(ctx, "b")
+				if err != nil || !slices.Equal(n.BlockedBy, []string{"b/child"}) || n.Text != p.Note.Text || len(hist) != map[bool]int{true: 2, false: 1}[scenario == "rewrite"] {
+					t.Fatal(n, err)
+				}
+				return
+			}
+			change("accept", move, false)
+			x, err := s.NoteIndex(ctx)
+			if err != nil || x.Notes["a"].Text != root.Text || x.Notes[child.ID].Text != child.Text || !slices.Equal(x.Notes["ref"].Context, ref.Context) || feedHas(t, r, "scope.moved") {
+				t.Fatal("partial move", x, err)
+			}
+			ps, err := s.proposals(ctx, id)
+			if err != nil || len(ps) != 1 || ps[0].Version != p.Version || ps[0].Note.Text != "Revised" {
+				t.Fatal(ps, err)
+			}
+		})
+	}
+}
 
 func TestOperationReview(t *testing.T) {
 	ctx := t.Context()
@@ -49,8 +203,6 @@ func TestOperationReview(t *testing.T) {
 	}
 	req.Version = p.Version
 	req.Operation = ""
-	call(t, srv, "POST", path, proposalRequest{Turn: 1, Version: req.Version, Note: req.Note,
-		Edits: []proposalEdit{{"Source", ptr("New")}}}, 400, nil)
 	call(t, srv, "POST", path+"/accept", req, 409, nil)
 	call(t, srv, "POST", path+"/edit", req, 400, nil)
 	req.Operation = "move"
@@ -70,6 +222,8 @@ func TestOperationReview(t *testing.T) {
 	req = proposalRequest{Turn: 1, Operation: "deletion", Note: NoteInput{ID: "archive/orders"}}
 	call(t, srv, "POST", path, req, 200, &p)
 	req.Version = p.Version
+	call(t, srv, "POST", path, proposalRequest{Turn: 1, Version: req.Version, Note: req.Note,
+		Edits: []proposalEdit{{"Source", ptr("New")}}}, 400, nil)
 	call(t, srv, "POST", path+"/accept", req, 428, nil)
 	preview, err := r.PreviewDelete(ctx, "note", req.Note.ID)
 	if err != nil {
