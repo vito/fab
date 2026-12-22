@@ -130,6 +130,9 @@ let chiefContinuation: String! = """
   To rename or relocate a pending NEW draft use moveNoteProposal with its
   moveVersion from noteProposals, then reread the updated drafts. For real
   notes use proposeNoteMove for moves or renames, proposeNoteDeletion for deletion.
+  A move and a text revision in either order refine one proposal. Keep the
+  original id and reread noteProposals(id) for the latest version and text
+  between calls. Each version is immediately reviewable.
   Never simulate these by copying or dropping a note. Drafts aren't facts.
   Only the owner can confirm in the UI; acceptance isn't permission to start.
   On explicit Start of an accepted TASK, readNote first and preserve its

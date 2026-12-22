@@ -11,6 +11,7 @@ func TestProposalPlacement(t *testing.T) {
 	ps := []proposal{
 		{Turns: []int{1, 2}, Version: "settled", ChiefAnchor: "edited", AcceptedFrom: "owner"},
 		{Turns: []int{2}, Version: "missing"},
+		{Turns: []int{2}, Version: "corrected", ChiefAnchor: "retargeted", Operation: "move"},
 	}
 	attempt := func(id, version string, failed bool) *toolCall {
 		return &toolCall{
@@ -25,7 +26,13 @@ func TestProposalPlacement(t *testing.T) {
 	if calls[1].block.Activity != nil {
 		t.Fatal("placed the current document in an earlier turn")
 	}
-	placeProposals(2, calls, ps)
+	move := attempt("move", "retargeted", false)
+	move.block.ToolName = "proposeNoteMove"
+	move.results[0].Text = "Pending owner review, not moved: x → y · version retargeted"
+	placeProposals(2, append(calls, move), ps)
+	if a := move.block.Activity; a == nil || a.Proposal != "corrected" {
+		t.Fatal("missing inline move after owner correction")
+	}
 	for i, c := range calls {
 		if i == 1 {
 			if a := c.block.Activity; a == nil || a.Proposal != "settled" {

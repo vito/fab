@@ -70,6 +70,7 @@ type proposalPage struct {
 	Version      string `json:"version"`
 	State        string `json:"state"`
 	Operation    string `json:"operation,omitempty"`
+	To           string `json:"to,omitempty"`
 	BaseCitation string `json:"baseCitation,omitempty"`
 	Kind         string `json:"kind,omitempty"`
 	NextOffset   int    `json:"nextOffset,omitempty"`
@@ -126,7 +127,10 @@ func (s *Store) proposalSource(ctx context.Context, id, target string) (proposal
 	}
 	page = proposalPage{ID: target, Version: p.Version, State: p.State, Operation: p.Operation}
 	if p.State == "pending" {
-		if p.Operation == "" {
+		if p.Move != nil {
+			page.To = p.Move.To
+		}
+		if p.Operation != "deletion" {
 			page.Kind, page.Text = p.Note.Kind, p.Note.Text
 		}
 		return page, nil

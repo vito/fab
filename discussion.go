@@ -305,7 +305,7 @@ func (x turn) calls(paths formerPaths) []*toolCall {
 func placeProposals(turn int, calls []*toolCall, ps []proposal) {
 	anchors := map[string]string{}
 	for _, p := range ps {
-		if p.Operation != "" || len(p.Turns) == 0 || p.Turns[len(p.Turns)-1] != turn {
+		if p.Operation == "deletion" || len(p.Turns) == 0 || p.Turns[len(p.Turns)-1] != turn {
 			continue
 		}
 		key := p.ChiefAnchor
@@ -322,7 +322,7 @@ func placeProposals(turn int, calls []*toolCall, ps []proposal) {
 			continue
 		}
 		switch c.block.ToolName {
-		case "proposeNote", "editNoteProposal", "withdrawNoteProposal", "moveNoteProposal":
+		case "proposeNote", "proposeNoteMove", "editNoteProposal", "withdrawNoteProposal", "moveNoteProposal":
 			const marker = " · version "
 			receipt := c.results[0].Text
 			if i := strings.LastIndex(receipt, marker); i >= 0 {

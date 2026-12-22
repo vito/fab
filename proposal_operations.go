@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"reflect"
+	"slices"
 	"strings"
 )
 
@@ -16,15 +17,36 @@ type movePreview struct {
 	Sequences  []int64  `json:"sequences"` // distinguishes reuse of a path
 }
 
-func (r *Runner) noteOperation(ctx context.Context, tx *sql.Tx, p *proposal, req proposalRequest, accept bool) error {
+// A repeated branch label may move to the end during inheritance. Compare
+// label sets, not their presentation order. Images retain order and captions.
+func moveMetadata(n Note) NoteInput {
+	in := draftInput(n)
+	in.Text = ""
+	in.Labels = slices.Sorted(slices.Values(n.Labels))
+	if len(n.Images) > 0 {
+		in.Images = n.Images
+	}
+	return in
+}
+
+func (r *Runner) noteOperation(ctx context.Context, tx *sql.Tx, conversation string, p *proposal, req proposalRequest, accept bool) error {
 	from := p.Note.ID
 	if err := ValidPath(from); err != nil {
 		return ErrInvalidNote{err.Error()}
 	}
 	switch p.Operation {
 	case "move":
+		// A real move can carry a text revision, not a change of kind,
+		// ownership or other metadata. Check both refinement orders.
+		if !reflect.DeepEqual(moveMetadata(*p.Base), moveMetadata(p.Note)) {
+			return ErrInvalidNote{"only text changes can be combined with a move"}
+		}
+		draft := *p.Base
+		draft.Text = p.Note.Text
+		p.Note = draft
+		retarget := !accept && req.Operation == "move"
 		to := strings.TrimPrefix(strings.TrimSpace(req.To), "/")
-		if accept {
+		if !retarget {
 			to = p.Move.To
 		}
 		if err := ValidPath(to); err != nil {
@@ -41,14 +63,37 @@ func (r *Runner) noteOperation(ctx context.Context, tx *sql.Tx, p *proposal, req
 		if err != nil {
 			return err
 		}
-		if !accept {
+		if retarget {
 			p.Move = preview
-			return nil
-		}
-		if !reflect.DeepEqual(p.Move, preview) {
+		} else if !reflect.DeepEqual(p.Move, preview) {
 			return errBaseChanged
 		}
-		return applyMove(ctx, tx, from, to, nil)
+		if !accept {
+			return nil
+		}
+		// An older tab can fetch this exact version but only offer “Accept move”.
+		revise := draft.Text != p.Base.Text
+		if revise && !req.Revise {
+			return errMoveReview
+		}
+		if err := applyMove(ctx, tx, from, to, nil); err != nil || !revise {
+			return err
+		}
+		// Use the rewritten references, not a pre-move copy. The receipt
+		// stays keyed by source, fencing late calls to that proposal.
+		moved, err := scanNote(tx.QueryRowContext(ctx, `SELECT `+noteCols+` FROM notes WHERE id=?`, to))
+		if err != nil {
+			return err
+		}
+		moved.Text = draft.Text
+		moved.Labels = nil // inherit in place rather than reapplying the branch label
+		saved, err := r.Store.recordDraft(ctx, tx, conversation, moved)
+		if err != nil {
+			return err
+		}
+		p.Note = saved
+		p.Note.ID = from
+		return nil
 
 	case "deletion":
 		if req.To != "" {

@@ -66,6 +66,7 @@ type proposalRequest struct {
 	Version   string    `json:"version"`
 	Note      NoteInput `json:"note"`
 	Operation string    `json:"operation,omitempty"`
+	Revise    bool      `json:"revise,omitempty"` // owner reviewed the text change with the move
 	To        string    `json:"to,omitempty"`
 	Reason    string    `json:"reason,omitempty"`
 	Token     string    `json:"token,omitempty"`
@@ -73,6 +74,7 @@ type proposalRequest struct {
 
 var (
 	errProposalChanged = errors.New("proposal changed or no longer pending; check the latest version")
+	errMoveReview      = errors.New("this move also revises the note; reload the page to review both changes")
 	errBaseChanged     = errors.New("note changed since proposal; dismiss or withdraw and propose again against the current note")
 )
 
@@ -345,8 +347,8 @@ func (r *Runner) reviewDraft(ctx context.Context, tx *sql.Tx, id, target, action
 		}
 	}
 	if req.Edits != nil {
-		if p.Operation != "" {
-			return p, ErrInvalidNote{"cannot edit the text of a move or deletion proposal"}
+		if p.Operation == "deletion" {
+			return p, ErrInvalidNote{"cannot edit the text of a deletion proposal"}
 		}
 		// A citation selects stored text, never an existing draft.
 		fromStored := req.BaseCitation != ""
@@ -387,7 +389,7 @@ func (r *Runner) reviewDraft(ctx context.Context, tx *sql.Tx, id, target, action
 			return p, err
 		}
 	}
-	if !fresh && p.Operation == "" && (action == "propose" || action == "edit") {
+	if !fresh && req.Operation == "" && (action == "propose" || action == "edit") {
 		before := p.Note
 		p.Previous, p.OwnerEdit = &before, action == "edit"
 	}
@@ -409,17 +411,17 @@ func (r *Runner) reviewDraft(ctx context.Context, tx *sql.Tx, id, target, action
 		}
 		p.State = "withdrawn"
 	case "propose", "edit":
-		if !fresh && req.Operation != p.Operation || action == "edit" && p.Operation != "" {
-			return p, ErrInvalidNote{"cannot change proposal type; dismiss or withdraw first"}
+		if !fresh && (req.Operation == "deletion") != (p.Operation == "deletion") {
+			return p, ErrInvalidNote{"cannot combine a deletion with another proposal"}
 		}
 		if req.Operation != "" {
+			if action != "propose" || !reflect.DeepEqual(req.Note, NoteInput{ID: req.Note.ID}) {
+				return p, ErrInvalidNote{"propose an operation separately from a revision"}
+			}
 			if p.Base == nil {
 				return p, ErrInvalidNote{"an operation needs an existing note"}
 			}
 			p.Operation, p.Reason = req.Operation, strings.TrimSpace(req.Reason)
-			if err := r.noteOperation(ctx, tx, &p, req, false); err != nil {
-				return p, err
-			}
 		} else if err := p.revise(req.Note); err != nil {
 			return p, err
 		}
@@ -432,8 +434,14 @@ func (r *Runner) reviewDraft(ctx context.Context, tx *sql.Tx, id, target, action
 				return p, ErrInvalidNote{"leave generated historical evidence intact; use a full proposal to refresh it"}
 			}
 		}
+		// Resolve omitted image types before comparing move metadata.
 		if err = checkImageRefs(ctx, tx, id, p.Base, p.Note.Images); err != nil {
 			return p, err
+		}
+		if p.Operation != "" {
+			if err := r.noteOperation(ctx, tx, id, &p, req, false); err != nil {
+				return p, err
+			}
 		}
 	case "dismiss":
 		p.State = "dismissed"
@@ -442,7 +450,7 @@ func (r *Runner) reviewDraft(ctx context.Context, tx *sql.Tx, id, target, action
 			return p, errProposalChanged
 		}
 		if p.Operation != "" {
-			if err := r.noteOperation(ctx, tx, &p, req, true); err != nil {
+			if err := r.noteOperation(ctx, tx, id, &p, req, true); err != nil {
 				return p, err
 			}
 			p.State = "accepted"
@@ -451,14 +459,6 @@ func (r *Runner) reviewDraft(ctx context.Context, tx *sql.Tx, id, target, action
 		// Only the persisted projection, never replacement text from the
 		// accept request. Run the same ownership, path and dependency checks
 		// as PutNote, including any TASKs accepted since this was drafted.
-		n := p.Note
-		in := NoteInput{ID: n.ID, Kind: n.Kind, Text: n.Text, By: n.By, Status: n.Status,
-			Evidence: n.Evidence, Labels: n.Labels, BlockedBy: n.BlockedBy, Context: n.Context, Blocking: &n.Blocking,
-			Options: n.Options, Recommended: n.Recommended, Design: &n.Design, KeepAgent: true, pendingContextConv: id}
-		n, err = in.normalize()
-		if err != nil {
-			return p, err
-		}
 		if p.needsParent() {
 			parent, since, err := proposedParent(ctx, tx, id, target)
 			if err != nil {
@@ -471,8 +471,7 @@ func (r *Runner) reviewDraft(ctx context.Context, tx *sql.Tx, id, target, action
 				return p, ErrInvalidNote{"accept TASK /" + parent + " first"}
 			}
 		}
-		n.Images = append([]ImageRef{}, p.Note.Images...) // an empty reviewed list clears
-		p.Note, err = r.Store.recordNote(ctx, tx, in, n)
+		p.Note, err = r.Store.recordDraft(ctx, tx, id, p.Note)
 		if err != nil {
 			return p, err
 		}
@@ -517,6 +516,23 @@ func (r *Runner) reviewDraft(ctx context.Context, tx *sql.Tx, id, target, action
 		}
 	}
 	return saved, nil
+}
+
+func draftInput(n Note) NoteInput {
+	return NoteInput{ID: n.ID, Kind: n.Kind, Text: n.Text, By: n.By, Status: n.Status,
+		Evidence: n.Evidence, Labels: n.Labels, BlockedBy: n.BlockedBy, Context: n.Context, Blocking: &n.Blocking,
+		Options: n.Options, Recommended: n.Recommended, Design: &n.Design, KeepAgent: true}
+}
+
+func (s *Store) recordDraft(ctx context.Context, tx *sql.Tx, id string, draft Note) (Note, error) {
+	in := draftInput(draft)
+	in.pendingContextConv = id
+	n, err := in.normalize()
+	if err != nil {
+		return n, err
+	}
+	n.Images = append([]ImageRef{}, draft.Images...) // an empty reviewed list clears
+	return s.recordNote(ctx, tx, in, n)
 }
 
 func pruneUnfulfilledContext(ctx context.Context, tx *sql.Tx, convID, retired string) error {
@@ -653,7 +669,7 @@ func (s *server) changeProposal(w http.ResponseWriter, r *http.Request, action s
 		httpError(w, 409, err)
 	case errors.As(err, &bad):
 		httpError(w, 400, err)
-	case errors.Is(err, errProposalChanged), errors.Is(err, errBaseChanged), errors.Is(err, errEditBaseChanged):
+	case errors.Is(err, errProposalChanged), errors.Is(err, errBaseChanged), errors.Is(err, errEditBaseChanged), errors.Is(err, errMoveReview):
 		httpError(w, 409, err)
 	case err != nil:
 		conversationError(w, err)
