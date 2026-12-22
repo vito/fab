@@ -69,6 +69,65 @@ test('keyboard focus cannot transfer to another proposal on live revision', asyn
   assert.equal(saved.note.text, 'Revised first');
 });
 
+test('a live move and text revision share one versioned review', async ({ browser, fab }) => {
+  const page = await browser.newPage({ baseURL: fab });
+  const post = async (url, data) => {
+    const r = await page.request.post(url, { data });
+    assert(r.ok(), await r.text());
+    return r.json();
+  };
+  const { conversation } = await post('/v1/conversations', { text: 'Share the focus rule' });
+  const path = `/v1/conversations/${conversation.id}`;
+  const proposals = path + '/proposals';
+  await post(path + '/pause', {});
+  const id = 'atlas/editor/focus', to = 'atlas/keep-focus';
+  const oldText = 'Keep the editor selection stable.', newText = 'Keep keyboard focus stable in live views.';
+  const keep = '\n\nApprove the **exact version**.';
+  await post('/v1/notes', { id, kind: 'DECISION', text: oldText + keep });
+  await post('/v1/notes', { id: id + '/child', kind: 'TASK', text: 'Examples' });
+  await post('/v1/notes', { id: 'atlas/inbox', kind: 'TASK', text: 'Inbox', context: [id] });
+  const move = await post(proposals, { turn: 1, note: { id }, operation: 'move', to, reason: 'Applies to the inbox too.' });
+  await page.goto(path.slice(3));
+  const card = page.locator('.chat-document');
+  const button = name => card.getByRole('button', { name, exact: true });
+  await button('Accept move').focus();
+  await post(proposals, { turn: 1, note: { id }, version: move.version, edits: [{oldText, newText}] });
+  await button('Review update ↑').waitFor();
+  assert.equal(await button('Move and revise').count(), 0);
+  await button('Review update ↑').click();
+  await button('Edit').click();
+  const editor = card.getByLabel('Note text');
+  assert.equal(await editor.inputValue(), newText + keep);
+  const corrected = newText + keep + ' Check reloads.';
+  await editor.fill(corrected);
+  await button('Save draft').click();
+  await button('Move and revise').waitFor();
+  await page.reload();
+  await button('Move and revise').waitFor();
+  assert.equal(await page.locator('.proposal-ref').count(), 1);
+  assert.equal(await card.count(), 1);
+  assert.match(await card.innerText(), /Inherited by briefs under \/atlas instead of \/atlas\/editor/);
+  assert.match(await card.innerText(), /Applies to the inbox too/);
+  assert.match(await card.innerText(), /\/atlas\/editor\/focus\/child → \/atlas\/keep-focus\/child/);
+  assert.match(await card.innerText(), /Updates references in \/atlas\/inbox/);
+  assert.equal(await card.locator('.proposal-text strong').innerText(), 'exact version');
+  assert.match(await card.locator('.draft-changes').innerText(), /− Keep the editor selection stable\./);
+  assert.match(await card.locator('.draft-changes').innerText(), /Check reloads\./);
+  const note = async key => (await (await page.request.get('/v1/notes/' + encodeURIComponent(key))).json()).note;
+  assert.equal((await note(id)).text, oldText + keep);
+  const version = await card.getAttribute('data-version');
+  await button('Move and revise').click();
+  const receipt = card.locator('.proposal-receipt a');
+  assert.equal(await receipt.getAttribute('href'), '#note=' + encodeURIComponent(to));
+  assert.match(await receipt.innerText(), /Moved and revised/);
+  const saved = await (await page.request.get(proposals)).json();
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].acceptedFrom, version);
+  assert.equal((await note(to)).text, corrected);
+  assert.equal((await note(to)).rev, 2);
+  assert.deepEqual((await note('atlas/inbox')).context, [to]);
+});
+
 function atLatest() {
   const h = document.querySelector('.chat-history');
   return h && h.scrollTop > 0 && h.scrollTop + h.clientHeight >= h.scrollHeight - 1;

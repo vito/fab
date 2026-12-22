@@ -36,6 +36,13 @@ func TestMoveAndRevise(t *testing.T) {
 	call(t, srv, "POST", path+"/accept", mv, 409, nil)
 	owner := proposalRequest{Version: p.Version, Note: NoteInput{ID: from, Kind: n.Kind, Text: shared + keep + " Owner correction."}}
 	call(t, srv, "POST", path+"/edit", owner, 200, &p)
+	if err := s.checkpoint(ctx, turn{threadSummary: threadSummary{ID: id, State: "idle"}, Number: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.accept(ctx, id, "Use a clearer name", "", false); err != nil {
+		t.Fatal(err)
+	}
+	mv.Turn, edit.Turn = 2, 2
 	mv.To, mv.Version, mv.Reason = to, p.Version, "Also applies outside the editor"
 	call(t, srv, "POST", path, mv, 200, &p)
 	var page proposalPage
@@ -50,7 +57,7 @@ func TestMoveAndRevise(t *testing.T) {
 	call(t, srv, "POST", path, edit, 200, &p)
 	var d threadDetail
 	call(t, srv, "GET", chats+"/"+id, nil, 200, &d)
-	if len(d.Proposals) != 1 || d.Conversation.Pending != 1 {
+	if len(d.Proposals) != 1 || d.Conversation.Pending != 1 || !slices.Equal(d.Proposals[0].Turns, []int{1, 2}) {
 		t.Fatal(d)
 	}
 	got := d.Proposals[0]
@@ -106,6 +113,9 @@ func TestMoveRevisionGuardrails(t *testing.T) {
 				if success != (err == nil) {
 					t.Fatalf("%s: %v %v", action, err, got)
 				}
+				if scenario == "revision failure" && action == "accept" && !strings.Contains(err.Error(), "revision failed") {
+					t.Fatalf("did not reach the second write: %v", err)
+				}
 				if success {
 					p = got
 				}
@@ -141,8 +151,12 @@ func TestMoveRevisionGuardrails(t *testing.T) {
 				if _, err := r.changeProposal(ctx, id, "propose", late); err != errProposalChanged {
 					t.Fatal("late edit", err)
 				}
+				want, rev := "Original", 1
+				if scenario == "rewrite" {
+					want, rev = "Revised", 2
+				}
 				n, hist, err := s.Note(ctx, "b")
-				if err != nil || !slices.Equal(n.BlockedBy, []string{"b/child"}) || n.Text != p.Note.Text || len(hist) != map[bool]int{true: 2, false: 1}[scenario == "rewrite"] {
+				if err != nil || !slices.Equal(n.BlockedBy, []string{"b/child"}) || n.Text != want || len(hist) != rev {
 					t.Fatal(n, err)
 				}
 				return

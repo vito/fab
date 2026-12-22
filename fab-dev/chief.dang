@@ -246,6 +246,75 @@ let chiefCall(chat: LLM!, tool: String!, arguments: String!): LLM! {
   chiefStep(chat, [{{kind: "TOOL_CALL", callId: tool + "-" + Random.string, toolName: tool, arguments: arguments}}])
 }
 
+# Run separate, recorded tool calls with the versions returned by the live
+# demo. Owner corrections and acceptance go through the review endpoints.
+let checkChiefMove(source: Workspace!): Void {
+  let svc = demoServer(source, "1m", false, Random.string, null).start
+  let client = container.from("alpine:3.22").withExec(["apk", "add", "--no-cache", "curl"]).withServiceBinding("fab", svc)
+  let post(path: String!, body: String!): String! {
+    client.withEnvVariable("NONCE", Random.string).withExec(["curl", "-fsS", "--json", body, "http://fab:7070/v1/" + path]).stdout
+  }
+  let thread: {{conversation: {{id: String!}}!}}! = JSON.decode(post("conversations", '{"text":"Share the rule"}'))
+  let id = thread.conversation.id
+  let path = "conversations/" + id
+  post(path + "/pause", "{}")
+  let history = `[{"role":"USER","blocks":[{"kind":"TEXT","text":"Share the rule"}]}]`
+  let seed = agent(Dagger.factory(ws: source, fab: svc).chief(history: history, model: "recording/W10=", conversation: id, turn: 1)).seed
+  let invoke(tool: String!, args: String!): String! {
+    let step = chiefCall(seed, tool, args)
+    let result = lastResult(step)
+    print(tool + " " + args + " → " + result.text)
+    assert(message: result.text) { !result.errored }
+    result.text
+  }
+  let a = "atlas/editor/review-clicks"
+  let to = "atlas/dont-guess-click-targets"
+  let old = "In the editor, don’t track the pointer to guess which proposal the owner meant to click."
+  let revised = "When a live update shifts controls, don’t use pointer history to guess which one the user meant to click."
+  let keep = "\n\nKeep focus stable and approve only the exact version."
+  post("notes", JSON.encode({{id: a, kind: "DECISION", text: old + keep}}))
+  post("notes", JSON.encode({{id: a + "/child", kind: "TASK", text: "Examples"}}))
+  post("notes", JSON.encode({{id: "atlas/inbox", kind: "TASK", text: "Inbox", blockedBy: [a + "/child"]}}))
+  let read = JSON.encode({{id: a}})
+  let base: {{version: String!, baseCitation: String!}}! = JSON.decode(invoke("noteProposals", read))
+  invoke("proposeNoteMove", JSON.encode({{id: a, version: base.version, to: "atlas/clicks", reason: "Generalize"}}))
+  let moved: {{version: String!, to: String!, text: String!}}! = JSON.decode(invoke("noteProposals", read))
+  assert { moved.to == "atlas/clicks" and moved.text == old + keep }
+  invoke("editNoteProposal", JSON.encode({{id: a, version: moved.version, edits: [[old, revised]]}}))
+  let edited: {{version: String!, text: String!}}! = JSON.decode(invoke("noteProposals", read))
+  let owner = edited.text + " Check focus after reload."
+  let saved: {{version: String!}}! = JSON.decode(post(path + "/proposals/edit", JSON.encode({{version: edited.version, note: {{id: a, kind: "DECISION", text: owner}}}})))
+  let corrected: {{version: String!, text: String!}}! = JSON.decode(invoke("noteProposals", read))
+  assert { corrected.version == saved.version and corrected.text == owner }
+  invoke("proposeNoteMove", JSON.encode({{id: a, version: corrected.version, to: to, reason: "Also applies outside the editor"}}))
+  let final: {{version: String!, to: String!, text: String!}}! = JSON.decode(invoke("noteProposals", read))
+  assert { final.to == to and final.text == revised + keep + " Check focus after reload." }
+  post(path + "/proposals/accept", JSON.encode({{version: final.version, operation: "move", note: {{id: a}}}}))
+  let brief = invoke("brief", '{"scope":"/atlas/inbox"}')
+  assert(message: brief) { brief.contains(revised) and !brief.contains(old) }
+  let original = fab(fab: svc).readNote(id: base.baseCitation).blocks.{{text}}[0]!.text
+  assert(message: original) { original.contains(old) and !original.contains(revised) }
+
+  # Start a second proposal in the opposite order, with a citation.
+  let child = to + "/child"
+  let stored: {{version: String!, baseCitation: String!}}! = JSON.decode(invoke("noteProposals", JSON.encode({{id: child}})))
+  invoke("editNoteProposal", JSON.encode({{id: child, version: stored.version, baseCitation: stored.baseCitation, edits: [["Examples", "Review examples"]]}}))
+  let draft: {{version: String!}}! = JSON.decode(invoke("noteProposals", JSON.encode({{id: child}})))
+  invoke("proposeNoteMove", JSON.encode({{id: child, version: draft.version, to: "atlas/examples", reason: "Separate task"}}))
+  let pending: {{version: String!, to: String!, text: String!}}! = JSON.decode(invoke("noteProposals", JSON.encode({{id: child}})))
+  assert { pending.to == "atlas/examples" and pending.text == "Review examples" }
+  invoke("editNoteProposal", JSON.encode({{id: child, version: pending.version, edits: [[pending.text, "Examples"]]}}))
+  let reverted: {{version: String!, to: String!, text: String!}}! = JSON.decode(invoke("noteProposals", JSON.encode({{id: child}})))
+  assert { reverted.to == pending.to and reverted.text == "Examples" }
+  post(path + "/proposals/accept", JSON.encode({{version: reverted.version, operation: "move", note: {{id: child}}}}))
+  let late = lastResult(chiefCall(seed, "editNoteProposal", JSON.encode({{id: child, version: reverted.version, edits: [["Examples", "Too late"]]}})))
+  assert(message: late.text) { late.errored and late.text.contains("proposal changed") }
+  let current: {{baseCitation: String!, text: String!}}! = JSON.decode(invoke("noteProposals", JSON.encode({{id: pending.to}})))
+  assert { current.baseCitation == stored.baseCitation and current.text == "Examples" }
+  svc.stop
+  null
+}
+
 # A web chief turn, its tools and calls recorded, never a host fab or the
 # internet: Conversations' readPage on an isolated page, then the browsing
 # skill as written, a read-only Usage drill-down on the demo.
