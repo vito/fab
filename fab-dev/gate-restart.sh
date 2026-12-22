@@ -157,6 +157,10 @@ echo 'Lost receipt required explicit Retry'
 
 create controls
 waitfor '[.agents[]|select(.waiting and .state=="RUNNING")] | length==2'
+for i in $(seq 10); do
+  curl -sf "$ws/reviews" | jq -e '[.[0].entries[] | select(.kind=="finding")] | length==2' >/dev/null && break
+  sleep 1
+done
 h=$(jq -r '.agents[1].handle' /tmp/detail)
 agent=http://127.0.0.1:7070/v1/agents/$h
 curl -sS --fail-with-body --json '{}' "$agent/pause" || fail
@@ -167,6 +171,15 @@ curl -sS --fail-with-body --json '{}' "$agent/stop" || fail
 waitfor '.agents[1].state=="STOPPED" and (.agents[1].waiting|not)'
 waitfor '(.state.incomplete|length)==1 and (.state.gates|length)==0'
 echo "Pause survived restart. Stop prevented PASS."
+kill -TERM "$(cat /tmp/serve.pid)"; wait "$pid" || :
+serve
+curl -sf --json '{"expected":{"model":"recording/W10="},"choice":{"model":"recording/WyBd"}}' "$ws/model" >/dev/null || fail
+curl -sf --json '{"answer":"Rerun the gate"}' http://127.0.0.1:7070/v1/questions/controls:Q-1/answer >/dev/null || fail
+waitfor '.workstream.phase=="deliver" and .state.lastGate.round==2' retry
+jq -e '.state.lastGate.review.findings | length==1 and (.[0].sources|length)==4' /tmp/detail || fail
+curl -sf "$ws/reviews" | jq -e 'length==2 and .[1].carryFrom==.[0].run and ([.[1].entries[] | select(.origin)]|length)==2' || fail
+curl -sf 'http://127.0.0.1:7070/v1/findings?scope=controls' | jq -e '.findings | length==1 and .[0].first==1 and (.[0].last|contains("PASS")) and (.[0].detail|contains("INCOMPLETE"))' || fail
+echo 'Retry after restart and model change ruled on stopped and fresh submissions together.'
 
 # The holder has a receipt but serve hasn't committed it. Delete retires
 # that holder; crash before removing the ledger rows. A replacement must

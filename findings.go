@@ -150,6 +150,35 @@ func reviewJournal(ctx context.Context, tx *sql.Tx, ws, run string) (journal, er
 	return j, err
 }
 
+// Use the same source address across retries, even if the entry moved
+// because completion and ruling entries weren't carried forward.
+func (j journal) source(pos int) reviewOrigin {
+	if pos > 0 && pos <= len(j.Entries) && j.Entries[pos-1].Origin != nil {
+		return *j.Entries[pos-1].Origin
+	}
+	return reviewOrigin{Run: j.Run, Round: j.Round, Position: pos}
+}
+
+func (e submission) attribution() string {
+	if o := e.Origin; o != nil {
+		return fmt.Sprintf("R%d/%s · %s entry %d", o.Round, e.Actor, o.Run, o.Position)
+	}
+	return e.Actor
+}
+
+func (g reviewAttempt) dismissed(d ruling) int {
+	if d.Lead != 0 || len(d.Findings) != 1 {
+		return 0
+	}
+	n := d.Findings[0]
+	if n < 1 || n > len(g.Review.VerifiedSources) {
+		return 0
+	}
+	return g.Review.VerifiedSources[n-1]
+}
+
+func dismissalID(round, pos int) string { return fmt.Sprintf("%d:d%d", round, pos) }
+
 // Group connected identities before replay. Two previous findings can
 // merge, and one can be restated by several findings in the same round.
 func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase string, h reviewHistory) error {
@@ -186,10 +215,17 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 		}
 		return row
 	}
+	journals := map[string]journal{}
+	rulings := map[reviewOrigin]string{}
 	for _, g := range rounds {
 		if g.Review == nil {
 			continue
 		}
+		j, err := reviewJournal(ctx, tx, ws, g.Review.Run)
+		if err != nil {
+			return err
+		}
+		journals[g.Review.Run] = j
 		for i, p := range g.Review.Findings {
 			if len(p.Identities) == 0 {
 				p.Identities = []string{occurrence(g.Round, p.Number)}
@@ -197,11 +233,69 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 			}
 			if g.complete() {
 				group(p.Identities)
+				for _, pos := range p.Sources {
+					if src := j.source(pos); src.Run != j.Run {
+						rulings[src] = p.Identities[0]
+					}
+				}
 			} else {
 				// An incomplete attempt cannot establish equivalence.
 				for _, id := range p.Identities {
 					group([]string{id})
 				}
+			}
+		}
+		if g.complete() {
+			for _, d := range g.Review.Rulings {
+				pos := g.dismissed(d)
+				if src := j.source(pos); src.Run != j.Run {
+					rulings[src] = dismissalID(g.Round, pos)
+				}
+			}
+		}
+	}
+	// Link partial observations privately, without giving them public verdict
+	// identities. Never use a tentative merge to join distinct final rulings.
+	partial := map[reviewOrigin]string{}
+	split := map[string][]string{}
+	for _, g := range h.Incomplete {
+		if g.Review == nil {
+			continue
+		}
+		j := journals[g.Review.Run]
+		link := func(id string, positions []int) {
+			var targets []string
+			for _, pos := range positions {
+				src := j.source(pos)
+				target := rulings[src]
+				// Replaying one submission isn't a new observation, even
+				// while the retry still hasn't reached a verdict.
+				if target == "" && len(positions) == 1 && src.Run != "" {
+					target = partial[src]
+					partial[src] = id
+				}
+				if target == "" {
+					return
+				}
+				if !slices.Contains(targets, target) {
+					targets = append(targets, target)
+				}
+			}
+			if len(targets) == 1 {
+				group([]string{targets[0], id})
+			} else if len(targets) > 1 {
+				split[id] = targets
+			}
+		}
+		for _, p := range g.Review.Findings {
+			id := occurrence(g.Round, p.Number)
+			if slices.Contains(p.Identities, id) {
+				link(id, p.Sources)
+			}
+		}
+		for _, d := range g.Review.Rulings {
+			if pos := g.dismissed(d); pos > 0 {
+				link(dismissalID(g.Round, pos), []int{pos})
 			}
 		}
 	}
@@ -280,10 +374,7 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 		if !complete {
 			page.Gaps = append(page.Gaps, ws+" · "+heading+" · incomplete, partial evidence only · "+strings.Join(rev.Missing, ", "))
 		}
-		j, err := reviewJournal(ctx, tx, ws, rev.Run)
-		if err != nil {
-			return err
-		}
+		j := journals[rev.Run]
 		settled, restated, afterFix, regressions := 0, 0, 0, 0
 		// Multiple findings can inherit one identity after a split. Only
 		// the numbered occurrences restating a FIXED answer reopened.
@@ -336,14 +427,7 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 		// Only a committed review selects a journal. A dismissed input is not
 		// a numbered output; use its journal position, not the editor number.
 		for _, d := range rev.Rulings {
-			if d.Lead != 0 || len(d.Findings) == 0 {
-				continue
-			}
-			n := d.Findings[0]
-			if n < 1 || n > len(rev.VerifiedSources) {
-				continue
-			}
-			pos := rev.VerifiedSources[n-1]
+			pos := g.dismissed(d)
 			if pos < 1 || pos > len(j.Entries) {
 				continue
 			}
@@ -354,16 +438,24 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 			}
 			row := byOccurrence[occurrence(j.PriorRound, f.Previous)]
 			if row == nil {
-				row = group([]string{fmt.Sprintf("%d:d%d", g.Round, pos)})
-				row.Status = "Dismissed"
+				row = group([]string{dismissalID(g.Round, pos)})
+			}
+			if row.lastRound == 0 {
+				row.Status, row.Open = "Dismissed", false
+				if !complete {
+					row.Status, row.Open = "Partial observation", true
+				}
 				row.Severity = f.Severity
 				row.Claim = f.Claim
-				row.Last, row.First = heading, g.Round
+				row.Last = heading
+				if row.First == 0 {
+					row.First = g.Round
+				}
 				add(row)
 			} else if complete && !row.Open {
 				row.Status = "Dismissed"
 			}
-			row.Detail += fmt.Sprintf("\n%s · dismissed input %d (%s): %s\n%s\n%s\n", heading, n, e.Actor, d.Why, f.Claim, f.Reproduction)
+			row.Detail += fmt.Sprintf("\n%s · dismissed input %d (%s): %s\n%s\n%s\n", heading, d.Findings[0], e.attribution(), d.Why, f.Claim, f.Reproduction)
 			for _, l := range f.Locations {
 				row.Detail += fmt.Sprintf("%s:%d — %s\n", l.Path, l.Line, l.Evidence)
 			}
@@ -434,8 +526,11 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 					row.summarize(p, status, response, last)
 				}
 				row.Detail += "\n" + last + " · " + status + "\n" + p.describe()
-				// The editor can merge independent discoveries. Only the first
-				// reproduction fits in Problem; retain distinct supporting reports.
+				if targets := split[id]; len(targets) > 0 {
+					row.Open = false
+					row.Detail += "Reassessed separately: " + strings.Join(targets, ", ") + "\n"
+				}
+				// Keep each reproduction tied to its finder through a merge.
 				for _, pos := range p.Sources {
 					if pos < 1 || pos > len(j.Entries) {
 						continue
@@ -445,11 +540,11 @@ func (page *findingPage) collect(ctx context.Context, tx *sql.Tx, ws, phase stri
 					if f == nil {
 						continue
 					}
-					if f.Claim != "" && f.Claim != p.Claim {
-						row.Detail += e.Actor + ": " + f.Claim + "\n"
+					if e.Origin != nil || f.Claim != "" && f.Claim != p.Claim {
+						row.Detail += e.attribution() + ": " + f.Claim + "\n"
 					}
 					if f.Reproduction != "" && f.Reproduction != p.Reproduction {
-						row.Detail += e.Actor + " reproduction: " + f.Reproduction + "\n"
+						row.Detail += e.attribution() + " reproduction: " + f.Reproduction + "\n"
 					}
 				}
 				for _, ref := range p.Regressions {

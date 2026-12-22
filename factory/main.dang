@@ -483,7 +483,8 @@ type Factory {
     let pinned = if (s.gateWork != null) { s.gateWork!.scope } else { null }
     let scope = pinned ?? gateScopeOf(s)
     let view: Map[Decoded!]! = JSON.decode(JSON.encode(scope))
-    JSON.encode(view.with("since", JSON.decode(JSON.encode(comparisonHead(s, scope, rechecks(s, s.lastGate, scope))))))
+    JSON.encode(view.with("since", JSON.decode(JSON.encode(comparisonHead(s, scope, rechecks(s, s.lastGate, scope)))))
+      .with("carryFrom", JSON.decode(JSON.encode(carryFrom(s, scope)))))
   }
 
   reviewFooter(state: String!): String! {
@@ -868,7 +869,7 @@ type Factory {
       fixed: fixes.map { a => reference(a.round, a.finding) },
       head: tip,
       base: baseRef,
-      checkpoint: JSON.encode(work), grants: grants,
+      checkpoint: JSON.encode(work), grants: grants, carryFrom: carryFrom(s, scope),
       decisions: work.decisions,
       briefing: work.briefing,
       finders: gateFinders,

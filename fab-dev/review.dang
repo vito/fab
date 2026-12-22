@@ -156,6 +156,7 @@ let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! 
   let passed = nextState(stepOf(f, retry, ev("tick"), "{\"head\":\"h1\",\"review\":" + clean + "}"))
   assert { phaseOf(passed) == "deliver" and passed.contains("private impact") and !f.reviewFooter(state: passed).contains("private impact") }
   checkCarry(f, blocked)
+  checkInterrupted(source, svc, f, blocked)
   "review journal: verified citations, independent finders, rulings, completion, carry-over, verification and factory verdicts"
 }
 
@@ -206,6 +207,90 @@ let checkCarry(f: Dagger.Factory!, blocked: String!): Void {
     {"head":"h2","review":{"run":"clean","complete":true,"answered":1,"body":"none","findings":[]}}
   """))
   assert { settled.contains("RESOLVED_OR_ANSWERED") and f.reviewFooter(state: settled).contains("Status: reported fixed in abc1234; not restated in round 2") }
+  null
+}
+
+# Retry from serialized state and the real journal only. The first finder
+# never completes; neither interrupted round reaches a finished editor.
+let checkInterrupted(source: Workspace!, svc: Service!, f: Dagger.Factory!, blocked: String!): Void {
+  let path = "/v1/workstreams/test%2Fgate/reviews"
+  let base = source.git.head
+  let tip = probeTip(source)
+  let sha = tip.commitSha
+  let before = blocked.replace(`"h1"`, `"${base.commitSha}"`)
+  let state = nextState(stepOf(f, before, pushedEvent(before, sha), submittedPR("fixed", sha)))
+  let replay(state: String!, j: String!): String! {
+    let result = reviewer.tally(source: source, head: tip, base: base, since: base, journal: j)
+    stepOf(f, state, ev("tick"), `{"head":"${sha}","checkpointed":true,"review":${result}}`)
+  }
+  let carry(state: String!): String! {
+    let scope: {{carryFrom: String!}}! = JSON.decode(f.gateScope(state))
+    scope.carryFrom
+  }
+  let previous = ""
+  [2, 3, 4].each { round =>
+    let scope: {{since: String!}}! = JSON.decode(f.gateScope(state))
+    assert(message: state) { scope.since == base.commitSha and carry(state) == previous and f.reviewTask(state).contains("Round 1 (BLOCK)") }
+    let raw = Dagger.recorder(fab: svc, endpoint: path, token: "").request(body: JSON.encode({{
+      nonce: Random.string, round, labels: if (round == 4) { ["fresh"] } else { ["one", "two"] }, carryFrom: carry(state),
+      policy: 2, head: sha, base: scope.since, since: scope.since, previousFork: scope.since, priorRound: 1, previousNumbers: [1], previousBlockers: [1],
+    }}))
+    let g: {{run: String!, coordinator: String!, finders: [String!]!, editor: String!}}! = JSON.decode(raw)
+    let endpoint = path + "/" + g.run
+    let control = Dagger.recorder(fab: svc, endpoint: endpoint, token: g.coordinator)
+    let editor = Dagger.recorder(fab: svc, endpoint: endpoint, token: g.editor, count: 4)
+    if (round < 4) {
+      let claims = if (round == 2) { ["private A", "private B"] } else { ["private B", "private C"] }
+      claims.each { claim, i =>
+        let seat = Dagger.recorder(fab: svc, endpoint: endpoint, token: g.finders[i]!, previous: [1])
+        seat.recordFinding(claim: claim, worth: "private impact", severity: RecorderSeverity.IMPORTANT, causedByChange: true,
+          reproduction: `repro ${round} ${claim}`, fix: "guard", paths: ["new-file.txt"], lines: [1], evidence: ["probe"],
+          previous: if (claim == "private C") { 1 } else { 0 })
+        if (i == 1) { seat.completeReview(expectedFindings: 1) }
+      }
+    } else {
+      Dagger.recorder(fab: svc, endpoint: endpoint, token: g.finders[0]!).completeReview(expectedFindings: 0)
+    }
+    control.request(body: JSON.encode({{kind: "freeze", token: g.coordinator}}))
+    if (round == 4) {
+      editor.classifyFinding(findings: [1], lead: 1, severity: RecorderSeverity.IMPORTANT, causedByChange: true, why: "reproduced material loss")
+      editor.classifyFinding(findings: [2, 3], lead: 2, severity: RecorderSeverity.CONCERN, causedByChange: true, why: "same lesser defect")
+      editor.dismissFinding(finding: 4, why: "previous fix covers this")
+      editor.completeReview(expectedFindings: 4)
+    }
+    let sealed = control.request(body: JSON.encode({{kind: "seal", token: g.coordinator}}))
+    let step = replay(state, sealed)
+    let r = parsed(step)
+    if (round < 4) {
+      assert(message: step) { r.questions[0]!.kind == "gate-incomplete" and r.state.round.kickbacks == 1 and r.state.lastGate!.round == 1 }
+      state = nextState(stepOf(f, nextState(step), answerEv(r.questions[0]!.id, "Rerun the gate"), none))
+      previous = g.run
+      assert { carry(state) == g.run and carry(state.replace(`"head":"${sha}"`, `"head":"moved"`)) == "" }
+      assert { carry(state.replace(`"baseOid":"b0"`, `"baseOid":"b1"`)) == "" and carry(state.replace(`"assignment":0`, `"assignment":7`)) == "" }
+      assert { carry(state.replace(`"number":42`, `"number":88`)) == "" }
+    } else {
+      let data: {{lastGate: {{review: {{findings: [{{claim: String!, finders: [String!]!, reproduction: String!}}!]!}}!}}!}}! = JSON.decode(nextState(step))
+      let kept = data.lastGate.review.findings
+      assert(message: step) { r.state.lastGate!.verdict == "BLOCK" and kept.length == 2 and kept[0]!.claim == "private A" and kept[1]!.finders.length == 2 }
+      assert { kept[1]!.reproduction.contains("repro 2 private B") and kept[1]!.reproduction.contains("repro 3 private B") and carry(nextState(step)) == "" }
+      let handoff = parsed(stepOf(f, nextState(step), ev("tick"), none))
+      assert { handoff.state.round.repairGate == 4 and handoff.state.round.kickbacks == 2 and handoff.sends[0]!.message.contains("private A") }
+      assert { handoff.sends[0]!.message.contains("repro 2 private B") and handoff.sends[0]!.message.contains("repro 3 private B") }
+      let footer = f.reviewFooter(nextState(step))
+      assert { !footer.contains("private") and !footer.contains("R2-F") and !footer.contains("R3-F") }
+      # An editor claiming completion without accounting for A cannot pass.
+      let missing = replay(state, sealed.replace(`"ruling":{"findings":[1]`, `"omitted":{"findings":[1]`))
+      assert { parsed(missing).questions[0]!.kind == "gate-incomplete" }
+      let withoutA = sealed.replace(`"lead":1`, `"lead":0`).replace("reproduced material loss", "repro exercises the wrong target")
+      let dismissed = replay(state, withoutA)
+      assert(message: dismissed) { parsed(dismissed).state.lastGate!.verdict == "PASS" and phaseOf(nextState(dismissed)) == "deliver" }
+      # C restates the original blocker. It can still block even when not
+      # caused by the delta; its identity must never be an interrupted round.
+      let upheld = replay(state, withoutA.replace(`"lead":0,"severity":""`, `"lead":4,"severity":"IMPORTANT"`).replace("previous fix covers this", "previous fix insufficient"))
+      let last: {{lastGate: {{review: {{findings: [{{identities: [String!]!}}!]!}}!}}!}}! = JSON.decode(nextState(upheld))
+      assert { parsed(upheld).state.lastGate!.verdict == "BLOCK" and last.lastGate.review.findings[0]!.identities == ["1:1"] }
+    }
+  }
   null
 }
 
@@ -599,5 +684,22 @@ let checkReviewSpawn(source: Workspace!, svc: Service!, f: Dagger.Factory!): Voi
   assert(message: failed.review) { failed.agents.length == 2 and failed.agents[0]!.failed and failed.agents[1]!.failed }
   let noAnswer = stepOf(f, inGate(f), ev("tick"), "{\"head\":\"h1\",\"review\":" + failed.review + "}")
   assert(message: noAnswer) { parsed(noAnswer).state.workstream.phase == "failed" and parsed(noAnswer).state.failure!.error.contains("no more messages") }
+
+  # Interrupt before freeze, then inspect the prompts actually sent on retry.
+  let path = "/v1/workstreams/test%2Fgate/reviews"
+  let raw = Dagger.recorder(fab: svc, endpoint: path, token: "").request(body: JSON.encode({{
+    nonce: Random.string, round: 3, labels: ["old"], head: tip.commitSha, base: tip.commitSha, priorRound: 1, previousNumbers: [1],
+  }}))
+  let g: {{run: String!, finders: [String!]!}}! = JSON.decode(raw)
+  let seat = Dagger.recorder(fab: svc, endpoint: path + "/" + g.run, token: g.finders[0]!)
+  seat.recordFinding(claim: "interrupted candidate", worth: "loss", severity: RecorderSeverity.IMPORTANT, causedByChange: true,
+    paths: ["go.mod"], lines: [1], evidence: ["module github.com/vito/fab"], reproduction: "private command", fix: "guard")
+  let retry = reviewer.gateRun(source: roles, head: tip, base: tip, fab: svc, workstream: "test/gate",
+    round: 4, priorRound: 1, previous: "old obligation", previousNumbers: [1], previousBlockers: [1], fixed: [], carryFrom: g.run,
+    project: f.project(base: llm(model: "recording/W10="), target: target, stage: "gate")).{{ review, agents.{{handle, name}} }}
+  let prompts = retry.agents.map { a => JSON.encode(Dagger.agent(handle: a.handle).messages.{{role, content.{{text}}}}) }
+  assert(message: retry.review) { retry.agents.length == 3 and retry.agents[2]!.name == "editor" and retry.review.contains(`"complete":false`) }
+  assert(message: prompts[0]!) { prompts[0]!.contains("interrupted candidate") and prompts[0]!.contains("old obligation") and !prompts[1]!.contains("interrupted candidate") }
+  assert(message: prompts[2]!) { prompts[2]!.contains("#1 IMPORTANT (finder: R3/old") and prompts[2]!.contains("private command") and prompts[2]!.contains("old obligation") }
   null
 }

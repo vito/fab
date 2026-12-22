@@ -98,7 +98,13 @@ type Step {
   let move(to: String!, reason: String!): Step! {
     let from = state.workstream.phase
     transitions += [Transition(from: from, to: to, reason: reason.truncate(300))]
-    if (from == "gate") { state.gateWork = null }
+    if (from == "gate") {
+      let work = state.gateWork
+      if (to == "failed" and work != null and work.run != "" and work.scope != null) {
+        state.retryReview = RetryReview(run: work.run, key: reviewKey(state, work.scope!))
+      }
+      state.gateWork = null
+    }
     state.workstream.phase = to
     state.questions = []
     waits = []
@@ -627,6 +633,7 @@ let gating(d: Step!, o: Observed!): Step! {
   if (verdict == "PASS" or verdict == "BLOCK") {
     r.state.gates = gatesOf(d.state).reject { x => x.round == n } + [g]
     r.state.lastGate = g
+    r.state.retryReview = null
     r.state.ownerRepair = null
     r.state.prs = r.state.prs.map { p =>
       let l = reviewedLayers.find { x => x.branch == p.branch }
@@ -643,6 +650,7 @@ let gating(d: Step!, o: Observed!): Step! {
       }
     }
   } else if (review != null) {
+    r.state.retryReview = RetryReview(run: review.run, key: reviewKey(d.state, scope))
     r.state.incomplete = r.state.incomplete + [g]
     if (verdict == "FAILED") { return r.fail("gate", "No finder completed the review." + incompleteDetails(g)) }
   }

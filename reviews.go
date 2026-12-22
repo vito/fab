@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS reviews (
 );`
 
 type reviewSubject struct {
+	CarryFrom          string   `json:"carryFrom,omitempty"`
 	Policy             int      `json:"policy,omitempty"`
 	Round              int      `json:"round"`
 	Head               string   `json:"head"`
@@ -63,10 +64,32 @@ type journal struct {
 	Outcome json.RawMessage `json:"outcome,omitempty"`
 }
 
+type reviewOrigin struct {
+	Run      string `json:"run"`
+	Round    int    `json:"round"`
+	Position int    `json:"position"`
+}
+
 type submission struct {
-	Actor string    `json:"actor"`
-	At    time.Time `json:"at"`
+	Actor  string        `json:"actor"`
+	At     time.Time     `json:"at"`
+	Origin *reviewOrigin `json:"origin,omitempty"`
 	ReviewCall
+}
+
+// Snapshot the factory-selected run as a prefix of the new journal. Never
+// copy completion or rulings. Each source retains its original address even
+// through multiple retries, so the new journal alone suffices for replay.
+func (j *journal) inherit(old journal) {
+	for i, e := range old.Entries {
+		if e.Finding == nil {
+			continue
+		}
+		if e.Origin == nil {
+			e.Origin = &reviewOrigin{Run: old.Run, Round: old.Round, Position: i + 1}
+		}
+		j.Entries = append(j.Entries, e)
+	}
 }
 
 type ReviewCall struct {
@@ -147,12 +170,41 @@ func (s *server) startReview(w http.ResponseWriter, r *http.Request) {
 		g.Finders = append(g.Finders, rand.Text())
 	}
 	j := journal{reviewSubject: in.reviewSubject, Run: g.Run, Started: time.Now().UTC(), Entries: []submission{}}
+	ctx := r.Context()
+	tx, err := s.st.db.BeginTx(ctx, nil)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	defer tx.Rollback()
+	if j.CarryFrom != "" {
+		old, err := reviewJournal(ctx, tx, ws, j.CarryFrom)
+		if err != nil {
+			storeError(w, err)
+			return
+		}
+		if old.Run == "" || old.Head != j.Head || old.Base != j.Base || old.Since != j.Since || old.PriorRound != j.PriorRound {
+			httpError(w, 409, errors.New("missing or mismatched source review"))
+			return
+		}
+		// A coordinator can be interrupted before freeze. Exclude late
+		// writes atomically with taking this snapshot, without certifying it.
+		if !old.Frozen {
+			old.Frozen = true
+			frozen, _ := json.Marshal(old)
+			if _, err := tx.ExecContext(ctx, `UPDATE reviews SET journal=? WHERE run=?`, string(frozen), old.Run); err != nil {
+				storeError(w, err)
+				return
+			}
+		}
+		j.inherit(old)
+	}
 	body, _ := json.Marshal(j)
 	keys, _ := json.Marshal(g)
 	// A transport retry with the same private nonce gets the original
 	// capabilities, never a fresh set or a reset journal.
 	var saved string
-	err := s.st.db.QueryRowContext(r.Context(), `INSERT INTO reviews(ws,nonce,run,grants,journal)
+	err = tx.QueryRowContext(ctx, `INSERT INTO reviews(ws,nonce,run,grants,journal)
 		SELECT id,?,?,?,? FROM workstreams WHERE id=?
 		ON CONFLICT(ws,nonce) DO UPDATE SET nonce=excluded.nonce RETURNING grants,journal`, in.Nonce, g.Run, string(keys), string(body), ws).Scan(&saved, &body)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -171,6 +223,10 @@ func (s *server) startReview(w http.ResponseWriter, r *http.Request) {
 	}
 	if !reflect.DeepEqual(original, in.reviewSubject) {
 		httpError(w, 409, errors.New("nonce already used"))
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		storeError(w, err)
 		return
 	}
 	writeJSON(w, 200, json.RawMessage(saved))
@@ -207,6 +263,10 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		storeError(w, err)
+		return
+	}
+	if in.Kind == "candidates" && in.Token == g.Coordinator {
+		writeJSON(w, 200, slices.DeleteFunc(j.Entries, func(e submission) bool { return e.Origin == nil }))
 		return
 	}
 	if in.Kind == "seal" && in.Token == g.Coordinator && !j.Sealed {
@@ -268,7 +328,7 @@ func (j *journal) record(g grants, token string, call ReviewCall) error {
 	accepted := 0
 	ruled := make(map[int]bool)
 	for _, e := range j.Entries {
-		if e.Actor != actor {
+		if e.Origin != nil || e.Actor != actor {
 			continue
 		}
 		if reflect.DeepEqual(e.ReviewCall, call) {
@@ -327,7 +387,7 @@ func (j *journal) record(g grants, token string, call ReviewCall) error {
 	default:
 		return invalid
 	}
-	j.Entries = append(j.Entries, submission{actor, time.Now().UTC(), call})
+	j.Entries = append(j.Entries, submission{Actor: actor, At: time.Now().UTC(), ReviewCall: call})
 	return nil
 }
 
