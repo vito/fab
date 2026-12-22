@@ -752,7 +752,7 @@ cardStates w =
         paused = not (List.isEmpty (agents "PAUSED"))
         roundOf n = if n > 0 then " · R" ++ String.fromInt n else ""
         rounds =
-            if phase == "gate" then roundOf (max 1 w.round.gate)
+            if phase == "gate" then roundOf (Api.displayGateRound phase w.round)
             else if phase == "build" && w.round.build > 1 then roundOf w.round.build
             else ""
         pulls = openPulls w

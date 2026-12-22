@@ -113,6 +113,27 @@ func TestSeedDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
+	// Checkpoint a review before its verdict. The demo factory itself only
+	// emits completed attempts, so exercise both HTTP projections from here.
+	_, review, err := st.CreateWorkstream(t.Context(), Workstream{ID: "charts", Title: "Export charts as SVG", Repo: "sample/atlas"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finders := []StepAgent{
+		{Handle: "general", Role: "gate", Name: "r12/general"},
+		{Handle: "behavior", Role: "gate", Name: "r12/behavior"},
+	}
+	checkpoint := `{"workstream":{"phase":"gate","id":"charts"},"round":{"build":4,"gate":11},
+		"gates":[{"round":11,"verdict":"BLOCK"}],"gateWork":{"run":"active","agents":[{"handle":"general","waiting":true},{"handle":"behavior","waiting":true}]}}`
+	if err := st.ApplyStep(t.Context(), review, []byte(`{}`), StepResult{State: State(checkpoint), Agents: finders}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range finders {
+		if _, err := st.SetAgentState(t.Context(), a.Handle, "RUNNING", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	for _, id := range []string{"shots", "typo", "sample", "orders", "partial"} {
 		_, ev, err := st.CreateWorkstream(t.Context(), Workstream{ID: id, Title: id, Repo: "vito/fab"})
 		if err != nil {

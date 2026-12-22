@@ -350,6 +350,7 @@ type WorkstreamSummary struct {
 	Agents        []AgentRow        `json:"agents"`
 	PRs           []json.RawMessage `json:"prs"`   // state.prs, verbatim
 	Round         json.RawMessage   `json:"round"` // state.round, verbatim
+	HasGateWork   bool              `json:"hasGateWork"`
 	Gates         []GateSummary     `json:"gates"`
 	Publication   string            `json:"publication,omitempty"`
 	// Blocked: its TASK note is held up (derived: an open blocking
@@ -408,6 +409,7 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 		var st struct {
 			PRs         []json.RawMessage `json:"prs"`
 			Round       json.RawMessage   `json:"round"`
+			GateWork    *struct{}         `json:"gateWork"`
 			Gates       []GateSummary     `json:"gates"`
 			Publication string            `json:"publication"`
 		}
@@ -421,7 +423,8 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 		if st.Round == nil {
 			st.Round = json.RawMessage("{}")
 		}
-		out[i] = WorkstreamSummary{Workstream: ws, Agents: []AgentRow{}, PRs: st.PRs, Round: st.Round, Gates: st.Gates, Publication: st.Publication,
+		out[i] = WorkstreamSummary{Workstream: ws, Agents: []AgentRow{}, PRs: st.PRs, Round: st.Round,
+			HasGateWork: st.GateWork != nil, Gates: st.Gates, Publication: st.Publication,
 			Blocked: x.Blocked(ws.ID), BlockedOn: x.Blockers(ws.ID), ScopeLinks: scopeLinks[ws.ID]}
 		for _, a := range agents {
 			if a.WS == ws.ID {
