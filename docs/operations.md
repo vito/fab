@@ -81,6 +81,15 @@ again; the upgrade isn't queued. If reopening fails, Git and the ledger
 remain and the next step can open a session. Upgrading doesn't answer a
 pending factory question or retry a failed gate.
 
+### Upgrade review completion
+
+Let active reviews finish before upgrading the runner. Older held sessions
+can't supply the finding count now required to finish a review, and older
+runners reject the new completion operation. After restarting the server,
+use **Upgrade session** on quiet workstreams still using the old recorder.
+If a version mismatch left a review incomplete or failed, rerun the gate
+or retry the failed step **after** refreshing the session.
+
 ### Upgrade to draft-first delivery
 
 Deploy runner and factory together. First drain active agents and steps on

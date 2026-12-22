@@ -27,7 +27,7 @@ let checkCallbacks(svc: Service!): Void {
   let body = JSON.encode({{nonce: Random.string, head: "abc", round: 1, labels: ["one"]}})
   let g: {{run: String!, finders: [String!]!}}! = JSON.decode(coordinator.request(body: body))
   let seat = Dagger.recorder(fab: svc, endpoint: path + "/" + g.run, token: g.finders[0]!)
-  let submitted = seat.completeReview
+  let submitted = seat.completeReview(expectedFindings: 0)
   assert(message: submitted) { submitted.contains("recorded") }
   let refused = coordinator.request(body: body.replace("\"abc\"", "\"xyz\"")) rescue { e: Error! => e.message }
   assert(message: refused) { refused.contains("nonce already used") and refused.contains("409") }
@@ -106,12 +106,16 @@ let checkReview(source: Workspace!, svc: Service!, f: Dagger.Factory!): String! 
       seat.recordFinding(claim: "stale", severity: RecorderSeverity.NIT, worth: "stake", fix: "fix", causedByChange: false, paths: ["go.mod"], lines: [1], evidence: ["missing!"])
       seat.recordFinding(claim: "taste", severity: RecorderSeverity.NIT, worth: "stake", fix: "fix", causedByChange: false, paths: ["go.mod"], lines: [1], evidence: ["module github.com/vito/fab"])
     }
-    seat.completeReview
+    seat.completeReview(expectedFindings: if (i == 0) { 3 } else { 1 })
   }
   let frozen = control.request(body: JSON.encode({{kind: "freeze", token: g.coordinator}}))
   editor.classifyFinding(findings: [1, 3], lead: 3, severity: RecorderSeverity.IMPORTANT, causedByChange: true, why: "same issue")
+  let short = editor.completeReview(expectedFindings: 2) rescue { e: Error! => e.message }
+  assert(message: short) { short.contains("cover all 3") }
+  let missing = editor.completeReview(expectedFindings: 3) rescue { e: Error! => e.message }
+  assert(message: missing) { missing.contains("expected 3 findings, recorded 2") }
   editor.dismissFinding(finding: 2, why: "taste")
-  editor.completeReview
+  editor.completeReview(expectedFindings: 3)
   let journal = control.request(body: JSON.encode({{kind: "seal", token: g.coordinator}}))
   let review = reviewer.tally(source: source, base: source.git.head, journal: journal)
   let result: {{complete: Boolean!, findings: [{{layer: Int!, finders: [String!]!, sources: [Int!]!, unverified: [String!]!}}!]!, rejected: [{{source: Int!}}!]!, body: String!}}! = JSON.decode(review)
@@ -306,6 +310,67 @@ let checkMixedTriage(source: Workspace!, f: Dagger.Factory!, blocked: String!): 
   null
 }
 
+# A local rejection leaves no journal entry. Exercise both orders of the
+# tool calls, then let the editor finish so only finder coverage gates PASS.
+let checkCompletion(source: Workspace!, svc: Service!, f: Dagger.Factory!, back: String!): Void {
+  let path = "/v1/workstreams/test%2Fgate/reviews"
+  let tip = probeTip(source)
+  ["missing", "corrected"].each { scenario =>
+    let start = Dagger.recorder(fab: svc, endpoint: path, token: "").request(body: JSON.encode({{nonce: Random.string,
+      head: tip.commitSha, base: source.git.head.commitSha, since: tip.commitSha, round: 2, priorRound: 1,
+      previousNumbers: [1], previousBlockers: [1], policy: 1, labels: ["one", "two"]}}))
+    let g: {{run: String!, coordinator: String!, finders: [String!]!, editor: String!}}! = JSON.decode(start)
+    let endpoint = path + "/" + g.run
+    let control = Dagger.recorder(fab: svc, endpoint: endpoint, token: g.coordinator)
+    let seat = Dagger.recorder(fab: svc, endpoint: endpoint, token: g.finders[0]!, previous: [1])
+    Dagger.recorder(fab: svc, endpoint: endpoint, token: g.finders[1]!).completeReview(expectedFindings: 0)
+    let restate(summary: String!): String! {
+      seat.recordFinding(claim: "still broken", previous: 1, severity: RecorderSeverity.IMPORTANT, worth: "impact", fix: "fix", causedByChange: true,
+        paths: ["go.mod"], lines: [1], evidence: ["module github.com/vito/fab"], publicClaim: summary)
+    }
+    let reject(): Void {
+      let err = restate("x".padRight(400) + "x") rescue { e: Error! => e.message }
+      assert(message: err) { err.contains("400 characters") }
+      null
+    }
+    if (scenario == "missing") {
+      seat.recordFinding(claim: "taste", severity: RecorderSeverity.NIT, worth: "impact", fix: "fix", causedByChange: false,
+        paths: ["go.mod"], lines: [1], evidence: ["module github.com/vito/fab"])
+      reject()
+      let err = seat.completeReview(expectedFindings: 2) rescue { e: Error! => e.message }
+      assert(message: err) { err.contains("expected 2 findings, recorded 1") }
+    } else {
+      let err = seat.completeReview(expectedFindings: 1) rescue { e: Error! => e.message }
+      assert(message: err) { err.contains("expected 1 findings, recorded 0") }
+      reject()
+      restate("Still broken.")
+      restate("Still broken.")
+      seat.completeReview(expectedFindings: 1)
+    }
+    let frozen = control.request(body: JSON.encode({{kind: "freeze", token: g.coordinator}}))
+    let input: {{verifiedSources: [Int!]!, findings: [{{claim: String!}}!]!}}! = JSON.decode(reviewer.tally(source: source, base: source.git.head, head: tip, since: tip, journal: frozen))
+    assert(message: frozen) { input.verifiedSources.length == 1 and input.findings.length == 1 }
+    let editor = Dagger.recorder(fab: svc, endpoint: endpoint, token: g.editor, count: input.verifiedSources.length)
+    if (scenario == "missing") {
+      editor.dismissFinding(finding: 1, why: "taste")
+    } else {
+      assert { input.findings[0]!.claim == "still broken" }
+      editor.classifyFinding(findings: [1], lead: 1, severity: RecorderSeverity.IMPORTANT, causedByChange: true, why: "confirmed")
+    }
+    editor.completeReview(expectedFindings: 1)
+    let sealed = control.request(body: JSON.encode({{kind: "seal", token: g.coordinator}}))
+    let review = reviewer.tally(source: source, base: source.git.head, head: tip, since: tip, journal: sealed)
+    let step = stepOf(f, back, ev("tick"), `{"head":"h1","review":${review}}`)
+    let gate = parsed(step)
+    if (scenario == "missing") {
+      assert(message: step) { gate.questions[0]!.kind == "gate-incomplete" and gate.state.lastGate!.round == 1 and step.contains("UNCONFIRMED") and !step.contains("RESOLVED_OR_ANSWERED") }
+    } else {
+      assert(message: step) { gate.state.lastGate!.round == 2 and gate.state.lastGate!.verdict == "BLOCK" and step.contains("RESTATED") }
+    }
+  }
+  null
+}
+
 let checkReplay(source: Workspace!, svc: Service!, f: Dagger.Factory!, blocked: String!): String! {
   let base = source.git.head
   let tip = probeTip(source)
@@ -313,14 +378,16 @@ let checkReplay(source: Workspace!, svc: Service!, f: Dagger.Factory!, blocked: 
   let skipped = reviewer.gateRun(source: source, head: base, base: base, fab: svc, workstream: "test/gate",
     round: 1, priorRound: 0, previousNumbers: [], fixed: []).{{ review, agents.{{handle}} }}
   assert(message: skipped.review) { skipped.agents.isEmpty and skipped.review.contains("\"complete\":true") and skipped.review.contains("\"emptyRange\":true") }
-  let cleanJournal = JSON.encode({{run: "clean", head: sha, base: base.commitSha, round: 1, sealed: true, labels: ["one", "two"],
-    entries: [{{actor: "one", kind: "complete"}}, {{actor: "two", kind: "complete"}}]}})
+  let path = "/v1/workstreams/test%2Fgate/reviews"
+  let run: {{run: String!, coordinator: String!, finders: [String!]!}}! = JSON.decode(Dagger.recorder(fab: svc, endpoint: path, token: "").request(body: JSON.encode({{nonce: Random.string,
+    head: sha, base: base.commitSha, round: 1, labels: ["one", "two"]}})))
+  run.finders.each { token => Dagger.recorder(fab: svc, endpoint: path + "/" + run.run, token: token).completeReview(expectedFindings: 0) }
+  let cleanJournal = Dagger.recorder(fab: svc, endpoint: path + "/" + run.run, token: run.coordinator).request(body: JSON.encode({{kind: "seal", token: run.coordinator}}))
   let clean = reviewer.tally(source: source, base: base, head: tip, journal: cleanJournal)
   assert(message: clean) { clean.contains("\"complete\":true") and clean.contains("\"mode\":\"none\"") }
   let mismatch = reviewer.tally(source: source, base: base, journal: cleanJournal) rescue { err: Error! => err.message }
   assert { mismatch.contains("exact head") }
 
-  let path = "/v1/workstreams/test%2Fgate/reviews"
   let start = Dagger.recorder(fab: svc, endpoint: path, token: "").request(body: JSON.encode({{nonce: Random.string,
     head: sha, base: base.commitSha, since: sha, round: 2, priorRound: 1, previousNumbers: [1], previousBlockers: [1], policy: 1, labels: ["one"]}}))
   let g: {{run: String!, coordinator: String!, finders: [String!]!}}! = JSON.decode(start)
@@ -329,7 +396,7 @@ let checkReplay(source: Workspace!, svc: Service!, f: Dagger.Factory!, blocked: 
     seat.recordFinding(claim: "old bug", severity: RecorderSeverity.IMPORTANT, worth: "impact", fix: "fix", causedByChange: false,
       paths: ["go.mod"], lines: [1], evidence: ["module github.com/vito/fab"], previous: n)
   }
-  seat.completeReview
+  seat.completeReview(expectedFindings: 2)
   let journal = Dagger.recorder(fab: svc, endpoint: path + "/" + g.run, token: g.coordinator).request(body: JSON.encode({{kind: "seal", token: g.coordinator,
     outcome: {{agents: [{{name: "finder-one", handle: "h", failed: false}}]}}}}))
   let earlier = reviewer.tally(source: source, base: base, head: tip, since: tip, journal: journal.replace("\"policy\":1,", "")) rescue { e: Error! => e.message }
@@ -337,6 +404,7 @@ let checkReplay(source: Workspace!, svc: Service!, f: Dagger.Factory!, blocked: 
   let again = reviewer.tally(source: source, base: base, head: tip, since: tip, journal: journal)
   assert(message: again) { again.contains("Round 2") and again.contains("1 important") and again.contains("still open from round 1") and again.contains("ADVISORY") }
   let back = nextState(stepOf(f, blocked, settledEv(builderH), idle("answered", "h1")))
+  checkCompletion(source, svc, f, back)
   let checked = nextState(stepOf(f, back, ev("tick"), "{\"head\":\"h1\",\"review\":" + again + "}"))
   assert { phaseOf(checked) == "build" and checked.contains("RESTATED") }
   # #2 was discovered outside the delta. Restating it on a moved base

@@ -69,7 +69,7 @@ patch('reviewer/recorder', '# Coordinator only, never a tool.', '''
     }
     let delay = if (path.contains("block/") or path.contains("/drift/") or path.contains("/remove-deliver/")) { "1" } else if (path.contains("/controls/")) { "12" } else if (size > 0) { "25" } else { "38" }
     let wait = container.from("alpine:3.22").withEnvVariable("RUN", Random.string).withExec(["sleep", delay]).stdout
-    completeReview
+    completeReview(if (size == 0) { 1 } else { size })
     "ok"
   }
 ''')

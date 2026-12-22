@@ -43,7 +43,8 @@ type Recorder {
   cannot see this review: one plain-language sentence or two each, stating
   only facts anyone with the repository can check (code, commits, commands,
   behavior). Never the briefing, decisions, owner, notes, links or other
-  private context. publicObserved/publicExpected: what happens versus what
+  private context. Limit each public field to 400 characters.
+  publicObserved/publicExpected: what happens versus what
   should, with the shortest way to see it, when known.
   """
   recordFinding(
@@ -107,11 +108,15 @@ type Recorder {
   }
 
   """
-  Finish your review after all submissions succeeded, including when clean.
-  No submissions can follow this. Do not call if unable to finish.
+  Finish after all submissions succeed. expectedFindings is the total number
+  of distinct findings you intend to report (0 only if clean). As editor,
+  count every numbered input, including merged and dismissed findings.
+  Correct rejected submissions and retry; don't lower the count to finish.
+  No submissions can follow success. Do not call if unable to finish.
   """
-  completeReview: String! @cache(policy: FunctionCachePolicy.NEVER) {
-    post(api, path, JSON.encode({{token: grant, kind: "complete"}}))
+  completeReview(expectedFindings: Int!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    if (size > 0 and expectedFindings != size) { raise `cover all ${size} numbered findings` }
+    post(api, path, JSON.encode({{token: grant, kind: "attest", expectedFindings}}))
   }
 
   # Coordinator only, never a tool.

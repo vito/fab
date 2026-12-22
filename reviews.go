@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -69,9 +70,10 @@ type submission struct {
 }
 
 type ReviewCall struct {
-	Kind    string     `json:"kind"`
-	Finding *discovery `json:"finding,omitempty"`
-	Ruling  *ruling    `json:"ruling,omitempty"`
+	Kind             string     `json:"kind"`
+	Finding          *discovery `json:"finding,omitempty"`
+	Ruling           *ruling    `json:"ruling,omitempty"`
+	ExpectedFindings *int       `json:"expectedFindings,omitempty"`
 }
 
 type discovery struct {
@@ -254,7 +256,17 @@ func (j *journal) record(g grants, token string, call ReviewCall) error {
 	} else if token != g.Editor {
 		return invalid
 	}
+	// A distinct wire operation makes older runners reject the request
+	// rather than ignore the count. Keep the journal's completion marker.
+	if call.Kind == "attest" {
+		call.Kind = "complete"
+	}
+	if call.Kind != "complete" && call.ExpectedFindings != nil {
+		return invalid
+	}
 	closed := j.Sealed || (actor == "editor") != j.Frozen
+	accepted := 0
+	ruled := make(map[int]bool)
 	for _, e := range j.Entries {
 		if e.Actor != actor {
 			continue
@@ -262,14 +274,14 @@ func (j *journal) record(g grants, token string, call ReviewCall) error {
 		if reflect.DeepEqual(e.ReviewCall, call) {
 			return nil
 		}
-		if e.Kind == "complete" {
+		switch e.Kind {
+		case "complete":
 			closed = true
-		}
-		if e.Ruling != nil && call.Ruling != nil {
-			for _, n := range call.Ruling.Findings {
-				if slices.Contains(e.Ruling.Findings, n) {
-					return errors.New("already ruled on that finding")
-				}
+		case "finding":
+			accepted++
+		case "ruling":
+			for _, n := range e.Ruling.Findings {
+				ruled[n] = true
 			}
 		}
 	}
@@ -281,6 +293,22 @@ func (j *journal) record(g grants, token string, call ReviewCall) error {
 		if call.Finding != nil || call.Ruling != nil {
 			return invalid
 		}
+		if call.ExpectedFindings == nil {
+			return errors.New("completion requires expectedFindings, including zero for a clean review")
+		}
+		// Count distinct journal entries before citation screening. For the
+		// editor, a merged ruling covers several numbered inputs.
+		if actor == "editor" {
+			accepted = len(ruled)
+			for n := range ruled {
+				if n < 1 || n > *call.ExpectedFindings {
+					return errors.New("ruling outside the expected finding numbers")
+				}
+			}
+		}
+		if accepted != *call.ExpectedFindings {
+			return fmt.Errorf("expected %d findings, recorded %d; correct missing submissions before completing", *call.ExpectedFindings, accepted)
+		}
 	case "finding":
 		f := call.Finding
 		if actor == "editor" || call.Ruling != nil || f == nil || len(f.Locations) == 0 || len(f.Locations) > 5 || strings.TrimSpace(f.Claim) == "" {
@@ -290,6 +318,11 @@ func (j *journal) record(g grants, token string, call ReviewCall) error {
 		d := call.Ruling
 		if actor != "editor" || call.Finding != nil || d == nil || len(d.Findings) == 0 || strings.TrimSpace(d.Why) == "" || (d.Lead == 0 && len(d.Findings) != 1) || (d.Lead != 0 && !slices.Contains(d.Findings, d.Lead)) {
 			return invalid
+		}
+		for _, n := range d.Findings {
+			if ruled[n] {
+				return errors.New("already ruled on that finding")
+			}
 		}
 	default:
 		return invalid

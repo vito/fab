@@ -115,7 +115,10 @@ identity, e.g. `GET /findings?ref=atlas%2Fexport%401%3A2` for
    for current waits, state and controls. `sources` and `rejected[].source`
    index journal entries from 1. `verifiedSources` maps one-based ruling
    inputs to those positions. `rulings` includes grouping, lead (zero for
-   dismissal), classification and reasons.
+   dismissal), classification and reasons. A `complete` entry's
+   `expectedFindings` counts that finder's distinct submissions before
+   citation checks, or all numbered inputs covered by the editor (including
+   dismissals and merges). Older journals lack this field.
 
 ## Continue a conversation
 

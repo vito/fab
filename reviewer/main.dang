@@ -979,7 +979,7 @@ let finderTask(angle: String!, s: Subject!): String! {
     firstLines(s.patch, maxPatchLines),
     "```",
     "",
-    "Record each finding as discovered. Call completeReview when done, even if clean.",
+    "Record each finding as discovered. Call completeReview with the total number of distinct findings you intend to report (0 if clean).",
   ]
   parts.join("\n")
 }
@@ -1101,7 +1101,7 @@ let editorTask(s: Subject!, kept: [Finding!]!): String! {
       parts += ["also at " + f.also.map { c => `${c.path}:${toString(c.line)}` }.join(", ")]
     }
   }
-  parts += ["", "Rule on each number with classifyFinding or dismissFinding, then completeReview."]
+  parts += ["", `Rule on each number with classifyFinding or dismissFinding, then completeReview(expectedFindings: ${kept.length}).`]
   parts.join("\n")
 }
 
