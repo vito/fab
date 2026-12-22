@@ -1511,6 +1511,7 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
           patch='{}'
           case "$change" in
             close) patch='{"state":"CLOSED"}' ;;
+            merge) patch='{"state":"MERGED"}' ;;
             retarget) patch='{"base":"other"}' ;;
             wait) if [ -e /changes/wait ]; then patch='{"base":"other"}'; fi ;;
             fork) patch='{"headRepo":"other/dagger"}' ;;
@@ -1583,7 +1584,7 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
   # No owner intervention when either or both cached PR OIDs lag.
   let current = gh.withEnvVariable("PR_BASE", advanced)
   let settled = f.settleWith(saved, lagging, "verified")
-  let review = f.gateScope(nextState(settled))
+  let review = f.gateScope(nextState(settled), lagging)
   assert(message: review) { review.contains(`"mode":"rebase"`) and review.contains(`"baseOid":"${advanced}"`) and parsed(settled).state.lastBuild.head == rebased }
   [gh, current.withEnvVariable("STALE", forward), current].each { view =>
     assert { f.settleWith(saved, view, "verified") == settled }
@@ -1592,6 +1593,13 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
     assert { parsed(f.settleWith(saved, lagging.withEnvVariable("CHANGE", change), "verified")).state.workstream.phase == "failed" }
   }
   assert { parsed(f.settleWith(saved, lagging.withEnvVariable("ADVANCED", ""), "verified")).state.failure!.error.contains("Missing base") }
+  # During remote approval the old head merged, but the surviving ref
+  # accepted the rewrite. A matching merge is still a valid outcome.
+  let missed = lagging.withEnvVariable("CHANGE", "merge")
+  assert { parsed(f.settleWith(saved, missed, "verified")).state.failure!.error.contains("not the pushed head") }
+  let late = f.gateScope(nextState(settled), missed) rescue { e: Error! => e.message }
+  assert { late.contains("moved since Gate") }
+  assert { parsed(f.settleWith(saved, current.withEnvVariable("CHANGE", "merge"), "verified")).state.workstream.phase == "deliver" }
   let verdict = nextState(stepOf(f, nextState(settled), ev("tick"), gateSaid(rebased, passReport)))
   assert { parsed(f.deliverWith(verdict, lagging)).state.synced == 2 }
   assert { parsed(f.deliverWith(verdict, lagging.withEnvVariable("ADVANCED", external))).state.failure!.error.contains("moved since Gate") }

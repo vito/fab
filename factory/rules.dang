@@ -535,6 +535,10 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = [], handoff: String
   if (!waitingOn.isEmpty) { return r.park(waitingOn) }
   if (reply == "") { return r.fail("build", "Missing handoff: complete the assignment and call submitForReview, even when no edit was needed.") }
   let moved = changedPull(r.state, o.pulls, false)
+  if (moved != null and moved.state == "MERGED") {
+    let tip = r.state.prs.find { p => p.number == moved.number }!.pushedHead
+    return r.fail("build", `${pullLabel(moved)} merged at ${moved.head}, not the pushed head ${tip}. Inspect the missing change and steer for a new draft if needed.`)
+  }
   if (moved != null) {
     return r.fail("build", `PR snapshot changed: ${moved.branch} is now ${moved.state} at ${moved.head} against ${moved.base}. Inspect before submitting again.`)
   }
@@ -631,6 +635,7 @@ let gating(d: Step!, o: Observed!): Step! {
         let q = p
         q.lastReviewedHead = revHead
         q.rewritten = false
+        q.pushedHead = ""
         q.priorBase = p.base
         q
       } else {
@@ -962,6 +967,7 @@ let forSteer(s: State!): State! {
   s.publication = ""
   s.round.assignment += 1
   if (s.workstream.phase != "build") {
+    s.prs = s.prs.map { p => p.pushedHead = ""; p }
     s.round.repairGate = null
     s.ownerRepair = null
     s.round.build += 1

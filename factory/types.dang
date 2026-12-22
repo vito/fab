@@ -117,6 +117,8 @@ type Pull {
   author: String! = ""
   createdHere: Boolean! = false
   rewritten: Boolean! = false
+  # Latest confirmed push in this build, independent of PR lifecycle reads.
+  pushedHead: String! = ""
   priorBase: String! = ""
   pinnedHead: String! = ""
   """

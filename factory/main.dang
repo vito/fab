@@ -340,12 +340,7 @@ type Factory {
       let beforeGate = w == "gate" and s.gateWork == null
       let handoff = w == "builder" and s.workstream.phase == "build" and submitted.handoff != "" and e.waitingOn.isEmpty
       if (!handoff and submitted.finish == null and (["builder", "kickback", "liveness"].contains(w) or beforeGate)) {
-        let latest = readPulls(s)
-        if (beforeGate or w == "kickback") {
-          let moved = changedPull(s, latest, beforeGate and !s.workstream.reviewOnly)
-          if (moved != null) { raise `${moved.branch} moved since Gate handoff. Steer to inspect the new head.` }
-        }
-        s = withPulls(s, latest)
+        s = refreshPulls(s, w)
       }
       let observation = observe(s, e, prov)
       if (handoff) { observeHandoff(s, observation) } else { observation }
@@ -482,8 +477,9 @@ type Factory {
   }
 
   """Preview the operation-aware gate scope for the current state as JSON."""
-  gateScope(state: String!): String! {
+  gateScope(state: String!, gh: Container = null): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let s = decodeState(state)
+    if (gh != null and s.gateWork == null) { s = refreshPulls(s, "gate", gh) }
     let pinned = if (s.gateWork != null) { s.gateWork!.scope } else { null }
     let scope = pinned ?? gateScopeOf(s)
     let view: Map[Decoded!]! = JSON.decode(JSON.encode(scope))
@@ -935,6 +931,9 @@ type Factory {
           problem = result.partial ?? ""
         }
         if (p.number != null) {
+          if (r.kind == "push") { p.pushedHead = p.head }
+          # Before open the confirmed branch push has no PR number.
+          if (r.kind == "open" and r.target.createdBranch == true) { p.pushedHead = r.target.head }
           p.rewritten = r.rewrite and p.head == r.sha
           s = withPulls(s, [p])
         }
@@ -942,6 +941,18 @@ type Factory {
     }
     if (problem == "") { s.receiptSeq = journal.receiptSeq }
     {{state: s, problem}}
+  }
+
+  let refreshPulls(s: State!, work: String!, gh: Container = null): State! {
+    let latest = readPulls(s, gh)
+    if (s.workstream.phase == "intake" or work == "gate" or work == "kickback") {
+      let moved = changedPull(s, latest, work == "gate" and !s.workstream.reviewOnly)
+      if (moved != null) {
+        let since = if (s.workstream.phase == "intake") { "intake" } else { "Gate handoff" }
+        raise `${moved.branch} moved since ${since}. Steer to inspect the new head.`
+      }
+    }
+    withPulls(s, latest)
   }
 
   let readPulls(s: State!, gh: Container = null): [Pull!]! {

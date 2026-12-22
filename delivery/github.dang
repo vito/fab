@@ -29,8 +29,18 @@ type Receipt {
       return p
     }
     let pr = observed!
-    # Metadata readback never grants a lease on a different commit.
-    if (pr.state == "OPEN" and target.head != "") { pr.head = target.head }
+    # A readback cannot grant a new lease or retarget the assignment.
+    # Even a partial edit may have applied the requested base independently.
+    if (pr.state == "OPEN") {
+      if (target.head != "") { pr.head = target.head }
+      if (target.base != "" and pr.base != target.base) {
+        let i = fields.indexOf("base")
+        if (kind != "update" or i == null or digests[i!] != fieldDigest("base", pr.base)) {
+          pr.base = target.base
+          pr.baseOid = target.baseOid
+        }
+      }
+    }
     pr
   }
 }
@@ -164,6 +174,10 @@ let branchHead(c: Container!, p: Remote!): String! {
   ''')
 }
 
+let fieldDigest(field: String!, value: String!): String! {
+  directory.withNewFile(field, value).file(field).digest
+}
+
 # Hash requested fields independently: gh may write the title/base even
 # when no upload succeeds. The same image linked twice must have the same
 # hosted URL, so normalize each reference to its first occurrence.
@@ -182,7 +196,7 @@ let metadataDigests(r: Receipt!, base: String!, title: String!, body: String!, s
   }
   r.fields.map { field =>
     let value = if (field == "base") { base } else if (field == "title") { title } else { body }
-    directory.withNewFile(field, value).file(field).digest
+    fieldDigest(field, value)
   }
 }
 
