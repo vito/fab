@@ -5,6 +5,95 @@ import { test } from '../fixtures.mjs';
 // Delivery fixtures seeded by fab-dev/testdata/delivery_test.go.
 test.use({ demo: { settle: '2s', seed: 'delivery', manual: true } });
 
+test('Gate activity shows the checkpointed attempt, history only recorded rounds', async ({ browser, fab }) => {
+  const home = await browser.newPage({ baseURL: fab });
+  const detail = await browser.newPage({ baseURL: fab });
+  const states = home.locator('[data-card="charts"] .floor-states');
+  const gate = detail.locator('.stepper .step').filter({ hasText: 'Gate' });
+  const history = detail.locator('.rounds .round');
+  const check = async (activity, displayed, recorded) => {
+    await states.waitFor();
+    await gate.waitFor();
+    assert.deepEqual([await states.textContent(), await gate.locator('.step-round').allTextContents()],
+      [activity, displayed ? [`round ${displayed}`] : []]);
+    assert.equal(await history.count(), recorded);
+    if (recorded) assert.equal(await history.first().locator('summary b').textContent(), `Round ${recorded}`);
+  };
+  const reload = () => Promise.all([home.reload(), detail.reload()]);
+  for (const page of [home, detail]) {
+    page.setDefaultTimeout(8000);
+    await page.addInitScript(() => {
+      window.EventSource = class extends EventSource {
+        constructor(url) { super(url); window.feed = this; }
+      };
+    });
+  }
+  // Both pages read the real seeded checkpoint through their respective APIs.
+  await Promise.all([home.goto('/'), detail.goto('/ws/charts')]);
+  await check('Reviewing · R12', 12, 11);
+  assert.match(await history.first().innerText(), /BLOCK/);
+  const d = await (await detail.request.get('/v1/workstreams/charts')).json();
+  const list = await (await home.request.get('/v1/workstreams')).json();
+  const w = list.workstreams.find(w => w.id === 'charts');
+  assert.equal(w.round.gate, 11);
+  assert.equal(w.gateWork, undefined);
+
+  // Replay the handoff, including the gap with no running seats.
+  await home.route('**/v1/workstreams', route => route.fulfill({ json: { workstreams: [w] } }));
+  await detail.route('**/v1/workstreams/charts', route => route.fulfill({ json: d }));
+  const refresh = () => Promise.all([home, detail].map(page =>
+    page.evaluate(() => window.feed.dispatchEvent(new Event('transition')))));
+  d.agents = w.agents = [];
+  d.state.gateWork.agents = [];
+  await refresh();
+  await states.getByText('Review pending · R12').waitFor();
+  await detail.getByText('No agents yet.').waitFor();
+  await check('Review pending · R12', 12, 11);
+  d.agents = w.agents = [{ handle: 'editor', role: 'gate', name: 'r12/editor', state: 'RUNNING' }];
+  d.state.gateWork.agents = [{ handle: 'editor', waiting: true }];
+  await refresh();
+  await states.getByText('Reviewing · R12').waitFor();
+  await detail.getByText('r12/editor').first().waitFor();
+  await check('Reviewing · R12', 12, 11);
+  await reload();
+  await check('Reviewing · R12', 12, 11);
+
+  // An interrupted review returns to Build without consuming an attempt.
+  d.state.gateWork = null;
+  w.hasGateWork = false;
+  d.workstream.phase = w.phase = 'build';
+  await reload();
+  await check('Builder working · R4', 11, 11);
+
+  // A saved BLOCK can leave Gate highlighted, with the old agent still listed.
+  d.workstream.phase = w.phase = 'gate';
+  d.state.round.gate = w.round.gate = 12;
+  d.state.gates.push({ round: 12, verdict: 'BLOCK' });
+  w.openQuestions = 1;
+  await reload();
+  await check('Waiting for you · R12', 12, 12);
+
+  // No review number before the first checkpoint, or after a skipped review.
+  d.state.round.gate = w.round.gate = 0;
+  d.state.gates = w.gates = [];
+  w.openQuestions = 0;
+  d.agents = w.agents = [];
+  await reload();
+  await check('Review pending', 0, 0);
+  d.state.gateWork = { run: 'first', agents: [{ handle: 'finder', waiting: true }] };
+  w.hasGateWork = true;
+  d.agents = w.agents = [{ handle: 'finder', role: 'gate', state: 'RUNNING' }];
+  await reload();
+  await check('Reviewing · R1', 1, 0);
+  d.agents = w.agents = [];
+  delete d.state.gateWork;
+  delete w.hasGateWork;
+  d.workstream.phase = w.phase = 'deliver';
+  d.state.publication = w.publication = 'No code changes';
+  await reload();
+  await check('Opening PRs', 0, 0);
+});
+
 test('live delivery submissions and a demo stack through draft creation', async ({ browser, fab, screens }) => {
   const page = await browser.newPage({ baseURL: fab, timezoneId: 'UTC', viewport: { width: 1320, height: 960 } });
   const visit = path => page.goto(path, {waitUntil:'domcontentloaded'});
@@ -239,6 +328,7 @@ test('live delivery submissions and a demo stack through draft creation', async 
   await page.locator('.step-done .step-dot').nth(4).waitFor();
   assert.equal(await page.locator('.task-evidence a').count(), 2);
   assert.deepEqual(await page.locator('.step-label').allTextContents(), ['Intake','Build','Gate','Deliver','Done']);
+  assert.equal(await page.locator('.step').filter({ hasText: 'Gate' }).locator('.step-round').textContent(), `round ${stack.state.round.gate}`);
   await checkStepperEnd();
   await page.getByText('Show final report').click();
   await frame.getByText('Export orders', {exact:true}).waitFor();

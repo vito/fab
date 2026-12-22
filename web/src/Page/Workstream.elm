@@ -808,13 +808,13 @@ stateOf v =
         dec =
             D.map6 State
                 (listOf "prs" pullDec |> D.map (List.filter (\pr -> pr.number > 0)))
-                (D.oneOf [ D.field "round" (D.map2 Api.Rounds (int "build") (int "gate")), D.succeed { build = 0, gate = 0 } ])
+                Api.rounds
                 (D.map2 (++) (listOf "gates" gate) (listOf "incomplete" gate))
                 (listOf "answers" (D.map5 FindingAnswer (int "round") (int "finding") (str "status") (str "commit") (str "note")))
                 (D.oneOf [ D.field "report" (str "status"), D.succeed "" ])
                 (listOf "resultEvidence" D.string)
     in
-    D.decodeValue dec v |> Result.withDefault { prs = [], round = { build = 0, gate = 0 }, gates = [], answers = [], report = "", resultEvidence = [] }
+    D.decodeValue dec v |> Result.withDefault { prs = [], round = { build = 0, gate = 0, hasGateWork = False }, gates = [], answers = [], report = "", resultEvidence = [] }
 
 
 
@@ -1253,12 +1253,15 @@ stepper phase r withResults =
         at =
             List.indexedMap Tuple.pair order |> List.filter (\( _, p ) -> p == phase) |> List.head |> Maybe.map Tuple.first
 
+        gateRound =
+            Api.displayGateRound phase r
+
         roundOf p =
             if p == "build" && r.build > 0 then
                 "round " ++ String.fromInt r.build
 
-            else if p == "gate" && r.gate > 0 then
-                "round " ++ String.fromInt r.gate
+            else if p == "gate" && gateRound > 0 then
+                "round " ++ String.fromInt gateRound
 
             else
                 ""

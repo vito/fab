@@ -61,6 +61,8 @@ module Api exposing
     , Report
     , Requester
     , Rounds
+    , rounds
+    , displayGateRound
     , Rule
     , Rules
     , Scope
@@ -497,12 +499,28 @@ pull =
 type alias Rounds =
     { build : Int
     , gate : Int
+    , hasGateWork : Bool
     }
 
 
 rounds : Decoder Rounds
 rounds =
-    D.map2 Rounds (int "build") (int "gate")
+    D.map3 Rounds
+        (opt "round" (int "build") 0)
+        (opt "round" (int "gate") 0)
+        (D.oneOf [ D.field "hasGateWork" D.bool, opt "gateWork" (D.succeed True) False ])
+
+
+{-| Only a checkpoint means another attempt has started. Gate can also
+be waiting for an answer about the last recorded round.
+-}
+displayGateRound : String -> Rounds -> Int
+displayGateRound phase r =
+    if phase == "gate" && r.hasGateWork then
+        r.gate + 1
+
+    else
+        r.gate
 
 
 {-| ScopeLink describes a cross-scope blockedBy or context edge that brought
@@ -550,7 +568,7 @@ summary =
         |> andMap (int "prompts")
         |> andMap (opt "agents" (D.list agent) [])
         |> andMap (opt "prs" (D.list pull) [])
-        |> andMap (opt "round" rounds { build = 0, gate = 0 })
+        |> andMap rounds
         |> andMap (opt "gates" (D.list (D.map2 Tuple.pair (int "round") (str "verdict"))) [] |> D.map Dict.fromList)
         |> andMap (str "publication")
         |> andMap (bool "blocked")
