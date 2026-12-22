@@ -414,6 +414,9 @@ type State {
   # (round.repairGate) which ends at settlement.
   pendingKickback: Boolean! = false
   gateWork: GateWork = null
+  # Last registered journal until a verdict, even if the coordinator
+  # failed before it could return a structured review.
+  retryReview: RetryReview = null
   ownerRepair: OwnerRepair = null
   # An already-merged stack can bypass review or repair without an owner
   # delivery decision. Empty for ordinary delivery.

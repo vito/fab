@@ -1048,6 +1048,17 @@ let checkFactoryGateIncomplete(f: Dagger.Factory!): String! {
   assert { free.again and free.notes.any { n => n.contains("ignored") } }
 
   assert { r.questions[0]!.options == ["Rerun the gate"] }
+  # A coordinator failure before freeze has a registered journal but no
+  # review output. Retry that run's evidence without advancing the round.
+  let initial = inGate(f)
+  let launched = nextState(stepOf(f, initial, ev("tick"), `{"progress":{"run":"lost","base":"b0","scope":${f.gateScope(initial)},"decisions":"","briefing":"","environments":{},"again":true}}`))
+  let failed = nextState(stepOf(f, launched, ev("tick"), `{"error":"coordinator interrupted"}`))
+  let again = nextState(stepOf(f, failed, answerEv("Q-1", "Retry"), none))
+  assert(message: again) { f.gateScope(again).contains(`"carryFrom":"lost"`) and phaseOf(again) == "gate" }
+  let empty = stepOf(f, again, ev("tick"), `{"head":"h1","review":{"run":"empty","answered":0,"complete":false,"findings":[]}}`)
+  assert { parsed(empty).state.round.gate == 1 and parsed(empty).state.lastGate == null and phaseOf(nextState(empty)) == "failed" }
+  let afterEmpty = nextState(stepOf(f, nextState(empty), answerEv("Q-2", "Retry"), none))
+  assert { f.gateScope(afterEmpty).contains(`"carryFrom":"empty"`) }
   "Incomplete reviews require retry"
 }
 

@@ -66,7 +66,7 @@ patch('reviewer/recorder', '# Coordinator only, never a tool.', '''
       recordFinding("Probe", "Test", Severity.NIT, "Fix", true, ["agents-dev/readonly.dang"], [56], ["# A builder can publish with Committer while Contributor stays read-only."])
     } else {
       let severity = if (path.contains("block/")) { Severity.IMPORTANT } else { Severity.NIT }
-      classifyFinding([1, 2], 1, severity, true, "One issue")
+      classifyFinding(if (size == 4) { [1, 2, 3, 4] } else { [1, 2] }, 1, severity, true, "One issue")
     }
     let delay = if (path.contains("block/") or path.contains("/drift/") or path.contains("/remove-deliver/")) { "1" } else if (path.contains("/controls/")) { "12" } else if (size > 0) { "25" } else { "38" }
     let wait = container.from("alpine:3.22").withEnvVariable("RUN", Random.string).withExec(["sleep", delay]).stdout

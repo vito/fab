@@ -116,9 +116,15 @@ identity, e.g. `GET /findings?ref=atlas%2Fexport%401%3A2` for
    index journal entries from 1. `verifiedSources` maps one-based ruling
    inputs to those positions. `rulings` includes grouping, lead (zero for
    dismissal), classification and reasons. A `complete` entry's
-   `expectedFindings` counts that finder's distinct submissions before
+   `expectedFindings` counts that finder's distinct new submissions before
    citation checks, or all numbered inputs covered by the editor (including
    dismissals and merges). Older journals lack this field.
+4. On a retry, `carryFrom` names the preceding journal. Its discoveries form
+   a prefix of the retry journal: `origin.run`, `origin.round` and
+   `origin.position` point to the **original** submission, even across several
+   interruptions. `actor` and `at` are the original finder and timestamp.
+   Follow the new review's source positions for the current citation checks
+   and rulings, not the old editor numbers.
 
 ## Continue a conversation
 

@@ -22,6 +22,11 @@ Look at the verdict for the current head, not just the number of findings.
   Neither changes BLOCK or its evidence. **Abandon** opens the cleanup preview.
 - **INCOMPLETE** isn't a pass. Rerun the gate. If no finder finished, the step
   fails instead. Resuming a paused reviewer continues the same attempt.
+  Retrying the same assignment, stack and range brings forward all recorded
+  findings, even from stopped reviewers. A model change doesn't clear them.
+  The gate checks the evidence and rules on it again alongside fresh findings;
+  it doesn't reuse reviewer completion or spend a repair on an interruption.
+  A new assignment or changed snapshot leaves the older evidence in history.
 
 ## Operation-aware gate scoping
 

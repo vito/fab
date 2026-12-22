@@ -110,6 +110,36 @@ func TestReviewJournal(t *testing.T) {
 	if e := js[0].Entries[1]; e.Kind != "complete" || e.ExpectedFindings == nil || *e.ExpectedFindings != 1 {
 		t.Fatal(raw)
 	}
+	// Start twice across a restart, after an interrupted editor. An
+	// interrupted coordinator on the next retry mustn't lose either origin.
+	retry := func() grants {
+		st.Close()
+		open()
+		body := strings.Replace(subject(rand.Text()), `}`, `,"carryFrom":"`+g.Run+`"}`, 1)
+		request("POST", "", strings.Replace(body, "abc", "def", 1), 409)
+		var next grants
+		raw := request("POST", "", body, 200)
+		if request("POST", "", body, 200) != raw || json.Unmarshal([]byte(raw), &next) != nil {
+			t.Fatal("retry registration changed")
+		}
+		return next
+	}
+	first := g
+	g = retry()
+	post(g.Finders[0], issue, 200)
+	post(g.Finders[0], issue, 200)
+	post(g.Finders[0], `"kind":"candidates"`, 409)
+	second := g
+	g = retry()
+	request("POST", "/"+second.Run, `{"token":"`+second.Finders[1]+`",`+issue+`}`, 409)
+	var entries []submission
+	got := request("POST", "/"+g.Run, `{"token":"`+g.Coordinator+`","kind":"candidates"}`, 200)
+	if json.Unmarshal([]byte(got), &entries) != nil || len(entries) != 3 || entries[0].Origin.Run != first.Run || entries[1].Origin.Position != 3 || entries[2].Origin.Run != second.Run || entries[2].Origin.Position != 3 {
+		t.Fatal(got)
+	}
+	// Carried entries from a namesake don't earn fresh coverage.
+	post(g.Finders[0], done, 409)
+	post(g.Finders[0], `"kind":"attest","expectedFindings":0`, 200)
 	if p := js[0].Entries[2].Finding.Public; p == nil || p.Claim != "Visible claim" || p.Expected != "later" || js[0].Entries[0].Finding.Public != nil || strings.Count(raw, `"public"`) != 1 {
 		t.Fatal(raw)
 	}

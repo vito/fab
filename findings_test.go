@@ -105,6 +105,67 @@ func TestFindingSplitAndPartialMerge(t *testing.T) {
 	}
 }
 
+func TestFindingRetry(t *testing.T) {
+	st := findingFixture(t)
+	const partial = `"incomplete":[
+	 {"round":2,"head":"bbb","verdict":"INCOMPLETE","review":{"run":"two","findings":[
+	 {"number":1,"claim":"A","sources":[1]},{"number":2,"claim":"B","sources":[2]}]}},
+	 {"round":3,"head":"bbb","verdict":"INCOMPLETE","review":{"run":"three","findings":[
+	 {"number":1,"claim":"A","sources":[1]},{"number":2,"claim":"B","sources":[2]},
+	 {"number":3,"claim":"B again","sources":[3]},{"number":4,"claim":"C","sources":[4]}]}}]`
+	const verdict = `"gates":[{"round":4,"head":"bbb","verdict":"BLOCK","review":{"run":"four","complete":true,
+	 "verifiedSources":[1,2,3,4],"rulings":[{"findings":[4],"why":"already covered"}],"findings":[
+	 {"number":1,"claim":"A","severity":"IMPORTANT","sources":[1]},
+	 {"number":2,"claim":"B","severity":"CONCERN","sources":[2,3]}]}}]`
+	const two = `{"run":"two","round":2}`
+	const prefix = `{"origin":{"run":"two","round":2,"position":1},"actor":"one","finding":{"claim":"A"}},
+	 {"origin":{"run":"two","round":2,"position":2},"actor":"two","finding":{"claim":"B","reproduction":"first case"}}`
+	const three = `{"run":"three","round":3,"entries":[` + prefix + `,{},{}]}`
+	const four = `{"run":"four","round":4,"entries":[` + prefix + `,
+	 {"origin":{"run":"three","round":3,"position":3},"actor":"one","finding":{"claim":"B again","reproduction":"second case"}},
+	 {"origin":{"run":"three","round":3,"position":4},"actor":"two","finding":{"claim":"C"}}]}`
+	for run, body := range map[string]string{"two": two, "three": three, "four": four} {
+		if _, err := st.db.Exec(`INSERT INTO reviews VALUES(?,?,?,'',?)`, streamWS, run, run, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set := func(state string) {
+		if _, err := st.db.Exec(`UPDATE workstreams SET state=?`, `{`+state+`}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(partial)
+	if rows := queryFindings(t, st, "").Rows; len(rows) != 4 {
+		t.Fatalf("two replays counted as new submissions: %+v", rows)
+	}
+	// A tentative A+B merge must neither join their final identities nor
+	// leave a third issue outstanding when the completed retry splits them.
+	merged := strings.Replace(partial, `"claim":"A","sources":[1]},{"number":2,"claim":"B","sources":[2]`, `"claim":"tentative","sources":[1,2]`, 1)
+	set(merged + `,` + verdict)
+	if rows := queryFindings(t, st, "").Rows; len(rows) != 2 {
+		t.Fatalf("tentative merge changed open issues: %+v", rows)
+	}
+	set(partial + `,` + verdict)
+	if rows := queryFindings(t, st, "").Rows; len(rows) != 2 {
+		t.Fatalf("expected A and B once each: %+v", rows)
+	}
+	for _, id := range []string{"2:2", "3:2", "3:3", "4:2"} {
+		row := queryFindings(t, st, "ref="+streamWS+"@"+id).Rows[0]
+		if row.First != 2 || row.Status != "Open" || row.Claim != "B" || !strings.Contains(row.Last, "Round 4") || len(row.Tasks) != 0 {
+			t.Fatal(row)
+		}
+		for _, want := range []string{"first case", "second case", "R2/two", "R3/one", "INCOMPLETE", "BLOCK"} {
+			if !strings.Contains(row.Detail, want) {
+				t.Fatal(row.Detail)
+			}
+		}
+	}
+	row := queryFindings(t, st, "ref="+streamWS+"@3:4").Rows[0]
+	if row.Open || row.Status != "Dismissed" || !strings.Contains(row.Detail, "already covered") {
+		t.Fatal(row)
+	}
+}
+
 func TestLastPartialObservation(t *testing.T) {
 	st := findingFixture(t)
 	if _, err := st.db.Exec(`UPDATE workstreams SET state='{

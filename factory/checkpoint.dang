@@ -25,6 +25,31 @@ let dispatchLost(s: State!, original: Event!, error: String!): Step! {
   r
 }
 
+type RetryReview {
+  run: String!
+  key: String!
+}
+
+# Gate attempts and model choices can change without changing the review.
+# Include even the omitted layers, but not mutable PR titles.
+let reviewKey(s: State!, scope: GateScope!): String! {
+  let prior = rechecks(s, s.lastGate, scope)
+  JSON.encode({{
+    build: s.round.build, assignment: s.round.assignment, private: s.workstream.reviewOnly,
+    baseline: s.lastGate.round ?? 0, since: comparisonHead(s, scope, prior),
+    mode: scope.mode, base: scope.baseOverride, omitted: scope.omittedLayers.length,
+    oldHead: scope.rebaseOldHead, newHead: scope.rebaseNewHead,
+    stack: activeLayers(s).map { l =>
+      {{repo: l.repo, number: l.number, headRepo: l.headRepo, branch: l.branch, head: l.head, base: l.base, baseOid: l.baseOid}}
+    },
+  }})
+}
+
+let carryFrom(s: State!, scope: GateScope!): String! {
+  let retry = s.retryReview
+  if (retry != null and retry.key == reviewKey(s, scope)) { retry.run } else { "" }
+}
+
 # No journal keys here. The runner supplies them privately for this run.
 type GateWork {
   run: String! = ""
