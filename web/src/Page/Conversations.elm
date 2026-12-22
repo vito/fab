@@ -77,6 +77,10 @@ port draftStorageFailed : (() -> msg) -> Sub msg
 port revealChat : String -> Cmd msg
 
 
+-- Unlike an explicit Latest jump, live updates yield to review controls.
+port followChat : String -> Cmd msg
+
+
 port watchReply : Maybe ( String, Int, Int ) -> Cmd msg
 
 
@@ -149,7 +153,6 @@ type alias Questions =
     { drafts : Dict ReplyKey Answer
     , recorded : Dict String Recorded
     , cards : Needs.Model
-    , review : Proposals.Model
     , availability : Availability
     }
 
@@ -182,7 +185,7 @@ type alias Model =
     , review : Proposals.Model
     , reviewSerial : Int
     , parkedStarts : Dict String Proposals.Starts
-    , parkedAnswers : Dict String { drafts : Dict ReplyKey Answer, interrupted : Dict String Recorded }
+    , parkedInputs : Dict String { drafts : Dict ReplyKey Answer, interrupted : Dict String Recorded, edits : Dict Int Api.Proposal, seen : Dict Int String }
     , detail : Maybe ConversationDetail
     , detailError : String
     , generation : Int
@@ -191,6 +194,7 @@ type alias Model =
     , loadingDetail : Bool
     , pendingTurn : Int
     , atEnd : Bool
+    , reviewing : Bool
     }
 
 
@@ -216,7 +220,7 @@ init flags =
     , documentId = D.decodeValue (D.field "documentId" D.string) flags |> Result.withDefault ""
     , paths = Paths.init, search = Search.init, archived = False, organizing = Dict.empty
     , sequence = 0, sending = Dict.empty, errors = Dict.empty, models = [], modelSearch = Nothing, threads = Nothing, listError = ""
-    , review = Proposals.init, reviewSerial = 0, parkedStarts = Dict.empty, parkedAnswers = Dict.empty, preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, streamGeneration = 0, loadingList = False, loadingDetail = False, atEnd = True, pendingTurn = 0
+    , review = Proposals.init, reviewSerial = 0, parkedStarts = Dict.empty, parkedInputs = Dict.empty, preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, streamGeneration = 0, loadingList = False, loadingDetail = False, reviewing = False, atEnd = True, pendingTurn = 0
     }
 
 
@@ -272,7 +276,7 @@ type Msg
     | AnswerConfirmed Api.Note String
     | RefreshQuestions String
     | GotQuestion Int String (Result Api.Error Api.NoteHistory)
-    | JumpToDraft String
+    | JumpToDraft Int
     | Search Search.Msg
     | BackToResults
     | Latest String
@@ -337,14 +341,19 @@ park name starts m =
 
 resumeReview : String -> Model -> Proposals.Model
 resumeReview name m =
-    Dict.get name m.parkedStarts |> Maybe.withDefault Dict.empty |> Proposals.resume
+    let
+        review = Dict.get name m.parkedStarts |> Maybe.withDefault Dict.empty |> Proposals.resume
+    in
+    case Dict.get name m.parkedInputs of
+        Just inputs -> { review | edits = inputs.edits, seen = inputs.seen }
+        Nothing -> review
 
 
 reset : Model -> Model
 reset m =
     let
         cleared =
-            invalidate { m | active = Nothing, questionSerial = m.questionSerial + 1, recorded = Dict.empty, answers = Dict.empty, savingAnswer = Nothing, modelSearch = Nothing, paths = Paths.close m.paths, review = Proposals.init, detail = Nothing, detailError = "", pendingTurn = 0, atEnd = True }
+            invalidate { m | active = Nothing, questionSerial = m.questionSerial + 1, recorded = Dict.empty, answers = Dict.empty, savingAnswer = Nothing, modelSearch = Nothing, paths = Paths.close m.paths, review = Proposals.init, detail = Nothing, detailError = "", pendingTurn = 0, reviewing = False, atEnd = True }
     in
     case m.active of
         Just (Thread name) ->
@@ -374,10 +383,10 @@ reset m =
 
                 interrupted = Dict.foldl preserve Dict.empty m.recorded
                 parked =
-                    if Dict.isEmpty answers && Dict.isEmpty interrupted then Dict.remove name m.parkedAnswers
-                    else Dict.insert name { drafts = answers, interrupted = interrupted } m.parkedAnswers
+                    if Dict.isEmpty answers && Dict.isEmpty interrupted && Dict.isEmpty m.review.edits then Dict.remove name m.parkedInputs
+                    else Dict.insert name { drafts = answers, interrupted = interrupted, edits = m.review.edits, seen = m.review.seen } m.parkedInputs
             in
-            park name m.review.starts { cleared | parkedAnswers = parked }
+            park name m.review.starts { cleared | parkedInputs = parked }
 
         _ ->
             cleared
@@ -429,7 +438,7 @@ enterThread target turn old =
                                 fetch name next
 
                         Nothing ->
-                            ( { next | atEnd = True }, latest name )
+                            ( { next | reviewing = False, atEnd = True }, latest name )
 
         _ ->
             openTarget target turn old
@@ -447,9 +456,9 @@ openTarget target turn old =
                     fetch name
                         { m | active = Just target, review = resumeReview name m
                             , parkedStarts = Dict.remove name m.parkedStarts
-                            , answers = Dict.get name m.parkedAnswers |> Maybe.map .drafts |> Maybe.withDefault Dict.empty
-                            , recorded = Dict.get name m.parkedAnswers |> Maybe.map .interrupted |> Maybe.withDefault Dict.empty
-                            , parkedAnswers = Dict.remove name m.parkedAnswers
+                            , answers = Dict.get name m.parkedInputs |> Maybe.map .drafts |> Maybe.withDefault Dict.empty
+                            , recorded = Dict.get name m.parkedInputs |> Maybe.map .interrupted |> Maybe.withDefault Dict.empty
+                            , parkedInputs = Dict.remove name m.parkedInputs
                             , pendingTurn = turn, atEnd = turn <= 0 && selection name m == Nothing
                         }
 
@@ -554,7 +563,7 @@ update shared msg m =
 
                                 else
                                     ( { m | preview = Just frame }
-                                    , if m.atEnd then latest d.conversation.id else Cmd.none
+                                    , if m.atEnd then followChat d.conversation.id else Cmd.none
                                     )
 
                             Ok Nothing ->
@@ -764,13 +773,15 @@ update shared msg m =
 
         Reading name atEnd ->
             if m.active == Just (Thread name) then
-                ( { m | atEnd = atEnd }, Cmd.none )
+                -- Revealing a short document can itself scroll to the end.
+                -- Resume following only on Latest or a scroll away and back.
+                ( { m | atEnd = atEnd && not m.reviewing, reviewing = m.reviewing && atEnd }, Cmd.none )
 
             else
                 stay
 
-        JumpToDraft version ->
-            ( { m | atEnd = False }, revealChat ("draft-" ++ version) )
+        JumpToDraft slot ->
+            update shared (Review (Proposals.Fold slot False)) m
 
         -- Two inputs can arrive before the next animation frame. Merge
         -- against the model, not a selection captured by the old view.
@@ -789,7 +800,7 @@ update shared msg m =
                                 answer = Dict.get key m.answers |> Maybe.map answerBody |> Maybe.withDefault ""
                                 attempt = if withAnswer then Just ( m.reviewSerial + 1, key ) else Nothing
                             in
-                            if answerAvailability m /= Available || (withAnswer && answer == "") || not (reviewed m.review p) then
+                            if answerAvailability m /= Available || (withAnswer && answer == "") || not (Proposals.canSubmit m.review p) then
                                 stay
                             else
                                 update shared (Review (Proposals.Submit "accept" p)) { m | savingAnswer = attempt }
@@ -897,6 +908,18 @@ update shared msg m =
                             |> Tuple.mapFirst (\review -> park owner review.starts { m | reviewSerial = serial })
             in
             case action of
+                Proposals.Fold slot _ ->
+                    ( { next | atEnd = False, reviewing = True, pendingTurn = 0 }, revealChat (Proposals.target slot) )
+
+                Proposals.ReviewUpdate p ->
+                    update shared (JumpToDraft p.slot) next
+
+                Proposals.Edit p ->
+                    if Dict.member p.slot m.review.edits then
+                        ( next, Cmd.none )
+                    else
+                        update shared (JumpToDraft p.slot) next
+
                 Proposals.CheckAcceptance ->
                     fetch thread next
 
@@ -950,7 +973,7 @@ update shared msg m =
             ( { m | pendingTurn = 0 }, revealChat "chat-result" )
 
         Latest name ->
-            ( { m | pendingTurn = 0, atEnd = True }, latest name )
+            ( { m | pendingTurn = 0, reviewing = False, atEnd = True }, latest name )
 
         RelatedOpened name ->
             -- Moving or deleting a note doesn't change the thread summary.
@@ -1077,11 +1100,7 @@ show d m =
                 m.reviewSerial + 1
 
             ( review, poll ) =
-                if d.conversation.pending == 0 && Dict.isEmpty m.review.edits && Dict.isEmpty m.review.starts then
-                    ( Proposals.init, Cmd.none )
-
-                else
-                    Proposals.detail serial d.conversation.id (Maybe.map .proposals m.detail) d.proposals m.review
+                Proposals.detail serial d.conversation.id (Maybe.map .proposals m.detail) d.proposals m.review
         in
         ( { m | detail = Just d, detailError = "", preview = matchingPreview d m.preview, outgoing = Nothing
               , review = review, reviewSerial = serial
@@ -1096,8 +1115,11 @@ show d m =
               else if Maybe.map (\h -> not (hasHit h m.detail) && hasHit h (Just d)) (phraseSelection d.conversation.id m) == Just True then
                 revealChat "chat-match"
 
-              else if m.atEnd then
+              else if m.atEnd && m.detail == Nothing then
                 latest d.conversation.id
+
+              else if m.atEnd then
+                followChat d.conversation.id
 
               else
                 Cmd.none
@@ -1367,12 +1389,6 @@ view shared target m =
                                 ]
                   )
                 ]
-            , case m.detail of
-                Just d ->
-                    Html.map Review (Proposals.panel m.review d.proposals)
-
-                Nothing ->
-                    Ui.none
             ]
         ]
     }
@@ -1597,20 +1613,6 @@ threadView target m =
                 [ div [ class "chat-heading" ]
                     [ div [ class "row" ]
                         [ threadTitle c (Dict.get c.id m.titles) (if inTitle then hit else Nothing)
-                        , case List.filter (\p -> p.state == "pending" || Dict.member p.slot m.review.starts) d.proposals |> List.head of
-                            Just first ->
-                                Ui.btn "" [ id "proposal-toggle", attribute "aria-expanded" (if m.review.open then "true" else "false"), onClick (Review (if m.review.open then Proposals.Close else Proposals.Open first.version)) ]
-                                    [ text (Proposals.panelTitle c.pending) ]
-
-                            Nothing ->
-                                Ui.none
-                        , case Proposals.recovery m.review d.proposals of
-                            Just draft ->
-                                Ui.when (not m.review.open)
-                                    (Ui.btn "" [ onClick (Review (Proposals.Open draft.version)) ] [ text "Unsaved edits" ])
-
-                            Nothing ->
-                                Ui.none
                         ]
                     , div [ class "row small", attribute "role" "status" ]
                         [ status c
@@ -1628,6 +1630,7 @@ threadView target m =
                 , div [ class "chat-foot" ]
                     [ Ui.when (m.detailError /= "") (warning ("Showing last update. Refresh failed: " ++ m.detailError))
                     , progress (Dict.member (url target) m.sending || m.detailError /= "") d
+                    , Proposals.navigator JumpToDraft m.review d.proposals
                     , composer target m
                     ]
                 ]
@@ -1861,12 +1864,6 @@ clearRecovery n questionRev answer m =
     { m | answers = List.foldl clear m.answers (Maybe.map .proposals m.detail |> Maybe.withDefault []) }
 
 
-reviewed : Proposals.Model -> Api.Proposal -> Bool
-reviewed review p =
-    Dict.get p.slot review.inlineSeen == Just p.version
-        && (not review.open || Dict.get p.note.id review.seen == Just p.version)
-
-
 draftControls : Questions -> Api.Proposal -> ReplyKey -> Html Msg
 draftControls questions p key =
     let
@@ -1882,28 +1879,26 @@ draftControls questions p key =
                 , onInput (AnswerContext key p.slot)
                 ] []
     in
-    if not (reviewed questions.review p) then
-        Ui.btn "" [ onClick (Review (Proposals.Open p.version)) ] [ text "Review update ↑" ]
-    else
-        Keyed.node "div" []
-            [ ( group, Html.fieldset [ disabled (questions.availability /= Available) ]
-                  [ div [ class "small" ]
-                        [ text ("Save answer records this question under /" ++ path ++ " and then answers it. This can steer or reopen work. No chat message.") ]
-                  , Needs.labeledChoices "Save answer" group (if n.options == [] then [] else n.options ++ [ "" ]) n.recommended (Maybe.map .pick selected)
-                        (PickAnswer key p.slot) field (SaveQuestion key True) (answerBody answer == "")
-                  , div [ class "row" ]
-                        [ Ui.btn "" [ onClick (SaveQuestion key False) ] [ text "Save question for later" ]
-                        , span [ class "small" ] [ text (if n.blocking then "Blocks this task until answered" else "Nonblocking") ]
-                        ]
-                  , case questions.availability of
-                        SavingQuestion active ->
-                            Ui.when (version == active) (div [ class "small muted" ] [ text "Saving question and answer…" ])
-                        Unavailable message -> div [ class "small muted" ] [ text message ]
-                        Available -> Ui.none
-                  , Dict.get n.id questions.review.errors |> Maybe.map warning |> Maybe.withDefault Ui.none
-                  ]
-              )
-            ]
+    Keyed.node "div" []
+        [ ( group, Html.fieldset [ disabled (questions.availability /= Available) ]
+              [ div [ class "small" ]
+                    [ text ("Save answer records this question under /" ++ path ++ " and then answers it. This can steer or reopen work. No chat message.") ]
+              , Ui.when (List.isEmpty n.options && n.recommended /= "")
+                    (div [ class "hint" ] [ text ("Recommended: " ++ n.recommended) ])
+              , Needs.labeledChoices "Save answer" group (if n.options == [] then [] else n.options ++ [ "" ]) n.recommended (Maybe.map .pick selected)
+                    (PickAnswer key p.slot) field (SaveQuestion key True) (answerBody answer == "")
+              , div [ class "row" ]
+                    [ Ui.btn "" [ onClick (SaveQuestion key False) ] [ text "Save question for later" ]
+                    , span [ class "small" ] [ text (if n.blocking then "Blocks this task until answered" else "Nonblocking") ]
+                    ]
+              , case questions.availability of
+                    SavingQuestion active ->
+                        Ui.when (version == active) (div [ class "small muted" ] [ text "Saving question and answer…" ])
+                    Unavailable message -> div [ class "small muted" ] [ text message ]
+                    Available -> Ui.none
+              ]
+          )
+        ]
 
 
 -- Never infer acceptance from refreshed detail. Only the response to the
@@ -2150,7 +2145,7 @@ committed : ConversationDetail -> List Api.Transcript -> Maybe Api.ConversationH
 committed d messages hit review answers current cards availability =
     let
         editing = not (Dict.isEmpty review.edits)
-        questions = Questions answers current cards review availability
+        questions = Questions answers current cards availability
         name = d.conversation.id
         proposals = d.proposals
         links = d.related
@@ -2213,41 +2208,30 @@ committed d messages hit review answers current cards availability =
             let
                 awaiting = availability == SavingQuestion p.acceptedFrom
                 earlier = if awaiting then [] else earlierReplies p
-                reference = Html.map Review (Proposals.reference editing p)
+                answer = Maybe.map (draftControls questions p) (replyKey p)
+                extra =
+                    div []
+                        [ div [] earlier
+                        , if awaiting then
+                            div [ class "small muted" ] [ text "Question saved. Waiting for confirmation before answering…" ]
+                          else if p.note.kind == "QUESTION" && latestQuestion p.note.id == Just p then
+                            recordedControls editing questions (Just p.note) p.note.id
+                          else
+                            Ui.none
+                        , if p.state == "pending" && p.note.kind == "QUESTION" && p.base == Nothing && p.prerequisite /= "" then
+                            case List.filter (\t -> t.note.id == p.prerequisite && t.state == "pending") proposals |> List.head of
+                                Just parent ->
+                                    div [ class "small" ]
+                                        [ text "Accept the TASK first without starting it. Then save your answer here or keep the question for later. "
+                                        , Ui.btn "" [ onClick (JumpToDraft parent.slot) ] [ text ("Review TASK /" ++ parent.note.id) ]
+                                        ]
+
+                                Nothing -> Ui.none
+                          else
+                            Ui.none
+                        ]
             in
-            if p.operation /= Api.Draft then
-                reference
-            else
-                Html.section
-                    [ class "chat-document", id ("draft-" ++ p.version), attribute "tabindex" "-1"
-                    , attribute "data-draft" p.note.id
-                    ]
-                    [ reference
-                    , Lazy.lazy Proposals.document p
-                    , div [] earlier
-                    , case replyKey p of
-                        Just key ->
-                            draftControls questions p key
-
-                        Nothing ->
-                            if awaiting then
-                                div [ class "small muted" ] [ text "Question saved. Waiting for confirmation before answering…" ]
-                            else if p.note.kind == "QUESTION" && latestQuestion p.note.id == Just p then
-                                recordedControls editing questions (Just p.note) p.note.id
-                            else
-                                Ui.none
-                    , if p.state == "pending" && p.note.kind == "QUESTION" && p.base == Nothing && p.prerequisite /= "" then
-                        case List.filter (\t -> t.note.id == p.prerequisite && t.state == "pending") proposals |> List.head of
-                            Just parent ->
-                                div [ class "small" ]
-                                    [ text "Accept the TASK first without starting it. Then save your answer here or keep the question for later. "
-                                    , Ui.btn "" [ onClick (Review (Proposals.Open parent.version)) ] [ text ("Review TASK /" ++ parent.note.id) ]
-                                    ]
-
-                            Nothing -> Ui.none
-                      else
-                        Ui.none
-                    ]
+            Proposals.document Review review p answer extra
 
         anchored =
             messages |> List.concatMap .blocks |> List.filterMap (.activity >> proposalVersion)
@@ -2258,8 +2242,8 @@ committed d messages hit review answers current cards availability =
         fallback turn p =
             if not (List.member turn p.turns) then
                 Nothing
-            else if p.operation == Api.Draft && List.maximum p.turns /= Just turn then
-                Just (Ui.btn "ghost" [ class "draft-jump", onClick (JumpToDraft p.version) ]
+            else if List.maximum p.turns /= Just turn then
+                Just (Ui.btn "ghost" [ class "draft-jump", onClick (JumpToDraft p.slot) ]
                     [ text ("Earlier draft · see later version at /" ++ p.note.id ++ " ↓") ])
             else if List.member p.version anchored then
                 Nothing

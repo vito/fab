@@ -527,8 +527,9 @@ document.addEventListener('keydown', e => {
       // and time across controls. Keyboard clicks have no pointer detail.
       let reviewClick;
       document.addEventListener("click", function (e) {
-        if (!e.detail || !e.target.closest?.(".proposal-panel button, button.proposal-ref, #proposal-toggle")) return;
         const previous = reviewClick;
+        reviewClick = null;
+        if (!e.detail || !e.target.closest?.(".chat-document button, button.proposal-ref")) return;
         reviewClick = { x: e.clientX, y: e.clientY, at: e.timeStamp };
         if (e.detail > 1 || (previous && e.timeStamp - previous.at < 600 &&
             Math.hypot(e.clientX - previous.x, e.clientY - previous.y) < 12)) {
@@ -620,6 +621,27 @@ document.addEventListener('keydown', e => {
       }
       app.ports.watchReply.subscribe(watchReply);
 
+      // Don't scroll an approval out from under a pointer or a keyboard
+      // reviewer. Check on both sides of the paint: a live update can move
+      // or disable the control, and focus can arrive after the request.
+      app.ports.followChat.subscribe(function (name) {
+        const history = document.getElementById('history-' + name);
+        const reviewing = () => {
+          if (history.querySelector('.chat-document :is(button, input, select, textarea, summary, a[href], label):hover')) return true;
+          const focus = document.activeElement;
+          if (!history.contains(focus) || !focus.closest('.chat-document')) return false;
+          if (!focus.matches('.draft-heading')) return true;
+          // A reference jump focuses the heading. Once the reader scrolls
+          // back to Latest it may still have focus far above the viewport.
+          const heading = focus.getBoundingClientRect(), view = history.getBoundingClientRect();
+          return heading.bottom > view.top && heading.top < view.bottom;
+        };
+        if (!history || reviewing()) return;
+        requestAnimationFrame(() => {
+          if (history.isConnected && !reviewing()) history.scrollTop = history.scrollHeight;
+        });
+      });
+
       // After Elm paints, reveal the match through both disclosure levels
       // and any nested scrollers (e.g. a long result inside the history).
       app.ports.revealChat.subscribe(function (id) {
@@ -630,7 +652,15 @@ document.addEventListener('keydown', e => {
             if (node.tagName === 'DETAILS') node.open = true;
           }
           target.focus({ preventScroll: true });
-          target.scrollIntoView({ block: 'center' });
+          if (target.matches('.draft-heading')) {
+            // Scroll the history, not the phone page (where the sticky
+            // navigation would cover the folded row and hide Latest).
+            const history = target.closest('.chat-history');
+            history.scrollTop += target.getBoundingClientRect().top - history.getBoundingClientRect().top - 24;
+            target.closest('.chat-thread').scrollIntoView({ block: 'nearest' });
+          } else {
+            target.scrollIntoView({ block: 'center' });
+          }
         });
       });
 

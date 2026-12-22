@@ -135,7 +135,7 @@ test('review and follow-up findings', async ({ browser, fab, screens }) => {
   await post(path + '/proposals', { turn: 1, finding, note });
   await page.goto('/conversations/' + conversation.id);
   assert.equal(await page.locator('.mine code a').getAttribute('href'), ws);
-  await page.getByText('Proposals · 1').click();
+  await page.locator('.chat-foot .proposal-ref').click();
   await page.getByRole('button', { name: 'Accept', exact: true }).click();
   await page.getByRole('link', {name:/Accepted TASK/}).waitFor();
   await page.locator('.chat-related > summary').click();

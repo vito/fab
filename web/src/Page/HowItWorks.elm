@@ -16,7 +16,6 @@ import NoteRef
 import NoteView
 import NoteReader
 import Page.Conversations as Chat
-import Proposals
 import Process
 import Svg
 import Svg.Attributes as S
@@ -328,20 +327,25 @@ conversation m =
                 { init | proposal = task, accepted = True, answer = m.answer }
             else
                 { m | accepted = True }
+        preview =
+            case m.edit of
+                Just draft ->
+                    [ Html.input [ class "input", attribute "aria-label" "Task title", Html.Attributes.value draft, Html.Events.onInput (\s -> { m | edit = Just s }) ] []
+                    , div [ class "row" ]
+                        [ Ui.btn "primary" [ disabled (String.trim draft == ""), onClick { m | proposal = { task | text = String.trim draft }, edit = Nothing } ] [ text "Save draft" ]
+                        , Ui.btn "ghost" [ onClick { m | edit = Nothing } ] [ text "Cancel" ] ] ]
+                Nothing ->
+                    [ div [ class "proposal-text" ] (NoteReader.fullContent True 0 task)
+                    , Ui.when restart (div [ class "small muted" ] [ text ("New title clears run history · keeps " ++ m.answer) ])
+                    , div [ class "row" ]
+                        [ Ui.btn "primary" [ onClick accept ] [ text (if restart then "Accept & restart preview" else "Accept") ]
+                        , Ui.btn "" [ onClick { m | edit = Just task.text } ] [ text "Edit" ] ] ]
+
         proposal =
-            Proposals.presentation task "local" "Proposed note"
-                (case m.edit of
-                    Just draft ->
-                        [ Html.input [ class "input", attribute "aria-label" "Task title", Html.Attributes.value draft, Html.Events.onInput (\s -> { m | edit = Just s }) ] []
-                        , div [ class "row" ]
-                            [ Ui.btn "primary" [ disabled (String.trim draft == ""), onClick { m | proposal = { task | text = String.trim draft }, edit = Nothing } ] [ text "Save draft" ]
-                            , Ui.btn "ghost" [ onClick { m | edit = Nothing } ] [ text "Cancel" ] ] ]
-                    Nothing ->
-                        [ Proposals.diff Nothing task
-                        , Ui.when restart (div [ class "small muted" ] [ text ("New title clears run history · keeps " ++ m.answer) ])
-                        , div [ class "row" ]
-                            [ Ui.btn "primary" [ onClick accept ] [ text (if restart then "Accept & restart preview" else "Accept") ]
-                            , Ui.btn "" [ onClick { m | edit = Just task.text } ] [ text "Edit" ] ] ]
+            Html.article [ class "card proposal" ]
+                (div [ class "small muted" ] [ text "Proposed note" ]
+                    :: NoteRef.pair task.kind ("/" ++ task.id)
+                    :: preview
                 )
     in
     div [ class "exchange" ]

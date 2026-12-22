@@ -2,6 +2,7 @@
 // timing and failure cases. One mobile check also delays and expands the board.
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { randomUUID } from 'node:crypto';
 import { test } from '../fixtures.mjs';
 
 // Conversations seeded by fab-dev/testdata/conversation_test.go. Back and
@@ -9,6 +10,162 @@ import { test } from '../fixtures.mjs';
 test.use({
   demo: { settle: '4s', seed: 'conversations' },
   launchOptions: { ignoreDefaultArgs: ['--disable-back-forward-cache'] },
+});
+
+test('keyboard focus cannot transfer to another proposal on live revision', async ({ browser, fab }) => {
+  const page = await browser.newPage({ baseURL: fab });
+  const { conversation } = await (await page.request.post('/v1/conversations', {data:{text:'Compare alternatives'}})).json();
+  const path = `/v1/conversations/${conversation.id}`;
+  await page.request.post(path + '/pause', {data:{}});
+  const notes = ['first', 'second'].map(name => ({id:'anchored/' + name, kind:'TASK', text:'Review ' + name}));
+  const initial = [];
+  for (const note of notes) {
+    const response = await page.request.post(path + '/proposals', {data:{turn:1, note}});
+    assert(response.ok(), await response.text());
+    initial.push(await response.json());
+  }
+  // Only the transcript is synthetic. The original call loses its current
+  // anchor when the chief replaces its draft; the other call stays put.
+  await page.route('**' + path, async route => {
+    const response = await route.fetch();
+    const detail = await response.json();
+    detail.messages.push({role:'ASSISTANT', blocks:initial.map(({version}, i) => ({
+      kind:'TOOL_CALL', toolName:'proposeNote', callId:String(i),
+      activity: detail.proposals[i].version === version ? {proposal:version} : undefined,
+    }))});
+    await route.fulfill({response, json:detail});
+  });
+  const writes = [];
+  page.on('request', req => { if (req.method() === 'POST') writes.push(req.url()); });
+  await page.goto(path.slice(3));
+  const first = page.locator('[data-draft="anchored/first"]');
+  const second = page.locator('[data-draft="anchored/second"]');
+  const accept = first.getByRole('button', {name:'Accept', exact:true});
+  await accept.focus();
+  assert(await accept.evaluate(el => el === document.activeElement));
+  const proposed = await page.request.post(path + '/proposals', {data:{turn:1, version:initial[0].version,
+    note:{...notes[0], text:'Revised first'}}});
+  assert(proposed.ok(), await proposed.text());
+  const reviewUpdate = first.getByText('Review update ↑');
+  await reviewUpdate.waitFor();
+  assert.equal(await page.locator('.chat-message [data-draft]').count(), 1);
+  assert.equal(await accept.count(), 0);
+  assert(!await second.evaluate(el => el.contains(document.activeElement)));
+  await page.keyboard.press('Enter');
+  const proposals = async () => (await page.request.get(path + '/proposals')).json();
+  const states = async () => (await proposals()).map(p => p.state);
+  assert.deepEqual(await states(), ['pending', 'pending']);
+  assert.deepEqual(writes, []);
+
+  await second.getByRole('button', {name:'Dismiss'}).click();
+  await second.locator('.proposal-receipt').waitFor();
+  assert.deepEqual(await states(), ['pending', 'dismissed']);
+  await reviewUpdate.press('Enter');
+  await accept.press('Enter');
+  await first.getByRole('link', {name:/Accepted TASK/}).waitFor();
+  assert.deepEqual(await states(), ['accepted', 'dismissed']);
+  const [saved] = await proposals();
+  assert.equal(saved.acceptedFrom, (await proposed.json()).version);
+  assert.equal(saved.note.text, 'Revised first');
+});
+
+function atLatest() {
+  const h = document.querySelector('.chat-history');
+  return h && h.scrollTop > 0 && h.scrollTop + h.clientHeight >= h.scrollHeight - 1;
+}
+
+test('live follow pauses during review and resumes on return to Latest', async ({ browser, fab }) => {
+  const page = await browser.newPage({ baseURL: fab, viewport: { width: 1280, height: 840 } });
+  const { conversation } = await (await page.request.post('/v1/conversations', {data:{text:'Compare alternatives'}})).json();
+  const path = `/v1/conversations/${conversation.id}`;
+  await page.request.post(path + '/pause', {data:{}});
+  const propose = async name => {
+    const note = {id:'append/' + name, kind:'TASK', text:'Review ' + name + '\n\n' + 'Requirements.\n\n'.repeat(15)};
+    const res = await page.request.post(path + '/proposals', {data:{turn:1, note}});
+    assert(res.ok(), await res.text());
+    await page.locator(`[data-draft="${note.id}"]`).waitFor();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  };
+  await page.goto(path.slice(3));
+  await propose('first');
+  const accept = page.locator('[data-draft="append/first"]').getByRole('button', {name:'Accept', exact:true});
+  await page.getByRole('button', {name:'Latest ↓'}).click();
+  await accept.hover();
+  await propose('second');
+  assert(!await page.evaluate(atLatest));
+  await accept.click();
+  await page.locator('.proposal-receipt').waitFor();
+  const saved = await (await page.request.get(path + '/proposals')).json();
+  assert.deepEqual(saved.map(p => p.state), ['accepted', 'pending']);
+  await page.getByRole('button', {name:'Latest ↓'}).click();
+  const next = page.locator('[data-draft="append/second"]').getByRole('button', {name:'Accept', exact:true});
+  await page.mouse.move(0, 0);
+  await next.focus();
+  await propose('third');
+  assert(await next.evaluate(el => el === document.activeElement));
+  assert(!await page.evaluate(atLatest));
+  await page.getByRole('button', {name:'Latest ↓'}).click();
+  await page.waitForFunction(atLatest);
+
+  // Scrolling away from a reference jump and back to the end opts into
+  // following again, even though the old navigation target retains focus.
+  await page.locator('.proposal-ref').first().press('Enter');
+  const heading = page.locator('[data-draft="append/second"] .draft-heading:focus');
+  await heading.waitFor();
+  const viewport = await page.locator('.chat-history').boundingBox();
+  await page.mouse.move(viewport.x + viewport.width - 100, viewport.y + 80);
+  await page.mouse.wheel(0, 5000);
+  await page.waitForFunction(atLatest);
+  assert(await heading.evaluate(el => el.getBoundingClientRect().bottom < el.closest('.chat-history').getBoundingClientRect().top));
+  await propose('fourth');
+  assert(await page.evaluate(atLatest));
+});
+
+test('proposal metadata before approval and in historical snapshots', async ({ browser, fab }) => {
+  const page = await browser.newPage({ baseURL: fab });
+  const post = async (path, data) => {
+    const res = await page.request.post(path, { data });
+    assert(res.ok(), await res.text());
+    return res;
+  };
+  for (const id of ['schedule', 'audit']) await post('/v1/notes', { kind: 'TASK', id, text: id });
+  const note = {kind:'TASK', id:'schedule/old', text:'Archive draft'};
+  const report = 'initial schedule';
+  const manifest = {note, files:[{name:'report.txt', size:report.length, caption:'Original report'}]};
+  await post(`/v1/note-uploads/${randomUUID()}`, Buffer.from(JSON.stringify(manifest) + '\n' + report));
+  const { conversation } = await (await post('/v1/conversations', {text:'Plan the schedule'})).json();
+  const path = `/v1/conversations/${conversation.id}`;
+  await post(path + '/pause', {});
+  const question = {kind:'QUESTION', id:'schedule/date', text:'Which date?', blockedBy:['audit'], blocking:true, recommended:'Use last week'};
+  const { version } = await (await post(path + '/proposals', {turn:1, note:question})).json();
+  await post(path + '/proposals', {turn:1, version, note:{...question, recommended:'Use this week'}});
+  await post(path + '/proposals', {turn:1, operation:'deletion', note:{id:note.id}, reason:'Old schedule'});
+  await page.goto(path.slice(3));
+  const card = page.locator('[data-draft="schedule/date"]');
+  const later = card.getByText('Save question for later');
+  await later.waitFor();
+  assert.match(await card.innerText(), /Blocked by: audit[^]*Save answer[^]*Blocks this task until answered/);
+  assert.match(await card.locator('fieldset').innerText(), /Use this week/);
+  assert.equal(await card.getByLabel('Answer', {exact:true}).inputValue(), '');
+  await card.getByText('Details', {exact:true}).click();
+  const details = card.locator('.draft-details');
+  assert.match(await details.innerText(), /Use this week/);
+  await details.getByText('Previous draft').click();
+  assert.match(await details.innerText(), /Use last week/);
+  await later.click();
+  await card.getByRole('link', {name:/Accepted QUESTION/}).waitFor();
+  const saved = (await (await page.request.get('/v1/notes/schedule%2Fdate')).json()).note;
+  assert.deepEqual(saved.blockedBy, ['audit']);
+  assert.equal(saved.recommended, 'Use this week');
+
+  const source = page.locator('[data-draft="schedule/old"]');
+  await source.getByText('Source note').click();
+  const file = source.locator('.note-file');
+  assert.match(await file.innerText(), /report.txt[^]*Original report/);
+  assert.equal(await file.locator('a').count(), 0);
+  await page.goto('/notes#note=schedule%2Fold');
+  const url = await page.getByRole('link', {name:'Download report.txt'}).getAttribute('href');
+  assert.equal(await (await page.request.get(url)).text(), report);
 });
 
 test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens }) => {
@@ -775,25 +932,32 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   const backupLink = page.locator('.chat-link').filter({ hasText: 'weekly snapshots?' });
   await exportsLink.getByText('2 pending').click();
   await backupLink.getByText('1 pending').waitFor();
-  const panel = page.locator('.proposal-panel');
-  const taskCard = panel.locator('[data-path="atlas/export"]');
-  await history.getByRole('button', {name:/TASK .*Review/}).click();
+  const refs = page.locator('.chat-foot .proposal-refs');
+  const pendingRefs = refs.locator('.proposal-ref:not(.recovery)');
+  const documents = history.locator('[data-draft]');
+  const draftCard = path => history.locator(`[data-draft="${path}"]`);
+  const reference = path => refs.locator('.proposal-ref').filter({ has: page.getByText('/' + path, { exact: true }) });
+  const pendingCount = count => page.waitForFunction(n => document.querySelectorAll('.chat-foot .proposal-ref:not(.recovery)').length === n, count);
+  const taskCard = draftCard('atlas/export');
+  await pendingCount(2);
+  await reference('atlas/export').press('Enter');
+  await taskCard.locator('.draft-heading:focus').waitFor();
   await taskCard.getByText('Revision of r1').waitFor();
   assert.match(await taskCard.innerText(), /− atlas\/import/);
   assert.match(await taskCard.innerText(), /− Include all fields/);
   assert(await taskCard.evaluate(el => el.contains(document.activeElement)));
-  assert((await panel.boundingBox()).x > (await history.boundingBox()).x + 300);
+  assert.equal(await page.locator('.proposal-panel, #proposal-toggle').count(), 0);
   await shot('proposals-desktop');
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.waitForSelector('html[data-variant="dark"]');
   await page.setViewportSize({ width: 375, height: 812 });
-  assert.equal(await panel.evaluate(el => getComputedStyle(el).position), 'fixed');
-  assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
-  await shot('proposals-drawer');
-  await button('Close ×').click();
+  assert(await refs.evaluate(el => el.scrollWidth <= el.clientWidth));
+  assert(await history.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await shot('proposals-phone');
+  await taskCard.getByText('Collapse').click();
+  await taskCard.locator('.draft-heading[aria-expanded=false]:focus').waitFor();
   await page.setViewportSize({ width: 1280, height: 840 });
   await page.emulateMedia({ colorScheme: 'light' });
-  await button('Proposals · 2').click();
   // A second reviewer changes the draft without changing the count.
   const exportsID = new URL(page.url()).pathname.split('/').pop();
   const proposalsURL = `${api}/${exportsID}/proposals`;
@@ -802,15 +966,18 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     version: pending.version, note: { ...pending.note, text: 'Changed title\n' + 'Requirement\n'.repeat(92) },
   } });
   assert.equal(changed.status(), 200);
+  await taskCard.getByText('Draft changed').waitFor();
+  assert.equal(await taskCard.locator('.draft-review').count(), 0);
+  await reference('atlas/export').press('Enter');
   await taskCard.getByText('Review update ↑').waitFor();
   assert.equal(await taskCard.getByText('Accept', { exact: true }).count(), 0);
   await taskCard.getByText('Review update ↑').click();
   await page.waitForFunction(() => {
-    const heading = document.querySelector('.proposal .row');
+    const heading = document.querySelector('.draft-heading');
     return heading === document.activeElement && heading.getBoundingClientRect().top >= 0;
   });
   assert((await taskCard.getByText('Accept', { exact: true }).boundingBox()).y > 840);
-  await taskCard.getByText('Edit').click();
+  await taskCard.getByText('Edit', { exact: true }).click();
   const noteText = taskCard.getByLabel('Note text');
   const restoredHeight = await height(noteText);
   await checkGrowth(noteText);
@@ -827,12 +994,12 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await backupLink.click();
   await history.getByText(/weekly snapshots\?/).waitFor();
   await reload();
-  await button('Proposals · 1').click();
+  await pendingCount(1);
   await button('Dismiss').click();
-  await history.locator('.proposal-ref').filter({hasText:'Dismissed /'}).waitFor();
+  await history.locator('.proposal-receipt').filter({hasText:'Dismissed /'}).waitFor();
   await backupLink.locator('.proposal-count').waitFor({ state: 'detached' });
   await exportsLink.getByText('2 pending').click();
-  await button('Proposals · 2').click();
+  await pendingCount(2);
   await taskCard.locator('.proposal-text').getByText(/Keep the totals/).waitFor();
   const exportNote = async () => (await page.request.get('/v1/notes/atlas%2Fexport')).json();
   assert.equal((await exportNote()).history.length, 1);
@@ -846,6 +1013,25 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     window.reply.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) }));
   });
   await history.getByText('Checking returns…').waitFor();
+  // A long, unannounced continuation hides both documents, not their paths.
+  const stream = count => page.evaluate(n => {
+    const frame = { base: 3, tools: 0, blocks: [{ kind: 'TEXT', text: 'Checking returns…\n\n' + 'More on refunds.\n\n'.repeat(n) }] };
+    window.reply.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) }));
+  }, count);
+  await stream(60);
+  await button('Latest ↓').click();
+  await page.waitForFunction(() => [...document.querySelectorAll('.chat-document')].every(el =>
+    el.getBoundingClientRect().bottom < document.querySelector('.chat-history').getBoundingClientRect().top));
+  assert.equal(await pendingRefs.count(), 2);
+  await box.fill('Not sent');
+  await pendingRefs.first().press('Enter');
+  await taskCard.locator('.draft-heading:focus').waitFor();
+  await stream(80);
+  await history.locator('.chat-preview p').nth(80).waitFor();
+  assert(await taskCard.evaluate(el => el.getBoundingClientRect().top >= el.closest('.chat-history').getBoundingClientRect().top));
+  await button('Latest ↓').click();
+  assert.equal(await box.inputValue(), 'Not sent');
+  await box.fill('');
   await rename.click();
   await titleInput.fill('Exports and returns');
   await titleInput.press('Enter');
@@ -861,7 +1047,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   assert.equal((await exportNote()).history.length, 2);
   assert.deepEqual((await exportNote()).note.blockedBy, []);
   await button('Dismiss').click();
-  await history.locator('.proposal-ref').filter({hasText:'Dismissed /'}).waitFor();
+  await history.locator('.proposal-receipt').filter({hasText:'Dismissed /'}).waitFor();
   await history.getByText(/Demo chief · turn 2/).waitFor();
   await reload();
   await toggleRelated.click();
@@ -903,7 +1089,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await page.locator('[data-start="atlas/export"]').click();
   assert.equal(await page.getByLabel('Brief', { exact: true }).inputValue(), reviewed);
   assert.deepEqual(otherWrites, []);
-  console.log('✔ independent counts, desktop and drawer, metadata diff, edit and reload, accept during chat, dismiss, prefill only');
+  console.log('✔ independent counts, desktop and phone, metadata diff, edit and reload, accept during chat, dismiss, prefill only');
 
   const postJSON = async (path, data, headers) => {
     const res = await page.request.post(path, { data, headers });
@@ -935,7 +1121,10 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     await postJSON(path + '/pause', {});
     for (const note of notes) await postJSON(path + '/proposals', { turn: 1, note });
     await visit('/conversations/' + conversation.id);
-    await button('Proposals · ' + notes.length).click();
+    await pendingCount(notes.length);
+    assert.deepEqual(await pendingRefs.locator('.note-path').allTextContents(), notes.map(n => '/' + n.id));
+    await pendingRefs.first().press('Enter');
+    await draftCard(notes[0].id).locator('.draft-heading:focus').waitFor();
     return path + '/proposals';
   };
   // Race the *displayed* version, not the next detail poll. A conflict
@@ -950,16 +1139,18 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     await route.continue();
   }, { times: 1 });
   await acceptStart.click();
-  await panel.getByText(/proposal changed/).waitFor();
+  await history.getByText(/proposal changed/).waitFor();
   await button('Review update ↑').click();
   assert.deepEqual(otherWrites, []);
   assert.equal((await page.request.get('/v1/workstreams/orders%2Fsummary')).status(), 404);
   // Markdown can silently consume log lines as reference definitions.
   // Inspect the exact launch instructions without entering Edit.
-  await panel.getByText('Source', { exact: true }).click();
-  assert.equal(await panel.locator('.proposal-source .prose').innerText(), startDraft.text + '\n\n' + details);
+  await history.getByText('Details', { exact: true }).click();
+  assert(!await history.locator('.proposal-source .prose').isVisible());
+  await history.getByText('Source', { exact: true }).click();
+  assert.equal(await history.locator('.proposal-source .prose').innerText(), startDraft.text + '\n\n' + details);
   await acceptStart.click();
-  await panel.getByText('Workstream started →').waitFor();
+  await history.getByText('Workstream started →').waitFor();
   const summaryWS = (await (await page.request.get('/v1/workstreams/orders%2Fsummary')).json()).workstream;
   assert.deepEqual([summaryWS.id, summaryWS.title, summaryWS.brief, summaryWS.repo, summaryWS.base],
     [startDraft.id, startDraft.text, details, 'sample/atlas', 'main']);
@@ -970,43 +1161,42 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await postJSON('/v1/notes', prerequisite);
   const blockedURL = await probe([{ ...startDraft, id: 'orders/after', blockedBy: [prerequisite.id] },
     { ...startDraft, id: 'orders/unknown', labels: [] }, { ...startDraft, id: 'orders/choice', labels: ['repo:a/b', 'repo:c/d'] }]);
-  await panel.getByText('Blocked by dependencies').waitFor();
+  await history.getByText('Blocked by dependencies').waitFor();
   assert.equal(await button('Accept').count(), 3);
   assert.equal(await acceptStart.count(), 1);
   assert(await acceptStart.isDisabled());
   // Leave the pointer on Edit while the live readiness projection changes.
-  const editFirst = panel.locator('[data-path="orders/after"]').getByText('Edit', { exact: true });
+  const editFirst = history.locator('[data-draft="orders/after"]').getByText('Edit', { exact: true });
   await editFirst.hover();
   const editPos = await editFirst.boundingBox();
   const polls = [];
   const observePoll = req => { if (req.url().includes(blockedURL.replace('/proposals', ''))) polls.push(req.url()); };
   page.on('request', observePoll);
   await postJSON('/v1/notes', { ...prerequisite, status: 'DONE', evidence: ['done'] });
-  await panel.getByText('Ready on main').waitFor();
+  await history.getByText('Ready on main').waitFor();
   page.off('request', observePoll);
   assert(polls.length && polls.every(url => url.includes('/proposals?readiness=')), polls.join(', '));
   assert(await acceptStart.isEnabled());
   assert.deepEqual(await editFirst.boundingBox(), editPos);
   await page.mouse.down();
   await page.mouse.up();
-  await panel.getByLabel('Note text').waitFor();
+  await history.getByLabel('Note text').waitFor();
   assert.deepEqual(otherWrites, []);
 
   const retryURL = await probe([{ ...startDraft, id: 'orders/group' }]);
   await page.route('**/v1/workstreams', route => route.fulfill({ status: 503, json: { error: 'Try again shortly' } }), { times: 1 });
   await acceptStart.click();
-  await panel.getByText('Start failed: Try again shortly').waitFor();
-  await panel.getByRole('link', {name:/Accepted TASK/}).waitFor();
+  await history.getByText('Start failed: Try again shortly').waitFor();
+  await history.getByRole('link', {name:/Accepted TASK/}).waitFor();
   const [acceptedDraft] = await (await page.request.get(retryURL)).json();
   assert.equal(acceptedDraft.state, 'accepted');
-  await button('Close ×').click();
-  await button('Review results').click();
-  await panel.getByText('Check readiness →').click();
+  await refs.getByText(/Check start/).click();
+  await history.getByText('Check readiness →').click();
   await page.waitForURL('**/notes?*');
   await page.goBack();
-  await panel.getByText('Start failed: Try again shortly').waitFor();
+  await history.getByText('Start failed: Try again shortly').waitFor();
   await button('Retry Start').click();
-  await panel.getByText('Workstream started →').waitFor();
+  await history.getByText('Workstream started →').waitFor();
   assert.deepEqual(otherWrites.splice(0), [startsURL, startsURL]);
   assert.deepEqual(await (await page.request.get(retryURL)).json(), [acceptedDraft]);
   console.log('✔ accept and start checks readiness, fences stale versions and retries only the start');
@@ -1030,13 +1220,13 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     await route.abort();
   }, { times: 1 });
   await acceptStart.click();
-  await panel.getByText(/Acceptance unconfirmed/).waitFor();
+  await history.getByText(/Acceptance unconfirmed/).waitFor();
   for (const name of ['Edit', 'Accept', 'Accept and start', 'Dismiss']) assert(await button(name).isDisabled());
   await (await reconcile.held).fulfill({ status: 503, json: { error: 'Refresh unavailable' } });
   await page.getByText(/Showing last update.*Refresh unavailable/).waitFor();
   assert(await acceptStart.isDisabled());
   await button('Refresh status').click();
-  await panel.getByText(/Acceptance confirmed after a lost reply/).waitFor();
+  await history.getByText(/Acceptance confirmed after a lost reply/).waitFor();
   assert.deepEqual(otherWrites, []);
   // Let the explicit Start fail after navigating away from its thread.
   const heldStart = await holdRequest('**/v1/workstreams');
@@ -1046,9 +1236,9 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await page.waitForURL('**/notes');
   await pendingStart.fulfill({ status: 503, json: { error: 'Late start failure' } });
   await page.goBack();
-  await panel.getByText('Start failed: Late start failure').waitFor();
+  await history.getByText('Start failed: Late start failure').waitFor();
   await button('Retry Start').click();
-  await panel.getByText('Workstream started →').waitFor();
+  await history.getByText('Workstream started →').waitFor();
   assert.deepEqual(otherWrites.splice(0), [startsURL, startsURL]);
   console.log('✔ lost acceptance needs explicit Start; late failure and retry follow the thread across navigation');
 
@@ -1060,13 +1250,15 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   const attempt = await delayedAccept.held;
   const body = attempt.request().postDataJSON();
   await attempt.abort();
-  await panel.getByText(/Still pending/).waitFor();
+  await history.getByText(/Still pending/).waitFor();
   await button('Edit').click();
   const rewrite = 'Unsaved rewrite\n\nExclude closed orders.';
-  const rewriteField = panel.getByLabel('Note text');
+  const rewriteField = history.getByLabel('Note text');
   await rewriteField.fill(rewrite);
   await postJSON(lateURL + '/accept', body);
-  await panel.getByText(/Acceptance confirmed after a lost reply/).waitFor();
+  await history.getByText(/Acceptance confirmed after a lost reply/).waitFor();
+  assert.equal(await pendingRefs.count(), 0);
+  assert.equal(await refs.locator('.recovery').count(), 2); // unsaved rewrite and failed start
   const followReceipt = async link => {
     const originalURL = page.url();
     const destination = new URL(await link.getAttribute('href'), originalURL).href;
@@ -1079,15 +1271,15 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     assert.equal(page.url(), originalURL);
     assert.equal(await rewriteField.inputValue(), rewrite);
   };
-  await followReceipt(panel.getByText('Check readiness →'));
-  await panel.getByRole('link', {name:/Accepted TASK/}).click();
+  await followReceipt(history.getByText('Check readiness →'));
+  await history.getByRole('link', {name:/Accepted TASK/}).click();
   await page.locator('dialog.reader .history').waitFor();
   await page.keyboard.press('Escape');
   await page.locator('dialog.reader').waitFor({state:'hidden'});
   assert.equal(await rewriteField.inputValue(), rewrite);
   assert.deepEqual(otherWrites, []);
   await button('Retry Start').click();
-  await followReceipt(panel.getByText('Workstream started →'));
+  await followReceipt(history.getByText('Workstream started →'));
   assert.deepEqual(otherWrites.splice(0), [startsURL]);
   console.log('✔ late acceptance preserves the typed rewrite through receipt links and explicit Start');
 
@@ -1095,7 +1287,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await postJSON('/v1/notes', parentTask);
   await probe([{ ...parentTask, text: 'Updated summary' },
     { id: 'orders/parent/date', kind: 'QUESTION', text: 'Which date?', blocking: true }]);
-  await panel.getByText('Ready on main').waitFor();
+  await history.getByText('Ready on main').waitFor();
   // A projection from before the write must not re-enable the parent.
   const olderPoll = await holdRequest('**/proposals?readiness=*');
   const pollRoute = await olderPoll.held;
@@ -1105,10 +1297,10 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     if (req.url().endsWith('/proposals?readiness=')) projections.push(req.url());
   };
   page.on('request', countProjection);
-  await panel.getByText('Save question for later', { exact: true }).click();
-  await panel.getByText('Accepted', { exact: true }).waitFor();
+  await history.getByText('Save question for later', { exact: true }).click();
+  await history.locator('.draft-heading').getByText('Accepted', { exact: true }).waitFor();
   assert(await acceptStart.isDisabled());
-  await panel.getByText('Blocked by dependencies').waitFor();
+  await history.getByText('Blocked by dependencies').waitFor();
   await pollRoute.fulfill({ json: oldProjection });
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   assert(await acceptStart.isDisabled());
@@ -1125,15 +1317,15 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await edits.first().hover();
   const firstEdit = await edits.first().boundingBox();
   await page.mouse.wheel(0, (await edits.nth(1).boundingBox()).y - firstEdit.y);
-  await page.waitForFunction(({ x, y }) => document.elementFromPoint(x, y)?.closest('[data-path="orders/later"] button')?.textContent === 'Edit',
+  await page.waitForFunction(({ x, y }) => document.elementFromPoint(x, y)?.closest('[data-draft="orders/later"] button')?.textContent === 'Edit',
     { x: firstEdit.x + firstEdit.width / 2, y: firstEdit.y + firstEdit.height / 2 });
   await page.mouse.down();
   await page.mouse.up();
-  await panel.locator('[data-path="orders/later"]').getByLabel('Note text').waitFor();
+  await history.locator('[data-draft="orders/later"]').getByLabel('Note text').waitFor();
   await button('Cancel').click();
   await button('Dismiss').first().click();
-  await panel.getByText('Dismissed', { exact: true }).waitFor();
-  const raceCard = panel.locator('[data-path="orders/race"]');
+  await history.getByText('Dismissed', { exact: true }).waitFor();
+  const raceCard = history.locator('[data-draft="orders/race"]');
   // Keep request interception active while both one-shot routes are held.
   const keepInterception = route => route.continue();
   await page.route('**/proposals/accept', keepInterception);
@@ -1143,7 +1335,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await page.getByRole('link', { name: 'Notes', exact: true }).click();
   await page.waitForURL('**/notes');
   await page.goBack();
-  await button('Proposals · 2').click();
+  await pendingCount(2);
   const newer = await holdRequest('**/proposals/accept');
   await raceCard.getByText('Accept and start').click();
   const newAccept = await newer.held;
@@ -1152,7 +1344,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   const conflict = await oldAccept.fetch();
   assert.equal(conflict.status(), 409);
   await oldAccept.fulfill({ response: conflict });
-  await raceCard.getByText('Accepted', { exact: true }).waitFor();
+  await raceCard.locator('.draft-heading').getByText('Accepted', { exact: true }).waitFor();
   await page.route('**/v1/workstreams', route => route.fulfill({ status: 503, json: { error: 'Busy' } }), { times: 1 });
   await newAccept.fulfill({ response: committedAccept });
   await raceCard.getByText('Start failed: Busy').waitFor();
@@ -1161,14 +1353,15 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await page.waitForURL('**/notes?*');
   await page.goBack();
   await raceCard.getByText('Retry Start').waitFor();
-  assert.equal(await panel.locator('.proposal').count(), 2);
+  assert.equal(await documents.count(), 3); // including the dismissal
   assert.equal(await button('Review update ↑').count(), 0);
   await button('Accept').waitFor();
-  await raceCard.locator('[tabindex="-1"]:focus').waitFor();
+  await refs.getByText(/Check start/).click();
+  await raceCard.locator('.draft-heading:focus').waitFor();
   await button('Retry Start').click();
   await raceCard.getByText('Workstream started →').waitFor();
   assert.deepEqual(otherWrites.splice(0), [startsURL, startsURL]);
-  console.log('✔ old conflict cannot swallow a newer Start; Back restores only pending drafts and the focused receipt');
+  console.log('✔ old conflict cannot swallow a newer Start; Back restores history and a jump to the failed start');
 
   await postJSON('/v1/notes', { id: 'jump/here', kind: 'TASK', text: 'Move this later' });
   await probe([{ id: 'jump/draft', kind: 'TASK', text: 'First version' }], `Review /jump/here ([source](/conversations/${savedID}?turn=1))`);
@@ -1190,8 +1383,8 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   const illustratedPage = await (await page.request.get(`${api}/excerpt?id=${illustratedID}&turn=2`)).json();
   assert.equal(await photo.getAttribute('src'), `/v1/images/${illustratedPage.images[0].id}`);
   console.log('✔ the owner gallery, inline paths and recalled attachment agree on the source turn');
-  await panel.getByText('Edit', { exact: true }).click();
-  const unsaved = panel.getByLabel('Note text');
+  await history.getByText('Edit', { exact: true }).click();
+  const unsaved = history.getByLabel('Note text');
   await unsaved.fill('Not saved yet');
   await toggleRelated.click();
   await related.getByText('Mentions · 2').click();
@@ -1257,20 +1450,20 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await button('Save draft').click();
   const version = await savedVersion.promise;
   await toggleRelated.click();
-  await panel.locator(`[id="proposal-${version}"]`).waitFor();
+  await history.locator(`[data-version="${version}"]`).waitFor();
   assert(await unsaved.isDisabled());
-  assert(await panel.getByText('Cancel', { exact: true }).isDisabled());
+  assert(await history.getByText('Cancel', { exact: true }).isDisabled());
   // Even an input event already in flight must survive the late receipt.
   await unsaved.evaluate(el => {
     el.value = 'Newer local changes';
     el.dispatchEvent(new Event('input', { bubbles: true }));
   });
   releaseSave.resolve();
-  await panel.getByText(/The draft changed/).waitFor();
+  await history.getByText(/The draft changed/).waitFor();
   assert(await unsaved.isEnabled());
   assert.equal(await unsaved.inputValue(), 'Newer local changes');
   await button('Cancel').click();
-  await panel.locator('.proposal-text').getByText('Not saved yet').waitFor();
+  await history.locator('.proposal-text').getByText('Not saved yet').waitFor();
   console.log('✔ Related refresh keeps Save busy and a late receipt preserves newer edits');
 
   // Keep the index poll on the old summary. A second client adds a turn
@@ -1329,8 +1522,8 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     { id: 'probe/export', kind: 'TASK', text: 'Support both formats' },
   ], 'Review probe/csv and /fab/intake/triage-box/shape');
   const [csv] = await (await page.request.get(drafts)).json();
-  await panel.locator('.proposal').first().getByText('Edit', { exact: true }).click();
-  await panel.getByLabel('Note text').fill('Unsaved words');
+  await documents.first().getByText('Edit', { exact: true }).click();
+  await history.getByLabel('Note text').fill('Unsaved words');
   // Inspection, including an answer receipt, must never throw away the editor.
   const questionReader = page.locator('dialog.reader');
   await history.locator('.mine .inline-note').filter({hasText:'triage-box/shape'}).click();
@@ -1359,24 +1552,62 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     assert(res.ok(), await res.text());
   };
   await withdraw(drafts, csv, 'Covered by the combined export.');
-  await panel.getByRole('alert').filter({ hasText: 'Withdrawn by chief' }).waitFor();
-  assert.equal(await panel.getByLabel('Note text').inputValue(), 'Unsaved words');
+  await history.getByRole('alert').filter({ hasText: 'Withdrawn by chief' }).waitFor();
+  assert.equal(await history.getByLabel('Note text').inputValue(), 'Unsaved words');
   assert.equal(await button('Save draft').count(), 0);
   await button('Discard local edits').click();
-  const receipt = panel.locator('[data-path="probe/csv"]');
-  await receipt.locator('.proposal-receipt').getByText(/Withdrawn by chief: Covered by/).waitFor();
-  assert.equal(await receipt.locator('button').count(), 0);
+  await refs.locator('.recovery').waitFor({state: 'detached'});
+  const receipt = draftCard('probe/csv');
+  await receipt.locator('.proposal-receipt').getByText(/Covered by/).waitFor();
+  assert.equal(await receipt.locator('button:not(.draft-heading,.draft-collapse)').count(), 0);
   await page.reload();
-  await button('Proposals · 1').waitFor();
-  const withdrawn = history.locator('.withdrawal');
-  await withdrawn.getByText('Withdrawn by chief · /probe/csv').waitFor();
+  await pendingCount(1);
+  const withdrawn = documents.filter({hasText:'Withdrawn by chief'});
+  await withdrawn.locator('.note-path').getByText('/probe/csv').waitFor();
   await withdrawn.getByText('Covered by the combined export.').waitFor();
   await history.locator('[data-draft="probe/csv"] .markdown').getByText('Export CSV only').waitFor();
-  assert.equal(await withdrawn.locator('button').count(), 0);
-  await button('Proposals · 1').click();
-  await panel.locator('.proposal-text').getByText('Support both formats').waitFor();
-  assert.equal(await panel.locator('.proposal').count(), 1);
+  assert.equal(await withdrawn.locator('button:not(.draft-heading,.draft-collapse)').count(), 0);
+  await pendingCount(1);
+  await history.locator('.proposal-text').getByText('Support both formats').waitFor();
+  assert.equal(await documents.count(), 2);
   console.log('✔ chief withdrawal keeps unsaved edits and draft history; only the replacement awaits review');
+
+  // Appending and retiring drafts must not replace the composer or hide the
+  // survivors behind a count. Include a path wider than the phone.
+  const alternatives = ['csv', 'receipts', 'archive-' + 'a'.repeat(48)].map(name =>
+    ({ id: 'shipping-options/' + name, kind: 'TASK', text: 'Explore ' + name }));
+  const pile = await probe(alternatives);
+  await page.setViewportSize({ width: 375, height: 740 });
+  const deciding = 'Still deciding\nFirst option\nSecond option\nThird option\nMore later';
+  await box.fill(deciding);
+  const originalDrafts = await (await page.request.get(pile)).json();
+  const combined = { id: 'shipping-options/together', kind: 'TASK', text: 'Share one implementation' };
+  await postJSON(pile, { turn: 1, note: combined });
+  const remaining = [...alternatives, combined].map(n => '/' + n.id);
+  const checkPile = async () => {
+    await pendingCount(remaining.length);
+    assert.deepEqual(await pendingRefs.locator('.note-path').allTextContents(), remaining);
+    assert(await refs.evaluate(el => el.scrollWidth <= el.clientWidth && el.nextElementSibling.classList.contains('chat-composer')));
+    assert(await box.evaluate(el => document.activeElement === el && el.getBoundingClientRect().bottom <= innerHeight));
+    assert(await send.evaluate(inFooter));
+    assert(await upload.evaluate(inFooter));
+    assert(await refs.evaluate(el => el.clientHeight >= 38 && el.closest('.chat-foot').scrollTop === 0));
+    assert.equal(await documents.count(), 4);
+  };
+  await checkPile();
+  assert(await refs.evaluate(el => el.scrollHeight > el.clientHeight));
+  for (const draft of originalDrafts) {
+    await withdraw(pile, draft, 'Covered by the shared implementation.');
+    remaining.shift();
+    await checkPile();
+  }
+  await pendingRefs.first().press('Enter');
+  await draftCard(combined.id).getByText('Dismiss', { exact: true }).click();
+  await refs.waitFor({state:'detached'});
+  assert.equal(await box.inputValue(), deciding);
+  assert.equal(await documents.count(), 4);
+  await page.setViewportSize({ width: 1280, height: 840 });
+  console.log('✔ every pending path stays above the composer; withdrawal closes gaps and retains history');
 
   const oldPath = 'atlas/factory/flexible-lifecycle';
   const newPath = 'atlas/gate/review-existing-pr';
@@ -1403,17 +1634,17 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   const staleAccept = page.waitForResponse(r => r.url().endsWith('/proposals/accept'));
   await acceptStart.click();
   assert.equal((await staleAccept).status(), 409);
-  const movedCard = panel.locator(`[data-path="${newPath}"]`);
+  const movedCard = history.locator(`[data-draft="${newPath}"]`);
   await movedCard.getByText('Review update ↑').waitFor();
   assert.equal(await acceptStart.count(), 0);
   await relocate(1, newPath + '/depth', 'Clarify the choice.');
   await reload();
-  await button('Proposals · 3').waitFor();
-  await history.getByRole('button', {name:`QUESTION /${newPath}/depth · Proposed → Review`}).click();
-  const child = panel.locator(`[data-path="${newPath}/depth"]`);
+  await pendingCount(3);
+  await reference(newPath + '/depth').click();
+  const child = history.locator(`[data-draft="${newPath}/depth"]`);
   await child.getByText(`Draft moved from /${newPath}/mode: Clarify the choice.`).waitFor();
   assert(await child.getByText('Save question for later', { exact: true }).isDisabled());
-  assert.equal(await panel.getByText(`Accept TASK /${newPath} first.`).count(), 2);
+  assert.equal(await history.getByText(`Accept TASK /${newPath} first.`).count(), 2);
   assert.deepEqual(otherWrites, []);
   for (const id of [oldPath, newPath]) assert.equal((await page.request.get('/v1/notes/' + encodeURIComponent(id))).status(), 404);
   await movedCard.getByText('Accept', { exact: true }).click();
@@ -1427,12 +1658,13 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     { id: 'probe/one', kind: 'TASK', text: 'Small task\nShort brief' },
     { id: 'probe/two', kind: 'DECISION', text: 'Use red.' },
   ]);
-  const noteCards = panel.locator('.proposal');
+  const noteCards = documents;
   await noteCards.first().getByText('Edit', { exact: true }).click();
-  await panel.getByLabel('Note text').fill('Edited Small task\nShort brief');
+  await history.getByLabel('Note text').fill('Edited Small task\nShort brief');
+  await button('Save draft').scrollIntoViewIfNeeded();
   const saveBox = await button('Save draft').boundingBox();
   await page.mouse.dblclick(saveBox.x + 27, saveBox.y + 15, { delay: 120 });
-  await panel.locator('.proposal-text').getByText(/Edited Small task/).waitFor();
+  await history.locator('.proposal-text').getByText(/Edited Small task/).waitFor();
   const readDouble = async () => (await page.request.get(double)).json();
   const afterSave = await readDouble();
   assert.deepEqual(afterSave.map(p => p.state), ['pending', 'pending']);
@@ -1443,15 +1675,15 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   assert.deepEqual((await readDouble()).map(p => p.state), ['pending', 'pending']);
 
   await noteCards.first().getByText('Edit', { exact: true }).click();
-  await panel.getByLabel('Note text').fill('Keep these local edits');
+  await history.getByLabel('Note text').fill('Keep these local edits');
   await editRemote(blue, 'Long brief\n' + 'Requirement\n'.repeat(92));
   await postJSON(double + '/dismiss', afterSave[0]);
   const warning = noteCards.first().getByRole('alert');
   await warning.filter({ hasText: 'reviewed elsewhere' }).waitFor();
-  assert(await warning.evaluate(el => el.getBoundingClientRect().top >= 0 && el.getBoundingClientRect().bottom <= innerHeight));
-  await button('Close ×').click();
-  await button('Proposals · 1').waitFor();
-  await button('Unsaved edits').click();
+  await noteCards.first().getByText('Collapse').click();
+  await pendingCount(1);
+  await refs.getByText(/Unsaved edits/).click();
+  await noteCards.first().locator('.draft-heading:focus[aria-expanded=true]').waitFor();
   assert.equal(await noteCards.first().getByLabel('Note text').inputValue(), 'Keep these local edits');
   assert(await warning.evaluate(el => el.getBoundingClientRect().top >= 0 && el.getBoundingClientRect().bottom <= innerHeight));
   await button('Discard local edits').click();
@@ -1460,60 +1692,61 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await postJSON('/v1/notes', labeled);
   const labelsPath = await probe([{ ...labeled, text: 'Revised task' }]);
   await button('Edit').click();
-  await panel.locator('.retained-labels').getByText('repo:sample/atlas').waitFor();
+  await history.locator('.retained-labels').getByText('repo:sample/atlas').waitFor();
   assert.equal(await button('Remove').count(), 0);
   await button('+ Labels').click();
-  await panel.getByLabel('Labels 1').fill('branch:new');
+  await history.getByLabel('Labels 1').fill('branch:new');
   await button('Save draft').click();
-  await panel.locator('ins').getByText(/branch:new/).waitFor();
+  await history.locator('.proposal-diff').filter({hasText:'Changes from recorded note'}).locator('ins').getByText(/branch:new/).waitFor();
   assert.deepEqual((await (await page.request.get(labelsPath)).json())[0].note.labels, ['repo:sample/atlas', 'branch:new']);
   console.log('✔ repeat clicks on Save and Review update, in-place recovery with pending work, retained labels and branch replacement');
 
   const pair = await probe(['a', 'b'].map(id => ({ kind: 'TASK', id: 'probe/' + id, text: 'Small task' })));
-  await panel.waitFor();
-  const [firstCard, nextCard] = await panel.locator('.proposal').all();
+  await history.waitFor();
+  const [firstCard, nextCard] = await documents.all();
   assert.equal((await firstCard.boundingBox()).height, (await nextCard.boundingBox()).height);
+  await firstCard.getByText('Accept').scrollIntoViewIfNeeded();
   const acceptBox = await firstCard.getByText('Accept').boundingBox();
   await page.mouse.dblclick(acceptBox.x + 25, acceptBox.y + 15, { delay: 120 });
-  await panel.getByText('Accepted', { exact: true }).waitFor();
+  await history.locator('.draft-heading').getByText('Accepted', { exact: true }).waitFor();
   const pairAfter = await (await page.request.get(pair)).json();
   assert.deepEqual(pairAfter.map(p => p.state), ['accepted', 'pending']);
   await button('Edit').click();
-  await panel.getByLabel('Note text').fill('More unsaved words');
+  await history.getByLabel('Note text').fill('More unsaved words');
   await postJSON(pair + '/accept', pairAfter[1]);
-  await panel.getByRole('alert').filter({ hasText: 'reviewed elsewhere' }).waitFor();
-  await button('Close ×').click();
-  await button('Unsaved edits').click();
-  assert.equal(await panel.getByLabel('Note text').inputValue(), 'More unsaved words');
+  await history.getByRole('alert').filter({ hasText: 'reviewed elsewhere' }).waitFor();
+  await refs.getByText(/Unsaved edits/).click();
+  assert.equal(await history.getByLabel('Note text').inputValue(), 'More unsaved words');
   await button('Discard local edits').click();
-  await panel.waitFor({ state: 'hidden' });
+  await refs.waitFor({state:'detached'});
+  assert.equal(await documents.count(), 2);
   const format = { kind: 'QUESTION', id: 'probe/a/format', text: 'Format?' };
   await postJSON('/v1/notes', { ...format, options: ['CSV', 'JSON'] });
   await probe([{ ...format, options: ['CSV\nJSON'] }]);
-  await panel.locator('ins .proposal-item').waitFor();
-  assert.equal(await panel.locator('del .proposal-item').count(), 2);
+  await history.locator('ins .proposal-item').waitFor();
+  assert.equal(await history.locator('del .proposal-item').count(), 2);
   await button('Edit').click();
-  const option = panel.getByLabel('Options 1');
+  const option = history.getByLabel('Options 1');
   assert.equal(await option.inputValue(), 'CSV\nJSON');
   await page.setViewportSize({ width: 375, height: 640 });
   await checkGrowth(option);
   await option.fill('CSV\nJSON');
-  assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
+  assert(await history.evaluate(el => el.scrollWidth <= el.clientWidth));
   await page.setViewportSize({ width: 1280, height: 840 });
-  await panel.getByLabel('Note text').fill('Which ~~old~~ **format**?');
+  await history.getByLabel('Note text').fill('Which ~~old~~ **format**?');
   await button('Save draft').click();
-  assert.equal(await panel.locator('.proposal-text p strong').innerText(), 'format');
-  const strike = panel.locator('.proposal-text del');
+  assert.equal(await history.locator('.proposal-text p strong').innerText(), 'format');
+  const strike = history.locator('.proposal-text del');
   assert.equal(await strike.evaluate(el => getComputedStyle(el).display), 'inline');
   assert.equal(await strike.evaluate(el => getComputedStyle(el).textDecorationLine), 'line-through');
-  assert.equal(await panel.locator('details del').evaluate(el => getComputedStyle(el).display), 'block');
-  assert.equal((await panel.locator('details ins').innerText()).trim(), '+ Which ~~old~~ **format**?');
+  assert.equal(await history.locator('.draft-changes del').last().evaluate(el => getComputedStyle(el).display), 'block');
+  assert.equal((await history.locator('.draft-changes ins').last().innerText()).trim(), '+ Which ~~old~~ **format**?');
   await button('Accept').click();
   await history.getByRole('link', {name:/Accepted QUESTION/}).waitFor();
   assert.deepEqual((await (await page.request.get('/v1/notes/probe%2Fa%2Fformat')).json()).note.options, ['CSV\nJSON']);
   await probe([{ kind: 'TASK', id: 'probe/b/child', text: 'Export' },
     { kind: 'QUESTION', id: 'probe/b/child/q', text: 'Format?', blocking: true }]);
-  const questionCard = panel.locator('[data-path="probe/b/child/q"]');
+  const questionCard = history.locator('[data-draft="probe/b/child/q"]');
   await questionCard.getByText('Accept TASK /probe/b/child first.').waitFor();
   assert(await questionCard.getByRole('button', { name: 'Save question for later' }).isDisabled());
   console.log('✔ changed brief, double-click isolation, external acceptance during edits, multiline options and prerequisite');
@@ -1528,19 +1761,21 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await postJSON(ops + '/proposals', { turn: 1, note: { id: 'orders/export' }, operation: 'move', to: 'reports/orders', reason: 'Keep the export task with reporting.' });
   await postJSON(ops + '/proposals', { turn: 1, note: { id: 'orders/draft' }, operation: 'deletion', reason: 'The spreadsheet experiment was superseded by CSV.' });
   await visit('/conversations/' + cleanup.id);
-  await button('Proposals · 2').click();
-  await panel.getByText('/orders/export/privacy → /reports/orders/privacy').waitFor();
-  assert.equal(await panel.getByText('Edit').count(), 0);
+  await pendingCount(2);
+  await reference('orders/draft').click();
+  await draftCard('orders/draft').locator('.draft-heading:focus').waitFor();
+  await history.getByText('/orders/export/privacy → /reports/orders/privacy').waitFor();
+  assert.equal(await history.getByText('Edit').count(), 0);
   assert.equal(await button('Accept and delete').count(), 0);
   await button('Preview deletion').click();
-  await panel.getByText('orders/ship stops waiting on orders/draft').waitFor();
+  await history.getByText('orders/ship stops waiting on orders/draft').waitFor();
   assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/orders%2Fdraft?preview=1']);
   assert.equal((await page.request.get('/v1/notes/orders%2Fdraft')).status(), 200);
   await button('Accept and delete').click();
-  await button('Proposals · 1').waitFor();
+  await pendingCount(1);
   assert.equal((await page.request.get('/v1/notes/orders%2Fdraft')).status(), 404);
   await button('Accept move').click();
-  await panel.waitFor({ state: 'detached' });
+  await refs.waitFor({state:'detached'});
   assert.equal((await page.request.get('/v1/notes/reports%2Forders%2Fprivacy')).status(), 200);
   assert.deepEqual((await (await page.request.get(ops + '/proposals')).json()).map(p => p.state), ['accepted', 'accepted']);
   await related.getByRole('link', {name: 'TASK /reports/orders', includeHidden:true}).waitFor({ state: 'attached' });
@@ -1557,12 +1792,11 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await postJSON('/v1/scopes/reports%2Fship/move', { to: 'reports/publish' });
   await page.reload();
   await withdrawn.getByText('Keep the original report name.').waitFor();
-  await withdrawn.getByText('View draft').click();
   await withdrawn.getByText('Use the sales team name.').waitFor();
   await withdrawn.getByText('/reports/orders/privacy → /reports/sales/privacy').waitFor();
   await withdrawn.getByText('/reports/ship', { exact: true }).waitFor();
   assert.doesNotMatch(await withdrawn.innerText(), /redaction|publish/);
-  assert.equal(await withdrawn.locator('button').count(), 0);
+  assert.equal(await withdrawn.locator('button:not(.draft-heading,.draft-collapse)').count(), 0);
   console.log('✔ withdrawn rename retains the original subtree and references after changes and reload');
 
   await page.locator('.chat-link').getByText('How long should we keep archived requests?').click();
@@ -1647,8 +1881,8 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await shot('actions-dark');
   await page.setViewportSize({ width: 1280, height: 840 });
   await page.emulateMedia({ colorScheme: 'light' });
-  await button('Proposals · 1').click();
-  await panel.getByText('Edit', { exact: true }).click();
+  await pendingCount(1);
+  await history.getByText('Edit', { exact: true }).click();
   await unsaved.fill('Keep my unsaved rule');
   assert.equal(await actions.last().locator('a').getAttribute('target'), '_blank');
   await actions.first().locator('a').click();
@@ -1668,8 +1902,6 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   // An ordinary clarification remains a chat message. The chief callbacks
   // below are fixtures; the UI must never generate a message for a selection.
   const questionDraft = { kind: 'QUESTION', options: ['Include', 'Exclude'], recommended: 'Exclude', blocking: true };
-  const draftCard = path => history.locator(`[data-draft="${path}"]`);
-  const reviewCard = path => panel.locator(`[data-path="${path}"]`);
   const messagesSent = [];
   const observeReply = req => { if (req.method() === 'POST' && req.url().endsWith('/messages')) messagesSent.push(req.postDataJSON().text); };
   page.on('request', observeReply);
@@ -1679,12 +1911,11 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
       { ...questionDraft, id: 'shore/csv/refunds', text: 'Refunds?' },
       { ...questionDraft, id: 'shore/csv/archive', text: 'Archived rows?' }]);
     const csvDrafts = await (await page.request.get(csvPath)).json();
-    await panel.getByText('Edit', { exact: true }).first().click();
+    await history.getByText('Edit', { exact: true }).first().click();
     const ownerText = csvTask.text + '\nNo email. Keep cents.';
-    await panel.getByLabel('Note text').fill(ownerText);
+    await history.getByLabel('Note text').fill(ownerText);
     await button('Save draft').click();
     await history.getByText(/Edited by owner/).waitFor();
-    await button('Close ×').click();
     await button('Resume').click();
     await page.locator('.chat-heading').getByText('idle').waitFor({ timeout: 15000 });
     const clarification = 'Include archived rows, but keep the old header.';
@@ -1711,8 +1942,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     assert.equal(await refund.locator('textarea').count(), 0);
     await refund.getByText('Review TASK /shore/csv').click();
     await button('Accept').click();
-    await panel.getByText('Accepted', { exact: true }).waitFor();
-    await button('Close ×').click();
+    await history.locator('.draft-heading').getByText('Accepted', { exact: true }).waitFor();
     const noteAt = async id => (await (await page.request.get('/v1/notes/' + encodeURIComponent(id))).json()).note;
     assert.equal((await noteAt(csvTask.id)).text, ownerText.replace('Archive choice open.', 'Include archived rows. Verify the old header.'));
     assert.equal((await page.request.get('/v1/notes/shore%2Fcsv%2Frefunds')).status(), 404);
@@ -1748,15 +1978,14 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     const color = draftCard('book/color');
     const field = color.getByLabel('Answer', { exact: true });
     assert.equal(await intro.locator('textarea').count(), 0);
-    await button('Close ×').click();
     // A pending amendment of an existing TASK is not a prerequisite.
     await field.fill('Blue');
-    await color.getByRole('button', { name: /Review/ }).click();
-    await reviewCard('book/paper').getByText('Accept', { exact: true }).click();
-    await reviewCard('book/paper').getByText('Accepted', { exact: true }).waitFor();
-    await reviewCard('book/intro').getByText('Dismiss').click();
-    await reviewCard('book/intro').getByText('Dismissed', { exact: true }).waitFor();
-    await button('Close ×').click();
+    await color.getByText('Collapse').click();
+    await reference('book/color').press('Enter');
+    await draftCard('book/paper').getByText('Accept', { exact: true }).click();
+    await draftCard('book/paper').locator('.draft-heading').getByText('Accepted', { exact: true }).waitFor();
+    await draftCard('book/intro').getByText('Dismiss').click();
+    await draftCard('book/intro').getByText('Dismissed', { exact: true }).waitFor();
     assert(await intro.getByText('Save answer', { exact: true }).isDisabled());
     assert.equal(await field.inputValue(), 'Blue');
     const saveAnswer = color.getByText('Save answer', { exact: true });
@@ -1879,7 +2108,6 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     const wording = question('format', 'Include formatting?\n\n' + 'Example paragraph.\n\n'.repeat(30));
     const drafts = await probe([wording, question('cover', 'Print cover?'), question('index', 'Print index?'),
       question('price', 'Show price?'), question('tax', 'Show tax?')]);
-    await button('Close ×').click();
     const [initial] = await (await page.request.get(drafts)).json();
     const format = draftCard(wording.id);
     const later = format.getByRole('button', { name: 'Save question for later' });
@@ -1892,13 +2120,11 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     await reviewUpdate.waitFor();
     assert.equal(await later.count(), 0);
     assert.equal(await format.getByText('Save answer', { exact: true }).count(), 0);
-    await draftCard('edition/cover').getByRole('button', { name: /Review/ }).click();
-    await button('Close ×').click();
+    await reference('edition/cover').click();
+    await reference(wording.id).press('Enter');
     assert.equal(await later.count(), 0);
     await reviewUpdate.click();
-    await reviewCard(wording.id).locator('[tabindex="-1"]:focus').waitFor();
-    await button('Close ×').press('Enter');
-    await panel.waitFor({ state: 'hidden' });
+    await format.locator('.draft-heading:focus').waitFor();
     await format.getByText('Blocks this task until answered').waitFor();
     await later.click();
     await answer(format).waitFor();
