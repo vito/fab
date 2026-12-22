@@ -289,7 +289,7 @@ let checkChiefMove(source: Workspace!): Void {
   invoke("proposeNoteMove", JSON.encode({{id: a, version: corrected.version, to: to, reason: "Also applies outside the editor"}}))
   let final: {{version: String!, to: String!, text: String!}}! = JSON.decode(invoke("noteProposals", read))
   assert { final.to == to and final.text == revised + keep + " Check focus after reload." }
-  post(path + "/proposals/accept", JSON.encode({{version: final.version, operation: "move", note: {{id: a}}}}))
+  post(path + "/proposals/accept", JSON.encode({{version: final.version, operation: "move", revise: true, note: {{id: a}}}}))
   let brief = invoke("brief", '{"scope":"/atlas/inbox"}')
   assert(message: brief) { brief.contains(revised) and !brief.contains(old) }
   let original = fab(fab: svc).readNote(id: base.baseCitation).blocks.{{text}}[0]!.text

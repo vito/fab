@@ -19,6 +19,7 @@ module Api exposing
     , Proposal
     , Operation(..)
     , reviewProposal
+    , revisesText
     , proposalReadiness
     , ConversationAction(..)
     , getConversations
@@ -1089,6 +1090,11 @@ startAccepted p =
         (D.field "workstream" workstream)
 
 
+revisesText : Proposal -> Bool
+revisesText p =
+    Maybe.map .text p.base /= Just p.note.text
+
+
 reviewProposal : String -> String -> Proposal -> String -> (Result Error Proposal -> msg) -> Cmd msg
 reviewProposal thread action p token =
     let
@@ -1124,7 +1130,10 @@ reviewProposal thread action p token =
                         []
 
                 MoveNote _ _ _ ->
-                    if action == "accept" then [ ( "operation", E.string "move" ) ] else []
+                    if action == "accept" then
+                        [ ( "operation", E.string "move" ), ( "revise", E.bool (revisesText p) ) ]
+                    else
+                        []
 
                 DeleteNoteProposal ->
                     [ ( "operation", E.string "deletion" ), ( "token", E.string token ) ]

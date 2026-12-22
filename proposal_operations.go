@@ -71,7 +71,12 @@ func (r *Runner) noteOperation(ctx context.Context, tx *sql.Tx, conversation str
 		if !accept {
 			return nil
 		}
-		if err := applyMove(ctx, tx, from, to, nil); err != nil || draft.Text == p.Base.Text {
+		// An older tab can fetch this exact version but only offer “Accept move”.
+		revise := draft.Text != p.Base.Text
+		if revise && !req.Revise {
+			return errMoveReview
+		}
+		if err := applyMove(ctx, tx, from, to, nil); err != nil || !revise {
 			return err
 		}
 		// Use the rewritten references, not a pre-move copy. The receipt

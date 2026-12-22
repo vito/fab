@@ -69,7 +69,14 @@ func TestMoveAndRevise(t *testing.T) {
 	if err != nil || x.Notes[from].Text != n.Text || x.Notes[to].ID != "" || x.Notes[via].ID != "" || feedHas(t, r, "scope.moved") {
 		t.Fatal(x, err)
 	}
-	mv.Version = p.Version
+	// A pre-upgrade tab can see the latest version without showing the diff.
+	legacy := proposalRequest{Note: key, Version: p.Version, Operation: "move"}
+	var conflict struct{ Error string }
+	call(t, srv, "POST", path+"/accept", legacy, 409, &conflict)
+	if !strings.Contains(conflict.Error, "reload") || feedHas(t, r, "scope.moved") {
+		t.Fatal("expected reload before moving", conflict)
+	}
+	mv.Version, mv.Revise = p.Version, true
 	call(t, srv, "POST", path+"/accept", mv, 200, nil)
 	call(t, srv, "POST", path+"/accept", mv, 409, nil)
 	saved, hist, err := s.Note(ctx, to)
@@ -158,6 +165,7 @@ func TestMoveRevisionMetadata(t *testing.T) {
 				if !slices.Equal(p.Note.Labels, base.Labels) || !slices.Equal(p.Note.Images, base.Images) {
 					t.Fatal("preview changed metadata", p.Note)
 				}
+				move.Revise = true
 				change("accept", move)
 				n, _, err := s.Note(ctx, move.To)
 				if err != nil || n.Text != edit.Text || n.Rev != 2 || !slices.Equal(n.Labels, base.Labels) || !slices.Equal(n.Images, base.Images) {
@@ -204,6 +212,7 @@ func TestMoveRevisionGuardrails(t *testing.T) {
 				change("propose", proposalRequest{Operation: "deletion"}, false)
 				change("propose", proposalRequest{Note: NoteInput{Kind: "TASK", Text: "Revised", By: "USER"}}, false)
 			}
+			move.Revise = scenario != "accept early" && scenario != "revert"
 			switch scenario {
 			case "source":
 				putNotes(t, r, root)

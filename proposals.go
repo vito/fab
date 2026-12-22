@@ -66,6 +66,7 @@ type proposalRequest struct {
 	Version   string    `json:"version"`
 	Note      NoteInput `json:"note"`
 	Operation string    `json:"operation,omitempty"`
+	Revise    bool      `json:"revise,omitempty"` // owner reviewed the text change with the move
 	To        string    `json:"to,omitempty"`
 	Reason    string    `json:"reason,omitempty"`
 	Token     string    `json:"token,omitempty"`
@@ -73,6 +74,7 @@ type proposalRequest struct {
 
 var (
 	errProposalChanged = errors.New("proposal changed or no longer pending; check the latest version")
+	errMoveReview      = errors.New("this move also revises the note; reload the page to review both changes")
 	errBaseChanged     = errors.New("note changed since proposal; dismiss or withdraw and propose again against the current note")
 )
 
@@ -667,7 +669,7 @@ func (s *server) changeProposal(w http.ResponseWriter, r *http.Request, action s
 		httpError(w, 409, err)
 	case errors.As(err, &bad):
 		httpError(w, 400, err)
-	case errors.Is(err, errProposalChanged), errors.Is(err, errBaseChanged), errors.Is(err, errEditBaseChanged):
+	case errors.Is(err, errProposalChanged), errors.Is(err, errBaseChanged), errors.Is(err, errEditBaseChanged), errors.Is(err, errMoveReview):
 		httpError(w, 409, err)
 	case err != nil:
 		conversationError(w, err)

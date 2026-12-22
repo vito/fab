@@ -1,6 +1,6 @@
 module Proposals exposing (Model, Msg(..), Starts, detail, document, init, invalidate, navigator, reconcile, resume, canSubmit, target, uncertain, update)
 
-import Api exposing (Note, Operation(..), Proposal)
+import Api exposing (Note, Operation(..), Proposal, revisesText)
 import Delete
 import Dict exposing (Dict)
 import Html exposing (Html, a, div, span, text)
@@ -532,11 +532,6 @@ startReceipt m p =
 moveVerb : String -> String -> String
 moveVerb from to =
     if NoteIndex.parent from == NoteIndex.parent to then "Rename" else "Move"
-
-
-revisesText : Proposal -> Bool
-revisesText p =
-    Maybe.map .text p.base /= Just p.note.text
 
 
 reviewBody : Model -> Proposal -> Html msg

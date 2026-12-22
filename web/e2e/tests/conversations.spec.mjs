@@ -116,6 +116,11 @@ test('a live move and text revision share one versioned review', async ({ browse
   const note = async key => (await (await page.request.get('/v1/notes/' + encodeURIComponent(key))).json()).note;
   assert.equal((await note(id)).text, oldText + keep);
   const version = await card.getAttribute('data-version');
+  // A tab running the old UI can fetch the exact version but only confirm a plain move.
+  const legacy = await page.request.post(proposals + '/accept', {data: {version, operation: 'move', note: {id}}});
+  assert.equal(legacy.status(), 409);
+  assert.match(await legacy.text(), /reload/);
+  assert.equal((await note(id)).text, oldText + keep);
   await button('Move and revise').click();
   const receipt = card.locator('.proposal-receipt a');
   assert.equal(await receipt.getAttribute('href'), '#note=' + encodeURIComponent(to));
