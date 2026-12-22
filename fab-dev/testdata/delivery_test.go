@@ -113,8 +113,8 @@ func TestSeedDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	// Checkpoint a review before its verdict. The demo factory itself only
-	// emits completed attempts, so exercise both HTTP projections from here.
+	// The demo increments on launch. Seed a production-style checkpoint
+	// instead to exercise both HTTP projections before the verdict.
 	_, review, err := st.CreateWorkstream(t.Context(), Workstream{ID: "charts", Title: "Export charts as SVG", Repo: "sample/atlas"})
 	if err != nil {
 		t.Fatal(err)

@@ -21,6 +21,7 @@ test('Gate activity shows the checkpointed attempt, history only recorded rounds
   };
   const reload = () => Promise.all([home.reload(), detail.reload()]);
   for (const page of [home, detail]) {
+    page.setDefaultTimeout(8000);
     await page.addInitScript(() => {
       window.EventSource = class extends EventSource {
         constructor(url) { super(url); window.feed = this; }
@@ -38,7 +39,7 @@ test('Gate activity shows the checkpointed attempt, history only recorded rounds
   assert.equal(w.gateWork, undefined);
 
   // Replay the handoff, including the gap with no running seats.
-  await home.route('**/v1/workstreams', route => route.fulfill({ json: list }));
+  await home.route('**/v1/workstreams', route => route.fulfill({ json: { workstreams: [w] } }));
   await detail.route('**/v1/workstreams/charts', route => route.fulfill({ json: d }));
   const refresh = () => Promise.all([home, detail].map(page =>
     page.evaluate(() => window.feed.dispatchEvent(new Event('transition')))));
@@ -79,10 +80,12 @@ test('Gate activity shows the checkpointed attempt, history only recorded rounds
   d.agents = w.agents = [];
   await reload();
   await check('Review pending', 0, 0);
-  d.state.gateWork = { run: 'first' };
+  d.state.gateWork = { run: 'first', agents: [{ handle: 'finder', waiting: true }] };
   w.hasGateWork = true;
+  d.agents = w.agents = [{ handle: 'finder', role: 'gate', state: 'RUNNING' }];
   await reload();
-  await check('Review pending · R1', 1, 0);
+  await check('Reviewing · R1', 1, 0);
+  d.agents = w.agents = [];
   delete d.state.gateWork;
   delete w.hasGateWork;
   d.workstream.phase = w.phase = 'deliver';
