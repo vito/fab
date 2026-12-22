@@ -109,8 +109,8 @@ type Pull {
   state: String! = ""
   draft: Boolean! = false
   """
-  The commit the pull request's head pointed at when last read
-  (headRefOid): a branch that moved past a merged head has unmerged work.
+  Tracked branch tip (including confirmed pushes). Refresh against the
+  PR and its refs before review. A merged PR retains its merged head.
   """
   head: String! = ""
   baseOid: String! = ""

@@ -335,8 +335,9 @@ type Factory {
         s.privateRepo = needsAuth(repoUrl(s.workstream.repo))
       }
       let beforeGate = w == "gate" and s.gateWork == null
-      if (submitted.finish == null and (["builder", "kickback", "liveness"].contains(w) or beforeGate)) {
-        let latest = readPulls(s)
+      let handoff = w == "builder" and s.workstream.phase == "build" and submitted.handoff != "" and e.waitingOn.isEmpty
+      if (!handoff and submitted.finish == null and (["builder", "kickback", "liveness"].contains(w) or beforeGate)) {
+        let latest = readPulls(s, verify: beforeGate, resuming: true)
         if (beforeGate or w == "kickback") {
           let moved = latest.find { p =>
             let old = s.prs.find { x => x.number == p.number }!
@@ -348,7 +349,8 @@ type Factory {
         }
         s = withPulls(s, latest)
       }
-      observe(s, e, prov)
+      let observation = observe(s, e, prov)
+      if (handoff) { observeHandoff(s, observation) } else { observation }
     } rescue {
       err: Error! => {
         # Let Retry rediscover access if visibility changed under us.
@@ -508,6 +510,18 @@ type Factory {
     if (problem != "") { return problem }
     verifyHistory(active, active.map { l => repo.ref(l.head) }) rescue { err: Error! => return plain(err.message) }
     ""
+  }
+
+  let observeHandoff(s: State!, o: Observed!, gh: Container = null): Observed! {
+    if (o.builderState == "IDLE") { o.pulls = readPulls(s, gh, verify: true) }
+    o
+  }
+
+  # Settle an idle builder against a disposable gh fixture.
+  settleWith(state: String!, gh: Container!, handoff: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let s = decodeState(state)
+    let o = observeHandoff(s, Observed(builderState: "IDLE"), gh) rescue { err: Error! => Observed(error: plain(err.message)) }
+    JSON.encode(building(Step(state: s), o, handoff: handoff))
   }
 
   # Run a single publication checkpoint against a disposable gh fixture.
@@ -920,6 +934,13 @@ type Factory {
           let result: {{partial: String}}! = JSON.decode(raw)
           problem = result.partial ?? ""
         }
+        if (r.kind == "push" and p.number == null and r.target.number != null) {
+          # A branch receipt advances the lease, not the PR metadata.
+          let tracked = s.prs.find { x => x.number == r.target.number }!
+          if (!sameIdentity(tracked, r.target)) { raise "push destination changed" }
+          tracked.head = p.head
+          p = tracked
+        }
         if (p.number != null) {
           p.rewritten = r.rewrite and p.head == r.sha
           s = withPulls(s, [p])
@@ -930,10 +951,10 @@ type Factory {
     {{state: s, problem}}
   }
 
-  let readPulls(s: State!, gh: Container = null): [Pull!]! {
+  let readPulls(s: State!, gh: Container = null, verify: Boolean! = false, resuming: Boolean! = false): [Pull!]! {
     let polling = s.workstream.phase == "deliver" and s.synced >= s.round.gate
     s.prs.filter { p => !p.retired and p.state != "MERGED" and (!polling or isOwnedPull(p)) }.map { p =>
-      let live: Pull! = JSON.decode(github(s, gh).observe(p.number!))
+      let live: Pull! = JSON.decode(github(s, gh).observe(p.number!, verify: verify, assignment: if (resuming) { JSON.encode(p) } else { null }))
       if (!sameIdentity(p, live)) { raise `PR identity changed for ${pullLabel(p)}` }
       live
     }

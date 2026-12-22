@@ -534,6 +534,12 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = [], handoff: String
   r.state.answers = mergeAnswers(r.state.answers, o.answers)
   if (!waitingOn.isEmpty) { return r.park(waitingOn) }
   if (reply == "") { return r.fail("build", "Missing handoff: complete the assignment and call submitForReview, even when no edit was needed.") }
+  let moved = o.pulls.find { p =>
+    p.state == "OPEN" and r.state.prs.any { old => old.number == p.number and old.head != p.head }
+  }
+  if (moved != null) {
+    return r.fail("build", `PR snapshot changed: ${moved.branch} is now at ${moved.head}. Inspect before submitting again.`)
+  }
   r.state = withPulls(r.state, o.pulls)
   let open = activeOpenPulls(r.state)
   if (open.isEmpty) {

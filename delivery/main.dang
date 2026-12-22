@@ -254,7 +254,46 @@ type Delivery {
   expectedRemoteSha with the full previous SHA for --force-with-lease.
   """
   push(branch: String!, expectedRemoteSha: String = null, ws: Workspace = null): String! @cache(policy: FunctionCachePolicy.NEVER) {
-    writeNow("push", branch, ws, lease: expectedRemoteSha)
+    let c = cli
+    let inventory = loadInventory(c, "push", branch)
+    let actor = currentActor(c)
+    let target = inventory.prs.reverse.find { x => !x.retired and x.state == "OPEN" and x.branch == branch }
+    let tip = ws!.git.head
+    let sha = tip.commitSha
+    let lease = expectedRemoteSha
+    let key = Random.string
+    let p = target ?? Remote(repo: repository, headRepo: pushRepo, branch: branch, createdBranch: true)
+    if (target == null) {
+      if (!freshBranch(branch)) { raise "assign this PR first or use a fresh workstream branch" }
+      if (lease != null or branchHead(c, p) != "") { raise "existing branch: assign the PR before pushing" }
+    } else {
+      if (p.branch == baseBranch and p.headRepo.toLower == repository.toLower) { raise "cannot push to the base branch" }
+      if (!p.head.containsMatch(`^[0-9a-f]{40}$`) or (lease != null and lease != p.head)) { raise "lease does not match tracked head" }
+      p.author = pushAuthor(c, p)
+      authorize(p, actor, "push", key, `head ${sha}, lease ${p.head}, base ${p.base}, rewrite ${lease != null}`)
+    }
+    let remote = if (origin != null and p.headRepo == pushRepo) { origin! } else {
+      git("https://github.com/" + p.headRepo + ".git", httpAuthUsername: "x-access-token", httpAuthToken: credential)
+    }
+    if (target != null) {
+      # Fence ordinary updates too, without implicitly allowing a rewrite.
+      if (lease == null and tip.commonAncestor(remote.ref(p.head)).commitSha != p.head) {
+        raise "non-fast-forward; inspect history before an explicit leased rewrite"
+      }
+      if (pushAuthor(c, p) != p.author) { raise "PR author changed during authorization" }
+    }
+    let r = Receipt(kind: "push", key: key, actor: actor, target: p, sha: sha, rewrite: lease != null)
+    let started = record(inventory.attempt, r)
+    let pushed = tip.push(to: remote, branch: branch, expectedRemoteSha: p.head).{{ref, previousSha, sha, disposition}}
+    if (pushed.ref != "refs/heads/" + branch or pushed.previousSha != p.head or pushed.sha != sha or
+        (pushed.disposition == GitPushDisposition.CREATED) != (target == null) or
+        (pushed.disposition == GitPushDisposition.FORCED and lease == null)) {
+      raise "unexpected push receipt"
+    }
+    r.observed = Remote(repo: p.repo, headRepo: p.headRepo, branch: branch, head: pushed.sha,
+      ref: pushed.ref, previousSha: pushed.previousSha, disposition: toString(pushed.disposition))
+    let committed = record(inventory.attempt, r)
+    JSON.encode(pushed)
   }
 
   let cli: Container! {
@@ -275,8 +314,21 @@ type Delivery {
     needsConfirmation(p, actor, kind)
   }
 
-  observe(number: Int!): String! @cache(policy: FunctionCachePolicy.NEVER) {
-    JSON.encode(readPR(cli, number))
+  observe(number: Int!, verify: Boolean! = false, assignment: String = null): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let p = readPR(cli, number)
+    if (p.state == "OPEN") {
+      if (verify) {
+        if (p.baseOid == "") { raise `Pending PR snapshot: missing base commit for ${p.branch}` }
+        verifyRefs(cli, p)
+      } else if (assignment != null) {
+        # A steer can arrive between pushes. Don't change the assignment
+        # from a lagging PR, or make resuming the builder wait on it.
+        let old: Remote! = JSON.decode(assignment!)
+        let live = checked(old, p, false)
+        if (live.head != old.head and branchHead(cli, live) != live.head) { return assignment! }
+      }
+    }
+    JSON.encode(p)
   }
 
   # Approval may have taken arbitrarily long. Recheck the whole range,
@@ -290,8 +342,7 @@ type Delivery {
   linkStack(snapshot: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let prs: [Remote!]! = JSON.decode(snapshot)
     let c = cli
-    let actor = run(c, "gh api user --jq .login")
-    if (actor == "") { raise "cannot verify GitHub actor" }
+    let actor = currentActor(c)
     let urls = prs.map { p => p.url! }.join(" ")
     prs.each { p => authorize(p, actor, "link in stack", Random.string, urls) }
     verifyOpen(c, prs)
@@ -305,8 +356,7 @@ type Delivery {
     let expected = prs.find { pr => pr.number == number }!
     let c = cli.withEnvVariable("NUM", toString(expected.number!))
     let p = checked(expected, readPR(c, expected.number!))
-    let actor = run(c, "gh api user --jq .login")
-    if (actor == "") { raise "cannot verify GitHub actor" }
+    let actor = currentActor(c)
     let text = p.body
     if (footer != null) {
       let old = existingFooter(text)
@@ -337,52 +387,63 @@ type Delivery {
     submit(fabSvc, workstream, JSON.encode({{token: writer, attempt: attempt, nonce: nonce, receipt: r}}))
   }
 
-  let writeNow(kind: String!, selector: String!, ws: Workspace, base: String = null, title: String = null, body: String = null, reason: String! = "", lease: String = null): String! {
-    let inventory: Inventory! = JSON.decode(post(fabSvc, workstream, "inventory", JSON.encode({{token: writer}})))
-    let prs = inventory.prs
-    let c = cli.withWorkdir("/work")
+  let currentActor(c: Container!): String! {
     let actor = run(c, "gh api user --jq .login")
     if (actor == "") { raise "cannot verify GitHub actor" }
-    let branches: [Remote!]! = []
+    actor
+  }
+
+  let freshBranch(branch: String!): Boolean! {
+    branch.hasPrefix("fab/" + workstream + "/") and validBranch(branch) and branch != baseBranch
+  }
+
+  let loadInventory(c: Container!, kind: String!, selector: String!): Inventory! {
+    let inventory: Inventory! = JSON.decode(post(fabSvc, workstream, "inventory", JSON.encode({{token: writer}})))
     inventory.receipts.each { r =>
       # A pending write on another branch must not block independent reads
       # or repairs. Settlement reconciles all outstanding receipts.
       let relevant = matches(r.target, selector)
       let result = if (r.observed != null or relevant) { observeReceipt(c, r) } else { null }
       if (result != null) {
-        if (result.number == null) { branches += [result] } else {
-          # Persist read-back before the next edit or push can supersede
-          # the observed value (and make this receipt ambiguous again).
-          if (r.observed == null) {
-            r.observed = result
-            let recovered = record(inventory.attempt, r)
-            if (result.partial != "" and kind != "update") { raise result.partial }
+        # Persist recovery before another write can supersede the evidence.
+        if (r.observed == null) {
+          r.observed = result
+          let recovered = record(inventory.attempt, r)
+          if (result.partial != "" and kind != "update") { raise result.partial }
+        }
+        if (result.number != null) {
+          inventory.prs = inventory.prs.reject { x => x.number == result.number } + [result]
+        } else if (r.target.number == null) {
+          inventory.branches += [result]
+        } else {
+          # Git confirmed only the head. Keep the existing PR assignment.
+          inventory.prs = inventory.prs.map { p =>
+            if (p.number == r.target.number) { p.head = result.head }
+            p
           }
-          prs = prs.reject { x => x.number == result.number } + [result]
         }
       }
     }
-    let pushing = kind == "push"
+    inventory
+  }
+
+  let writeNow(kind: String!, selector: String!, ws: Workspace, base: String = null, title: String = null, body: String = null, reason: String! = ""): String! {
+    let c = cli.withWorkdir("/work")
+    let inventory = loadInventory(c, kind, selector)
+    let actor = currentActor(c)
     let opening = kind == "open"
-    let target = prs.reverse.find { x => !x.retired and x.state == "OPEN" and (if (pushing or opening) { x.branch == selector } else { matches(x, selector) }) }
-    let sha = if (pushing) { ws!.git.head.commit } else { "" }
+    let target = inventory.prs.reverse.find { x => !x.retired and x.state == "OPEN" and (if (opening) { x.branch == selector } else { matches(x, selector) }) }
     let p = Remote(repo: repository, headRepo: pushRepo, branch: selector, base: base ?? "", createdBranch: true)
     let key = Random.string
     if (target == null) {
-      if ((!opening and !pushing) or !selector.hasPrefix("fab/" + workstream + "/") or !validBranch(selector) or selector == baseBranch) { raise "assign this PR first or use a fresh workstream branch" }
+      if (!opening or !freshBranch(selector)) { raise "assign this PR first or use a fresh workstream branch" }
       let remote = branchHead(c, p)
-      if (opening) {
-        if (remote == "" or !branches.any { b => b.headRepo == pushRepo and b.branch == selector and b.head == remote }) { raise "push this workstream branch first" }
-        p.head = remote
-      } else if (remote != "" or lease != null) {
-        raise "existing branch: assign the PR before pushing"
-      }
+      if (remote == "" or !inventory.branches.any { b => b.headRepo == pushRepo and b.branch == selector and b.head == remote }) { raise "push this workstream branch first" }
+      p.head = remote
     } else {
       if (opening) { raise "already tracked: use updatePullRequest" }
       p = checked(target!, readPR(c, target!.number!))
-      if (p.branch == baseBranch and p.headRepo.toLower == repository.toLower and pushing) { raise "cannot push to the base branch" }
-      if (lease != null and (lease != p.head or !lease!.containsMatch(`^[0-9a-f]{40}$`))) { raise "lease does not match tracked head" }
-      authorize(p, actor, kind, key, `head ${sha}, lease ${lease ?? "none"}, base ${base ?? p.base}, title ${title ?? "unchanged"}, reason ${reason}, body ${body ?? "unchanged"}`)
+      authorize(p, actor, kind, key, `base ${base ?? p.base}, title ${title ?? "unchanged"}, reason ${reason}, body ${body ?? "unchanged"}`)
     }
     if (base != null and (opening or base != p.base)) {
       let oid = branchHead(c, Remote(repo: repository, headRepo: repository, branch: base!))
@@ -397,7 +458,7 @@ type Delivery {
     }
     c = c.withEnvVariable("IMAGES", imgs.join(" "))
     if (!imgs.isEmpty) { run(c, validateImages) }
-    let r = Receipt(kind: kind, key: key, actor: actor, target: p, sha: sha, rewrite: lease != null)
+    let r = Receipt(kind: kind, key: key, actor: actor, target: p)
     let expectedBody = ""
     if (base != null and (opening or base != p.base)) { r.fields += ["base"] }
     if (title != null) { r.fields += ["title"] }
@@ -421,38 +482,21 @@ type Delivery {
     } else if (opening) {
       verifyRefs(c, p)
     }
-    if (pushing) {
-      let remote = if (origin != null and p.headRepo == pushRepo) { origin! } else {
-        git("https://github.com/" + p.headRepo + ".git", httpAuthUsername: "x-access-token", httpAuthToken: credential)
-      }
-      let tip = ws!.git.head
-      let expected = lease
-      if (p.number != null and lease == null) {
-        # A lease also fences ordinary pushes. First prove fast-forward;
-        # otherwise a lease would implicitly authorize a rewrite.
-        if (tip.commonAncestor(remote.ref(p.head)).commitSha != p.head) { raise "non-fast-forward; inspect history before an explicit leased rewrite" }
-        expected = p.head
-      }
-      let started = record(inventory.attempt, r)
-      let pushed = tip.push(to: remote, branch: p.branch, expectedRemoteSha: expected).{{sha, previousSha}}
-      if (pushed.sha != sha or (p.number == null and pushed.previousSha != "")) { raise "unexpected push receipt" }
-    } else {
-      let spec = if (p.headRepo.toLower == repository.toLower) { p.branch } else { p.headRepo.split("/")[0]! + ":" + p.branch }
-      let started = record(inventory.attempt, r)
-      let output = run(c.withEnvVariable("SPEC", spec).withEnvVariable("KIND", kind)
-        .withEnvVariable("TITLE", title ?? "").withEnvVariable("BASE", if (!opening and base == p.base) { "" } else { base ?? "" })
-        .withEnvVariable("NUM", toString(p.number ?? 0)).withEnvVariable("REASON", reason), editScript) rescue { err: Error! => {
-          # Only an explicit create validation rejection is proof of no
-          # application. A generic nonzero exit can follow a successful write.
-          if (opening and err.message.containsMatch(`(?i)(Base ref must be a branch|Head ref must be a branch|No commits between .* and .*|A pull request already exists for)`)) {
-            r.rejected = true
-            let rejected = record(inventory.attempt, r)
-          }
-          raise err.message
-        } }
-    }
+    let spec = if (p.headRepo.toLower == repository.toLower) { p.branch } else { p.headRepo.split("/")[0]! + ":" + p.branch }
+    let started = record(inventory.attempt, r)
+    let output = run(c.withEnvVariable("SPEC", spec).withEnvVariable("KIND", kind)
+      .withEnvVariable("TITLE", title ?? "").withEnvVariable("BASE", if (!opening and base == p.base) { "" } else { base ?? "" })
+      .withEnvVariable("NUM", toString(p.number ?? 0)).withEnvVariable("REASON", reason), editScript) rescue { err: Error! => {
+        # Only an explicit create validation rejection is proof of no
+        # application. A generic nonzero exit can follow a successful write.
+        if (opening and err.message.containsMatch(`(?i)(Base ref must be a branch|Head ref must be a branch|No commits between .* and .*|A pull request already exists for)`)) {
+          r.rejected = true
+          let rejected = record(inventory.attempt, r)
+        }
+        raise err.message
+      } }
     let after = observeReceipt(c, r)
-    if (after == null or (pushing and after.head != sha) or (opening and (after.head != p.head or after.base != base)) or (kind == "close" and !after.retired)) { raise "write not confirmed; inspect GitHub before continuing" }
+    if (after == null or (opening and (after.head != p.head or after.base != base)) or (kind == "close" and !after.retired)) { raise "write not confirmed; inspect GitHub before continuing" }
     if (after.partial != "") { raise after.partial }
     if (kind == "update" and (after.state != "OPEN" or after.head != p.head)) {
       raise "GitHub did not confirm the requested update"

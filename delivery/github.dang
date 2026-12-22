@@ -19,9 +19,14 @@ type Inventory {
   attempt: String!
   prs: [Remote!]! = []
   receipts: [Receipt!]! = []
+  branches: [Remote!]! = []
 }
 
 type Remote {
+  # A push observes a branch, not a PR. Only Git can supply these fields.
+  ref: String = null
+  previousSha: String = null
+  disposition: String = null
   partial: String! = ""
   repo: String!
   headRepo: String! = ""
@@ -59,6 +64,15 @@ let checked(expected: Remote!, actual: Remote!, exact: Boolean! = true): Remote!
   actual.createdBranch = expected.createdBranch
   actual.retired = expected.retired
   actual
+}
+
+# PR metadata authorizes the destination, not the commit being replaced.
+let pushAuthor(c: Container!, p: Remote!): String! {
+  let live = checked(p, readPR(c, p.number!), false)
+  if (live.state != "OPEN" or live.base != p.base) {
+    raise `PR drift on ${p.branch}: expected OPEN against ${p.base}, observed ${live.state} against ${live.base}`
+  }
+  live.author
 }
 
 let needsConfirmation(p: Remote!, actor: String!, kind: String!): Boolean! {
@@ -103,10 +117,11 @@ let readScript = '''
 
 # The PR resource may lag a push or retain a deleted head.
 let verifyRefs(c: Container!, p: Remote!): Void {
-  if (p.head == "" or branchHead(c, p) != p.head) { raise `Head ${p.branch} moved since Gate or assignment` }
+  let head = branchHead(c, p)
+  if (p.head == "" or head != p.head) { raise `PR snapshot pending or changed: Head ${p.branch} moved (expected ${p.head}, ref ${head})` }
   if (p.baseOid != "") {
-    let base = Remote(repo: p.repo, headRepo: p.repo, branch: p.base)
-    if (branchHead(c, base) != p.baseOid) { raise `Base ${p.base} moved since Gate or assignment` }
+    let base = branchHead(c, Remote(repo: p.repo, headRepo: p.repo, branch: p.base))
+    if (base != p.baseOid) { raise `PR snapshot pending or changed: Base ${p.base} moved (expected ${p.baseOid}, ref ${base})` }
   }
   null
 }
@@ -193,18 +208,14 @@ let observeReceipt(c: Container!, receipt: Receipt!): Remote {
     if (!receipt.uploads.isEmpty) { return checkMetadata(receipt, found) }
     return found
   }
-  if (p.number == null) {
-    if (branchHead(c, p) != receipt.sha) { return null }
-    p.head = receipt.sha
-    return p
-  }
-  let live = checked(p, readPR(c, p.number!), false)
   if (receipt.kind == "push") {
     let ref = branchHead(c, p)
-    if (ref != receipt.sha or live.head != receipt.sha) {
-      raise `Unresolved push on ${p.headRepo}:${p.branch}: expected ${receipt.sha}, branch ${ref}, PR ${live.head}. Retry to refresh both.`
+    if (ref == "" or ref != receipt.sha) {
+      raise `Unresolved push on ${p.headRepo}:${p.branch}: expected ${receipt.sha}, branch ${ref}. Retry checks the ref without pushing.`
     }
+    return Remote(repo: p.repo, headRepo: p.headRepo, branch: p.branch, head: ref)
   }
+  let live = checked(p, readPR(c, p.number!), false)
   if (receipt.kind == "update") { return checkMetadata(receipt, live) }
   if (receipt.kind == "close") {
     if (live.state != "CLOSED") { raise `Unresolved close on ${p.repo}#${p.number!}: ${live.state}. Check GitHub before deciding whether to close.` }

@@ -407,6 +407,8 @@ let checkSettlement(source: Workspace!, f: Dagger.Factory!): Void {
   let pushed = receiptEvent("push", seed, fix, "fix")
   let reverted = stepOf(f, build, pushed, `{"builderState":"IDLE","pulls":[${seed}]}`)
   assert { parsed(reverted).state.failure!.error.contains("submitForReview") }
+  let stale = stepOf(f, build, pushed, `{"builderState":"IDLE","handoff":"verified","pulls":[${seed}]}`)
+  assert { parsed(stale).state.failure!.error.contains("snapshot changed") and nextState(stale).contains(`"head":"fix"`) }
   let wait = pushed.trimSuffix("}") + `,"waitingOn":["typo/spelling"]}`
   let parked = stepOf(f, build, wait, `{"builderState":"IDLE"}`)
   let resume = stepOf(f, nextState(parked), steerEv("Continue"), none)
