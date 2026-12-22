@@ -57,8 +57,13 @@ func TestReviewJournal(t *testing.T) {
 		request("POST", "/"+g.Run, `{"token":"`+token+`",`+fields+`}`, status)
 	}
 	const issue = `"kind":"finding","finding":{"claim":"broken","locations":[{"path":"file","line":1,"evidence":"code"}]}`
-	const done = `"kind":"complete"`
+	const done = `"kind":"attest","expectedFindings":1`
 	const rule = `"kind":"ruling","ruling":{"findings":[1,2],"lead":1,"why":"same"}`
+	// A rejected finding may never reach the server. The intended count
+	// must prevent completion even when the completion arrives first.
+	post(g.Finders[0], `"kind":"complete"`, 409)
+	post(g.Finders[0], `"kind":"attest","expectedFindings":null`, 409)
+	post(g.Finders[0], done, 409)
 	post(g.Finders[0], issue, 200)
 	st.Close()
 	open()
@@ -77,6 +82,10 @@ func TestReviewJournal(t *testing.T) {
 	post(other.Finders[0], issue, 409)
 	post(g.Finders[0], rule, 409)
 	post(g.Editor, issue, 409)
+	post(g.Finders[0], issue, 200)
+	post(g.Finders[0], issue+`,"expectedFindings":1`, 409)
+	post(g.Finders[0], `"kind":"attest","expectedFindings":2`, 409)
+	post(g.Finders[0], `"kind":"attest","expectedFindings":0`, 409)
 	post(g.Finders[0], done, 200)
 	post(g.Finders[0], done, 200)
 	post(g.Finders[0], issue, 200)
@@ -91,10 +100,14 @@ func TestReviewJournal(t *testing.T) {
 	post(g.Editor, strings.Replace(rule, "same", "other", 1), 409)
 	post(g.Coordinator, `"kind":"seal","outcome":{"agents":[{"failed":true}]}`, 200)
 	post(g.Coordinator, `"kind":"seal"`, 200)
-	post(g.Editor, done, 409)
+	post(g.Editor, `"kind":"attest","expectedFindings":2`, 409)
+	post(g.Finders[0], done, 200) // lost response replayed after seal
 	raw := request("GET", "", "", 200)
 	var js []journal
 	if json.Unmarshal([]byte(raw), &js) != nil || len(js) != 2 || len(js[0].Entries) != 4 || js[0].Entries[2].Actor != "two" || !js[0].Sealed || !strings.Contains(string(js[0].Outcome), `"failed":true`) || len(js[1].Entries) != 0 || strings.Contains(raw, g.Editor) || strings.Contains(raw, key) {
+		t.Fatal(raw)
+	}
+	if e := js[0].Entries[1]; e.Kind != "complete" || e.ExpectedFindings == nil || *e.ExpectedFindings != 1 {
 		t.Fatal(raw)
 	}
 	if p := js[0].Entries[2].Finding.Public; p == nil || p.Claim != "Visible claim" || p.Expected != "later" || js[0].Entries[0].Finding.Public != nil || strings.Count(raw, `"public"`) != 1 {
