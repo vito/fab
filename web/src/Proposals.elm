@@ -10,6 +10,7 @@ import Html.Keyed as Keyed
 import Html.Lazy as Lazy
 import Icon
 import Images
+import NoteIndex
 import NoteReader
 import NoteRef
 import Related
@@ -427,15 +428,13 @@ document send m original answer extra =
         edit = Dict.get p.slot m.edits
         toggle = onClick (send (Fold p.slot (not folded)))
         review =
-            case ( p.operation, edit ) of
-                ( Draft, Just draft ) ->
+            case edit of
+                Just draft ->
                     Html.map send (editForm m p draft)
 
-                _ ->
+                Nothing ->
                     div []
-                        [ case p.operation of
-                            Draft -> Lazy.lazy draftBody p
-                            _ -> operationBody m p
+                        [ reviewBody m p
                         , if p.state /= "pending" then
                             Html.map send (receipt m p)
                           else if changed then
@@ -486,7 +485,11 @@ receipt m p =
         saved =
             case p.operation of
                 DeleteNoteProposal -> text ("Deleted /" ++ n.id)
-                MoveNote to _ _ -> NoteRef.read to [] [ text (moveVerb n.id to ++ "d /" ++ n.id ++ " → "), NoteRef.pair n.kind ("/" ++ to) ]
+                MoveNote to _ _ ->
+                    NoteRef.read to []
+                        [ text (moveVerb n.id to ++ (if revisesText p then "d and revised /" else "d /") ++ n.id ++ " → ")
+                        , NoteRef.pair n.kind ("/" ++ to)
+                        ]
                 Draft ->
                     div [ class "row" ]
                         [ NoteRef.read n.id [] [ text "Accepted ", proposalLabel p ]
@@ -528,11 +531,19 @@ startReceipt m p =
 
 moveVerb : String -> String -> String
 moveVerb from to =
-    let
-        parent =
-            String.split "/" >> List.reverse >> List.drop 1
-    in
-    if parent from == parent to then "Rename" else "Move"
+    if NoteIndex.parent from == NoteIndex.parent to then "Rename" else "Move"
+
+
+revisesText : Proposal -> Bool
+revisesText p =
+    Maybe.map .text p.base /= Just p.note.text
+
+
+reviewBody : Model -> Proposal -> Html msg
+reviewBody m p =
+    case p.operation of
+        Draft -> Lazy.lazy draftBody p
+        _ -> operationBody m p
 
 
 moveScope : String -> String -> List String -> List String -> Html msg
@@ -556,7 +567,13 @@ operationBody m p =
         impact =
             case p.operation of
                 MoveNote to notes refs ->
-                    div [] [ moveScope n.id to notes refs, Ui.moveHint ]
+                    div []
+                        [ Ui.when (n.kind == "DECISION" && n.status /= "DROPPED" && NoteIndex.parent n.id /= NoteIndex.parent to)
+                            (div [] [ text "Inherited by briefs under ", Ui.mono ("/" ++ NoteIndex.parent to)
+                                    , text " instead of ", Ui.mono ("/" ++ NoteIndex.parent n.id), text "." ])
+                        , moveScope n.id to notes refs
+                        , Ui.moveHint
+                        ]
 
                 DeleteNoteProposal ->
                     case Dict.get p.version m.previews of
@@ -574,15 +591,18 @@ operationBody m p =
     div []
         [ div [ class "proposal-text" ] [ text p.reason ]
         , div [ class "proposal-diff" ] [ impact ]
-        , Html.details [ class "small" ]
-            [ Html.summary [] [ text "Source note" ]
-            , if n.kind == "DECISION" && n.by == "USER" && n.rev > 1 then
-                -- A move/delete snapshot may be a recorded answer.
-                div [] [ Ui.textLines n.text, Images.gallery n.images ]
-              else
-                fullBody n
-            , metadata n
-            ]
+        , if revisesText p then
+            Lazy.lazy draftBody { p | previous = Nothing }
+          else
+            Html.details [ class "small" ]
+                [ Html.summary [] [ text "Source note" ]
+                , if n.kind == "DECISION" && n.by == "USER" && n.rev > 1 then
+                    -- A move/delete snapshot may be a recorded answer.
+                    div [] [ Ui.textLines n.text, Images.gallery n.images ]
+                  else
+                    fullBody n
+                , metadata n
+                ]
         ]
 
 
@@ -643,7 +663,7 @@ editForm m p draft =
         busy = Dict.member p.slot m.busy
     in
     if p.state /= "pending" then
-        div [] [ Lazy.lazy draftBody p, receipt m p, recoverDraft busy p draft ]
+        div [] [ reviewBody m p, receipt m p, recoverDraft busy p draft ]
     else
         div []
             [ editor busy draft
@@ -670,7 +690,13 @@ actions answering m p =
         controls =
             case p.operation of
                 MoveNote to _ _ ->
-                    [ confirm "primary" (Submit "accept" p) ("Accept " ++ String.toLower (moveVerb n.id to)) ]
+                    let
+                        verb = moveVerb n.id to
+                    in
+                    [ confirm "primary" (Submit "accept" p)
+                        (if revisesText p then verb ++ " and revise" else "Accept " ++ String.toLower verb)
+                    , confirm "" (Edit p) "Edit"
+                    ]
                 DeleteNoteProposal ->
                     if Dict.member p.version m.previews then
                         [ Ui.btn "danger" [ class "confirm-delete", disabled busy, onClick (Submit "accept" p) ]
@@ -901,14 +927,19 @@ editor busy p =
 
         toggle label current apply =
             Html.label [] [ Html.input [ type_ "checkbox", checked current, disabled busy, onCheck (apply >> set) ] [], text label ]
+
+        body = field "Note text" 6 n.text (\s -> { n | text = s })
     in
-    div [ class "proposal-editor small" ]
+    if p.operation /= Draft then
+        div [ class "proposal-editor small" ] [ Images.gallery n.images, body ]
+    else
+        div [ class "proposal-editor small" ]
         [ Ui.when (p.snapshot /= "") (div [ class "hint" ] [ text "Saving refreshes the review history and evidence. Review them before accepting." ])
         , Images.gallery n.images
         , div [ class "row" ] (List.indexedMap (\i _ ->
             Ui.btn "" [ disabled busy, onClick (set { n | images = List.take i n.images ++ List.drop (i + 1) n.images }) ]
                 [ text ("Remove image " ++ String.fromInt (i + 1)) ]) n.images)
-        , field "Note text" 6 n.text (\s -> { n | text = s })
+        , body
         , div [ class "row" ]
             [ choice "By" [ "AGENT", "USER" ] n.by (\s -> { n | by = s })
             , choice "Status" (if n.kind == "TASK" then [ "OPEN", "DONE", "DROPPED" ] else [ "OPEN", "DROPPED" ]) n.status (\s -> { n | status = s })

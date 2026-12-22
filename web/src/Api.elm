@@ -1099,7 +1099,10 @@ reviewProposal thread action p token =
             List.filter (String.trim >> (/=) "") >> E.list E.string
 
         fields =
-            if action == "edit" then
+            if action == "edit" && p.operation /= Draft then
+                [ ( "kind", E.string n.kind ), ( "text", E.string n.text ) ]
+
+            else if action == "edit" then
                 [ ( "images", E.list Images.encode n.images )
                 , ( "kind", E.string n.kind ), ( "text", E.string n.text )
                 , ( "status", E.string n.status ), ( "by", E.string n.by )
@@ -1121,7 +1124,7 @@ reviewProposal thread action p token =
                         []
 
                 MoveNote _ _ _ ->
-                    [ ( "operation", E.string "move" ) ]
+                    if action == "accept" then [ ( "operation", E.string "move" ) ] else []
 
                 DeleteNoteProposal ->
                     [ ( "operation", E.string "deletion" ), ( "token", E.string token ) ]

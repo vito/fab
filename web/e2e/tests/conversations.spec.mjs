@@ -1765,7 +1765,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await reference('orders/draft').click();
   await draftCard('orders/draft').locator('.draft-heading:focus').waitFor();
   await history.getByText('/orders/export/privacy → /reports/orders/privacy').waitFor();
-  assert.equal(await history.getByText('Edit').count(), 0);
+  assert.equal(await draftCard('orders/draft').getByText('Edit').count(), 0);
   assert.equal(await button('Accept and delete').count(), 0);
   await button('Preview deletion').click();
   await history.getByText('orders/ship stops waiting on orders/draft').waitFor();
