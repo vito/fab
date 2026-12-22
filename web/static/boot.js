@@ -521,55 +521,6 @@ document.addEventListener('keydown', e => {
 
   window.fab = {
     start: function () {
-      // Live reflow can put an approval under a stationary pointer, even
-      // when it was on a disclosure, link or prose. Only user movement
-      // (including scrolling) should establish a new target.
-      const reviewControl = '.chat-document :is(button, input, select, textarea, summary, a[href], label)';
-      const reviewTarget = el => el?.closest(reviewControl) || el?.closest('.chat-history');
-      let mouse, scrollTimer;
-      function aim(e) {
-        const target = reviewTarget(e.target);
-        mouse = target ? { x: e.clientX, y: e.clientY, target } : null;
-      }
-      document.addEventListener('pointermove', e => {
-        if (e.pointerType === 'mouse') aim(e);
-      }, true);
-      function scrollIntent() {
-        if (!mouse) return;
-        // Expire no-op gestures at the scroll boundary as well as browsers
-        // without scrollend. Never drop the last aim while waiting.
-        clearTimeout(scrollTimer);
-        scrollTimer = setTimeout(endScroll, 500);
-      }
-      function endScroll() {
-        clearTimeout(scrollTimer);
-        scrollTimer = null;
-      }
-      document.addEventListener('wheel', e => {
-        if (!mouse?.target.isConnected || mouse.x !== e.clientX || mouse.y !== e.clientY) aim(e);
-        scrollIntent();
-      }, {capture: true, passive: true});
-      document.addEventListener('keydown', e => {
-        if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' '].includes(e.key)) scrollIntent();
-      }, true);
-      document.addEventListener('scroll', e => {
-        // A live anchor replacement may itself scroll the history. Never
-        // re-arm from a scroll that outlived its original review target.
-        if (!scrollTimer || !mouse || !e.target.matches?.('.chat-history') || !e.target.contains(mouse.target)) return;
-        mouse.target = reviewTarget(document.elementFromPoint(mouse.x, mouse.y));
-        if (!mouse.target) mouse = null;
-      }, true);
-      document.addEventListener('scrollend', endScroll, true);
-      function displaced(e) {
-        const control = e.target.closest?.(reviewControl);
-        return mouse && control && mouse.target !== control;
-      }
-      document.addEventListener('pointerdown', e => {
-        endScroll();
-        if (e.pointerType !== 'mouse') mouse = null;
-        if (displaced(e)) e.preventDefault(); // don't transfer focus either
-      }, true);
-
       // Review controls can move between the clicks of one double-click
       // (Save collapses an editor, Review update reveals Accept). Browsers
       // can reset click.detail when the target changes. Also check position
@@ -578,12 +529,9 @@ document.addEventListener('keydown', e => {
       document.addEventListener("click", function (e) {
         const previous = reviewClick;
         reviewClick = null;
-        if (!e.detail) return;
-        const moved = displaced(e);
-        if (e.pointerType === 'mouse') aim(e);
-        if (!moved && !e.target.closest?.(".chat-document button, button.proposal-ref")) return;
+        if (!e.detail || !e.target.closest?.(".chat-document button, button.proposal-ref")) return;
         reviewClick = { x: e.clientX, y: e.clientY, at: e.timeStamp };
-        if (moved || e.detail > 1 || (previous && e.timeStamp - previous.at < 600 &&
+        if (e.detail > 1 || (previous && e.timeStamp - previous.at < 600 &&
             Math.hypot(e.clientX - previous.x, e.clientY - previous.y) < 12)) {
           e.preventDefault();
           e.stopImmediatePropagation();
@@ -679,7 +627,7 @@ document.addEventListener('keydown', e => {
       app.ports.followChat.subscribe(function (name) {
         const history = document.getElementById('history-' + name);
         const reviewing = () => {
-          if (history.querySelector(reviewControl + ':hover')) return true;
+          if (history.querySelector('.chat-document :is(button, input, select, textarea, summary, a[href], label):hover')) return true;
           const focus = document.activeElement;
           if (!history.contains(focus) || !focus.closest('.chat-document')) return false;
           if (!focus.matches('.draft-heading')) return true;
