@@ -499,8 +499,10 @@ type Fab {
 
   """
   With id: latest proposal state and version at one path, and text for
-  editNoteProposal. Pending means draft text; otherwise baseCitation and
-  text are from the current stored note if any. Follow nextOffset in offset
+  editNoteProposal. Pending drafts include the latest text; for moves read
+  at the original id for the destination (to) and text. Deletion drafts
+  have no editable text. With no pending draft, baseCitation and text come
+  from the current stored note if any. Follow nextOffset in offset
   (characters), checking version and baseCitation across pages. Without id:
   all drafts and outcomes oldest first, including moveVersion for moves.
   """
@@ -514,6 +516,7 @@ type Fab {
   Propose local text changes for owner review, not a write. Read noteProposals(id)
   first. Pass its version ("" if none). For a pending draft omit baseCitation;
   for a new amendment to a stored note also pass its exact baseCitation.
+  A pending move keeps its destination: edit at the original id.
   Supply edits as [oldText, newText] pairs. Each nonempty literal oldText must
   occur exactly once in the same source; no overlaps. Use "" to remove a
   passage or repeat a heading with added text to insert. One batch, one
@@ -622,7 +625,10 @@ type Fab {
   """
   Propose moving or renaming an existing note and its descendants, NOT a
   move. Give full source and destination paths and why. No workstreams.
-  Use the latest noteProposals version at id unless this is its first draft.
+  Use the latest noteProposals version at the original id. Keeps proposed
+  text, replacing any previous destination and reason. Combine with
+  editNoteProposal or a text-only proposeNote in either order at that id;
+  reread between calls. Each version can be accepted immediately.
   """
   proposeNoteMove(id: String!, to: String!, reason: String!, version: String = null): String! @cache(policy: FunctionCachePolicy.NEVER) {
     if (proposalPath == "") { raise "Only available in Conversations." }
