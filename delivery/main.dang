@@ -292,7 +292,9 @@ type Delivery {
     }
     r.observed = Remote(repo: p.repo, headRepo: p.headRepo, branch: branch, head: pushed.sha,
       ref: pushed.ref, previousSha: pushed.previousSha, disposition: toString(pushed.disposition))
-    let committed = record(inventory.attempt, r)
+    let committed = record(inventory.attempt, r) rescue { err: Error! =>
+      raise `Git confirmed ${p.headRepo}:${pushed.ref} at ${sha}, but the receipt was not acknowledged. Do not push again. ${err.message}`
+    }
     JSON.encode(pushed)
   }
 
@@ -412,6 +414,9 @@ type Delivery {
           if (result.partial != "" and kind != "update") { raise result.partial }
         }
         if (result.number != null) {
+          # A recovered metadata edit can identify a PR even when its head
+          # changed. It cannot grant a lease on that different commit.
+          if (result.state == "OPEN" and r.kind != "push" and r.target.head != "") { result.head = r.target.head }
           inventory.prs = inventory.prs.reject { x => x.number == result.number } + [result]
         } else if (r.target.number == null) {
           inventory.branches += [result]

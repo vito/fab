@@ -942,6 +942,7 @@ type Factory {
           p = tracked
         }
         if (p.number != null) {
+          if (p.state == "OPEN" and r.kind != "push" and r.target.head != "") { p.head = r.target.head }
           p.rewritten = r.rewrite and p.head == r.sha
           s = withPulls(s, [p])
         }

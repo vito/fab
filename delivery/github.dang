@@ -211,6 +211,9 @@ let observeReceipt(c: Container!, receipt: Receipt!): Remote {
   if (receipt.kind == "push") {
     let ref = branchHead(c, p)
     if (ref == "" or ref != receipt.sha) {
+      # Inventory also includes historical branch creates, even after
+      # confirmed absence. No proof for open; recover still fails closed.
+      if (p.number == null) { return null }
       raise `Unresolved push on ${p.headRepo}:${p.branch}: expected ${receipt.sha}, branch ${ref}. Retry checks the ref without pushing.`
     }
     return Remote(repo: p.repo, headRepo: p.headRepo, branch: p.branch, head: ref)

@@ -1608,6 +1608,11 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
   assert { created.contains("CREATED") and remoteRef(fresh) == pinned }
   let existing = tool.push(branch: fresh, ws: repo.ref(forward).asWorkspace) rescue { e: Error! => e.message }
   assert { existing.contains("existing branch") and remoteRef(fresh) == pinned }
+  let missing = "fab/partial/lost"
+  let failed = tool.push(branch: missing, ws: repo.ref(forward).asWorkspace) rescue { e: Error! => e.message }
+  assert(message: failed) { failed.contains("Git confirmed") and failed.contains("receipt unavailable") and remoteRef(missing) == forward }
+  let intent = lastJournal(svc, "partial")
+  assert { intent.contains(`"observed":null`) and f.recoverWith(build, intent, gh).contains(`"problem":""`) }
   let raced = tools(gh.withEnvVariable("CHANGE", "race")).push(branch: br, ws: repo.ref(pinned).asWorkspace, expectedRemoteSha: followup) rescue { e: Error! => "rejected" }
   assert { raced == "rejected" and remoteRef(br) == external }
   svc.stop

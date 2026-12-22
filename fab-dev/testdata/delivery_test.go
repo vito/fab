@@ -126,6 +126,14 @@ func TestSeedDelivery(t *testing.T) {
 			}
 		}
 		if id == "partial" {
+			// Lose only the final acknowledgement of one real Git push.
+			_, err := st.db.Exec(`CREATE TRIGGER lose_push BEFORE INSERT ON submissions
+				WHEN new.ws='partial' AND json_extract(new.payload,'$.target.branch')='fab/partial/lost'
+				AND json_extract(new.payload,'$.observed') IS NOT NULL
+				BEGIN SELECT RAISE(ABORT, 'receipt unavailable'); END`)
+			if err != nil {
+				t.Fatal(err)
+			}
 			state = state[:len(state)-1] + `,"prs":[{"repo":"dagger/dagger","headRepo":"vito/dagger","number":7,"branch":"fix-inline-module-receiver","base":"main","head":"LEASE_PIN","state":"OPEN","draft":false,"assigned":true}]}`
 		}
 		if id == "shots" {

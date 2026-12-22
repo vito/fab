@@ -209,16 +209,27 @@ let checkDrafts(source: Workspace!): Void {
   let external = pass.replace(`"ownership":"owned"`, `"ownership":"external"`).replace(`"createdHere":true`, `"createdHere":false`).replace(`"assigned":null`, `"assigned":true`).replace(`"descriptionPolicy":"managed"`, `"descriptionPolicy":"preserve"`)
   let done = f.deliverWith(state: external, gh: remote)
   assert(message: done) { parsed(done).state.workstream.phase == "done" and inspect("jq .draft pr") == "true" }
-  let staleBase = remote.withNewFile("/usr/local/bin/gh", githubFixture.replace(`"sha":"b0"`, `"sha":"stale"`), permissions: 493)
-  let unverified = f.deliverWith(state: external, gh: staleBase)
+  let advancedBase = remote.withNewFile("/usr/local/bin/gh", githubFixture.replace(`"sha":"b0"`, `"sha":"b1"`), permissions: 493)
+  let unverified = f.deliverWith(state: external, gh: advancedBase)
   assert(message: unverified) { parsed(unverified).state.workstream.phase == "failed" and inspect("jq .draft pr") == "true" }
   let adopted = nextState(stepOf(f, external, `{"kind":"adopt","pr":"#42"}`, none))
   # Even a historical empty gate cannot authorize a ready operation.
   let emptyGate = adopted.replace(`"deltaBase":""`, `"deltaBase":"h2"`)
   let refusedEmpty = f.deliverWith(emptyGate, remote)
   assert(message: refusedEmpty) { parsed(refusedEmpty).state.failure!.error.contains("No review covers") and inspect("jq .draft pr") == "true" }
-  let delivered = f.deliverWith(state: adopted, gh: remote)
-  assert(message: delivered) { parsed(delivered).state.failure!.error.contains("lost ready response") and inspect("jq .draft pr") == "false" }
+  # The PR still matches the verdict, but main itself moved. No ready
+  # write until GitHub catches up and the new pair has passed review.
+  let priorWrites = inspect("cat writes")
+  let baseDrift = f.deliverWith(adopted, advancedBase)
+  assert { parsed(baseDrift).state.failure!.error.contains("Base main moved") and inspect("cat writes") == priorWrites }
+  let resumed = nextState(stepOf(f, nextState(baseDrift), steerEv("Verify the updated base"), none))
+  inspect(`jq '.baseOid="b1"' pr > next; mv next pr`)
+  let newPair = f.settleWith(resumed, advancedBase, "verified on updated main")
+  assert { parsed(newPair).state.workstream.phase == "gate" and f.gateScope(nextState(newPair)).contains(`"baseOid":"b1"`) }
+  let reviewed = nextState(stepOf(f, nextState(newPair), ev("tick"), gateSaid("h2", passReport)))
+  let delivered = f.deliverWith(reviewed, advancedBase)
+  assert(message: delivered) { parsed(delivered).state.failure!.error.contains("lost ready response") and inspect("jq .draft pr") == "false" and inspect("cat writes") == priorWrites + "\nready" }
+  inspect(`jq '.baseOid="b0"' pr > next; mv next pr`)
   let capped = nextState(stepOf(f, gate.replace(`"kickbacks":1`, `"kickbacks":2`), ev("tick"), gateSaid("h2", blockReport)))
   ["Leave as draft", "Mark ready anyway"].each { action =>
     inspect(`jq '.draft=true' pr > next; mv next pr`)
@@ -412,6 +423,10 @@ let checkSettlement(source: Workspace!, f: Dagger.Factory!): Void {
   let wait = pushed.trimSuffix("}") + `,"waitingOn":["typo/spelling"]}`
   let parked = stepOf(f, build, wait, `{"builderState":"IDLE"}`)
   let resume = stepOf(f, nextState(parked), steerEv("Continue"), none)
+  # Recovering an edit after a lost response proves the title, not a
+  # different head. A lagging readback cannot roll back the tracked tip.
+  let afterEdit = stepOf(f, nextState(resume), receiptEvent("update", fix, meta), submittedPR("edited", "fix"))
+  assert { nextState(afterEdit).contains(`"title":"changed"`) and parsed(afterEdit).state.lastBuild.head == "fix" }
   let continued = stepOf(f, nextState(resume), settledEv(builderH), submittedPR("checked", "fix"))
   let subsequent = stepOf(f, nextState(resume), receiptEvent("push", fix, fix.replace("fix", "final"), "final"), submittedPR("updated", "final"))
   assert { parsed(subsequent).state.workstream.phase == "gate" }
