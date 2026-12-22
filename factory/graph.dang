@@ -24,6 +24,7 @@ let withPulls(s: State!, pulls: [Pull!]!): State! {
       p.createdBranch = old.createdBranch
       p.retired = old.retired or p.retired
       p.rewritten = old.rewritten or p.rewritten
+      if (p.pushedHead == "") { p.pushedHead = old.pushedHead }
       p.pinnedHead = old.pinnedHead
       p.priorBase = old.priorBase
       p.lastReviewedHead = old.lastReviewedHead
@@ -37,6 +38,23 @@ let withPulls(s: State!, pulls: [Pull!]!): State! {
   let history = s.prs.reject { x => ordered.any { p => p.number == x.number } }
   s.prs = history + ordered.map { p, i => p.layer = i + 1; p }
   s
+}
+
+# Handoff accepts an advanced upstream ref, but not a different target or
+# head. After pinning, a queued Gate launch must still see the same pair.
+# GitHub can retarget the surviving stack when its parent merges.
+let changedPull(s: State!, live: [Pull!]!, pinned: Boolean!): Pull {
+  # A merge may already have been observed on an earlier steer or edit.
+  let merged = s.prs.filter { p => p.state == "MERGED" and !p.retired }
+  (live + merged).find { p =>
+    let old = s.prs.find { x => x.number == p.number }
+    if (old == null) { false } else if (p.state == "MERGED") {
+      old.pushedHead != "" and old.pushedHead != p.head
+    } else {
+      let parentMerged = live.any { x => x.state == "MERGED" and x.branch == old.base and x.headRepo.toLower == old.repo.toLower }
+      p.state != "OPEN" or old.head != p.head or (!parentMerged and (old.base != p.base or (pinned and old.baseOid != p.baseOid)))
+    }
+  }
 }
 
 # Once published, ordinary merge polls must tolerate owner changes. Until

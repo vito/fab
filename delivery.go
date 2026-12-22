@@ -63,6 +63,7 @@ type writeReceipt struct {
 	Uploads  []int           `json:"uploads,omitempty"`
 	Rewrite  bool            `json:"rewrite"`
 	Observed json.RawMessage `json:"observed"`
+	Push     json.RawMessage `json:"push,omitempty"`
 	Rejected bool            `json:"rejected,omitempty"`
 }
 
@@ -525,7 +526,8 @@ func (s *server) submitDelivery(w http.ResponseWriter, r *http.Request) {
 	if in.Receipt != nil {
 		info["operation"] = in.Receipt.Kind
 		info["rejected"] = in.Receipt.Rejected
-		info["confirmed"] = len(in.Receipt.Observed) > 0 && string(in.Receipt.Observed) != "null"
+		confirmed := func(raw json.RawMessage) bool { return len(raw) > 0 && string(raw) != "null" }
+		info["confirmed"] = confirmed(in.Receipt.Observed) || confirmed(in.Receipt.Push)
 	}
 	if err == nil {
 		err = addFeed(ctx, tx, ws, "delivery."+kind, info)

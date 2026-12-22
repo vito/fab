@@ -10,6 +10,7 @@ let githubFixture: String! = '''
     'api repos/vito/fab/git/matching-refs/heads/fab/shots/demo')
       if [ -f pr ]; then jq '[{ref:"refs/heads/fab/shots/demo",object:{sha:.head}}]' pr; else echo '[{"ref":"refs/heads/fab/shots/demo","object":{"sha":"h1"}}]'; fi ;;
     'api repos/vito/fab/git/matching-refs/heads/missing') echo '[]' ;;
+    'api repos/vito/fab/git/matching-refs/heads/moved') echo '[{"ref":"refs/heads/moved","object":{"sha":"b0"}}]' ;;
     'api repos/vito/fab/git/matching-refs/heads/main') echo '[{"ref":"refs/heads/main","object":{"sha":"b0"}}]' ;;
     'api -X') if [ -e hidden ]; then echo '[]'; else jq -s . pr; fi ;;
     'api repos/vito/fab/pulls/42') cat pr ;;
@@ -125,6 +126,18 @@ let checkDrafts(source: Workspace!): Void {
   let seed = opened.replace(`"createdHere":true`, `"createdHere":false,"ownership":"external"`)
   let assignedBuild = nextState(stepOf(f, ws0.trimSuffix("}") + `,"prs":[${seed}]}`, ev("created"), JSON.encode({{spawned: builderH}})))
   let adopt = `{"kind":"adopt","pr":"#42","manageDescription":true}`
+  # Intake pinned the live h1, not the PR cache. Neither kind of start
+  # should see a change until the actual ref moves.
+  let cached = remote.withNewFile("/usr/local/bin/gh", githubFixture.replace(") cat pr ;;", `) jq '.head="old"' pr ;;`), permissions: 493)
+  let noEdit = f.settleWith(nextState(stepOf(f, assignedBuild, adopt, none)), cached, "checked; no changes")
+  assert { parsed(noEdit).state.workstream.phase == "deliver" and parsed(noEdit).state.lastGate == null }
+  assert { parsed(f.deliverWith(nextState(noEdit), cached)).state.synced == 0 and inspect("jq .draft pr") == "true" }
+  let privateGate = nextState(stepOf(f, `{"workstream":{"id":"review","repo":"vito/fab","reviewOnly":true},"prs":[${seed}]}`, ev("created"), none))
+  assert { f.gateScope(privateGate, cached).contains(`"head":"h1"`) }
+  inspect(`cp pr pinned; jq '.head="later"' pinned > pr`)
+  let changed = f.gateScope(privateGate, cached) rescue { e: Error! => e.message }
+  assert { changed.contains("moved since Gate") }
+  inspect("mv pinned pr")
   let titleEvent = `{"kind":"agent-settled","handle":"${builderH}","delivery":${lastJournal(srv, "shots")}}`
   ["before", "after", "external"].each { when =>
     let before = if (when == "before") { nextState(stepOf(f, assignedBuild, adopt, none)) } else { assignedBuild }
@@ -172,7 +185,7 @@ let checkDrafts(source: Workspace!): Void {
   let footer = f.deliverWith(state: pass, gh: remote)
   assert(message: footer) { parsed(footer).again and inspect("tail -1 writes") == "edit" }
   let publishing = nextState(footer)
-  ["head", "base", "baseOid", "headRepo"].each { field =>
+  ["head", "base", "headRepo"].each { field =>
     inspect(`cp pr before; jq '.${field}="moved"' before > pr`)
     let drift = f.deliverWith(state: publishing, gh: remote)
     assert(message: drift) { parsed(drift).state.workstream.phase == "failed" or parsed(drift).notes.any { x => x.contains("identity") } }
@@ -209,16 +222,27 @@ let checkDrafts(source: Workspace!): Void {
   let external = pass.replace(`"ownership":"owned"`, `"ownership":"external"`).replace(`"createdHere":true`, `"createdHere":false`).replace(`"assigned":null`, `"assigned":true`).replace(`"descriptionPolicy":"managed"`, `"descriptionPolicy":"preserve"`)
   let done = f.deliverWith(state: external, gh: remote)
   assert(message: done) { parsed(done).state.workstream.phase == "done" and inspect("jq .draft pr") == "true" }
-  let staleBase = remote.withNewFile("/usr/local/bin/gh", githubFixture.replace(`"sha":"b0"`, `"sha":"stale"`), permissions: 493)
-  let unverified = f.deliverWith(state: external, gh: staleBase)
+  let advancedBase = remote.withNewFile("/usr/local/bin/gh", githubFixture.replace(`"sha":"b0"`, `"sha":"b1"`), permissions: 493)
+  let unverified = f.deliverWith(state: external, gh: advancedBase)
   assert(message: unverified) { parsed(unverified).state.workstream.phase == "failed" and inspect("jq .draft pr") == "true" }
   let adopted = nextState(stepOf(f, external, `{"kind":"adopt","pr":"#42"}`, none))
   # Even a historical empty gate cannot authorize a ready operation.
   let emptyGate = adopted.replace(`"deltaBase":""`, `"deltaBase":"h2"`)
   let refusedEmpty = f.deliverWith(emptyGate, remote)
   assert(message: refusedEmpty) { parsed(refusedEmpty).state.failure!.error.contains("No review covers") and inspect("jq .draft pr") == "true" }
-  let delivered = f.deliverWith(state: adopted, gh: remote)
-  assert(message: delivered) { parsed(delivered).state.failure!.error.contains("lost ready response") and inspect("jq .draft pr") == "false" }
+  # Main itself moved. Require a new verdict, not a PR cache refresh.
+  let priorWrites = inspect("cat writes")
+  let baseDrift = f.deliverWith(adopted, advancedBase)
+  assert { parsed(baseDrift).state.failure!.error.contains("moved since Gate") and inspect("cat writes") == priorWrites }
+  let resumed = nextState(stepOf(f, nextState(baseDrift), steerEv("Verify the updated base"), none))
+  let lagging = remote.withNewFile("/usr/local/bin/gh", githubFixture.replace(`"sha":"b0"`, `"sha":"b1"`).replace(") cat pr ;;", `) jq '.head="h1"' pr ;;`), permissions: 493)
+  let newPair = f.settleWith(resumed, lagging, "verified on updated main")
+  assert { parsed(newPair).state.workstream.phase == "gate" and f.gateScope(nextState(newPair)).contains(`"baseOid":"b1"`) }
+  let reviewed = nextState(stepOf(f, nextState(newPair), ev("tick"), gateSaid("h2", passReport)))
+  let delivered = f.deliverWith(reviewed, lagging)
+  assert(message: delivered) { parsed(delivered).state.failure!.error.contains("lost ready response") and inspect("jq .draft pr") == "false" and inspect("cat writes") == priorWrites + "\nready" }
+  let syncedPair = f.deliverWith(reviewed, lagging)
+  assert { parsed(syncedPair).state.synced == 3 and inspect("cat writes") == priorWrites + "\nready" }
   let capped = nextState(stepOf(f, gate.replace(`"kickbacks":1`, `"kickbacks":2`), ev("tick"), gateSaid("h2", blockReport)))
   ["Leave as draft", "Mark ready anyway"].each { action =>
     inspect(`jq '.draft=true' pr > next; mv next pr`)
@@ -268,6 +292,15 @@ let checkDrafts(source: Workspace!): Void {
   let lostTitle = tool.updatePullRequest(pr: "#42", title: "New title", ws: source) rescue { e: Error! => e.message }
   assert { lostTitle.contains("disconnected") }
   let title = lastJournal(srv, "shots")
+  # A title-only receipt can prove the edit, not authorize a retarget.
+  inspect(`cp pr original-title; jq '.base="moved"' original-title > pr`)
+  let unrelatedBase = f.recoverWith(editedBuild, title, remote)
+  assert { unrelatedBase.contains(`"problem":""`) and unrelatedBase.contains("New title") }
+  let refusedBase = f.settleWith(nextState(unrelatedBase), remote, "title changed")
+  assert { parsed(refusedBase).state.failure!.error.contains("snapshot changed") }
+  let refusedEdit = tool.updatePullRequest(pr: "#42", title: "Wrong destination", ws: source) rescue { e: Error! => e.message }
+  assert { refusedEdit.contains("PR drift") and inspect("jq -r .title pr") == "New title" }
+  inspect("mv original-title pr")
   let concurrent = f.recoverWith(editedBuild, title, remote)
   assert(message: concurrent) { concurrent.contains(`"problem":""`) and concurrent.contains("human addition") and concurrent.contains("New title") }
   inspect(`rm lose-title; cp pr saved; jq '.title="Wrong"' pr > next; mv next pr`)
@@ -344,7 +377,7 @@ let checkDrafts(source: Workspace!): Void {
   [linked, both].each { before =>
     inspect("echo u2 > top-ref")
     let refused = f.deliverWith(before, waiting)
-    assert(message: refused) { parsed(refused).state.failure!.error.contains("Head top moved") and inspect("cat writes") == writes }
+    assert(message: refused) { parsed(refused).state.failure!.error.contains("PR drift on top") and inspect("cat writes") == writes }
   }
   inspect("echo u2 > top-ref")
   let published = nextState(f.deliverWith(nextState(f.deliverWith(both, remote)), remote))
@@ -405,11 +438,29 @@ let checkSettlement(source: Workspace!, f: Dagger.Factory!): Void {
   }
   let fix = seed.replace("initial", "fix")
   let pushed = receiptEvent("push", seed, fix, "fix")
+  let mergeAt(pr: String!): String! {
+    `{"builderState":"IDLE","handoff":"verified","pulls":[${pr.replace("OPEN", "MERGED")}]}`
+  }
+  let missed = stepOf(f, build, pushed, mergeAt(seed))
+  assert { parsed(missed).state.failure!.error.contains("not the pushed head fix") }
+  assert { parsed(stepOf(f, build, pushed, mergeAt(fix))).state.workstream.phase == "deliver" }
+  assert { parsed(stepOf(f, build, settledEv(builderH), mergeAt(fix))).state.workstream.phase == "deliver" }
   let reverted = stepOf(f, build, pushed, `{"builderState":"IDLE","pulls":[${seed}]}`)
   assert { parsed(reverted).state.failure!.error.contains("submitForReview") }
+  let stale = stepOf(f, build, pushed, `{"builderState":"IDLE","handoff":"verified","pulls":[${seed}]}`)
+  assert { parsed(stale).state.failure!.error.contains("snapshot changed") and nextState(stale).contains(`"head":"fix"`) }
   let wait = pushed.trimSuffix("}") + `,"waitingOn":["typo/spelling"]}`
   let parked = stepOf(f, build, wait, `{"builderState":"IDLE"}`)
   let resume = stepOf(f, nextState(parked), steerEv("Continue"), none)
+  # Recovering an edit after a lost response proves the title, not a
+  # different head. A lagging readback cannot roll back the tracked tip.
+  let afterEdit = stepOf(f, nextState(resume), receiptEvent("update", fix, meta), submittedPR("edited", "fix"))
+  assert { nextState(afterEdit).contains(`"title":"changed"`) and parsed(afterEdit).state.lastBuild.head == "fix" }
+  let missedAfterEdit = stepOf(f, nextState(resume), receiptEvent("update", fix, meta), mergeAt(seed))
+  assert { parsed(missedAfterEdit).state.failure!.error.contains("not the pushed head fix") }
+  let mergedReadback = receiptEvent("update", fix, meta.replace("OPEN", "MERGED"))
+  let alreadyMerged = stepOf(f, nextState(resume), mergedReadback, submittedPR("edited", "fix"))
+  assert { parsed(alreadyMerged).state.failure!.error.contains("not the pushed head fix") }
   let continued = stepOf(f, nextState(resume), settledEv(builderH), submittedPR("checked", "fix"))
   let subsequent = stepOf(f, nextState(resume), receiptEvent("push", fix, fix.replace("fix", "final"), "final"), submittedPR("updated", "final"))
   assert { parsed(subsequent).state.workstream.phase == "gate" }
@@ -487,9 +538,19 @@ let checkHandoff(f: Dagger.Factory!): Void {
   # Retarget during Build, then GitHub retargets again on parent merge.
   let onMain = top.replace(`"low"`, `"main"`)
   let pair = start.replace(`"prs":[]`, `"prs":[${low},${onMain}]`)
-  let follow = stepOf(f, pair, receiptEvent("update", onMain, top), `{"builderState":"IDLE","handoff":"verified retarget","pulls":[${merged},${onMain}]}`)
+  let baseEdit(target: String!): String! {
+    let digest = directory.withNewFile("base", target).file("base").digest
+    receiptEvent("update", onMain, top).replace(`"kind":"update"`, `"kind":"update","fields":["base"],"digests":["${digest}"]`)
+  }
+  let retarget = baseEdit("low")
+  let checkTarget = `{"builderState":"IDLE","handoff":"verified retarget","pulls":[${top}]}`
+  let wrongBase = stepOf(f, pair, baseEdit("other"), checkTarget)
+  assert { parsed(wrongBase).state.failure!.error.contains("snapshot changed") }
+  let requested = stepOf(f, pair, retarget, checkTarget)
+  assert { parsed(requested).state.workstream.phase == "gate" }
+  let follow = stepOf(f, pair, retarget, `{"builderState":"IDLE","handoff":"verified retarget","pulls":[${merged},${onMain}]}`)
   assert { parsed(follow).state.workstream.phase == "gate" and !f.gateScope(nextState(follow)).contains(`"branch":"low"`) }
-  let interrupted = stepOf(f, pair, receiptEvent("update", onMain, top), `{"builderState":"FAILED"}`)
+  let interrupted = stepOf(f, pair, retarget, `{"builderState":"FAILED"}`)
   let resumed = nextState(stepOf(f, nextState(interrupted), answerEv("Q-1", "Retry"), none))
   let restacked = stepOf(f, resumed, receiptEvent("push", onMain, onMain.replace(`"c"`, `"next"`), "next"), `{"builderState":"IDLE","handoff":"restacked","pulls":[${merged}]}`)
   assert { parsed(restacked).state.lastBuild.head == "next" and parsed(restacked).state.workstream.phase == "gate" }

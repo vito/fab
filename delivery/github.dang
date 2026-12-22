@@ -11,14 +11,53 @@ type Receipt {
   fields: [String!]! = []
   uploads: [Int!]! = []
   rewrite: Boolean! = false
+  push: BranchUpdate = null
   observed: Remote = null
   rejected: Boolean! = false
+
+  let pending: Boolean! { push == null and observed == null and !rejected }
+
+  # Project the receipt onto the assignment, not a fresh PR observation.
+  # Both the next tool call and factory reconciliation use this transition.
+  let tracked: Remote! {
+    if (kind == "push") {
+      # Older push receipts stored either a PR or a branch with `head`.
+      let tip = push.sha ?? observed!.head
+      if (tip == "" or tip != sha or (push != null and push.ref != "refs/heads/" + target.branch)) { raise "push receipt does not match intent" }
+      let p = if (push == null and target.number == null) { observed! } else { target }
+      p.head = tip
+      return p
+    }
+    let pr = observed!
+    # A readback cannot grant a new lease or retarget the assignment.
+    # Even a partial edit may have applied the requested base independently.
+    if (pr.state == "OPEN") {
+      if (target.head != "") { pr.head = target.head }
+      if (target.base != "" and pr.base != target.base) {
+        let i = fields.indexOf("base")
+        if (kind != "update" or i == null or digests[i!] != fieldDigest("base", pr.base)) {
+          pr.base = target.base
+          pr.baseOid = target.baseOid
+        }
+      }
+    }
+    pr
+  }
+}
+
+type BranchUpdate {
+  ref: String!
+  sha: String!
+  # Only GitPushResult supplies these; recovery observes just the ref.
+  previousSha: String = null
+  disposition: String = null
 }
 
 type Inventory {
   attempt: String!
   prs: [Remote!]! = []
   receipts: [Receipt!]! = []
+  branches: [Remote!]! = []
 }
 
 type Remote {
@@ -47,12 +86,13 @@ let matches(p: Remote!, selector: String!): Boolean! {
   selector == p.branch or selector == "#" + n or selector == p.repo + "#" + n or selector.trimSuffix("/") == p.url
 }
 
-let checked(expected: Remote!, actual: Remote!, exact: Boolean! = true): Remote! {
+let readMetadata(c: Container!, expected: Remote!, requireOpen: Boolean!): Remote! {
+  let actual: Remote! = JSON.decode(run(c.withEnvVariable("NUM", toString(expected.number!)), readScript))
   if (actual.number != expected.number or actual.repo.toLower != expected.repo.toLower or actual.branch != expected.branch or actual.headRepo.toLower != expected.headRepo.toLower) {
     raise "PR identity changed; verify assignment"
   }
-  if (exact and (actual.head != expected.head or actual.base != expected.base or actual.state != "OPEN")) {
-    raise `PR drift on ${expected.branch}: expected ${expected.head} -> ${expected.base}, observed ${actual.state} ${actual.head} -> ${actual.base}`
+  if (requireOpen and (actual.base != expected.base or actual.state != "OPEN")) {
+    raise `PR drift on ${expected.branch}: expected OPEN against ${expected.base}, observed ${actual.state} against ${actual.base}`
   }
   actual.assigned = expected.assigned
   actual.createdHere = expected.createdHere
@@ -68,13 +108,15 @@ let needsConfirmation(p: Remote!, actor: String!, kind: String!): Boolean! {
   actor == "" or p.author.toLower != actor.toLower or (kind == "close" and (!p.createdHere or !p.draft))
 }
 
-let authorize(p: Remote!, actor: String!, kind: String!, key: String!, detail: String!): Void {
+# True if we waited for interactive approval.
+let authorize(p: Remote!, actor: String!, kind: String!, key: String!, detail: String!): Boolean! {
   if (needsConfirmation(p, actor, kind)) {
     let text = `Allow ${actor} to ${kind} ${p.repo}#${p.number!} by ${p.author} (${p.headRepo}:${p.branch}@${p.head})? ${detail} [${key}]`
     let answer = prompt(text, key: key).withChoice("deny", "Cancel").withChoice("allow", "Allow this operation").choice
     if (answer.choice != "allow") { raise "operation not approved" }
+    return true
   }
-  null
+  false
 }
 
 let startMarker = "<!-- fab:footer:start -->"
@@ -93,29 +135,34 @@ let run(c: Container!, script: String!): String! {
   result.stdout.trimSpace
 }
 
-let readPR(c: Container!, n: Int!): Remote! {
-  JSON.decode(run(c.withEnvVariable("NUM", toString(n)), readScript)) :: Remote!
+# The PR identifies the branches. Only their refs identify the commits.
+# Closed and merged PRs retain historical OIDs even after branch deletion.
+let readPR(c: Container!, expected: Remote!, exact: Boolean! = true): Remote! {
+  let p = readMetadata(c, expected, exact)
+  if (p.state != "OPEN") { return p }
+  p = resolveRefs(c, p)
+  if (exact and p.head != expected.head) {
+    raise `PR drift on ${p.branch}: expected ${expected.head}, ref ${p.head}`
+  }
+  p
 }
 
 let readScript = '''
   gh api "repos/$REPO/pulls/$NUM" --jq '{repo:.base.repo.full_name,headRepo:(.head.repo.full_name // ""),number,url:.html_url,branch:.head.ref,head:.head.sha,base:.base.ref,baseOid:.base.sha,draft,author:(.user.login // ""),title,body:(.body // ""),state:(if .merged then "MERGED" else (.state|ascii_upcase) end)}'
 '''
 
-# The PR resource may lag a push or retain a deleted head.
-let verifyRefs(c: Container!, p: Remote!): Void {
-  if (p.head == "" or branchHead(c, p) != p.head) { raise `Head ${p.branch} moved since Gate or assignment` }
-  if (p.baseOid != "") {
-    let base = Remote(repo: p.repo, headRepo: p.repo, branch: p.base)
-    if (branchHead(c, base) != p.baseOid) { raise `Base ${p.base} moved since Gate or assignment` }
-  }
-  null
+let resolveRefs(c: Container!, p: Remote!): Remote! {
+  p.head = branchHead(c, p)
+  p.baseOid = branchHead(c, Remote(repo: p.repo, headRepo: p.repo, branch: p.base))
+  if (p.head == "") { raise `Missing head ${p.headRepo}:${p.branch}` }
+  if (p.baseOid == "") { raise `Missing base ${p.repo}:${p.base}` }
+  p
 }
 
 let verifyOpen(c: Container!, prs: [Remote!]!): [Remote!]! {
   prs.map { p =>
-    let live = checked(p, readPR(c, p.number!))
+    let live = readPR(c, p)
     if (live.author != p.author or live.baseOid != p.baseOid or p.baseOid == "") { raise "stack changed before publication" }
-    verifyRefs(c, live)
     live
   }
 }
@@ -125,6 +172,10 @@ let branchHead(c: Container!, p: Remote!): String! {
     set -o pipefail
     gh api "repos/$HR/git/matching-refs/heads/$BR" | jq -r '.[] | select(.ref == ("refs/heads/" + env.BR)) | .object.sha'
   ''')
+}
+
+let fieldDigest(field: String!, value: String!): String! {
+  directory.withNewFile(field, value).file(field).digest
 }
 
 # Hash requested fields independently: gh may write the title/base even
@@ -145,7 +196,7 @@ let metadataDigests(r: Receipt!, base: String!, title: String!, body: String!, s
   }
   r.fields.map { field =>
     let value = if (field == "base") { base } else if (field == "title") { title } else { body }
-    directory.withNewFile(field, value).file(field).digest
+    fieldDigest(field, value)
   }
 }
 
@@ -173,9 +224,24 @@ let checkMetadata(r: Receipt!, live: Remote!): Remote! {
 
 let attachmentMarker(key: String!): String! { `<!-- attachment-edit:${key} -->` }
 
-let observeReceipt(c: Container!, receipt: Receipt!): Remote {
-  if (receipt.rejected) { return null }
-  if (receipt.observed != null) { return receipt.observed }
+let readBack(c: Container!, receipt: Receipt!): Receipt! {
+  let p = receipt.target
+  if (receipt.kind == "push") {
+    let ref = branchHead(c, p)
+    if (ref == "" or ref != receipt.sha) {
+      # Inventory also includes historical branch creates, even after
+      # confirmed absence. No proof for open; recover still fails closed.
+      if (p.number == null) { return receipt }
+      raise `Unresolved push on ${p.headRepo}:${p.branch}: expected ${receipt.sha}, branch ${ref}. Retry checks the ref without pushing.`
+    }
+    receipt.push = BranchUpdate(ref: "refs/heads/" + p.branch, sha: ref)
+  } else {
+    receipt.observed = observePR(c, receipt)
+  }
+  receipt
+}
+
+let observePR(c: Container!, receipt: Receipt!): Remote! {
   let p = receipt.target
   if (receipt.kind == "open") {
     let n = run(c.withEnvVariable("MARKER", "<!-- draft:" + receipt.key + " -->")
@@ -187,24 +253,13 @@ let observeReceipt(c: Container!, receipt: Receipt!): Remote {
       raise `Unresolved create on ${p.headRepo}:${p.branch}. Retry reads GitHub again; it does not create another PR. Verify any same-branch PR manually. If the original description was replaced, restore its marker <!-- draft:${receipt.key} --> only on the verified original draft.`
     }
     p.number = n.toInt
-    let found = checked(p, readPR(c, p.number!), false)
+    let found = readPR(c, p, false)
     if (found.author.toLower != receipt.actor.toLower or !found.body.contains("<!-- draft:" + receipt.key + " -->")) { raise "cannot identify created draft" }
     found.createdHere = true
     if (!receipt.uploads.isEmpty) { return checkMetadata(receipt, found) }
     return found
   }
-  if (p.number == null) {
-    if (branchHead(c, p) != receipt.sha) { return null }
-    p.head = receipt.sha
-    return p
-  }
-  let live = checked(p, readPR(c, p.number!), false)
-  if (receipt.kind == "push") {
-    let ref = branchHead(c, p)
-    if (ref != receipt.sha or live.head != receipt.sha) {
-      raise `Unresolved push on ${p.headRepo}:${p.branch}: expected ${receipt.sha}, branch ${ref}, PR ${live.head}. Retry to refresh both.`
-    }
-  }
+  let live = readPR(c, p, false)
   if (receipt.kind == "update") { return checkMetadata(receipt, live) }
   if (receipt.kind == "close") {
     if (live.state != "CLOSED") { raise `Unresolved close on ${p.repo}#${p.number!}: ${live.state}. Check GitHub before deciding whether to close.` }

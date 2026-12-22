@@ -309,7 +309,7 @@ type Factory {
     let canned = observed
     if (canned != null) {
       let fake: Observed! = JSON.decode(canned)
-      if (!submitted.receipts.isEmpty and submitted.receipts.all { r => r.observed != null or r.rejected }) {
+      if (!submitted.receipts.isEmpty and submitted.receipts.all { r => !r.pending }) {
         s = reconcile(s, submitted).state
       }
       return JSON.encode(decide(s, e, fake, prov))
@@ -334,21 +334,16 @@ type Factory {
       if ((w != "builder" or submitted.finish == null) and token != null and s.privateRepo == null and (w == "builder" or w == "gate" or w == "kickback" or w == "liveness")) {
         s.privateRepo = needsAuth(repoUrl(s.workstream.repo))
       }
+      # Handoff pins the pair for the review/skip decision. Launch is a
+      # separate, durable tick (also used after downtime or a Gate retry):
+      # guard that pin and account for merged layers, never repin mid-run.
       let beforeGate = w == "gate" and s.gateWork == null
-      if (submitted.finish == null and (["builder", "kickback", "liveness"].contains(w) or beforeGate)) {
-        let latest = readPulls(s)
-        if (beforeGate or w == "kickback") {
-          let moved = latest.find { p =>
-            let old = s.prs.find { x => x.number == p.number }!
-            let parentMerged = latest.any { x => x.branch == old.base and x.state == "MERGED" }
-            let changedBase = beforeGate and !s.workstream.reviewOnly and !parentMerged and (old.base != p.base or old.baseOid != p.baseOid)
-            p.state != "MERGED" and (p.head != old.head or changedBase or p.state != "OPEN")
-          }
-          if (moved != null) { raise `${moved.branch} moved since Gate handoff. Steer to inspect the new head.` }
-        }
-        s = withPulls(s, latest)
+      let handoff = w == "builder" and s.workstream.phase == "build" and submitted.handoff != "" and e.waitingOn.isEmpty
+      if (!handoff and submitted.finish == null and (["builder", "kickback", "liveness"].contains(w) or beforeGate)) {
+        s = refreshPulls(s, w)
       }
-      observe(s, e, prov)
+      let observation = observe(s, e, prov)
+      if (handoff) { observeHandoff(s, observation) } else { observation }
     } rescue {
       err: Error! => {
         # Let Retry rediscover access if visibility changed under us.
@@ -482,8 +477,9 @@ type Factory {
   }
 
   """Preview the operation-aware gate scope for the current state as JSON."""
-  gateScope(state: String!): String! {
+  gateScope(state: String!, gh: Container = null): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let s = decodeState(state)
+    if (gh != null and s.gateWork == null) { s = refreshPulls(s, "gate", gh) }
     let pinned = if (s.gateWork != null) { s.gateWork!.scope } else { null }
     let scope = pinned ?? gateScopeOf(s)
     let view: Map[Decoded!]! = JSON.decode(JSON.encode(scope))
@@ -508,6 +504,18 @@ type Factory {
     if (problem != "") { return problem }
     verifyHistory(active, active.map { l => repo.ref(l.head) }) rescue { err: Error! => return plain(err.message) }
     ""
+  }
+
+  let observeHandoff(s: State!, o: Observed!, gh: Container = null): Observed! {
+    if (o.builderState == "IDLE") { o.pulls = readPulls(s, gh) }
+    o
+  }
+
+  # Settle an idle builder against a disposable gh fixture.
+  settleWith(state: String!, gh: Container!, handoff: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let s = decodeState(state)
+    let o = observeHandoff(s, Observed(builderState: "IDLE"), gh) rescue { err: Error! => Observed(error: plain(err.message)) }
+    JSON.encode(building(Step(state: s), o, handoff: handoff))
   }
 
   # Run a single publication checkpoint against a disposable gh fixture.
@@ -897,7 +905,9 @@ type Factory {
     let creates = journal.receipts.filter { r => r.kind == "open" }.map { r => r.target.branch }
     s.unresolvedOpens = s.unresolvedOpens.reject { b => creates.contains(b) }
     journal.receipts.each { r =>
-      let raw = if (r.rejected) { "" } else if (r.observed != null) { JSON.encode(r.observed!) } else {
+      let raw = if (!r.pending) {
+        Dagger.delivery(workstream: s.workstream.wsid).recover(JSON.encode(r))
+      } else {
         github(s, gh).recover(JSON.encode(r)) rescue { err: Error! => {
           # An observation wins even over an owner answer. Only a still
           # inconclusive read of that exact receipt can be dismissed.
@@ -916,11 +926,14 @@ type Factory {
         let p: Pull! = JSON.decode(raw)
         # Unlike an unknown outcome, a confirmed partial write advances
         # the cursor. Retry can repair it without an absence attestation.
-        if (r.observed == null and problem == "") {
+        if (r.pending and problem == "") {
           let result: {{partial: String}}! = JSON.decode(raw)
           problem = result.partial ?? ""
         }
         if (p.number != null) {
+          if (r.kind == "push") { p.pushedHead = p.head }
+          # Before open the confirmed branch push has no PR number.
+          if (r.kind == "open" and r.target.createdBranch == true) { p.pushedHead = r.target.head }
           p.rewritten = r.rewrite and p.head == r.sha
           s = withPulls(s, [p])
         }
@@ -930,12 +943,22 @@ type Factory {
     {{state: s, problem}}
   }
 
+  let refreshPulls(s: State!, work: String!, gh: Container = null): State! {
+    let latest = readPulls(s, gh)
+    if (s.workstream.phase == "intake" or work == "gate" or work == "kickback") {
+      let moved = changedPull(s, latest, work == "gate" and !s.workstream.reviewOnly)
+      if (moved != null) {
+        let since = if (s.workstream.phase == "intake") { "intake" } else { "Gate handoff" }
+        raise `${moved.branch} moved since ${since}. Steer to inspect the new head.`
+      }
+    }
+    withPulls(s, latest)
+  }
+
   let readPulls(s: State!, gh: Container = null): [Pull!]! {
     let polling = s.workstream.phase == "deliver" and s.synced >= s.round.gate
     s.prs.filter { p => !p.retired and p.state != "MERGED" and (!polling or isOwnedPull(p)) }.map { p =>
-      let live: Pull! = JSON.decode(github(s, gh).observe(p.number!))
-      if (!sameIdentity(p, live)) { raise `PR identity changed for ${pullLabel(p)}` }
-      live
+      JSON.decode(github(s, gh).observe(JSON.encode(p))) :: Pull!
     }
   }
 
@@ -948,9 +971,8 @@ type Factory {
     let open = orderedActivePulls(view)
     let gate = s.lastGate
     if (s.publication == "No code changes") {
-      if (s.synced < s.round.gate and !open.isEmpty) {
-        if (open.length > 1) { verifyHistory(activeLayers(view), open.map { p => repoFor(view, p.headRepo).ref(p.head) }) }
-        let verified = github(s, gh).verifySnapshot(JSON.encode(open))
+      if (s.synced < s.round.gate and open.length > 1) {
+        verifyHistory(activeLayers(view), open.map { p => repoFor(view, p.headRepo).ref(p.head) })
       }
     } else if (s.mergedBefore == "" and s.synced < s.round.gate and gate != null and !open.isEmpty) {
       let eligible = open.filter { p => publicationTarget(p) }
@@ -981,7 +1003,6 @@ type Factory {
         let after: Pull! = JSON.decode(github(s, gh).publish(JSON.encode(open), draft.number!, ready: true))
         return Observed(pulls: live.map { p => if (p.number == after.number) { after } else { p } }, more: true)
       }
-      let verified = github(s, gh).verifySnapshot(JSON.encode(open))
     }
     let o = Observed(pulls: live)
     if (gh == null and needsReport(view)) {

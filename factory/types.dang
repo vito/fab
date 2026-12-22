@@ -109,14 +109,16 @@ type Pull {
   state: String! = ""
   draft: Boolean! = false
   """
-  The commit the pull request's head pointed at when last read
-  (headRefOid): a branch that moved past a merged head has unmerged work.
+  Tracked branch tip (including confirmed pushes). Refresh against the
+  PR and its refs before review. A merged PR retains its merged head.
   """
   head: String! = ""
   baseOid: String! = ""
   author: String! = ""
   createdHere: Boolean! = false
   rewritten: Boolean! = false
+  # Latest confirmed push in this build, independent of PR lifecycle reads.
+  pushedHead: String! = ""
   priorBase: String! = ""
   pinnedHead: String! = ""
   """
@@ -292,6 +294,14 @@ type WriteReceipt {
   sha: String! = ""
   rewrite: Boolean! = false
   observed: Pull = null
+  push: BranchUpdate = null
+
+  let pending: Boolean! { push == null and observed == null and !rejected }
+}
+
+type BranchUpdate {
+  ref: String!
+  sha: String!
 }
 
 """

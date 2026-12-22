@@ -42,12 +42,13 @@ patch('factory', 'let live = readPulls(s, gh) rescue', '''if (!s.workstream.wsid
     let live = readPulls(s, gh) rescue''')
 patch('factory', 'let d = decide(s, e, o, prov)', '''if (o.notes.contains("Delivered once")) { return JSON.encode(Step(state: s).note("Delivered once")) }
     let d = decide(s, e, o, prov)''')
-patch('factory', 'let live: Pull! = JSON.decode(github(s, gh).observe(p.number!))', '''let live = p
+patch('factory', 'JSON.decode(github(s, gh).observe(JSON.encode(p))) :: Pull!', '''let live = p
       if (s.workstream.wsid.hasPrefix("drift") and s.round.gate > 0) { live.head = "new-head" }
       if (s.workstream.wsid.hasPrefix("deleted")) {
         if (s.workstream.wsid != "deleted-open") { live.state = "MERGED" }
         if (s.workstream.wsid != "deleted") { live.head = "different" }
-      }''')
+      }
+      live''')
 
 # Build a recording from each role's exact system prompts and task. Only
 # the test recorder has this tool. Keep the turn open after journalling.

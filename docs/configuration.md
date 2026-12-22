@@ -65,6 +65,12 @@ branches in that workstream's repo. This doesn't cover a separate remote
 approval (`git-push-remote`) or a force-push prompt. To disable the rule,
 remove its block, not the file: a missing file restores defaults at startup.
 
+Before approving a delayed remote or force push, check that the PR is still
+open on the intended branches. Deny the push if it has closed, merged or
+been retargeted. Dagger asks for this approval inside the Git operation,
+after Fab's last PR check. The lease still protects the branch tip, but
+approval can update an unchanged branch even if the PR has changed.
+
 For workstream prompts, remembered **forever** grants in the database win,
 then the first matching rule. Inspect both in Sessions. Forgetting a grant
 doesn't remove a matching rule. Changes to the file apply even to waiting
