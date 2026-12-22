@@ -538,6 +538,36 @@ func (f *fakeResolverGitHub) PullDetails(_ context.Context, repo string, number 
 	return d, nil
 }
 
+func TestExistingPRPinsLiveForkHead(t *testing.T) {
+	// The PR resource still says old; only the exact ref in the fork is live.
+	gh := GHPulls{Command: []string{"sh", "-c", `
+		case "$*" in
+		  'pr view 7 --repo upstream/project --json '*)
+		    echo '{"number":7,"baseRefName":"main","headRefName":"fix/topic","headRefOid":"old","headRepository":{"nameWithOwner":"fork/project"},"state":"OPEN","isDraft":true}' ;;
+		  'api repos/fork/project/git/ref/heads/fix/topic --jq .object.sha') echo live ;;
+		  *) echo "unexpected: $*" >&2; exit 1 ;;
+		esac`, "gh"}}
+	for _, reviewOnly := range []bool{false, true} {
+		w := Workstream{PRs: []string{"upstream/project#7"}, Adopt: !reviewOnly, ReviewOnly: reviewOnly}
+		r := Runner{GitHub: gh}
+		if err := r.resolveSeedPRs(t.Context(), &w); err != nil {
+			t.Fatal(err)
+		}
+		p := w.seedPulls[0]
+		baseline := "live"
+		if reviewOnly {
+			baseline = ""
+		}
+		if p.Head != "live" || p.PinnedHead != "live" || p.LastSyncedHead != "live" || p.LastReviewedHead != baseline {
+			t.Fatalf("reviewOnly=%t: wrong assignment baseline: %+v", reviewOnly, p)
+		}
+	}
+	gh.Command[2] = strings.Replace(gh.Command[2], "echo live", "echo missing >&2; exit 1", 1)
+	if _, err := gh.PullDetails(t.Context(), "upstream/project", 7); err == nil || !strings.Contains(err.Error(), "missing") {
+		t.Fatalf("missing ref fell back to cached head or lost stderr: %v", err)
+	}
+}
+
 func TestCreateWorkstreamFromExistingPRs(t *testing.T) {
 	srv, r := apiServer(t)
 	gh := &fakeResolverGitHub{

@@ -45,7 +45,7 @@ type PullDetails struct {
 	URL      string `json:"url"`
 	Branch   string `json:"branch"`
 	Base     string `json:"base"`
-	Head     string `json:"head"`  // headRefOid (pinned head)
+	Head     string `json:"head"`  // live branch tip at intake for an open PR
 	State    string `json:"state"` // OPEN, CLOSED or MERGED
 	Draft    bool   `json:"draft"`
 	Title    string `json:"title"`
@@ -211,6 +211,15 @@ func (g GHPulls) PullDetails(ctx context.Context, repo string, number int) (Pull
 	if headRepo == "" {
 		return PullDetails{}, fmt.Errorf("PR %s#%d: head repository is unavailable (deleted fork?)", repo, number)
 	}
+	// Pin the same ref that the builder or review-only Gate will check
+	// out. The PR's cached head can lag even before the first assignment.
+	head := pr.HeadRefOid
+	if strings.EqualFold(pr.State, "OPEN") {
+		head, err = g.BranchHead(ctx, headRepo, pr.HeadRefName)
+		if err != nil {
+			return PullDetails{}, err
+		}
+	}
 	return PullDetails{
 		Repo:     repoName(repo),
 		HeadRepo: headRepo,
@@ -218,7 +227,7 @@ func (g GHPulls) PullDetails(ctx context.Context, repo string, number int) (Pull
 		URL:      pr.URL,
 		Branch:   pr.HeadRefName,
 		Base:     pr.BaseRefName,
-		Head:     pr.HeadRefOid,
+		Head:     head,
 		State:    strings.ToUpper(pr.State),
 		Draft:    pr.IsDraft,
 		Title:    pr.Title,
