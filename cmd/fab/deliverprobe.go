@@ -39,10 +39,13 @@ func probeLeasedPush(ctx context.Context) error {
 			ps, err := held.Client.Prompts(pctx)
 			if err == nil {
 				for _, p := range ps {
-					// The operator is not the author in the first fork case.
-					// Never approve a PR mutation, even on our local fixture.
+					// Allow only the fixture's simulated mid-prompt retarget.
 					if p.Type == "choice" && !answered[p.ID] {
-						if err := held.Client.AnswerPrompt(pctx, p.ID, fab.PromptAnswer{Choice: &fab.ChoiceAnswer{ID: "deny"}}); err == nil {
+						choice := "deny"
+						if strings.HasPrefix(p.Message, "Allow operator to push dagger/dagger#7 by probe-wait (vito/dagger:fix-inline-module-receiver@") {
+							choice = "allow"
+						}
+						if err := held.Client.AnswerPrompt(pctx, p.ID, fab.PromptAnswer{Choice: &fab.ChoiceAnswer{ID: choice}}); err == nil {
 							answered[p.ID] = true
 						}
 						continue

@@ -39,6 +39,19 @@ let withPulls(s: State!, pulls: [Pull!]!): State! {
   s
 }
 
+# Handoff accepts an advanced upstream ref, but not a different target or
+# head. After pinning, a queued Gate launch must still see the same pair.
+# GitHub can retarget the surviving stack when its parent merges.
+let changedPull(s: State!, live: [Pull!]!, pinned: Boolean!): Pull {
+  live.find { p =>
+    let old = s.prs.find { x => x.number == p.number }
+    if (old == null or p.state == "MERGED") { false } else {
+      let parentMerged = live.any { x => x.state == "MERGED" and x.branch == old.base and x.headRepo.toLower == old.repo.toLower }
+      p.state != "OPEN" or old.head != p.head or (!parentMerged and (old.base != p.base or (pinned and old.baseOid != p.baseOid)))
+    }
+  }
+}
+
 # Once published, ordinary merge polls must tolerate owner changes. Until
 # then check every PR (not just the tip) before even the first footer edit.
 let drift(s: State!, live: [Pull!]!): String! {

@@ -1509,18 +1509,18 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
         'api repos/dagger/dagger/pulls/7')
           change=${CHANGE:-none}
           patch='{}'
-          if [ -e /changes/$change ]; then
-            case "$change" in
-              close) patch='{"state":"CLOSED"}' ;;
-              retarget) patch='{"base":"other"}' ;;
-              fork) patch='{"headRepo":"other/dagger"}' ;;
-              metadata) patch='{"title":"Edited","body":"Edited","draft":true}' ;;
-              race) wget -qO /dev/null http://x-access-token:fixture@fixture:8080/cgi-bin/advance ;;
-            esac
-          fi
+          case "$change" in
+            close) patch='{"state":"CLOSED"}' ;;
+            retarget) patch='{"base":"other"}' ;;
+            wait) if [ -e /changes/wait ]; then patch='{"base":"other"}'; fi ;;
+            fork) patch='{"headRepo":"other/dagger"}' ;;
+            metadata) test ! -e /changes/metadata; patch='{"title":"Edited","body":"Edited","draft":true}' ;;
+            race) wget -qO /dev/null http://x-access-token:fixture@fixture:8080/cgi-bin/advance ;;
+          esac
           touch /changes/$change
           jq -cn --argjson patch "$patch" --arg head "${STALE:-$head}" --arg branch "$branch" '{repo:"dagger/dagger",headRepo:"vito/dagger",number:7,base:"main",baseOid:env.PR_BASE,branch:$branch,author:(env.PR_AUTHOR // "operator"),head:$head,draft:false,state:"OPEN"} + $patch' ;;
         'api repos/dagger/dagger/git/matching-refs/heads/main') jq -n '[{ref:"refs/heads/main",object:{sha:env.ADVANCED}}]' ;;
+        'api repos/dagger/dagger/git/matching-refs/heads/other') jq -n '[{ref:"refs/heads/other",object:{sha:env.ADVANCED}}]' ;;
         'api repos/vito/dagger/git/matching-refs/heads/'*)
           jq -n --arg head "$head" --arg branch "$branch" '[{ref:("refs/heads/"+$branch),object:{sha:$head}}]' ;;
         *) echo "unexpected: $*" >&2; exit 1 ;;
@@ -1537,10 +1537,13 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
     let stopped = tools(gh.withEnvVariable("CHANGE", change)).push(branch: br, ws: repo.ref(forward).asWorkspace) rescue { err: Error! => err.message }
     assert(message: stopped) { stopped.contains("PR ") and remoteRef(br) == pinned and receiptsOf(svc, "partial").isEmpty }
   }
+  let waiting = tools(gh.withEnvVariable("CHANGE", "wait").withEnvVariable("PR_AUTHOR", "probe-wait"))
+  let changed = waiting.push(branch: br, ws: repo.ref(forward).asWorkspace) rescue { e: Error! => e.message }
+  assert(message: changed) { changed.contains("PR drift") and remoteRef(br) == pinned and receiptsOf(svc, "partial").isEmpty }
   # Both ordinary and leased pushes see a PR still targeting main at A.
   let ff = tools(gh.withEnvVariable("CHANGE", "metadata")).push(branch: br, ws: repo.ref(forward).asWorkspace)
   assert(message: ff) { ff.contains("FAST_FORWARD") and ff.contains(pinned) and ff.contains(forward) and remoteRef(br) == forward }
-  let pushed = tool.observe(7).replace(`"assigned":null`, `"assigned":true`)
+  let pushed = tool.observe(`{"repo":"dagger/dagger","headRepo":"vito/dagger","number":7,"branch":"${br}","assigned":true}`).replace(advanced, base)
   # Re-review the external delta after upstream movement. Resolve the
   # comparison against actual history: v1 belongs to the author, v2 to us.
   let initial = pushed.replace(forward, pinned).trimSuffix("}") + `,"ownership":"external"}`
@@ -1569,23 +1572,29 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
   let journal = lastJournal(svc, "partial")
   assert(message: journal) { journal.contains(`"ref":"refs/heads/${br}"`) and journal.contains(`"previousSha":"${forward}"`) and journal.contains(`"disposition":"FORCED"`) }
   let entry = receiptsOf(svc, "partial").takeLast[0]!
-  let lost = JSON.encode({{receiptSeq: entry["sequence"], receipts: [entry.without("observed")]}})
-  let launch = stepOf(f, `{"workstream":{"id":"typo","repo":"dagger/dagger"},"round":{"build":2,"gate":1},"prs":[${pushed}]}`, ev("created"), JSON.encode({{spawned: builderH}}))
+  let lost = JSON.encode({{receiptSeq: entry["sequence"], receipts: [entry.without("push")]}})
+  let assigned = pushed.trimSuffix("}") + `,"descriptionPolicy":"preserve"}`
+  let launch = stepOf(f, `{"workstream":{"id":"typo","repo":"dagger/dagger"},"round":{"build":2,"gate":1},"prs":[${assigned}]}`, ev("created"), JSON.encode({{spawned: builderH}}))
   let build = nextState(launch)
   let confirmed = f.recoverWith(build, journal, lagging)
   assert(message: confirmed) { confirmed.contains(`"rewritten":true`) and confirmed.contains(`"problem":""`) and !confirmed.contains(`"receiptSeq":0`) }
   assert { f.recoverWith(build, lost, lagging) == confirmed }
   let saved = nextState(confirmed)
-  [lagging, gh].each { pending =>
-    let delayed = f.settleWith(saved, pending, "verified")
-    assert(message: delayed) { parsed(delayed).state.failure!.error.contains("snapshot pending") and nextState(delayed).contains(`"head":"${rebased}"`) and parsed(delayed).questions[0]!.options.length == 2 }
-  }
+  # No owner intervention when either or both cached PR OIDs lag.
   let current = gh.withEnvVariable("PR_BASE", advanced)
-  let settled = f.settleWith(saved, current, "verified")
+  let settled = f.settleWith(saved, lagging, "verified")
   let review = f.gateScope(nextState(settled))
   assert(message: review) { review.contains(`"mode":"rebase"`) and review.contains(`"baseOid":"${advanced}"`) and parsed(settled).state.lastBuild.head == rebased }
+  [gh, current.withEnvVariable("STALE", forward), current].each { view =>
+    assert { f.settleWith(saved, view, "verified") == settled }
+  }
+  ["close", "retarget", "fork"].each { change =>
+    assert { parsed(f.settleWith(saved, lagging.withEnvVariable("CHANGE", change), "verified")).state.workstream.phase == "failed" }
+  }
+  assert { parsed(f.settleWith(saved, lagging.withEnvVariable("ADVANCED", ""), "verified")).state.failure!.error.contains("Missing base") }
   let verdict = nextState(stepOf(f, nextState(settled), ev("tick"), gateSaid(rebased, passReport)))
-  assert { parsed(f.deliverWith(verdict, current.withEnvVariable("ADVANCED", external))).state.failure!.error.contains("Base main moved") }
+  assert { parsed(f.deliverWith(verdict, lagging)).state.synced == 2 }
+  assert { parsed(f.deliverWith(verdict, lagging.withEnvVariable("ADVANCED", external))).state.failure!.error.contains("moved since Gate") }
   let reverted = stepOf(f, saved, settledEv(builderH), `{"builderState":"IDLE","pulls":[${pushed}]}`)
   checkLedger(source, `{"delayed push":[${launch},${settled}],"reverted":[${launch},${reverted}]}`)
 
@@ -1595,7 +1604,10 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
   assert { wrong.contains("lease") and receiptsOf(svc, "partial").length == 2 }
   let next = slow.push(branch: br, ws: repo.ref(followup).asWorkspace)
   assert(message: next) { next.contains(rebased) and next.contains(followup) and remoteRef(br) == followup }
-  assert { parsed(f.deliverWith(verdict, current)).state.failure!.error.contains("moved since Gate") }
+  let restarted = f.recoverWith(saved, lastJournal(svc, "partial"), lagging)
+  let second = f.settleWith(nextState(restarted), lagging, "verified followup")
+  assert { parsed(second).state.lastBuild.head == followup and f.gateScope(nextState(second)).contains(`"baseOid":"${advanced}"`) }
+  assert { parsed(f.deliverWith(verdict, lagging)).state.failure!.error.contains("moved since Gate") }
   # A restart after later movement cannot replay a push or turn a known
   # success into a request for an absence attestation.
   assert { f.recoverWith(build, journal, gh) == confirmed }
@@ -1612,7 +1624,7 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
   let failed = tool.push(branch: missing, ws: repo.ref(forward).asWorkspace) rescue { e: Error! => e.message }
   assert(message: failed) { failed.contains("Git confirmed") and failed.contains("receipt unavailable") and remoteRef(missing) == forward }
   let intent = lastJournal(svc, "partial")
-  assert { intent.contains(`"observed":null`) and f.recoverWith(build, intent, gh).contains(`"problem":""`) }
+  assert { intent.contains(`"push":null`) and f.recoverWith(build, intent, gh).contains(`"problem":""`) }
   let raced = tools(gh.withEnvVariable("CHANGE", "race")).push(branch: br, ws: repo.ref(pinned).asWorkspace, expectedRemoteSha: followup) rescue { e: Error! => "rejected" }
   assert { raced == "rejected" and remoteRef(br) == external }
   svc.stop

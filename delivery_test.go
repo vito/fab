@@ -183,6 +183,25 @@ func TestDeliveryJournal(t *testing.T) {
 	if err != nil || strings.Contains(string(body), "old decision") || strings.Contains(string(body), `"ops"`) {
 		t.Fatal("inherited a queued mutation on Retry", err)
 	}
+	// A confirmed push survives restart alongside older PR observations.
+	// It must not show up as a second PR readback in workstream detail.
+	exec(`UPDATE workstreams SET state=?`, build)
+	push := deliveryInput{Token: answer.Token, Attempt: "2:1", Nonce: rand.Text(), Receipt: &writeReceipt{
+		Key: rand.Text(), Kind: "push", Actor: "operator", SHA: "new",
+		Target: json.RawMessage(`{"number":7,"branch":"topic","head":"old"}`),
+		Push:   json.RawMessage(`{"ref":"refs/heads/topic","previousSha":"old","sha":"new","disposition":"FAST_FORWARD"}`),
+	}}
+	post("submit", push, 200)
+	st.Close()
+	open()
+	post("submit", push, 200)
+	d, err = st.delivery(ctx, ws, State(build), true)
+	if err != nil || len(d.Receipts) != 2 || !strings.Contains(string(d.Receipts[1]), string(push.Receipt.Push)) {
+		t.Fatalf("push after restart: %s %v", d.Receipts, err)
+	}
+	if detail, err := st.delivery(ctx, ws, State(build), false); err != nil || len(detail.PRs) != 1 {
+		t.Fatalf("expected only the original PR observation: %s %v", detail.PRs, err)
+	}
 	exec(`DROP TABLE submissions`)
 	if _, err := st.deliveryEvent(ctx, &ev, State(build), ev.Body); err == nil {
 		t.Fatal("failed read became missing plan")

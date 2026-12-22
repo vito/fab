@@ -309,7 +309,7 @@ type Factory {
     let canned = observed
     if (canned != null) {
       let fake: Observed! = JSON.decode(canned)
-      if (!submitted.receipts.isEmpty and submitted.receipts.all { r => r.observed != null or r.rejected }) {
+      if (!submitted.receipts.isEmpty and submitted.receipts.all { r => !r.pending }) {
         s = reconcile(s, submitted).state
       }
       return JSON.encode(decide(s, e, fake, prov))
@@ -334,17 +334,15 @@ type Factory {
       if ((w != "builder" or submitted.finish == null) and token != null and s.privateRepo == null and (w == "builder" or w == "gate" or w == "kickback" or w == "liveness")) {
         s.privateRepo = needsAuth(repoUrl(s.workstream.repo))
       }
+      # Handoff pins the pair for the review/skip decision. Launch is a
+      # separate, durable tick (also used after downtime or a Gate retry):
+      # guard that pin and account for merged layers, never repin mid-run.
       let beforeGate = w == "gate" and s.gateWork == null
       let handoff = w == "builder" and s.workstream.phase == "build" and submitted.handoff != "" and e.waitingOn.isEmpty
       if (!handoff and submitted.finish == null and (["builder", "kickback", "liveness"].contains(w) or beforeGate)) {
-        let latest = readPulls(s, verify: beforeGate, resuming: true)
+        let latest = readPulls(s)
         if (beforeGate or w == "kickback") {
-          let moved = latest.find { p =>
-            let old = s.prs.find { x => x.number == p.number }!
-            let parentMerged = latest.any { x => x.branch == old.base and x.state == "MERGED" }
-            let changedBase = beforeGate and !s.workstream.reviewOnly and !parentMerged and (old.base != p.base or old.baseOid != p.baseOid)
-            p.state != "MERGED" and (p.head != old.head or changedBase or p.state != "OPEN")
-          }
+          let moved = changedPull(s, latest, beforeGate and !s.workstream.reviewOnly)
           if (moved != null) { raise `${moved.branch} moved since Gate handoff. Steer to inspect the new head.` }
         }
         s = withPulls(s, latest)
@@ -513,7 +511,7 @@ type Factory {
   }
 
   let observeHandoff(s: State!, o: Observed!, gh: Container = null): Observed! {
-    if (o.builderState == "IDLE") { o.pulls = readPulls(s, gh, verify: true) }
+    if (o.builderState == "IDLE") { o.pulls = readPulls(s, gh) }
     o
   }
 
@@ -911,7 +909,9 @@ type Factory {
     let creates = journal.receipts.filter { r => r.kind == "open" }.map { r => r.target.branch }
     s.unresolvedOpens = s.unresolvedOpens.reject { b => creates.contains(b) }
     journal.receipts.each { r =>
-      let raw = if (r.rejected) { "" } else if (r.observed != null) { JSON.encode(r.observed!) } else {
+      let raw = if (!r.pending) {
+        Dagger.delivery(workstream: s.workstream.wsid).recover(JSON.encode(r))
+      } else {
         github(s, gh).recover(JSON.encode(r)) rescue { err: Error! => {
           # An observation wins even over an owner answer. Only a still
           # inconclusive read of that exact receipt can be dismissed.
@@ -930,19 +930,11 @@ type Factory {
         let p: Pull! = JSON.decode(raw)
         # Unlike an unknown outcome, a confirmed partial write advances
         # the cursor. Retry can repair it without an absence attestation.
-        if (r.observed == null and problem == "") {
+        if (r.pending and problem == "") {
           let result: {{partial: String}}! = JSON.decode(raw)
           problem = result.partial ?? ""
         }
-        if (r.kind == "push" and p.number == null and r.target.number != null) {
-          # A branch receipt advances the lease, not the PR metadata.
-          let tracked = s.prs.find { x => x.number == r.target.number }!
-          if (!sameIdentity(tracked, r.target)) { raise "push destination changed" }
-          tracked.head = p.head
-          p = tracked
-        }
         if (p.number != null) {
-          if (p.state == "OPEN" and r.kind != "push" and r.target.head != "") { p.head = r.target.head }
           p.rewritten = r.rewrite and p.head == r.sha
           s = withPulls(s, [p])
         }
@@ -952,12 +944,10 @@ type Factory {
     {{state: s, problem}}
   }
 
-  let readPulls(s: State!, gh: Container = null, verify: Boolean! = false, resuming: Boolean! = false): [Pull!]! {
+  let readPulls(s: State!, gh: Container = null): [Pull!]! {
     let polling = s.workstream.phase == "deliver" and s.synced >= s.round.gate
     s.prs.filter { p => !p.retired and p.state != "MERGED" and (!polling or isOwnedPull(p)) }.map { p =>
-      let live: Pull! = JSON.decode(github(s, gh).observe(p.number!, verify: verify, assignment: if (resuming) { JSON.encode(p) } else { null }))
-      if (!sameIdentity(p, live)) { raise `PR identity changed for ${pullLabel(p)}` }
-      live
+      JSON.decode(github(s, gh).observe(JSON.encode(p))) :: Pull!
     }
   }
 
@@ -970,9 +960,8 @@ type Factory {
     let open = orderedActivePulls(view)
     let gate = s.lastGate
     if (s.publication == "No code changes") {
-      if (s.synced < s.round.gate and !open.isEmpty) {
-        if (open.length > 1) { verifyHistory(activeLayers(view), open.map { p => repoFor(view, p.headRepo).ref(p.head) }) }
-        let verified = github(s, gh).verifySnapshot(JSON.encode(open))
+      if (s.synced < s.round.gate and open.length > 1) {
+        verifyHistory(activeLayers(view), open.map { p => repoFor(view, p.headRepo).ref(p.head) })
       }
     } else if (s.mergedBefore == "" and s.synced < s.round.gate and gate != null and !open.isEmpty) {
       let eligible = open.filter { p => publicationTarget(p) }
@@ -1003,7 +992,6 @@ type Factory {
         let after: Pull! = JSON.decode(github(s, gh).publish(JSON.encode(open), draft.number!, ready: true))
         return Observed(pulls: live.map { p => if (p.number == after.number) { after } else { p } }, more: true)
       }
-      let verified = github(s, gh).verifySnapshot(JSON.encode(open))
     }
     let o = Observed(pulls: live)
     if (gh == null and needsReport(view)) {

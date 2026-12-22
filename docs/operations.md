@@ -114,11 +114,14 @@ branch and commit. If someone replaced the original body, restore the
 receipt marker shown in the failure only on that verified original PR.
 Don't copy it onto another PR. An empty listing isn't proof of failure.
 
-A **pending or changed PR snapshot** is not an unresolved push. Git can
-confirm a push before the PR shows the new head or base. Check the PR
-against both branch refs. If GitHub is catching up, wait for agreement
-before **Retry**; don't push again. If a ref really moved after review,
-**Steer** for inspection and a fresh handoff instead.
+Git confirms pushes. Review uses the open PR's repository and branch
+names, but resolves the commits from the branch refs themselves. A cached
+PR head or base SHA needs no intervention. If a ref actually moved after
+review or the PR was retargeted, **Steer** for inspection and a fresh
+handoff. Don't repeat a push just because its receipt wasn't acknowledged.
+
+Deploy the updated runner before reopening held sessions: it stores the
+Git result separately from PR readbacks. Existing receipts remain valid.
 
 For any unresolved write, first allow time for GitHub to catch up. **Retry**
 reads the outcome again, including the branch ref for a push. If inspection

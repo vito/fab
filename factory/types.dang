@@ -292,6 +292,14 @@ type WriteReceipt {
   sha: String! = ""
   rewrite: Boolean! = false
   observed: Pull = null
+  push: BranchUpdate = null
+
+  let pending: Boolean! { push == null and observed == null and !rejected }
+}
+
+type BranchUpdate {
+  ref: String!
+  sha: String!
 }
 
 """

@@ -129,7 +129,7 @@ func TestSeedDelivery(t *testing.T) {
 			// Lose only the final acknowledgement of one real Git push.
 			_, err := st.db.Exec(`CREATE TRIGGER lose_push BEFORE INSERT ON submissions
 				WHEN new.ws='partial' AND json_extract(new.payload,'$.target.branch')='fab/partial/lost'
-				AND json_extract(new.payload,'$.observed') IS NOT NULL
+				AND json_extract(new.payload,'$.push') IS NOT NULL
 				BEGIN SELECT RAISE(ABORT, 'receipt unavailable'); END`)
 			if err != nil {
 				t.Fatal(err)
