@@ -20,7 +20,7 @@ let checkChiefSurface(source: Workspace!, svc: Service!): Void {
   assert(message: plain.join(", ")) { plain.contains("## notes") and plain.contains("## answerNote") and !plain.contains("## note") }
   assert(message: plain.join(", ")) { plain.contains("## brief") and plain.contains("## readNote") and plain.contains("## writeNote") }
 
-  assert { !plain.contains("## editNoteProposal") and !plain.contains("## noteProposals") }
+  assert { !plain.contains("## editNoteProposal") and !plain.contains("## noteProposals") and !plain.contains("## presentQuestion") }
   assert { plain.contains("## searchConversations") and plain.contains("## conversationExcerpt") }
   assert { plain.contains("## tokenUsage") and plain.contains("## readOnlyUi") }
   # The CLI chief's checkout supplies the browser module, readPage included.
@@ -139,12 +139,14 @@ let checkChiefSkills(source: Workspace!, svc: Service!): Void {
     "behavior tables, repro steps and checks", "include it as such",
     "Label it as proposed unless the owner adopted it",
     "preserve unaffected requirements and owner edits", "when to stop and ask",
-    "supplied wording verbatim", "start an accepted TASK unchanged"].each { phrase =>
+    "supplied wording verbatim", "start an accepted TASK unchanged",
+    "Only presentQuestion(id) shows an existing open QUESTION's"].each { phrase =>
     assert(message: "missing chief instruction: " + phrase) { prompt.contains(phrase) }
   }
   let docs = web.tools.split("## ")
   [
     ["proposeNote", "exact copy, examples and checks", "Keep owner edits"],
+    ["presentQuestion", "First say briefly why it", "every question you inspect"],
     ["editNoteProposal", "[oldText, newText]", "baseCitation"],
     ["writeNote", "exact copy, examples and checks", "Keep owner edits"],
     ["startWorkstream", "Preserve supplied wording verbatim", "checks in the brief itself"],
@@ -311,6 +313,46 @@ let checkChiefMove(source: Workspace!): Void {
   assert(message: late.text) { late.errored and late.text.contains("proposal changed") }
   let current: {{baseCitation: String!, text: String!}}! = JSON.decode(invoke("noteProposals", JSON.encode({{id: pending.to}})))
   assert { current.baseCitation == stored.baseCitation and current.text == "Examples" }
+  svc.stop
+  null
+}
+
+# The web chief presents an open question and nothing else, without a write.
+let checkChiefPresent(source: Workspace!): Void {
+  let svc = demoServer(source, "1m", false, Random.string, null).start
+  let client = container.from("alpine:3.22").withExec(["apk", "add", "--no-cache", "curl"]).withServiceBinding("fab", svc)
+  let request(path: String!, args: [String!]!): String! {
+    client.withEnvVariable("NONCE", Random.string).withExec(["curl", "-fsS"] + args + ["http://fab:7070/v1/" + path]).stdout
+  }
+  let post(path: String!, body: String!): String! { request(path, ["--json", body]) }
+  let thread: {{conversation: {{id: String!}}!}}! = JSON.decode(post("conversations", '{"text":"What can I settle?"}'))
+  let id = thread.conversation.id
+  post("conversations/" + id + "/pause", "{}")
+  let q = "atlas/export/format"
+  post("notes", JSON.encode({{id: "atlas/export", kind: "TASK", text: "Export orders"}}))
+  post("notes", JSON.encode({{id: q, kind: "QUESTION", text: "Which format?", options: ["CSV", "JSON"], blocking: true}}))
+  post("notes", JSON.encode({{id: "atlas/export/dropped", kind: "QUESTION", text: "Old?", status: "DROPPED"}}))
+  post("notes", JSON.encode({{id: "atlas/export/zone", kind: "QUESTION", text: "Which zone?"}}))
+  post("notes/atlas%2Fexport%2Fzone/answer", '{"answer":"UTC"}')
+  let snapshot: String! {
+    [request("notes?scope=atlas", []), request("conversations/" + id + "/proposals", []), request("workstreams?scope=atlas", [])].join("\n")
+  }
+  let before = snapshot
+
+  let history = `[{"role":"USER","blocks":[{"kind":"TEXT","text":"What can I settle?"}]}]`
+  let seed = agent(Dagger.factory(ws: source, fab: svc).chief(history: history, model: "recording/W10=", conversation: id, turn: 1)).seed
+  let present(path: String!): {{kind: LLMContentBlockKind!, text: String!, errored: Boolean!}}! {
+    lastResult(chiefCall(seed, "presentQuestion", JSON.encode({{id: path}})))
+  }
+  let shown = present("/" + q)
+  # discussion.go places the form by this receipt.
+  assert(message: shown.text) { !shown.errored and shown.text.hasPrefix(`presented ${q} (rev 1)`) and !shown.text.contains("Which format?") }
+  [["atlas/export", "is a TASK"], ["atlas/export/zone", "is a DECISION"], ["atlas/export/dropped", "DROPPED"],
+    ["atlas/export/missing", "atlas%2Fexport%2Fmissing"], ["atlas/export:Q-1", "atlas%2Fexport"], ["note:1@1", "not a citation"]].each { row =>
+    let refused = present(row[0]!)
+    assert(message: row[0]! + ": " + refused.text) { refused.errored and refused.text.contains(row[1]!) }
+  }
+  assert(message: before) { snapshot == before }
   svc.stop
   null
 }

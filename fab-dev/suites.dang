@@ -220,6 +220,7 @@ let chiefCaseNames: [String!]! = [
   "github",
   "browser",
   "move-and-revise",
+  "present-question",
   "recorded",
 ]
 
@@ -266,6 +267,8 @@ let runChiefCase(source: Workspace!, name: String!): Void {
     # and fab's refusals carried into errors.
     "tools" => checkChiefTools(source)
     "move-and-revise" => checkChiefMove(source)
+    # presentQuestion through a recorded web chief: open questions only, no writes.
+    "present-question" => checkChiefPresent(source)
     # List and read skills through recorded web and CLI chief turns.
     "skills" => checkChiefSkills(source, inertService)
     # gh through a recorded web chief turn without a GitHub login or API call.

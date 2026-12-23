@@ -7,6 +7,101 @@ import (
 	"testing"
 )
 
+// What a chief read, mentioned, proposed, recorded and presented, through
+// the real receipts and projection. The spec answers over the live API.
+func TestSeedQuestions(t *testing.T) {
+	ctx := t.Context()
+	st, err := OpenStore("/tmp/fab.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	r := &Runner{Store: st}
+	blocking := true
+	receipts := map[string]string{}
+	for _, n := range []NoteInput{
+		{ID: "export", Kind: "TASK", Text: "Export orders as CSV"},
+		{ID: "export/format", Kind: "QUESTION", Text: "Which separator should the export use?", Options: []string{"Comma", "Semicolon"}, Recommended: "Comma", Blocking: &blocking},
+		{ID: "export/header", Kind: "QUESTION", Text: "Keep the old header?", Options: []string{"Keep", "Drop"}, Recommended: "Keep"},
+		{ID: "export/limits", Kind: "QUESTION", Text: "Cap the export at 10,000 rows?"},
+		{ID: "export/zone", Kind: "QUESTION", Text: "Which time zone for dates?"},
+		{ID: "export/archive", Kind: "QUESTION", Text: "Include archived orders?"},
+		{ID: "export/rounding", Kind: "QUESTION", Text: "How should totals be rounded?", Recommended: "Half up, to cents"},
+		{ID: "export/currency", Kind: "QUESTION", Text: "Show the currency code?", Options: []string{"Yes", "No"}},
+	} {
+		saved, err := st.PutNote(ctx, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipts[n.ID] = saved.Receipt()
+	}
+	type step struct {
+		text, tool, id, receipt string
+		failed                  bool
+	}
+	say := func(text string) step { return step{text: text} }
+	read := func(id string) step { return step{tool: "readNote", id: id, receipt: "The note"} }
+	present := func(id string) step {
+		return step{tool: "presentQuestion", id: id, receipt: "presented " + id + " (rev 1): the owner can answer it here."}
+	}
+	id := ""
+	seed := func(input string, steps ...step) {
+		id, err = st.accept(ctx, id, input, "", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		history, err := st.thread(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		x := history.latest()
+		x.State = "idle"
+		for i, s := range steps {
+			if s.text != "" {
+				x.Output = append(x.Output, textMessage("ASSISTANT", s.text))
+				continue
+			}
+			if s.tool == "proposeNote" {
+				p, err := r.changeProposal(ctx, id, "propose", proposalRequest{Turn: x.Number, Note: NoteInput{ID: s.id, Kind: "QUESTION", Text: "What should the file be called?"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				s.receipt = "Pending owner review, not written: " + s.id + " · version " + p.Version
+			}
+			key, args := fmt.Sprint(i), json.RawMessage(fmt.Sprintf(`{"id":"/%s"}`, s.id))
+			x.Output = append(x.Output,
+				AgentMessage{Role: "ASSISTANT", Blocks: []MessageBlock{{Kind: "TOOL_CALL", ToolName: s.tool, CallID: key, Arguments: args}}},
+				AgentMessage{Role: "USER", Blocks: []MessageBlock{{Kind: "TOOL_RESULT", CallID: key, Text: s.receipt, Errored: s.failed}}})
+		}
+		if err := st.checkpoint(ctx, x); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	seed("Compare the open export choices.", read("export/format"), read("export/header"), read("export/limits"), read("export/zone"), read("export/archive"),
+		say("The separator in /export/format is similar to the choice in `/export/header`. Nothing tracks the file name yet:"),
+		step{tool: "proposeNote", id: "export/name"})
+
+	id = ""
+	seed("Which export choice can I settle now? I saw /export/header.", read("export/format"), read("export/zone"),
+		say("Two blockers are waiting on upstream changes. This is the only choice holding up the CSV export that you can settle now:"),
+		present("export/format"), say("The header in /export/header can wait."))
+	seed("Is anything else waiting?", read("export/format"),
+		step{tool: "presentQuestion", id: "export", receipt: "Not presented: /export is a TASK (OPEN), not an open QUESTION.", failed: true},
+		step{tool: "presentQuestion", id: "export/gone", receipt: "note not found", failed: true},
+		say("No. Only /export/format holds it up."))
+	seed("Ask me again.", say("Here it is, with nothing changed since:"), present("export/format"))
+
+	id = ""
+	seed("Record a question about rounding, and ask about currency.",
+		step{tool: "writeNote", id: "export/rounding", receipt: receipts["export/rounding"]},
+		say("The currency code affects every row:"), present("export/currency"))
+	seed("Thanks.", read("export/rounding"), say("I’ll wait for /export/rounding."))
+	if _, _, err := r.AnswerNote(ctx, "export/currency", "Yes\n\nAfter the total."); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Installed only in the browser check's disposable build. DemoChief replies
 // with text, so save one synthetic engine turn through the normal projection
 // and store before starting the demo. No custom HTTP responses or routes.

@@ -75,7 +75,7 @@ type Fab {
   The chief-of-staff tools: monitor fab, act on the owner's instructions.
   """
   agent(base: LLM!): LLM! @agent {
-    let hidden = if (proposalPath == "") { ["proposeNote", "editNoteProposal", "noteProposals", "moveNoteProposal", "withdrawNoteProposal", "proposeNoteMove", "proposeNoteDeletion"] } else { [] }
+    let hidden = if (proposalPath == "") { ["presentQuestion", "proposeNote", "editNoteProposal", "noteProposals", "moveNoteProposal", "withdrawNoteProposal", "proposeNoteMove", "proposeNoteDeletion"] } else { [] }
     let chief = base.withTools(currentNode, except: hidden)
     # Conversations have no checkout, so no workspace modules: give them the
     # browser's page reader alone. The CLI chief's checkout already has the
@@ -495,6 +495,34 @@ type Fab {
       `Use it alone in a new session: start(url: "http://fab:7070/", services: ["<service>"], serviceHostnames: ["fab"]).`,
       "It refuses writes and preflight (403) and blocks off-origin resources. Stop the session when done.",
     ].join("\n")
+  }
+
+  """
+  Ask the owner to resolve an existing open QUESTION here: its live answer
+  form appears at this point in the conversation. First say briefly why it
+  matters now. Don't present every question you inspect or every blocker in
+  a status report; for background, just link the note. Ask quick
+  clarifications in prose. Don't re-propose an existing question or repeat
+  its full text and options in chat. One proposed here, or first recorded
+  here with writeNote, already has its form. Not for factory questions,
+  prompts or drafts. Read-only: presenting never answers, accepts or starts
+  anything, and the owner's answer there is not a message to you.
+  """
+  presentQuestion(
+    """
+    The QUESTION's current path, e.g. "atlas/export/format".
+    """
+    id: String!,
+  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    if (proposalPath == "") { raise "Only available in Conversations." }
+    let path = clean(id)
+    if (path.hasPrefix("note:")) { raise "Pass the question's path, not a citation." }
+    let n = obj(decode(get("/v1/notes/" + esc(path))), "note") ?? [:]
+    if (str(n, "kind") != "QUESTION" or !["OPEN", "BLOCKED"].contains(str(n, "status"))) {
+      raise `Not presented: /${path} is a ${str(n, "kind")} (${str(n, "status")}), not an open QUESTION. Reread it before asking again.`
+    }
+    # The transcript places the form by this receipt: see discussion.go.
+    `presented ${str(n, "id")} (rev ${num(n, "rev")}): the owner can answer it here. Not answered yet; don't assume a choice.`
   }
 
   """
