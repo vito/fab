@@ -140,6 +140,9 @@ dagger check playwright/projects/tests/test --playwright-test-file=tests/inbox.s
 - Go: the official `go` module, one check per test (`--go-test=TestX`).
   `TestUpgradeFactory` and `TestRecordedChief` skip there; they run in
   `fab-dev/probes` (`upgrade-session`) and `fab-dev/chief` (`recorded`).
+- Tests and `fab serve --demo` use a fixed model catalogue
+  (`demo_models.go`), so catwalk bumps don't change them. Add a model a test
+  needs there; `TestCatwalkModels` alone reads catwalk's.
 - Factory rules, model-free: `fab-dev/rules`. Canned observations go
   through the real `step` via `step(observed:)`, so a rule change needs a
   case here.

@@ -214,6 +214,7 @@ func serve(ctx context.Context, args []string) error {
 	}
 	var holder *fab.Holder
 	if *demo {
+		fab.UseDemoModels()
 		agents := &fab.DemoAgents{Settle: *demoSettle}
 		r.Factory = fab.DemoFactory{NoToken: *demoNoToken, MergeAfter: *demoMergeAfter, Reporter: true, Agents: agents}
 		r.Agents = agents

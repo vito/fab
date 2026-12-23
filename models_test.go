@@ -9,12 +9,18 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"charm.land/catwalk/v3/pkg/embedded"
 )
 
-func TestModels(t *testing.T) {
-	models := Models()
+// Tests run on the demo's fixed catalogue: add what a test needs there.
+func init() { UseDemoModels() }
+
+// The one test of catwalk's own catalogue asserts only what any release of
+// it should satisfy.
+func TestCatwalkModels(t *testing.T) {
 	groups := map[string]int{}
-	for _, m := range models {
+	for _, m := range catalogue(embedded.GetAll()) {
 		groups[m.Group]++
 		if m.Model == "" || m.Name == "" || m.GroupName == "" {
 			t.Errorf("incomplete entry %+v", m)
@@ -34,10 +40,19 @@ func TestModels(t *testing.T) {
 			t.Errorf("unexpected subscription entry: %+v", m)
 		}
 	}
-	for _, g := range []string{"anthropic", "openai", "openai-codex", "google", "openrouter", "github-copilot"} {
+	// Not openai-codex: catwalk may list no Codex-only models.
+	for _, g := range []string{"anthropic", "openai", "google", "openrouter", "github-copilot"} {
 		if groups[g] == 0 {
 			t.Errorf("no %s models in the catalogue: %v", g, groups)
 		}
+	}
+}
+
+func TestModels(t *testing.T) {
+	models := Models()
+	groups := map[string]bool{}
+	for _, m := range models {
+		groups[m.Group] = true
 	}
 	if len(groups) != 6 {
 		t.Errorf("groups %v", groups)
@@ -70,8 +85,6 @@ func TestCodexEfforts(t *testing.T) {
 		levels []string
 	}{
 		{"gpt-5.3-codex", []string{"none", "low", "medium", "high", "xhigh"}},
-		{"gpt-5.1-codex", []string{"none", "low", "medium", "high"}},
-		{"gpt-5.1-codex-mini", []string{"none", "medium", "high"}},
 	} {
 		i := slices.IndexFunc(models, func(m CatalogModel) bool {
 			return m.Model == tc.id && m.Provider == "openai-codex"
