@@ -58,10 +58,13 @@ var catalogProviders = []struct {
 var daggerProviders = []string{"anthropic", "github-copilot", "google", "local", "openai", "openai-codex", "openrouter", "other"}
 
 // Models is the catalogue, by provider, then as catwalk lists each
-// provider's models (newest first).
-var Models = sync.OnceValue(func() []CatalogModel {
+// provider's models (newest first). The demo and tests replace it with a
+// fixed one (UseDemoModels).
+var Models = sync.OnceValue(func() []CatalogModel { return catalogue(embedded.GetAll()) })
+
+func catalogue(providers []catwalk.Provider) []CatalogModel {
 	byID := map[catwalk.InferenceProvider]catwalk.Provider{}
-	for _, p := range embedded.GetAll() {
+	for _, p := range providers {
 		byID[p.ID] = p
 	}
 	out := []CatalogModel{}
@@ -98,21 +101,15 @@ var Models = sync.OnceValue(func() []CatalogModel {
 		}
 	}
 	return out
-})
+}
 
 func modelEfforts(provider string, m catwalk.Model) []string {
 	// Catwalk's OpenAI levels don't describe the subscription endpoint.
 	// Use openai/codex rust-v0.120.0 codex-rs/models-manager/models.json
-	// for its known models, plus "none" to clear Dagger's effort setting.
-	if provider == "openai-codex" {
-		switch m.ID {
-		case "gpt-5.3-codex", "gpt-5.2-codex", "gpt-5.1-codex-max":
-			return []string{"none", "low", "medium", "high", "xhigh"}
-		case "gpt-5.1-codex", "gpt-5-codex":
-			return []string{"none", "low", "medium", "high"}
-		case "gpt-5.1-codex-mini", "gpt-5-codex-mini":
-			return []string{"none", "medium", "high"}
-		}
+	// for the model catwalk lists, plus "none" to clear Dagger's effort
+	// setting.
+	if provider == "openai-codex" && m.ID == "gpt-5.3-codex" {
+		return []string{"none", "low", "medium", "high", "xhigh"}
 	}
 	if !m.CanReason() {
 		return []string{}
