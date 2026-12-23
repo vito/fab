@@ -5,16 +5,17 @@ test.use({ demo: { seed: 'parked', manual: true } });
 
 test('finish an existing Gate wait without delivery', async ({ browser, fab }) => {
   const page = await browser.newPage({ baseURL: fab });
-  for (const id of ['atlas/restack', 'atlas/draft']) {
+  for (const id of ['atlas/restack', 'atlas/draft', 'atlas/capped']) {
+    const capped = id === 'atlas/capped';
     const path = encodeURIComponent(id);
     const get = async () => (await page.request.get('/v1/workstreams/' + path)).json();
     const before = await get();
-    assert.deepEqual(before.questions[0].options, ['Rerun the gate']);
+    if (!capped) assert.deepEqual(before.questions[0].options, ['Rerun the gate']);
     await page.goto(id === 'atlas/draft' ? '/#answer-' + id + ':Q-1' : '/ws/' + id);
     const card = page.locator(`[data-q="${id}:Q-1"]`);
     await card.getByText('Finish without review', { exact: true }).click();
     assert.match(await card.innerText(), /IMPORTANT/);
-    assert.match(await card.innerText(), /incomplete · no verdict/);
+    assert.match(await card.innerText(), capped ? /BLOCK/ : /incomplete · no verdict/);
     assert.equal((await get()).workstream.phase, 'gate');
     const response = page.waitForResponse(r => r.url().endsWith('/finish-without-review'));
     await card.getByRole('button', { name: 'Confirm finish without review' }).click();
@@ -35,5 +36,17 @@ test('finish an existing Gate wait without delivery', async ({ browser, fab }) =
     assert.match(html, /Integration failed/);
     assert.match(html, /Empty exports overwrite/);
     assert.match(html, /Delivery skipped/);
+  }
+  await page.goto('/');
+  await page.locator('[data-queue="Done"]').click();
+  for (const tab of ['Done', 'Open PRs']) {
+    await page.locator(`[data-tab="${tab}"]`).click();
+    for (const [id, verdict] of [['capped', 'BLOCK'], ['draft', 'No verdict']]) {
+      const row = page.locator(`[data-item="ws:atlas/${id}"]`);
+      await row.click();
+      const expected = `${verdict} · delivery skipped`;
+      assert((await row.innerText()).includes(expected), await row.innerText());
+      assert.equal(await page.locator(`.work-detail[data-ws="atlas/${id}"] .tags`).innerText(), expected);
+    }
   }
 });

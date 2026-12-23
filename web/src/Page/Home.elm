@@ -1050,12 +1050,14 @@ letter shared model item =
         Work w ->
             let
                 pulls = openPulls w
+                numbers = String.join ", " (List.map (\pr -> "#" ++ String.fromInt pr.number) pulls)
                 info =
                     if List.isEmpty pulls then
                         if not (List.isEmpty w.ws.waitingOn) then "Waiting for you" else if w.blocked then "Blocked" else w.ws.repo
                     else
-                        String.join ", " (List.map (\pr -> "#" ++ String.fromInt pr.number) pulls)
-                            ++ " · " ++ (deliveryVerdict w |> Maybe.withDefault "no verdict")
+                        case ownerFinish w of
+                            Just outcome -> outcome.label ++ " · " ++ numbers
+                            Nothing -> numbers ++ " · " ++ (deliveryVerdict w |> Maybe.withDefault "no verdict")
             in
             row (Phase w.ws.phase) w.ws.id w.ws.updatedAt (workTitle w) [ span [ class "ellipsis" ] [ text info ] ]
 
@@ -1342,6 +1344,22 @@ workDetail shared w =
         ]
 
 
+-- A capped BLOCK stands. An incomplete attempt can retain an older
+-- BLOCK, but an older PASS never approves the unfinished round.
+ownerFinish : Summary -> Maybe { label : String, blocked : Bool }
+ownerFinish w =
+    if w.ws.phase == "done" && w.publication == "Finish without review" then
+        case Dict.toList w.verdicts |> List.reverse |> List.head of
+            Just ( round, "BLOCK" ) ->
+                Just { label = (if round == w.round.gate then "BLOCK" else "Prior BLOCK") ++ " · delivery skipped", blocked = True }
+
+            _ ->
+                Just { label = "No verdict · delivery skipped", blocked = False }
+
+    else
+        Nothing
+
+
 -- A skipped handoff keeps the previous round for history only.
 deliveryVerdict : Summary -> Maybe String
 deliveryVerdict w =
@@ -1354,11 +1372,15 @@ deliveryVerdict w =
 
 deliveryBadge : Summary -> Html Msg
 deliveryBadge w =
-    case deliveryVerdict w of
-        Just "PASS" ->
+    case ( ownerFinish w, deliveryVerdict w ) of
+        ( Just outcome, _ ) ->
+            Ui.pill (if outcome.blocked then Red else Orange) [ title "Owner finished without review; PRs unchanged" ]
+                [ Ui.icon (if outcome.blocked then Icon.shieldAlert else Icon.circleDashed), text outcome.label ]
+
+        ( _, Just "PASS" ) ->
             Ui.pill Cyan [ title "The gate found no in-scope merge blockers." ] [ Ui.icon Icon.shieldCheck, text "Gate: PASS" ]
 
-        Just "BLOCK" ->
+        ( _, Just "BLOCK" ) ->
             Ui.pill Red [ title "Draft delivery with unresolved blockers" ] [ Ui.icon Icon.shieldAlert, text "Gate: BLOCK" ]
 
         _ ->
