@@ -1093,6 +1093,21 @@ header shared model d st blockers =
         , if w.phase == "abandoned" then
             p [ class "muted" ] [ text "Task dropped. This workstream cannot be restarted." ]
 
+          else if w.phase == "done" && D.decodeValue (D.field "publication" D.string) d.state == Ok "Finish without review" then
+            div [ class "hint" ]
+                [ Html.strong [] [ text "Finished without review · Owner decision" ]
+                , text " — Delivery skipped. PRs unchanged. "
+                , text
+                    (st.gates
+                        |> List.sortBy .round
+                        |> List.reverse
+                        |> List.filter (\g -> List.member g.verdict [ "BLOCK", "PASS" ])
+                        |> List.head
+                        |> Maybe.map (\g -> (if g.round /= st.round.gate then "No verdict this round. " else "") ++ "Round " ++ String.fromInt g.round ++ ": " ++ g.verdict ++ ".")
+                        |> Maybe.withDefault "No verdict."
+                    )
+                ]
+
           else
             stepper w.phase st.round (st.resultEvidence /= [])
         , instructions d

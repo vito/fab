@@ -83,6 +83,7 @@ type FabDev {
       .withFile("/fixtures/conversations.db", seedLedger(source, "conversation_test.go", "TestSeedConversation"))
       .withFile("/fixtures/findings.db", seedLedger(source, "findings_test.go", "TestSeedFindings"))
       .withFile("/fixtures/delivery.db", deliveryDb(source))
+      .withFile("/fixtures/parked.db", seedLedger(source, "parked_test.go", "TestSeedParked"))
       .withEnvVariable("MACHINE", f.machine)
       .withEnvVariable("TRACE_PHASES", JSON.encode(guideTrace(f)))
       .withEnvVariable(

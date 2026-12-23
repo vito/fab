@@ -846,6 +846,10 @@ model-options [aria-selected=true] { background: color-mix(in srgb, var(--accent
 .need-holds > .icon { color: var(--fg-faint); }
 .need-holds a { font-family: var(--mono); font-size: 11.5px; }
 .need-actions { display: flex; flex-direction: column; gap: 8px; }
+.finish-review { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 14px; line-height: 1.5; }
+.finish-review summary { cursor: pointer; font-weight: 600; }
+.finish-review p { margin: 8px 0; }
+.finish-review .btn { white-space: normal; height: auto; min-height: 34px; }
 .need-status { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--fg-muted); }
 .need-error, .need-status.need-error { color: var(--red); font-size: 12.5px; display: flex; gap: 6px; align-items: center; }
 .need-sent { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--green); font-weight: 550; }

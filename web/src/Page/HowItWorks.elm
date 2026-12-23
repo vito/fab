@@ -50,6 +50,7 @@ type Step
     | Draft String
     | Merged
     | Done
+    | OwnerDone String
     | Reopened
     | Failed
     | Abandoned
@@ -211,6 +212,7 @@ taskAt m =
     in
     case m.frames of
         Done :: _ -> { n | status = "DONE", rev = n.rev + 1, evidence = evidence }
+        (OwnerDone _) :: _ -> { n | status = "DONE", rev = n.rev + 1, evidence = [ "Owner chose Finish without review", "https://github.com/" ++ m.repo ++ "/pull/42" ] }
         Abandoned :: _ -> { n | status = "DROPPED", rev = n.rev + 1 }
         Waiting :: _ -> { n | blocked = True, blockedOn = [ cancelledId ] }
         [] -> { original | ready = m.answer /= "", blocked = m.answer == "", blockedOn = if m.answer == "" then [ question.id ] else [] }
@@ -697,6 +699,7 @@ phase step =
         Draft _ -> "deliver"
         Merged -> "deliver"
         Done -> "done"
+        OwnerDone _ -> "done"
         Reopened -> "build"
         Failed -> "failed"
         Abandoned -> "abandoned"
@@ -725,7 +728,7 @@ edges =
     , Edge "build" "failed" "M126 134 H64 Q46 134 46 152 V272" "Build fails · missing handoff without a wait"
     , Edge "gate" "build" "M126 210 H45 Q28 210 28 193 V151 Q28 134 45 134 H126" "Automatic kick-back ×2 · Keep fixing · Steer"
     , Edge "gate" "deliver" "M170 229 V275" "PASS · No code to review · Mark ready anyway · Leave as draft"
-    , Edge "gate" "done" "M214 210 H272 Q289 210 289 227 V369 Q289 386 272 386 H214" "Review-only run finishes with private report · zero GitHub writes"
+    , Edge "gate" "done" "M214 210 H272 Q289 210 289 227 V369 Q289 386 272 386 H214" "Review-only run or Finish without review · private report, zero GitHub writes"
     , Edge "gate" "failed" "M126 210 H64 Q46 210 46 228 V272" "Review fails"
     , Edge "deliver" "failed" "M119 294 H93" "Delivery fails"
     , Edge "deliver" "build" "M221 294 H303 Q320 294 320 277 V151 Q320 134 303 134 H214" "Steer"
@@ -746,7 +749,7 @@ stay here =
     case here of
         "intake" -> "Steer adds to the brief"
         "build" -> "Publish a real draft early and repair it in place. Hand off one PR or one linear stack. Blocking questions wait for answers. Saving a result alone doesn’t finish the task."
-        "gate" -> "Review changed code and recheck open Build blockers. With neither, skip review without marking drafts ready. Third BLOCK: you decide. INCOMPLETE: rerun the gate."
+        "gate" -> "Review changed code and recheck open Build blockers. With neither, skip review without marking drafts ready. Third BLOCK or INCOMPLETE: you can finish the assignment without delivery. A BLOCK still stands. You can also retry an incomplete review."
         "deliver" -> "Verify the reviewed heads and bases. Mark eligible drafts ready without waiting for CI. Already-ready PRs stay ready. Only you merge."
         "done" -> "After a merge or review-only pass the reporter may still be writing"
         "abandoned" -> "TASK dropped · history stays · no Retry or Steer"
@@ -945,7 +948,8 @@ activity m step =
                     [ Needs.choices cancelledId cancelled.options "" (Just m.builderPick) (\a -> { m | builderPick = a }) Ui.none (advance { m | paused = False, builderPick = "" } (Resumed m.builderPick)) (m.builderPick == "") ]
                 ]
             Resumed choice -> [ head Icon.bot "Builder resumed" Needs.answeredLabel, note (answeredNote cancelled choice), auto "Open draft, test & repair" ]
-            Capped -> [ head Icon.shieldAlert "Third BLOCK" turn, owner "Keep fixing" Repair, owner "Mark ready anyway" (Opening "BLOCK"), owner "Leave as draft" (Opening "Draft"), owner "Abandon" Abandoned ]
-            Incomplete -> [ head Icon.shieldAlert "No verdict" turn, owner "Rerun the gate" Pass ]
+            Capped -> [ head Icon.shieldAlert "Third BLOCK" turn, owner "Keep fixing" Repair, owner "Mark ready anyway" (Opening "BLOCK"), owner "Leave as draft" (Opening "Draft"), owner "Finish without review" (OwnerDone "BLOCK stands"), owner "Abandon" Abandoned ]
+            Incomplete -> [ head Icon.shieldAlert "No verdict" turn, owner "Rerun the gate" Pass, owner "Finish without review" (OwnerDone "No verdict") ]
+            OwnerDone result -> [ head Icon.circleCheck "Finished without review" (Ui.pill Orange [] [ text result ]), Ui.mono "Draft #42 unchanged", text "Results and findings kept. No delivery or merge wait.", docs True ]
             Closed -> [ head Icon.gitPullRequestClosed "Closed unmerged" turn, pr "CLOSED", owner "Retry after reopening" (Draft "PASS"), owner "Abandon" Abandoned ]
         )

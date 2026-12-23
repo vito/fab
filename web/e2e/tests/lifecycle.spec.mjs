@@ -221,6 +221,15 @@ test('How it works against the machine, then the demo through the owner merge', 
     if (to === 'deliver') await override('Owner choice · BLOCK');
     if (to === 'build') assert((await pathLabels()).includes('Kick back'));
   }
+  for (const [scenario, outcome] of [['Third BLOCK', 'BLOCK stands'], ['No verdict', 'No verdict']]) {
+    await press(scenario);
+    await press('Finish without review');
+    await phase('done');
+    assert.equal(await edge('gate','done').count(), 1);
+    assert.equal(await edge('gate','deliver').count(), 0);
+    assert((await activity.innerText()).includes(outcome));
+    assert.match(await activity.innerText(), /Draft #42 unchanged/);
+  }
   const pullUrl = number => `https://github.com/sample/atlas/pull/${number}`;
   for (const [action, number] of [['Retry after reopening', 42]]) {
     await press('PR closed');

@@ -20,13 +20,25 @@ Look at the verdict for the current head, not just the number of findings.
   For eligible drafts, **Mark ready anyway** explicitly accepts the risk;
   **Leave as draft** ends repairs but still waits in Deliver for your merge.
   Neither changes BLOCK or its evidence. **Abandon** opens the cleanup preview.
-- **INCOMPLETE** isn't a pass. Rerun the gate. If no finder finished, the step
+- **INCOMPLETE** isn't a pass. You can rerun the gate. If no finder finished, the step
   fails instead. Resuming a paused reviewer continues the same attempt.
   Retrying the same assignment, stack and range brings forward all recorded
   findings, even from stopped reviewers. A model change doesn't clear them.
   The gate checks the evidence and rules on it again alongside fresh findings;
   it doesn't reuse reviewer completion or spend a repair on an interruption.
   A new assignment or changed snapshot leaves the older evidence in history.
+
+If the assignment itself is complete, expand **Finish without review** in
+Needs you at an incomplete PR review or the BLOCK repair cap. Confirming
+marks the TASK and workstream Done, skipping Deliver. It leaves PRs exactly
+as they are, without waiting for merges. It isn't approval: a BLOCK stands
+and partial findings remain observations. The private report records the
+handoff, saved results and review history. Steer to reopen normally.
+
+This is a separate owner action, not a free-text answer or a way to stop
+running agents. Even for a question saved with only **Rerun the gate**,
+the updated server uses the installed factory in isolation. No manual
+holder upgrade, rerun or new handoff is needed to finish.
 
 ## Operation-aware gate scoping
 

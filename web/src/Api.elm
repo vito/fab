@@ -88,6 +88,7 @@ module Api exposing
     , answerNote
     , answerPrompt
     , answerQuestion
+    , finishWithoutReview
     , changedPreview
     , cloudUrl
     , conversationUrl
@@ -685,7 +686,8 @@ wsSession =
 
 
 type alias Question =
-    { instance : Int
+    { finishReview : String
+    , instance : Int
     , id : String
     , ws : String
     , key : String
@@ -703,6 +705,7 @@ type alias Question =
 question : Decoder Question
 question =
     D.succeed Question
+        |> andMap (str "finishReview")
         |> andMap (int "instance")
         |> andMap (str "id")
         |> andMap (str "ws")
@@ -1372,6 +1375,13 @@ answerQuestion : Question -> String -> (Result Error () -> msg) -> Cmd msg
 answerQuestion q answer =
     post ("/v1/questions/" ++ escape q.id ++ "/answer")
         (E.object [ ( "answer", E.string answer ), ( "expected", E.int q.instance ) ])
+        (D.succeed ())
+
+
+finishWithoutReview : Question -> (Result Error () -> msg) -> Cmd msg
+finishWithoutReview q =
+    post ("/v1/questions/" ++ escape q.id ++ "/finish-without-review")
+        (E.object [ ( "expected", E.int q.instance ) ])
         (D.succeed ())
 
 

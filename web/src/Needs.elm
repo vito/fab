@@ -123,6 +123,7 @@ type Msg
     | Pick String String
     | NoteDraft String String
     | AnswerQuestion Question String
+    | FinishWithoutReview Question
     | OpenAbandon String (Maybe ( Question, String ))
     | DialogMsg Abandon.Msg
     | AnswerContext Bool Note String
@@ -332,6 +333,13 @@ update msg model =
 
         NoteDraft key s ->
             ( { model | notes = Dict.insert key s model.notes }, Cmd.none, [] )
+
+        FinishWithoutReview q ->
+            let
+                key = questionKey q
+                choice = "Finish without review"
+            in
+            ( sending key choice model, Api.finishWithoutReview q (Answered key choice), [] )
 
         AnswerQuestion q answer ->
             let
@@ -766,8 +774,19 @@ questionControls model q controls =
             if busy || Abandon.finished q.ws model.abandon then
                 Ui.none
 
-            else
+            else if q.finishReview == "" then
                 controls
+
+            else
+                div []
+                    [ controls
+                    , details [ class "finish-review" ]
+                        [ summary [] [ text "Finish without review" ]
+                        , p [] [ Html.strong [] [ text q.finishReview ] ]
+                        , p [] [ text "Mark this workstream done and leave all PRs as they are. Fab won’t continue review, publish changes or wait for merges. Existing results, findings and review history will be kept." ]
+                        , button [ type_ "button", class "btn", onClick (FinishWithoutReview q) ] [ text "Confirm finish without review" ]
+                        ]
+                    ]
 
 
 receipts : Model -> Html Msg
