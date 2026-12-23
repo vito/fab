@@ -272,11 +272,21 @@ func TestConversationOrganization(t *testing.T) {
 }
 
 func TestOrganizeRunningConversation(t *testing.T) {
-	srv, _ := chatServer(t, filepath.Join(t.TempDir(), "fab.db"), DemoChief{Settle: time.Hour})
+	db := filepath.Join(t.TempDir(), "fab.db")
+	st, err := OpenStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	srv, _ := chatServer(t, db, DemoChief{Settle: time.Hour})
 	var d threadDetail
-	// An explicit choice, so pinning a default can't race the snapshot below.
-	call(t, srv, "POST", chats, map[string]string{"text": "explore", "model": "example", "provider": "local"}, 202, &d)
+	call(t, srv, "POST", chats, map[string]string{"text": "explore"}, 202, &d)
 	path := chats + "/" + d.Conversation.ID
+	// Starting records the model and the handle. Compare only after that.
+	eventually(t, "started", func() bool {
+		h, err := st.thread(t.Context(), d.Conversation.ID)
+		return err == nil && h.latest().Handle != ""
+	})
 	req := proposalRequest{Turn: 1, Note: NoteInput{ID: "/atlas/export", Kind: "TASK", Text: "Export"}}
 	call(t, srv, "POST", path+"/proposals", req, 200, nil)
 	before := chatState(t, srv, path, "running")

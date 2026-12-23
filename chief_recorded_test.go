@@ -107,6 +107,9 @@ func testChiefRoute(t *testing.T) {
 	next := modelChoice{Model: "gpt-5", Provider: "openrouter", Effort: "low"}
 	call(t, srv, "POST", path+"/model", next, 200, nil)
 	turn(gemini, pinned, pinned, next)
+	// The menu leaves a native provider to be inferred. That settles too.
+	call(t, srv, "POST", path+"/model", modelChoice{Model: "claude-sonnet-4-5"}, 200, nil)
+	turn(claude, pinned, pinned, next, pinned)
 }
 
 func runRecordedChief(t *testing.T, interrupt bool) {
