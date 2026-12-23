@@ -187,6 +187,7 @@ type Factory {
       {"kind": "created"}
       {"kind": "agent-settled", "handle": "<agent handle>", "state": "IDLE", "error": "<optional>"}
       {"kind": "answered", "question": "Q-1", "answer": "Retry"}
+      {"kind": "finish-without-review", "question": "Q-1"}
       {"kind": "abandon", "retired": [{"repo": "org/project", "branch": "fab/example/1-fix", "number": 7, "state": "CLOSED", "draft": true}]}
       {"kind": "steer", "text": "...", "images": [{"id": "...", "caption": "...", "type": "image/png"}]}
       {"kind": "tick"}

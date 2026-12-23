@@ -70,11 +70,12 @@ type demoLayer struct {
 }
 
 type demoGate struct {
-	Stack   bool   `json:"stack,omitempty"`
-	Round   int    `json:"round"`
-	Head    string `json:"head"`
-	Verdict string `json:"verdict"`
-	Report  string `json:"report"`
+	Stack   bool            `json:"stack,omitempty"`
+	Round   int             `json:"round"`
+	Head    string          `json:"head"`
+	Verdict string          `json:"verdict"`
+	Report  string          `json:"report"`
+	Review  json.RawMessage `json:"review,omitempty"`
 }
 
 type demoState struct {
@@ -101,6 +102,7 @@ type demoState struct {
 		Gate      int `json:"gate"`
 		Kickbacks int `json:"kickbacks"`
 	} `json:"round"`
+	ReceiptSeq  int64             `json:"receiptSeq,omitempty"`
 	Publication string            `json:"publication,omitempty"`
 	LastGate    json.RawMessage   `json:"lastGate,omitempty"`
 	Incomplete  []json.RawMessage `json:"incomplete,omitempty"`

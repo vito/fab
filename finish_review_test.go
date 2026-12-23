@@ -48,7 +48,20 @@ func seedParkedReview(t *testing.T, st *Store, id string, count int, draft bool)
 	state["workstream"].(map[string]any)["phase"] = "gate"
 	state["agents"] = []StateAgent{{Handle: "builder-" + id, Role: "builder"}}
 	state["prs"] = pulls
-	state["lastBuild"] = map[string]any{"round": 1, "head": pulls[count-1].Head, "reply": "Stack rebuilt. One check still failing."}
+	tip := pulls[count-1]
+	const reply = "Stack rebuilt. One check still failing."
+	receipt, _ := json.Marshal(map[string]any{"kind": "push", "actor": "owner", "key": "tip", "sha": tip.Head, "target": tip, "observed": tip})
+	var seq int64
+	if err := st.db.QueryRow(`INSERT INTO submissions(ws,handle,attempt,nonce,slot,payload)
+		VALUES(?1,?2,'1:0','fixture','receipt:tip',?3) RETURNING seq`, id, "builder-"+id, string(receipt)).Scan(&seq); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`INSERT INTO submissions(ws,handle,attempt,nonce,slot,payload)
+		VALUES(?1,?2,'1:0','submitted','handoff',json_quote(?3))`, id, "builder-"+id, reply); err != nil {
+		t.Fatal(err)
+	}
+	state["receiptSeq"] = seq
+	state["lastBuild"] = map[string]any{"round": 1, "head": tip.Head, "reply": reply}
 	state["round"] = map[string]int{"build": 1, "gate": 1}
 	state["incomplete"] = json.RawMessage(`[{"round":1,"head":"` + pulls[count-1].Head + `","verdict":"INCOMPLETE","report":"Partial review: one finder stopped","review":{"run":"partial","complete":false,"answered":1,"missing":["second"],"findings":[{"number":1,"path":"export.go","line":42,"section":"IMPORTANT","severity":"IMPORTANT","claim":"Empty exports overwrite existing files","worth":"data loss","fix":"check first","fixKind":"change","evidence":"write()","reproduction":"Export twice","anchored":true,"causedByChange":true,"finders":["first"],"sources":[1]}]}}]`)
 	state["questions"] = []QuestionSpec{q}
@@ -70,6 +83,72 @@ func seedParkedReview(t *testing.T, st *Store, id string, count int, draft bool)
 		t.Fatal(qs, err)
 	}
 	return qs[0]
+}
+
+func TestFinishReviewGuards(t *testing.T) {
+	const ws = "atlas/retry"
+	ctx := t.Context()
+	st := openTestStore(t)
+	q := seedParkedReview(t, st, ws, 1, true)
+	r := &Runner{Store: st, Factory: DemoFactory{}}
+	for header, value := range map[string]string{"X-Fab-Client": "chief", "X-Fab-Persistent": "1"} {
+		body := fmt.Sprintf(`{"expected":%d}`, q.Instance)
+		req := httptest.NewRequest("POST", "/v1/questions/"+url.PathEscape(q.ID)+"/finish-without-review", strings.NewReader(body))
+		req.Host = "localhost"
+		req.Header.Set(header, value)
+		req.Header.Set("Content-Type", "application/json")
+		resp := httptest.NewRecorder()
+		Handler(st, r).ServeHTTP(resp, req)
+		if resp.Code != 403 {
+			t.Fatalf("accepted %s: %d", header, resp.Code)
+		}
+	}
+	if _, err := st.db.Exec(`INSERT INTO submissions(ws,handle,attempt,nonce,slot,payload) VALUES(?, 'builder', '1:0', 'start', 'receipt:first', '{}')`, ws); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.finishReview(ctx, ws, q.Key, q.Instance); err == nil {
+		t.Fatal("unaccounted write was ignored")
+	}
+	if _, err := r.Answer(ctx, q.ID, "Rerun the gate"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.finishReview(ctx, ws, q.Key, q.Instance); err == nil {
+		t.Fatal("overtook the retry")
+	}
+	pending, err := st.PendingEvents(ctx, ws)
+	if err != nil || len(pending) != 1 || pending[0].Kind != "answered" {
+		t.Fatal(pending, err)
+	}
+}
+
+func TestFinishReviewPriorBlock(t *testing.T) {
+	const ws = "atlas/blocked"
+	ctx := t.Context()
+	st := openTestStore(t)
+	q := seedParkedReview(t, st, ws, 1, true)
+	const block = `{"round":1,"head":"abc1234","verdict":"BLOCK","review":{"complete":true,"findings":[{"number":1,"path":"orders.go","line":12,"section":"IMPORTANT","claim":"Drops the last order"}]}}`
+	if _, err := st.db.Exec(`UPDATE workstreams SET state=json_set(state,'$.lastGate',json(?1),'$.gates',json_array(json(?1)),'$.round.gate',2,'$.incomplete[0].round',2) WHERE id=?2`, block, ws); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{Store: st, Factory: DemoFactory{}}
+	srv := httptest.NewServer(Handler(st, r))
+	defer srv.Close()
+	var inbox struct{ Needs []Need }
+	call(t, srv, "GET", "/v1/needs", nil, 200, &inbox)
+	if err := r.finishReview(ctx, ws, q.Key, q.Instance); err != nil {
+		t.Fatal(err)
+	}
+	report, err := st.finalReport(ctx, ws, "")
+	if err != nil || report == nil {
+		t.Fatal(report, err)
+	}
+	for _, text := range []string{inbox.Needs[0].Question.FinishReview, report.Result.Text} {
+		for _, want := range []string{"Round 2 incomplete", "Round 1: BLOCK", "unresolved", "orders.go:12"} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("missing %q: %s", want, text)
+			}
+		}
+	}
 }
 
 func TestFinishWithoutReview(t *testing.T) {
@@ -125,6 +204,12 @@ func TestFinishWithoutReview(t *testing.T) {
 			call(t, srv, "GET", "/v1/workstreams/atlas%2Frestack", nil, 200, &d)
 			if d.Workstream.Phase != "done" || len(d.Agents) != 1 || len(d.Questions) != 1 || d.Questions[0].Answer == nil || *d.Questions[0].Answer != finishChoice || len(d.Reports) != 1 || d.Reports[0].Previous {
 				t.Fatal(d)
+			}
+			var saved int
+			if err := st.db.QueryRow(`SELECT count(*) FROM submissions WHERE ws=?1 AND (
+				(slot='receipt:tip' AND seq=json_extract(?2,'$.receiptSeq')) OR
+				(slot='handoff' AND json_extract(payload,'$')=json_extract(?2,'$.lastBuild.reply')))`, ws, string(d.State)).Scan(&saved); err != nil || saved != 2 {
+				t.Fatal("lost receipt or handoff", saved, err)
 			}
 			var f finishRecord
 			if err := json.Unmarshal(d.State, &f); err != nil || f.Publication != finishChoice || len(f.Incomplete) != 1 || f.LastGate != nil || len(f.PRs) != tc.count || f.PRs[0].Draft != tc.draft || f.PRs[0].State != "OPEN" {

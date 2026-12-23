@@ -355,7 +355,9 @@ let decide(s: State!, e: Event!, o: Observed!, prov: Provenance! = Provenance())
       return d
     }
     let q = questionOf(s, e.question ?? "")
-    if (phase != "gate" or s.workstream.reviewOnly or s.pendingKickback or s.uncertain != "" or !s.waitingOn.isEmpty or activeOpenPulls(s).isEmpty or s.questions.length != 1 or q == null or (q.kind != "gate-incomplete" and q.kind != "gate-cap")) {
+    if (phase != "gate" or s.workstream.reviewOnly or s.pendingKickback or s.uncertain != ""
+      or !s.waitingOn.isEmpty or activeOpenPulls(s).isEmpty or s.questions.length != 1
+      or q == null or (q.kind != "gate-incomplete" and q.kind != "gate-cap")) {
       return d
     }
     d.state.publication = "Finish without review"

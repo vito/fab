@@ -920,6 +920,9 @@ let checkFactoryKickBacks(f: Dagger.Factory!, guide: String!): [{{action: String
     let reopened = nextState(stepOf(f, finished, steerEv("new work"), none))
     assert(message: reopened) { phaseOf(reopened) == "build" and !reopened.contains("Finish without review") }
     assert { phaseOf(nextState(stepOf(f, reopened, event, none))) == "build" }
+    let fresh = stepOf(f, reopened, pushedEvent(reopened, "h4"), submittedPR("another change", "h4"))
+    assert(message: fresh) { phaseOf(nextState(fresh)) == "gate" and parsed(fresh).again and parsed(fresh).state.report == null }
+    assert { phaseOf(nextState(stepOf(f, nextState(fresh), event, none))) == "gate" }
   }
   let r = parsed(capped)
   assert { r.transitions.isEmpty and !r.again and r.sends.isEmpty and r.waits.isEmpty }
@@ -1078,7 +1081,12 @@ let checkFactoryGateIncomplete(f: Dagger.Factory!): String! {
   let owner = parsed(f.step(state: parked, event: finish))
   assert { owner.state.workstream.phase == "done" and owner.state.lastGate == null and owner.state.gates.isEmpty and owner.state.prs == r.state.prs and !owner.again }
   assert { parsed(stepOf(f, parked, finish.replace("Q-1", "Q-2"), none)).state.workstream.phase == "gate" }
-  assert { parsed(stepOf(f, parked.replace(`"reviewOnly":false`, `"reviewOnly":true`), finish, none)).state.workstream.phase == "gate" }
+  let privateRun = inGate(f).replace(`"reviewOnly":false`, `"reviewOnly":true`)
+  let reviewOnly = stepOf(f, privateRun, ev("tick"), gateSaid("h1", "INCOMPLETE · a finder stopped"))
+  assert { parsed(reviewOnly).questions[0]!.options == ["Rerun the gate", "Finish without a verdict"] }
+  assert { parsed(stepOf(f, nextState(reviewOnly), finish, none)).state.workstream.phase == "gate" }
+  let noVerdict = parsed(stepOf(f, nextState(reviewOnly), answerEv("Q-1", "Finish without a verdict"), none))
+  assert { noVerdict.state.workstream.phase == "done" and noVerdict.state.lastGate == null and noVerdict.reports.isEmpty }
   # A coordinator failure before freeze has a registered journal but no
   # review output. Retry that run's evidence without advancing the round.
   let initial = inGate(f)
@@ -1090,7 +1098,7 @@ let checkFactoryGateIncomplete(f: Dagger.Factory!): String! {
   assert { parsed(empty).state.round.gate == 1 and parsed(empty).state.lastGate == null and phaseOf(nextState(empty)) == "failed" }
   let afterEmpty = nextState(stepOf(f, nextState(empty), answerEv("Q-2", "Retry"), none))
   assert { f.gateScope(afterEmpty).contains(`"carryFrom":"empty"`) }
-  "Incomplete reviews require retry"
+  "Incomplete Gate: retry or explicit owner completion without a verdict"
 }
 
 let checkFactoryFailures(f: Dagger.Factory!): String! {

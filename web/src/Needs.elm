@@ -778,14 +778,16 @@ questionControls model q controls =
                 controls
 
             else
-                div []
-                    [ controls
-                    , details [ class "finish-review" ]
-                        [ summary [] [ text "Finish without review" ]
+                -- Don't carry an expanded confirmation to the next live question.
+                Keyed.node "div" []
+                    [ ( "controls", controls )
+                    , ( key, details [ class "finish-review" ]
+                        [ summary [] [ Ui.icon Icon.chevronRight, text "Finish without review" ]
                         , p [] [ Html.strong [] [ text q.finishReview ] ]
                         , p [] [ text "Mark this workstream done and leave all PRs as they are. Fab won’t continue review, publish changes or wait for merges. Existing results, findings and review history will be kept." ]
                         , button [ type_ "button", class "btn", onClick (FinishWithoutReview q) ] [ text "Confirm finish without review" ]
                         ]
+                      )
                     ]
 
 

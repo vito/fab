@@ -63,6 +63,12 @@ curl -fsS "$api/brief?scope=fab&fold=decisions"
   and review a fresh preview. Abandonment is terminal.
   For an Abandon or gate Stop answer, include `question` (the local key)
   and `answer` with any annotation on this confirmation, not `/answer`.
+- `POST /questions/{id}/finish-without-review` is an explicit owner action,
+  not an `/answer` option. Use the full question ID and `{"expected":123}`
+  with its current `instance` from `GET /needs`. `finishReview` there
+  summarizes the review at a parked PR Gate. Success marks the assignment
+  Done without delivery or any PR changes. On 409 refresh the question;
+  never retry the choice automatically.
 - `POST /workstreams/{ws}/steer` with `{"text":"Also test empty rows"}`
   changes the brief. A 202 acknowledges the event, not agent consumption.
 - `POST /notes/{id}/answer` or `POST /questions/{id}/answer` with

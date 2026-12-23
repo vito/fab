@@ -22,12 +22,16 @@ var errConfirmFinish = errors.New("confirm Finish without review on the current 
 // Unlike a free-text answer, this owner action always names the exact
 // question instance. It is not an option a retry or an agent can select.
 func (s *server) finishReview(w http.ResponseWriter, req *http.Request) {
+	if req.Header.Get("X-Fab-Persistent") != "" || req.Header.Get("X-Fab-Client") == "chief" {
+		httpError(w, http.StatusForbidden, errors.New("only the owner can finish without review"))
+		return
+	}
 	var in struct{ Expected int64 }
 	if !readBody(w, req, &in) {
 		return
 	}
 	ws, key, ok := parseQuestionID(req.PathValue("id"))
-	if !ok || in.Expected <= 0 || req.Header.Get("X-Fab-Client") == "chief" {
+	if !ok || in.Expected <= 0 {
 		httpError(w, http.StatusBadRequest, errConfirmFinish)
 		return
 	}
@@ -107,6 +111,7 @@ func (r *Runner) finishReview(ctx context.Context, ws, key string, expected int6
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
 		SELECT 1 FROM events e WHERE ws=?1 AND NOT EXISTS (SELECT 1 FROM steps s WHERE s.event_seq=e.seq)
 		UNION ALL SELECT 1 FROM agents WHERE ws=?1 AND waiting
+		UNION ALL SELECT 1 FROM prompts WHERE ws=?1 AND resolved_at IS NULL
 		UNION ALL SELECT 1 FROM workstreams WHERE id=?1 AND state<>?2
 		UNION ALL SELECT 1 FROM submissions WHERE ws=?1 AND slot LIKE 'receipt:%' AND seq>COALESCE(json_extract(?2,'$.receiptSeq'),0)
 	)`, ws, string(raw)).Scan(&busy); err != nil {
@@ -122,7 +127,6 @@ func (r *Runner) finishReview(ctx context.Context, ws, key string, expected int6
 	if err := r.Store.applyStep(ctx, tx, ev, result, res, nil); err != nil {
 		return err
 	}
-	r.publish()
 	r.Kick(ws) // ordinary idle session release
 	return nil
 }
@@ -151,6 +155,17 @@ func (f finishRecord) Summary() string {
 		fmt.Fprintf(&b, "Round %d: %s. ", g.Round, g.Verdict)
 		if g.Verdict == "BLOCK" {
 			b.WriteString("Blockers remain unresolved. ")
+			// A cap question already lists its blockers, but a later
+			// incomplete question only mentions the new observations.
+			if g.Round != f.Round.Gate && g.Review != nil {
+				for _, p := range g.Review.Findings {
+					if p.Section == "IMPORTANT" {
+						fmt.Fprintf(&b, "See #%d at %s:%d. ", p.Number, p.Path, p.Line)
+					}
+				}
+			}
+		} else if g.Round != f.Round.Gate {
+			b.WriteString("That verdict does not cover this attempt. ")
 		}
 	}
 	for _, a := range f.Incomplete {
@@ -177,7 +192,8 @@ func finishReport(ctx context.Context, tx *sql.Tx, ev Event, state State) (repor
 	rows, err := tx.QueryContext(ctx, `SELECT r.seq,n.rev,n.id,n.text FROM notes n JOIN note_revisions r ON r.id=n.id AND r.rev=n.rev
 		WHERE n.kind='RESULT' AND n.status!='DROPPED' AND n.id GLOB ?||'/*'
 		AND NOT EXISTS (SELECT 1 FROM final_reports WHERE seq=r.seq)
-		AND NOT EXISTS (SELECT 1 FROM workstreams w WHERE w.id GLOB ?||'/*' AND n.id GLOB w.id||'/*') ORDER BY r.seq`, ev.WS, ev.WS)
+		AND NOT EXISTS (SELECT 1 FROM notes child WHERE child.kind='TASK' AND child.id GLOB ?||'/*' AND n.id GLOB child.id||'/*')
+		ORDER BY r.seq`, ev.WS, ev.WS)
 	if err != nil {
 		return doc, err
 	}
