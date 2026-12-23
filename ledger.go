@@ -183,7 +183,7 @@ type Workstream struct {
 	Adopt      bool          `json:"-"`
 	ReviewOnly bool          `json:"-"`
 	seedPulls  []trackedPull // resolved at creation
-	original  string        // before a move; files stay there
+	original   string        // before a move; files stay there
 
 	acceptedVersion string // creation only: adopt this exact accepted proposal
 }
@@ -226,19 +226,20 @@ type AgentRow struct {
 // Question is something a step asked of you. Key is the module's id for it
 // ("Q-1", unique within the workstream); ID is "<ws>:<key>".
 type Question struct {
-	Instance    int64      `json:"instance"` // questions.n survives neither deletion nor reuse of the same path and key
-	ID          string     `json:"id"`
-	WS          string     `json:"ws"`
-	Key         string     `json:"key"`
-	Kind        string     `json:"kind,omitempty"`
-	Text        string     `json:"text"`
-	Options     []string   `json:"options"`
-	Recommended string     `json:"recommended,omitempty"`
-	Design      bool       `json:"design"`
-	Answer      *string    `json:"answer,omitempty"`
-	AskedAt     time.Time  `json:"askedAt"`
-	AnsweredAt  *time.Time `json:"answeredAt,omitempty"`
-	ClosedAt    *time.Time `json:"closedAt,omitempty"`
+	FinishReview string     `json:"finishReview,omitempty"`
+	Instance     int64      `json:"instance"` // questions.n survives neither deletion nor reuse of the same path and key
+	ID           string     `json:"id"`
+	WS           string     `json:"ws"`
+	Key          string     `json:"key"`
+	Kind         string     `json:"kind,omitempty"`
+	Text         string     `json:"text"`
+	Options      []string   `json:"options"`
+	Recommended  string     `json:"recommended,omitempty"`
+	Design       bool       `json:"design"`
+	Answer       *string    `json:"answer,omitempty"`
+	AskedAt      time.Time  `json:"askedAt"`
+	AnsweredAt   *time.Time `json:"answeredAt,omitempty"`
+	ClosedAt     *time.Time `json:"closedAt,omitempty"`
 }
 
 // Open reports whether the question still wants an answer.
@@ -541,6 +542,15 @@ func syncWorkstreamTask(ctx context.Context, tx *sql.Tx, ws, phase string, state
 	if old.Status == want {
 		return nil
 	}
+	var outcome struct{ Publication string }
+	if want == "DONE" && json.Unmarshal(state, &outcome) == nil && outcome.Publication == finishChoice {
+		var seq int64
+		var rev int
+		if err := tx.QueryRowContext(ctx, `SELECT f.seq,n.rev FROM final_reports f JOIN note_revisions n ON n.seq=f.seq WHERE f.ws=?`, ws).Scan(&seq, &rev); err != nil {
+			return err
+		}
+		evidence = append(evidence, citation(seq, rev))
+	}
 	old.Status, old.Evidence = want, evidence
 	_, err = putNote(ctx, tx, old, "note.recorded")
 	return err
@@ -550,6 +560,7 @@ func syncWorkstreamTask(ctx context.Context, tx *sql.Tx, ws, phase string, state
 // otherwise the merged PRs (falling back to open PRs or the phase itself).
 func workstreamEvidence(ws string, state State) []string {
 	var f struct {
+		Publication    string   `json:"publication"`
 		ResultEvidence []string `json:"resultEvidence"`
 		PRs            []struct {
 			URL    string `json:"url"`
@@ -572,6 +583,8 @@ func workstreamEvidence(ws string, state State) []string {
 		}
 	}
 	switch {
+	case f.Publication == finishChoice:
+		return append([]string{finishReason}, any...)
 	case len(merged) > 0:
 		return merged
 	case len(any) > 0:
@@ -1312,7 +1325,7 @@ func (s *Store) answerExpected(ctx context.Context, id, answer string, expected 
 	return q, ev, tx.Commit()
 }
 
-func answerQuestion(ctx context.Context, tx *sql.Tx, ws, key, answer string, expected *int64, retirement map[string]any) (Question, Event, error) {
+func answerQuestion(ctx context.Context, tx *sql.Tx, ws, key, answer string, expected *int64, action map[string]any) (Question, Event, error) {
 	q, err := scanQ(tx.QueryRowContext(ctx, `SELECT `+qCols+` FROM questions WHERE ws = ? AND key = ?`, ws, key))
 	if errors.Is(err, sql.ErrNoRows) {
 		return q, Event{}, ErrNotFound
@@ -1329,7 +1342,10 @@ func answerQuestion(ctx context.Context, tx *sql.Tx, ws, key, answer string, exp
 	if q.Kind == "dispatch-lost" && !retire && answer != "Retry" {
 		return q, Event{}, errDispatchChoice
 	}
-	if retire != (retirement != nil) {
+	if (q.Kind == "gate-cap" || q.Kind == "gate-incomplete") && strings.EqualFold(strings.TrimSpace(answer), finishChoice) && action["kind"] != finishEvent {
+		return q, Event{}, errConfirmFinish
+	}
+	if retire != (action["kind"] == "abandon") {
 		return q, Event{}, errPreviewAbandon
 	}
 	t := now()
@@ -1342,7 +1358,7 @@ func answerQuestion(ctx context.Context, tx *sql.Tx, ws, key, answer string, exp
 	if err := addFeed(ctx, tx, q.WS, "question.answered", map[string]any{"id": q.ID, "key": q.Key, "answer": answer}); err != nil {
 		return q, Event{}, err
 	}
-	body := retirement
+	body := action
 	if body == nil {
 		body = map[string]any{"kind": "answered", "question": q.Key, "answer": answer}
 	}

@@ -83,6 +83,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /v1/workstreams/{ws}/attachments", s.needRunner(s.getAttachment))
 	mux.HandleFunc("GET /v1/questions", s.needRunner(s.listQuestions))
 	mux.HandleFunc("POST /v1/questions/{id}/answer", s.needRunner(s.answer))
+	mux.HandleFunc("POST /v1/questions/{id}/finish-without-review", s.needRunner(s.finishReview))
 	mux.HandleFunc("GET /v1/prompts", s.needRunner(s.listPrompts))
 	mux.HandleFunc("POST /v1/prompts/{ws}/{id}", s.needRunner(s.answerPrompt))
 	mux.HandleFunc("GET /v1/prompt-queues", s.needRunner(s.promptQueues))
@@ -279,7 +280,7 @@ func storeError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		httpError(w, http.StatusNotFound, err)
-	case errors.Is(err, errDispatchChoice):
+	case errors.Is(err, errDispatchChoice), errors.Is(err, errConfirmFinish):
 		httpError(w, http.StatusBadRequest, err)
 	case errors.Is(err, ErrAnswered), errors.Is(err, errQuestionChanged), errors.Is(err, errAbandoned), errors.Is(err, errPreviewAbandon):
 		httpError(w, http.StatusConflict, err)
@@ -1081,6 +1082,13 @@ func (s *server) needs(w http.ResponseWriter, r *http.Request) {
 	needs = slices.DeleteFunc(needs, exclude)
 	other = slices.DeleteFunc(other, exclude)
 	for _, nd := range needs {
+		if q := nd.Question; q != nil && (q.Kind == "gate-incomplete" || q.Kind == "gate-cap") {
+			ws, state, err := s.st.Workstream(ctx, q.WS)
+			var f finishRecord
+			if err == nil && ws.Phase == "gate" && json.Unmarshal(state, &f) == nil && !f.Workstream.ReviewOnly && len(f.PRs) > 0 {
+				q.FinishReview = f.Summary()
+			}
+		}
 		if nd.Prompt != nil {
 			conversationPrompt(r, nd.Prompt)
 		}

@@ -26,6 +26,9 @@ func selectedReport(ctx context.Context, tx *sql.Tx, ev Event, before, after del
 	if spec.Name != finalName || after.Report == nil || after.Report.Status != "done" || after.Report.Round != after.Round.Gate || before.attempt() != after.attempt() || (after.Workstream.Phase != "deliver" && after.Workstream.Phase != "done") {
 		return doc, stale
 	}
+	if ev.Kind == finishEvent && spec.Submission == finishEvent && spec.HTML == "" && before.Workstream.Phase == "gate" && after.Workstream.Phase == "done" {
+		return finishReport(ctx, tx, ev, state)
+	}
 	var event struct{ Handle string }
 	settled := ev.Kind == "agent-settled" && json.Unmarshal(ev.Body, &event) == nil && before.allows(event.Handle, "report", nil) && before.Workstream.Phase == after.Workstream.Phase
 	if spec.Submission == "demo" {

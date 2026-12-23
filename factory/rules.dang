@@ -346,6 +346,22 @@ let decide(s: State!, e: Event!, o: Observed!, prov: Provenance! = Provenance())
   let phase = s.workstream.phase
   if (phase == "abandoned") { return d }
   let work = s.gateWork
+  if (phase == "done" and s.publication == "Finish without review" and e.kind != "steer") { return d }
+  # Separate from answered: no free text, option letter, recommendation or
+  # retry can choose this. Older parked questions need no new options.
+  if (e.kind == "finish-without-review") {
+    if (work != null) {
+      d.waits = work.agents.filter { a => a.waiting }.map { a => Wait(agent: a.handle) }
+      return d
+    }
+    let q = questionOf(s, e.question ?? "")
+    if (phase != "gate" or s.workstream.reviewOnly or s.pendingKickback or s.uncertain != "" or !s.waitingOn.isEmpty or activeOpenPulls(s).isEmpty or s.questions.length != 1 or q == null or (q.kind != "gate-incomplete" and q.kind != "gate-cap")) {
+      return d
+    }
+    d.state.publication = "Finish without review"
+    d.state.report = ReportRun(status: "done", round: s.round.gate)
+    return d.report("report.html", e.kind).move("done", "Owner chose Finish without review; PRs unchanged, delivery skipped")
+  }
   # Adopting an external PR is a pure policy flip that works in any active
   # phase, including during a running gate or a parked build, without
   # disturbing live waits.

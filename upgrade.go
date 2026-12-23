@@ -51,6 +51,23 @@ func (r *Runner) upgradeTarget(ctx context.Context, ws, expected string) (*upgra
 	if len(w.WaitingOn) > 0 || w.Phase == "build" {
 		return nil, errors.New("build in progress or paused; finish and push first")
 	}
+	t, err := r.idleTarget(ctx, ws, c, info)
+	if err != nil {
+		return nil, err
+	}
+	var builders []string
+	for _, a := range t.agents {
+		if a.Role == "builder" {
+			builders = append(builders, a.Handle)
+		}
+	}
+	if err := r.checkPushed(ctx, w, raw, c, builders); err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
+func (r *Runner) idleTarget(ctx context.Context, ws string, c *Client, info HolderInfo) (*upgradeTarget, error) {
 	if err := r.upgradeQuiet(ctx, ws, c, info); err != nil {
 		return nil, err
 	}
@@ -63,7 +80,6 @@ func (r *Runner) upgradeTarget(ctx context.Context, ws, expected string) (*upgra
 		return nil, err
 	}
 	t := &upgradeTarget{client: c, info: info}
-	var builders []string
 	for _, a := range agents {
 		if a.Waiting {
 			return nil, fmt.Errorf("waiting for %s %s to settle", a.Role, a.Handle)
@@ -72,17 +88,8 @@ func (r *Runner) upgradeTarget(ctx context.Context, ws, expected string) (*upgra
 			continue
 		}
 		t.agents = append(t.agents, a)
-		if a.Role == "builder" {
-			builders = append(builders, a.Handle)
-		}
 	}
-	if err := t.checkIdle(ctx); err != nil {
-		return nil, err
-	}
-	if err := r.checkPushed(ctx, w, raw, c, builders); err != nil {
-		return nil, err
-	}
-	return t, nil
+	return t, t.checkIdle(ctx)
 }
 
 // Ordinary release leaves STOPPED and LOST rows in the ledger. Only

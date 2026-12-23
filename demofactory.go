@@ -101,12 +101,16 @@ type demoState struct {
 		Gate      int `json:"gate"`
 		Kickbacks int `json:"kickbacks"`
 	} `json:"round"`
-	Asked   int              `json:"asked"`
-	Gates   []demoGate       `json:"gates"`
-	Answers []map[string]any `json:"answers"`
-	Synced  int              `json:"synced"`
-	Stack   string           `json:"stack"`
-	Report  *struct {
+	Publication string            `json:"publication,omitempty"`
+	LastGate    json.RawMessage   `json:"lastGate,omitempty"`
+	Incomplete  []json.RawMessage `json:"incomplete,omitempty"`
+	LastBuild   json.RawMessage   `json:"lastBuild,omitempty"`
+	Asked       int               `json:"asked"`
+	Gates       []demoGate        `json:"gates"`
+	Answers     []map[string]any  `json:"answers"`
+	Synced      int               `json:"synced"`
+	Stack       string            `json:"stack"`
+	Report      *struct {
 		Handle string `json:"handle"`
 		Round  int    `json:"round"`
 		Status string `json:"status"`
@@ -262,7 +266,18 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 	if s.Workstream.Phase == "abandoned" {
 		ev.Kind = ""
 	}
+	if s.Publication == finishChoice && ev.Kind != "steer" {
+		ev.Kind = ""
+	}
 	switch ev.Kind {
+	case finishEvent:
+		kind := questionKind(ev.Question)
+		if s.Workstream.Phase == "gate" && !s.Workstream.ReviewOnly && s.Waiting == "" && len(s.PRs) > 0 && (kind == "gate-incomplete" || kind == "gate-cap") {
+			s.Publication = finishChoice
+			move("done", finishReason)
+			keepReport()
+			res.Reports[0].Submission = finishEvent
+		}
 	case "abandon":
 		if s.Workstream.Phase == "build" && len(s.WaitingOn) == 0 || !demoMachine.Allows(s.Workstream.Phase, "abandoned") {
 			break
@@ -450,6 +465,7 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 		if ev.Text == "" {
 			break
 		}
+		s.Publication = ""
 		s.Workstream.Brief = strings.TrimSpace(s.Workstream.Brief + "\n\nSteer from the owner: " + ev.Text)
 		s.Workstream.Images = append(s.Workstream.Images, ev.Images...)
 		note("steer: " + ev.Text)

@@ -878,7 +878,8 @@ let checkFactoryKickBacks(f: Dagger.Factory!, guide: String!): [{{action: String
       {"path":"b","line":5,"evidence":"quote","claim":"private regression","worth":"lost work","fix":"fix","fixKind":"change","reproduction":"","severity":"IMPORTANT","anchored":true,"causedByChange":true,"regressions":["1:2"],"finders":["two"],"sources":[2]}
     ]}}
   """
-  let partial = parsed(stepOf(f, s, ev("tick"), final.replace("true", "false")))
+  let incomplete = stepOf(f, s, ev("tick"), final.replace("true", "false"))
+  let partial = parsed(incomplete)
   assert { partial.questions[0]!.kind == "gate-incomplete" and partial.state.lastGate!.round == 2 }
   let concerns = stepOf(
     f,
@@ -896,6 +897,30 @@ let checkFactoryKickBacks(f: Dagger.Factory!, guide: String!): [{{action: String
       and !passedTask.contains("without a verdict")
   }
   let capped = stepOf(f, s, ev("tick"), final)
+  [incomplete, capped].each { attempt =>
+    let parked = nextState(attempt)
+    let before = parsed(attempt)
+    let key = before.questions[0]!.id
+    let event = JSON.encode({{kind: "finish-without-review", question: key}})
+    let result = stepOf(f, parked, event, none)
+    let done = parsed(result)
+    assert(message: result) {
+      done.transitions.length == 1 and done.transitions[0]!.to == "done" and done.state.questions.isEmpty
+        and done.state.gates == before.state.gates and done.state.lastGate == before.state.lastGate
+        and done.state.answers == before.state.answers and done.state.prs == before.state.prs
+        and done.state.lastGate!.verdict == "BLOCK" and done.state.lastBuild == before.state.lastBuild
+        and done.sends.isEmpty and done.agents.isEmpty and done.waits.isEmpty and !done.again
+        and done.reports[0]!.submission == "finish-without-review" and result.contains("private regression")
+    }
+    let finished = nextState(result)
+    [event, ev("tick"), settledEv(builderH), answerEv(key, "Keep fixing"), ev("adopt")].each { late =>
+      let ignored = parsed(stepOf(f, finished, late, none))
+      assert { ignored.transitions.isEmpty and ignored.sends.isEmpty and ignored.reports.isEmpty and !ignored.again }
+    }
+    let reopened = nextState(stepOf(f, finished, steerEv("new work"), none))
+    assert(message: reopened) { phaseOf(reopened) == "build" and !reopened.contains("Finish without review") }
+    assert { phaseOf(nextState(stepOf(f, reopened, event, none))) == "build" }
+  }
   let r = parsed(capped)
   assert { r.transitions.isEmpty and !r.again and r.sends.isEmpty and r.waits.isEmpty }
   assert { r.state.workstream.phase == "gate" and r.state.lastGate!.verdict == "BLOCK" and r.state.round.kickbacks == 2 }
@@ -1048,6 +1073,12 @@ let checkFactoryGateIncomplete(f: Dagger.Factory!): String! {
   assert { free.again and free.notes.any { n => n.contains("ignored") } }
 
   assert { r.questions[0]!.options == ["Rerun the gate"] }
+  let parked = nextState(o)
+  let finish = `{"kind":"finish-without-review","question":"Q-1"}`
+  let owner = parsed(f.step(state: parked, event: finish))
+  assert { owner.state.workstream.phase == "done" and owner.state.lastGate == null and owner.state.gates.isEmpty and owner.state.prs == r.state.prs and !owner.again }
+  assert { parsed(stepOf(f, parked, finish.replace("Q-1", "Q-2"), none)).state.workstream.phase == "gate" }
+  assert { parsed(stepOf(f, parked.replace(`"reviewOnly":false`, `"reviewOnly":true`), finish, none)).state.workstream.phase == "gate" }
   # A coordinator failure before freeze has a registered journal but no
   # review output. Retry that run's evidence without advancing the round.
   let initial = inGate(f)

@@ -272,6 +272,9 @@ type Factory {
     builder, or respawning it if it is gone or stopped); Abandon retires it.
     At the cap: Keep fixing, Mark ready anyway, Leave as draft, or Abandon
     with preview. Incomplete reviews can be retried, never promoted.
+  - finish-without-review: explicit owner decision at gate-incomplete or
+    gate-cap on PR work. Gate -> done with a private record of the handoff
+    and review history. No GitHub access, reporter, or delivery.
   - abandon: owner-confirmed retirement in deliver, parked build, failed
     or gate-cap. The runner verifies recorded PRs before committing it.
     Abandoned is terminal: even steers have no effect.
@@ -287,11 +290,17 @@ type Factory {
   runs (no spawn, gate, gh or send) and the step decides from these.
   """
   step(state: String!, event: String!, observed: String = null, provenance: String = null): String! @cache(policy: FunctionCachePolicy.NEVER) {
-    let s = decodeState(state)
+    let s: State! = JSON.decode(state)
     if (s.schema != 1) {
       raise `unsupported state schema ${toString(s.schema)}: this factory reads schema 1`
     }
     let e: Event! = JSON.decode(event)
+    # The owner's decision needs only the parked snapshot. No reconciliation,
+    # agent work, or GitHub effects, even on a stale confirmation.
+    if (e.kind == "finish-without-review" or (s.workstream.phase == "done" and s.publication == "Finish without review" and e.kind != "steer")) {
+      return JSON.encode(decide(s, e, Observed()))
+    }
+    s = migrateState(s)
     # A terminal receipt error never retries the original observation.
     # Preserve unresolved draft tracking and require an owner decision.
     if (e.kind == "dispatch-lost") {
