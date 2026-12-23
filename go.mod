@@ -3,7 +3,7 @@ module github.com/vito/fab
 go 1.26.11
 
 require (
-	charm.land/catwalk/v3 v3.7.10
+	charm.land/catwalk/v3 v3.14.4
 	github.com/BurntSushi/toml v1.5.0
 	go.opentelemetry.io/proto/otlp v1.11.1
 	gocloud.dev v0.50.0
