@@ -1243,7 +1243,7 @@ viewComposer models c =
                 ]
             , Html.datalist [ id "composer-repos" ] (List.map (\r -> Html.option [ value r ] []) c.repos)
             , control "Path" "path" c.path SetPath [ placeholder "fab/notes/dogfood", title "Suggested from the title, under the repo’s name." ]
-            , ModelPicker.view { label = "Model", busy = busy, search = ModelSearch, choose = SetModel } models c.modelSearch c.choice
+            , ModelPicker.view { label = "Model", busy = busy, saving = False, canReset = True, search = ModelSearch, choose = SetModel } models c.modelSearch c.choice
             , Ui.when (c.start /= "")
                 (div [ class "small" ]
                     [ text "Starting at ", Ui.mono c.start, text " adopts its TASK note. "

@@ -174,21 +174,33 @@ customElements.define('model-menu', class extends HTMLElement {
     picker.addEventListener('keydown', e => {
       if (e.key === 'Escape' && !e.isComposing) dismiss();
     }, {signal});
+    // The top layer floats it outside the thread footer's scroll clip.
+    // Hang it off the trigger's right edge, growing away from it.
+    this.popover = 'manual';
+    this.showPopover();
     const place = () => {
       const rect = picker.getBoundingClientRect();
+      const page = document.documentElement;
       const above = rect.top - visualViewport.offsetTop;
       const below = visualViewport.height + visualViewport.offsetTop - rect.bottom;
       const up = below < Math.min(260, above);
-      this.classList.toggle('above', up);
       this.style.setProperty('--room', Math.max(172, (up ? above : below) - 12) + 'px');
+      this.style.right = page.clientWidth - rect.right + 'px';
+      this.style.top = up ? 'auto' : rect.bottom + 5 + 'px';
+      this.style.bottom = up ? page.clientHeight - rect.top + 5 + 'px' : 'auto';
     };
     visualViewport.addEventListener('resize', place, {signal});
     visualViewport.addEventListener('scroll', place, {signal});
+    document.addEventListener('scroll', place, {signal, capture: true});
+    // A warning or a new reply can move the trigger under an open menu.
+    this.resized = new ResizeObserver(place);
+    for (const el of [picker, picker.closest('form'), document.body]) this.resized.observe(el);
     place();
     this.querySelector('input').focus({preventScroll:true});
   }
   disconnectedCallback() {
     this.listeners.abort();
+    this.resized.disconnect();
     if (document.activeElement === document.body) this.trigger.focus({preventScroll:true});
   }
 });

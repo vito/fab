@@ -109,6 +109,12 @@ type OrganizationState
     | SaveFailed String
 
 
+-- One save at a time. A select emits a change for each arrow key, so
+-- remember only the latest and send it once this one is answered.
+type alias Choosing =
+    { sent : Api.ModelChoice, next : Api.ModelChoice }
+
+
 -- A question's version does not change when the enclosing TASK changes.
 type alias ReplyKey =
     ( String, String, String )
@@ -177,6 +183,7 @@ type alias Model =
     , threads : Maybe (List Conversation)
     , archived : Bool
     , organizing : Dict String OrganizationState
+    , choosing : Dict String Choosing
     , listError : String
     , paths : Paths.Model
     , search : Search.Model
@@ -218,7 +225,7 @@ init flags =
     { cards = Needs.init, questionSerial = 0, recorded = Dict.empty, answers = Dict.empty, savingAnswer = Nothing
     , active = Nothing, titles = Dict.empty, uploads = Dict.empty, drafts = Result.withDefault Dict.empty stored, storageFailed = Result.toMaybe stored == Nothing
     , documentId = D.decodeValue (D.field "documentId" D.string) flags |> Result.withDefault ""
-    , paths = Paths.init, search = Search.init, archived = False, organizing = Dict.empty
+    , paths = Paths.init, search = Search.init, archived = False, organizing = Dict.empty, choosing = Dict.empty
     , sequence = 0, sending = Dict.empty, errors = Dict.empty, models = [], modelSearch = Nothing, threads = Nothing, listError = ""
     , review = Proposals.init, reviewSerial = 0, parkedStarts = Dict.empty, parkedInputs = Dict.empty, preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, streamGeneration = 0, loadingList = False, loadingDetail = False, reviewing = False, atEnd = True, pendingTurn = 0
     }
@@ -258,6 +265,8 @@ type Msg
     | Edit Target Draft
     | ModelSearch Target ModelPicker.Search
     | SetModel Target Api.ModelChoice
+    | ChooseModel String Api.ModelChoice
+    | ModelChosen String (Result Api.Error Api.ModelChoice)
     | Complete Target Paths.Msg
     | RestoreDrafts D.Value
     | StorageFailed
@@ -461,6 +470,7 @@ openTarget target turn old =
                             , parkedInputs = Dict.remove name m.parkedInputs
                             , pendingTurn = turn, atEnd = turn <= 0 && selection name m == Nothing
                         }
+                        |> withCmd (if List.isEmpty m.models then Api.getModels GotModels else Cmd.none)
 
                 _ ->
                     ( { m | active = Just target }, Api.getModels GotModels )
@@ -590,7 +600,7 @@ update shared msg m =
                             ( { m | loadingDetail = False, detailError = "Received a different conversation." }, Cmd.none )
 
                     Err e ->
-                        ( { m | loadingDetail = False, detailError = e.message, outgoing = Nothing }, Cmd.none )
+                        ( { m | loadingDetail = False, detailError = e.message, outgoing = Nothing, modelSearch = Nothing }, Cmd.none )
 
         GotModels result ->
             ( { m | models = Result.withDefault m.models result }, Cmd.none )
@@ -607,8 +617,53 @@ update shared msg m =
             let
                 draft =
                     draftFor target m
+
+                chosen =
+                    case target of
+                        Thread name ->
+                            ChooseModel name choice
+
+                        _ ->
+                            Edit target { draft | choice = choice }
             in
-            update shared (Edit target { draft | choice = choice }) { m | modelSearch = Nothing }
+            update shared chosen { m | modelSearch = Nothing }
+
+        ChooseModel name choice ->
+            if not (canChoose name m) || choice == threadChoice name m then
+                stay
+
+            else
+                case Dict.get name m.choosing of
+                    Just pending ->
+                        ( { m | choosing = Dict.insert name { pending | next = choice } m.choosing }, Cmd.none )
+
+                    Nothing ->
+                        chooseModel name choice m
+
+        ModelChosen name result ->
+            let
+                done =
+                    { m | choosing = Dict.remove name m.choosing }
+            in
+            case ( result, Dict.get name m.choosing ) of
+                ( Ok saved, Just { sent, next } ) ->
+                    let
+                        ( current, cmd ) =
+                            updateSummary name (\c -> { c | choice = saved }) done
+                    in
+                    if next == sent then
+                        ( current, cmd )
+
+                    else
+                        chooseModel name next current |> withCmd cmd
+
+                ( Err e, _ ) ->
+                    -- It may have been saved anyway. The list refresh will tell.
+                    updateSummary name identity
+                        { done | errors = Dict.insert (url (Thread name)) ("Could not change the model: " ++ e.message) m.errors }
+
+                _ ->
+                    ( done, Cmd.none )
 
         RestoreDrafts value ->
             case D.decodeValue draftsDecoder value of
@@ -742,7 +797,7 @@ update shared msg m =
         RetryFailed name revision ->
             case m.detail of
                 Just d ->
-                    if m.active == Just (Thread name) && d.conversation.id == name && d.conversation.state == "failed" && d.revision == revision && m.detailError == "" then
+                    if m.active == Just (Thread name) && d.conversation.id == name && d.conversation.state == "failed" && d.revision == revision && m.detailError == "" && not (Dict.member name m.choosing) then
                         submit (Thread name) (Retry name revision) m
 
                     else
@@ -1103,6 +1158,8 @@ show d m =
                 Proposals.detail serial d.conversation.id (Maybe.map .proposals m.detail) d.proposals m.review
         in
         ( { m | detail = Just d, detailError = "", preview = matchingPreview d m.preview, outgoing = Nothing
+              -- Another tab may have started a turn. Don't reopen the menu after it.
+              , modelSearch = if inTurn d.conversation then Nothing else m.modelSearch
               , review = review, reviewSerial = serial
               , pendingTurn = if jump then 0 else m.pendingTurn
           }
@@ -1182,12 +1239,42 @@ canSend target m =
     case target of
         Thread name ->
             m.detailError == "" && Maybe.map (\d -> d.conversation.id) m.detail == Just name
+                && not (Dict.member name m.choosing)
                 && (List.isEmpty (imagesFor target m)
-                        || Maybe.map (\d -> List.member d.conversation.state [ "running", "waiting", "paused" ]) m.detail == Just False
+                        || Maybe.map (.conversation >> inTurn) m.detail == Just False
                    )
 
         _ ->
             not (ModelPicker.unsupportedEffort m.models (draftFor target m).choice)
+
+
+inTurn : Conversation -> Bool
+inTurn c =
+    List.member c.state [ "running", "waiting", "paused" ]
+
+
+-- A turn keeps its model to the end, so choose only between turns.
+canChoose : String -> Model -> Bool
+canChoose name m =
+    m.active == Just (Thread name) && m.detailError == "" && not (Dict.member (url (Thread name)) m.sending)
+        && Maybe.map (\d -> d.conversation.id == name && not (inTurn d.conversation)) m.detail == Just True
+
+
+threadChoice : String -> Model -> Api.ModelChoice
+threadChoice name m =
+    case Dict.get name m.choosing of
+        Just { next } ->
+            next
+
+        Nothing ->
+            Maybe.map (.conversation >> .choice) m.detail |> Maybe.withDefault ModelPicker.default
+
+
+chooseModel : String -> Api.ModelChoice -> Model -> ( Model, Cmd Msg )
+chooseModel name choice m =
+    ( { m | choosing = Dict.insert name (Choosing choice choice) m.choosing, errors = Dict.remove (url (Thread name)) m.errors }
+    , Api.chooseConversationModel name choice (ModelChosen name)
+    )
 
 
 control : Target -> Model -> Maybe ConversationAction
@@ -1629,7 +1716,7 @@ threadView target m =
                     m.answers m.recorded m.cards (answerAvailability m)
                 , div [ class "chat-foot" ]
                     [ Ui.when (m.detailError /= "") (warning ("Showing last update. Refresh failed: " ++ m.detailError))
-                    , progress (Dict.member (url target) m.sending || m.detailError /= "") d
+                    , progress (Dict.member (url target) m.sending || Dict.member c.id m.choosing || m.detailError /= "") d
                     , Proposals.navigator JumpToDraft m.review d.proposals
                     , composer target m
                     ]
@@ -1662,7 +1749,7 @@ progress busy d =
                     [ div [ class "chat-warning mono" ] [ text d.error ]
                     , div [ class "row" ]
                         [ Ui.btn "" [ disabled busy, onClick (RetryFailed d.conversation.id d.revision) ] [ text "Retry" ]
-                        , text "Resumes the failed step or continues in a new turn if the session ended."
+                        , text "Resumes the failed step or continues in a new turn if the session ended or you changed the model."
                         ]
                     ]
 
@@ -1768,15 +1855,22 @@ composer target m =
                             [ if busy then Ui.spinner else Ui.icon Icon.send, text "Send" ]
                 ]
             ]
-        , if fresh then
-            div [ class "chat-settings" ]
-                [ a [ class "small", href "/" ] [ text "Start a workstream instead" ]
-                , ModelPicker.compact (\choice -> Edit target { draft | choice = choice })
-                    { label = "Chief model", busy = busy, search = ModelSearch target, choose = SetModel target }
-                    m.models m.modelSearch draft.choice
-                ]
-          else
-            Ui.none
+        , div [ class "chat-settings" ] <|
+            case target of
+                Thread name ->
+                    [ ModelPicker.compact (ChooseModel name)
+                        { label = "Chief model", busy = not (canChoose name m), saving = Dict.member name m.choosing, canReset = False
+                        , search = ModelSearch target, choose = SetModel target
+                        }
+                        m.models m.modelSearch (threadChoice name m)
+                    ]
+
+                _ ->
+                    [ a [ class "small", href "/" ] [ text "Start a workstream instead" ]
+                    , ModelPicker.compact (\choice -> Edit target { draft | choice = choice })
+                        { label = "Chief model", busy = busy, saving = False, canReset = True, search = ModelSearch target, choose = SetModel target }
+                        m.models m.modelSearch draft.choice
+                    ]
         ]
 
 
