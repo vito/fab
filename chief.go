@@ -15,8 +15,12 @@ import (
 // On restart only observe an existing turn; never run its input again.
 type chiefRuntime interface {
 	canStart() bool
-	open(ctx context.Context, history thread, attach bool) (chiefTurn, string, error)
+	open(ctx context.Context, history thread, attach bool) (chiefTurn, chiefSeed, error)
 }
+
+// A new agent and the route it resolved to. The model is empty when
+// attaching, or if the runtime has none to report.
+type chiefSeed struct{ handle, model, provider string }
 
 type chiefTurn interface {
 	observe(context.Context, ...followup) (state string, output []AgentMessage, err error)
@@ -122,6 +126,19 @@ func (r *Runner) retryChief(ctx context.Context, id, failedAt string) (thread, e
 	return t, err
 }
 
+// Turns start under the same lock, so one always sees either the old
+// choice or the new one. A stopping holder can take seconds; release it
+// outside. Until then Retry can already start a turn in its own session.
+func (r *Runner) chooseModel(ctx context.Context, id string, choice modelChoice) error {
+	r.chiefStart.Lock()
+	stale, err := r.Store.chooseModel(ctx, id, choice)
+	r.chiefStart.Unlock()
+	if err == nil && stale != nil && r.Sessions != nil {
+		r.Sessions.Release(stale.session())
+	}
+	return err
+}
+
 type chiefAction int
 
 const (
@@ -213,7 +230,16 @@ func (w *chiefWorker) run(r *Runner, t thread, mode chiefAction) {
 	var c chiefTurn
 	var err error
 	if !attach || x.Handle != "" {
-		c, x.Handle, err = r.Chief.open(ctx, t, attach)
+		var seed chiefSeed
+		c, seed, err = r.Chief.open(ctx, t, attach)
+		if err == nil && !attach && seed.model != "" {
+			x.Model, x.Provider = seed.model, seed.provider
+			err = r.Store.pinModel(ctx, x)
+		}
+		x.Handle = seed.handle
+		if err != nil {
+			x.Handle = "" // never started, so there is nothing to resume
+		}
 	}
 	if c == nil || err != nil {
 		x.State = "failed"
@@ -474,11 +500,16 @@ type demoTurn struct {
 
 func (DemoChief) canStart() bool { return true }
 
-func (d DemoChief) open(_ context.Context, t thread, attach bool) (chiefTurn, string, error) {
+func (d DemoChief) open(_ context.Context, t thread, attach bool) (chiefTurn, chiefSeed, error) {
 	if attach {
-		return nil, "", errors.New("demo ended")
+		return nil, chiefSeed{}, errors.New("demo ended")
 	}
-	return &demoTurn{ready: time.Now().Add(d.Settle), reply: fmt.Sprintf("Demo chief · turn %d. You started with: %s", len(t), t[0].Input)}, "demo", nil
+	x := t.latest()
+	seed := chiefSeed{"demo", x.Model, x.Provider}
+	if x.Model == "" {
+		seed.model, seed.provider = "claude-opus-4-6", "anthropic"
+	}
+	return &demoTurn{ready: time.Now().Add(d.Settle), reply: fmt.Sprintf("Demo chief · turn %d. You started with: %s", len(t), t[0].Input)}, seed, nil
 }
 func (d *demoTurn) control(_ context.Context, action chiefAction) error {
 	d.paused = action == pauseChief

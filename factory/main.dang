@@ -96,7 +96,12 @@ type Factory {
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let f = fabSvc
     if (f == null) { raise "chief needs a service" }
-    let base = configuredLLM(model, provider, effort)
+    let initial = configuredLLM(model, provider, effort)
+    # Name the route in the seed. An inferred one would be resolved again
+    # before every step, so a config change could switch models mid-turn.
+    # With nothing configured there is no route to read: the turn says so.
+    let route = initial.model rescue ""
+    let base = if (route == "") { initial } else { configuredLLM(route, initial.provider, effort) }
     let chief = Dagger.fab(fab: f, githubToken: token, persistent: true, conversation: conversation, turn: turn)
       .agent(base: base.withWorkspace(directory.asWorkspace))
       .withSystemPrompt(chiefContinuation)

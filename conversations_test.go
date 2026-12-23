@@ -274,7 +274,8 @@ func TestConversationOrganization(t *testing.T) {
 func TestOrganizeRunningConversation(t *testing.T) {
 	srv, _ := chatServer(t, filepath.Join(t.TempDir(), "fab.db"), DemoChief{Settle: time.Hour})
 	var d threadDetail
-	call(t, srv, "POST", chats, map[string]string{"text": "explore"}, 202, &d)
+	// An explicit choice, so pinning a default can't race the snapshot below.
+	call(t, srv, "POST", chats, map[string]string{"text": "explore", "model": "example", "provider": "local"}, 202, &d)
 	path := chats + "/" + d.Conversation.ID
 	req := proposalRequest{Turn: 1, Note: NoteInput{ID: "/atlas/export", Kind: "TASK", Text: "Export"}}
 	call(t, srv, "POST", path+"/proposals", req, 200, nil)
@@ -323,6 +324,108 @@ func TestConversationRename(t *testing.T) {
 	call(t, srv, "GET", chats, nil, 200, &list)
 	if after.Conversation.Title != saved.Title || len(list.Conversations) != 1 || list.Conversations[0] != after.Conversation {
 		t.Fatalf("after reply: %+v, list: %+v", after, list)
+	}
+}
+
+func TestConversationModel(t *testing.T) {
+	ctx := t.Context()
+	db := filepath.Join(t.TempDir(), "fab.db")
+	st, err := OpenStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	srv, stop := chatServer(t, db, DemoChief{})
+	pinned := modelChoice{Model: "claude-opus-4-6", Provider: "anthropic"}
+	var d threadDetail
+	call(t, srv, "POST", chats, map[string]string{"text": "first"}, 202, &d)
+	id := d.Conversation.ID
+	path := chats + "/" + id
+	// What each turn ran with, then what the next one will.
+	check := func(current modelChoice, ran ...modelChoice) {
+		t.Helper()
+		d := chatState(t, srv, path, "idle")
+		var list struct{ Conversations []threadSummary }
+		call(t, srv, "GET", chats, nil, 200, &list)
+		h, err := st.thread(ctx, id)
+		if err != nil || d.Conversation.modelChoice != current || list.Conversations[0] != d.Conversation || len(h) != len(ran) {
+			t.Fatalf("want %+v: detail %+v, list %+v, %d turns, %v", current, d.Conversation, list, len(h), err)
+		}
+		for i, want := range ran {
+			if h[i].modelChoice != want {
+				t.Fatalf("turn %d ran with %+v, want %+v", i+1, h[i].modelChoice, want)
+			}
+		}
+	}
+	send := func() {
+		t.Helper()
+		call(t, srv, "POST", path+"/messages", map[string]string{"text": "next"}, 202, nil)
+		chatState(t, srv, path, "idle")
+	}
+	check(pinned, pinned)
+	send()
+	check(pinned, pinned, pinned)
+
+	call(t, srv, "POST", chats+"/demo-missing/model", pinned, 404, nil)
+	for _, bad := range []modelChoice{{}, {Effort: "high"}, {Provider: "openai"}, {Model: "gpt-5", Provider: "nope"}, {Model: "gpt-4.1", Effort: "high"}} {
+		call(t, srv, "POST", path+"/model", bad, 400, nil)
+	}
+	check(pinned, pinned, pinned)
+
+	other := modelChoice{Model: "gpt-5", Provider: "openrouter", Effort: "high"}
+	var saved modelChoice
+	call(t, srv, "POST", path+"/model", other, 200, &saved)
+	if saved != other {
+		t.Fatal(saved)
+	}
+	check(other, pinned, pinned)
+	stop()
+	srv, _ = chatServer(t, db, DemoChief{})
+	check(other, pinned, pinned)
+	send()
+	check(other, pinned, pinned, other)
+	// Default effort is a choice too, not a fall back to the last turn's.
+	reset := modelChoice{Model: "gpt-5", Provider: "openrouter"}
+	call(t, srv, "POST", path+"/model", reset, 200, nil)
+	check(reset, pinned, pinned, other)
+	send()
+	check(reset, pinned, pinned, other, reset)
+}
+
+func TestConversationModelBeforePinning(t *testing.T) {
+	ctx := t.Context()
+	db := filepath.Join(t.TempDir(), "fab.db")
+	st, err := OpenStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	// Turns from before routes were recorded only say "default".
+	id, err := st.accept(ctx, "", "old", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.checkpoint(ctx, turn{threadSummary: threadSummary{ID: id, State: "idle"}, Number: 1}); err != nil {
+		t.Fatal(err)
+	}
+	srv, _ := chatServer(t, db, DemoChief{Settle: time.Hour})
+	path := chats + "/" + id
+	call(t, srv, "POST", path+"/model", modelChoice{Effort: "high"}, 200, nil)
+	if d := chatState(t, srv, path, "idle"); d.Conversation.modelChoice != (modelChoice{Effort: "high"}) {
+		t.Fatal(d)
+	}
+	call(t, srv, "POST", path+"/messages", map[string]string{"text": "new"}, 202, nil)
+	want := modelChoice{Model: "claude-opus-4-6", Provider: "anthropic", Effort: "high"}
+	eventually(t, "pinned while running", func() bool {
+		d := chatState(t, srv, path, "running")
+		return d.Conversation.modelChoice == want
+	})
+	call(t, srv, "POST", path+"/model", modelChoice{Model: "gpt-5"}, 409, nil)
+	call(t, srv, "POST", path+"/pause", nil, 200, nil)
+	call(t, srv, "POST", path+"/model", modelChoice{Model: "gpt-5"}, 409, nil)
+	h, err := st.thread(ctx, id)
+	if err != nil || h[0].modelChoice != (modelChoice{}) || h[1].modelChoice != want || h[1].Current != want {
+		t.Fatal(h, err)
 	}
 }
 

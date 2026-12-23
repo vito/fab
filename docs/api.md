@@ -129,7 +129,7 @@ identity, e.g. `GET /findings?ref=atlas%2Fexport%401%3A2` for
 ## Continue a conversation
 
 - `POST /conversations` with `{"text":"What needs me?"}` (same optional
-  `model`, `provider` and `effort` as workstreams, fixed at creation)
+  `model`, `provider` and `effort` as workstreams)
   or `POST /conversations/{id}/messages` with `{"text":"…"}` returns 202 on
   acceptance. **Every send is new.** After a lost response, read history.
   A turn opener may include `uploads` with `type` (PNG/JPEG MIME) and
@@ -143,6 +143,13 @@ identity, e.g. `GET /findings?ref=atlas%2Fexport%401%3A2` for
   refresh on 409. POST `{}` to `/conversations/{id}/pause` or `/resume`.
   Failed or interrupted doesn't mean nothing happened. A failed turn's
   `error` is the raw launch or engine error when available; treat it as private.
+- `POST /conversations/{id}/model` with e.g. `{"model":"gpt-5.4","effort":"high"}`
+  changes what the next turn runs with and returns the saved choice. Send
+  the complete choice: omitting `effort` resets it to the engine's setting.
+  A conversation keeps the model and provider its first turn resolved to,
+  even if the engine's default changes, so omitting `model` returns 400
+  once it has one. Changing anything during a turn returns 409. After a
+  failed turn, Retry then starts a new turn instead of resuming.
 - `POST /conversations/{id}/retry` with `{"failedAt":"…"}` (the exact
   `conversation.updatedAt` from a failed detail) returns 202, or 409 if
   stale. Retry resumes the same agent at the failed step, keeping completed

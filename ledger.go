@@ -147,6 +147,11 @@ var migrations = []string{
 	`ALTER TABLE workstreams ADD COLUMN model_uncertain INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE conversation_turns ADD COLUMN provider TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE conversation_turns ADD COLUMN effort TEXT NOT NULL DEFAULT ''`,
+	// A conversation's current choice. NULL falls back to its latest turn,
+	// unlike '' (the engine's default).
+	`ALTER TABLE conversation_settings ADD COLUMN model TEXT`,
+	`ALTER TABLE conversation_settings ADD COLUMN provider TEXT`,
+	`ALTER TABLE conversation_settings ADD COLUMN effort TEXT`,
 }
 
 // Workstream is one thing asked of the factory.

@@ -29,6 +29,84 @@ func TestRecordedChief(t *testing.T) {
 	}
 	t.Run("interrupt", func(t *testing.T) { runRecordedChief(t, true) })
 	t.Run("replay", func(t *testing.T) { runRecordedChief(t, false) })
+	t.Run("route", testChiefRoute)
+}
+
+// Seed real chiefs, but never start one: the routes are to hosted models.
+type seededChief struct{ EngineChief }
+
+func (c seededChief) open(ctx context.Context, t thread, attach bool) (chiefTurn, chiefSeed, error) {
+	_, seed, err := c.EngineChief.open(ctx, t, attach)
+	return &demoTurn{reply: "Done"}, seed, err
+}
+
+// Each turn opens its own session, under the engine config of the moment.
+type configuredSessions struct {
+	t   *testing.T
+	env []string
+}
+
+func (s *configuredSessions) Release(string) {}
+func (s *configuredSessions) Session(ctx context.Context, name string) (*Client, error) {
+	held, _, _, err := HoldSessionQueuedEnv(ctx, "test", DefaultSessionCommand, ".", filepath.Join(s.t.TempDir(), "session.log"), s.env)
+	if err != nil {
+		return nil, err
+	}
+	s.t.Cleanup(func() { held.Close() })
+	return held.Client, nil
+}
+
+// A conversation started on the default keeps the model it got, even once
+// the engine's default is another provider's, until the owner changes it.
+func testChiefRoute(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "fab.db")
+	st, err := OpenStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	api := httptest.NewServer(http.NotFoundHandler())
+	defer api.Close()
+	sessions := &configuredSessions{t: t}
+	f := &EngineFactory{Sessions: sessions, FabPort: api.Listener.Addr().(*net.TCPAddr).Port, FabHost: "127.0.0.1"}
+	srv, _ := chatServer(t, db, seededChief{EngineChief{Factory: f, Store: st}})
+	path := chats
+	// Send under this config, then check what every turn so far ran with.
+	turn := func(env []string, ran ...modelChoice) {
+		t.Helper()
+		sessions.env = env
+		var d threadDetail
+		if len(ran) == 1 {
+			call(t, srv, "POST", chats, map[string]string{"text": "hello"}, 202, &d)
+			path = chats + "/" + d.Conversation.ID
+		} else {
+			call(t, srv, "POST", path+"/messages", map[string]string{"text": "hello"}, 202, nil)
+		}
+		eventuallyWithin(t, time.Minute, "seeded turn", func() bool {
+			d = threadDetail{}
+			call(t, srv, "GET", path, nil, 200, &d)
+			return d.Conversation.State != "running"
+		})
+		h, err := st.thread(t.Context(), d.Conversation.ID)
+		if err != nil || len(h) != len(ran) || d.Conversation.State != "idle" || d.Conversation.modelChoice != ran[len(ran)-1] {
+			t.Fatalf("%d turns: %+v %s %v", len(h), d.Conversation, d.Error, err)
+		}
+		for i, want := range ran {
+			if h[i].modelChoice != want {
+				t.Fatalf("turn %d of %d ran with %+v, want %+v", i+1, len(h), h[i].modelChoice, want)
+			}
+		}
+	}
+	claude := []string{"ANTHROPIC_API_KEY=unused", "ANTHROPIC_MODEL=claude-sonnet-4-5"}
+	gemini := []string{"GEMINI_API_KEY=unused", "GEMINI_MODEL=gemini-2.5-pro"}
+	// The two configs do have different defaults.
+	turn(gemini, modelChoice{Model: "gemini-2.5-pro", Provider: "google"})
+	pinned := modelChoice{Model: "claude-sonnet-4-5", Provider: "anthropic"}
+	turn(claude, pinned)
+	turn(gemini, pinned, pinned)
+	next := modelChoice{Model: "gpt-5", Provider: "openrouter", Effort: "low"}
+	call(t, srv, "POST", path+"/model", next, 200, nil)
+	turn(gemini, pinned, pinned, next)
 }
 
 func runRecordedChief(t *testing.T, interrupt bool) {
@@ -143,10 +221,11 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 			defer held.Close()
 			f := &EngineFactory{Sessions: recordedSession{held.Client}, FabPort: api.Listener.Addr().(*net.TCPAddr).Port, FabHost: "127.0.0.1"}
 			runtime := EngineChief{Factory: f, Store: st}
-			_, h, err := runtime.open(ctx, history, false)
+			_, seed, err := runtime.open(ctx, history, false)
 			if err != nil {
 				t.Fatal(err)
 			}
+			h := seed.handle
 			var d struct {
 				Agent struct {
 					Messages []json.RawMessage
@@ -293,10 +372,11 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 			msgs = append(msgs, json.RawMessage(fmt.Sprintf(`{"role":"ASSISTANT","content":[{"kind":"TEXT","text":"reply %d"}]}`, i)))
 			raw, _ := json.Marshal(msgs)
 			history[i].modelChoice = modelChoice{Model: "recording/" + base64.StdEncoding.EncodeToString(raw)}
-			c, h, err := runtime.open(ctx, history, false)
+			c, seed, err := runtime.open(ctx, history, false)
 			if err != nil {
 				t.Fatal(err)
 			}
+			h = seed.handle
 			if _, ok := info.display(ctx, "POST", h); !ok {
 				t.Fatal("receiver unavailable")
 			}

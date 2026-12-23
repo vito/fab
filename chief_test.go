@@ -256,11 +256,53 @@ func TestRetryWithoutHolderKeepsCorrection(t *testing.T) {
 	}
 }
 
+// The retained agent of a failed turn has the old model. Choosing another
+// must not let Retry resume it, even though its session is still held.
+func TestChooseModelAfterFailure(t *testing.T) {
+	ctx := t.Context()
+	st, err := OpenStore(filepath.Join(t.TempDir(), "fab.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	first := modelChoice{Model: "example", Provider: "local", Effort: "low"}
+	id, err := st.acceptTurn(ctx, "", "check", first, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := turn{threadSummary: threadSummary{ID: id, State: "failed"}, Number: 1, Handle: "held"}
+	if err := st.checkpoint(ctx, x); err != nil {
+		t.Fatal(err)
+	}
+	sessions := &adoptedChief{name: x.session(), client: &Client{}}
+	r := &Runner{Store: st, Sessions: sessions, Chief: DemoChief{}, ctx: ctx}
+	srv := httptest.NewServer(Handler(st, r))
+	defer srv.Close()
+	url := chats + "/" + id
+	failed := chatState(t, srv, url, "failed")
+
+	call(t, srv, "POST", url+"/model", first, 200, nil)
+	if h, err := st.thread(ctx, id); err != nil || h.latest().Handle != "held" || sessions.released.Load() {
+		t.Fatal("saving the same choice dropped the failed step", h, err)
+	}
+	next := modelChoice{Model: "gpt-5", Provider: "openrouter"}
+	call(t, srv, "POST", url+"/model", next, 200, nil)
+	if h, err := st.thread(ctx, id); err != nil || h.latest().Handle != "" || !sessions.released.Load() {
+		t.Fatal("kept the agent with the old model", h, err)
+	}
+	call(t, srv, "POST", url+"/retry", map[string]string{"failedAt": failed.Conversation.UpdatedAt}, 202, nil)
+	d := chatState(t, srv, url, "idle")
+	h, err := st.thread(ctx, id)
+	if err != nil || len(h) != 2 || h[0].modelChoice != first || h[1].modelChoice != next || d.Conversation.modelChoice != next {
+		t.Fatal(d, h, err)
+	}
+}
+
 type launchFailure struct{ DemoChief }
 
-func (c launchFailure) open(ctx context.Context, t thread, attach bool) (chiefTurn, string, error) {
+func (c launchFailure) open(ctx context.Context, t thread, attach bool) (chiefTurn, chiefSeed, error) {
 	if len(t) == 1 {
-		return nil, "", fmt.Errorf("cannot query field <chief> on module")
+		return nil, chiefSeed{}, fmt.Errorf("cannot query field <chief> on module")
 	}
 	return c.DemoChief.open(ctx, t, attach)
 }
@@ -511,6 +553,10 @@ func TestChiefModule(t *testing.T) {
 			fmt.Fprint(w, `{"data":{"host":{"service":{"id":"svc"}}}}`)
 			return
 		}
+		if q.Query == chiefRoute {
+			fmt.Fprint(w, `{"data":{"agent":{"seed":{"model":"example","provider":"local"}}}}`)
+			return
+		}
 		if !strings.Contains(q.Query, "factory: custom(fab:") {
 			t.Errorf("wrong module: %s", q.Query)
 		}
@@ -519,8 +565,8 @@ func TestChiefModule(t *testing.T) {
 	defer engine.Close()
 	f := &EngineFactory{Module: "custom", FabPort: 7070, Sessions: recordedSession{&Client{BaseURL: engine.URL}}}
 	c := EngineChief{Factory: f}
-	if _, handle, err := c.open(t.Context(), thread{{Input: "hello", threadSummary: threadSummary{State: "running"}}}, false); err != nil || handle != "seed" {
-		t.Fatal(handle, err)
+	if _, seed, err := c.open(t.Context(), thread{{Input: "hello", threadSummary: threadSummary{State: "running"}}}, false); err != nil || seed != (chiefSeed{"seed", "example", "local"}) {
+		t.Fatal(seed, err)
 	}
 }
 
