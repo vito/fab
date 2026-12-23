@@ -529,7 +529,7 @@ let checkLongStack(f: Dagger.Factory!, start: String!): Void {
   assert { s.lastGate.branches == pulls.map { p => p.branch } and s.lastGate.snapshot.map { l => l.number } == numbers }
 
   let missing = parsed(stepOf(f, inventory, settledEv(builderH), observed.replace(`"baseOid":"h0"`, `"baseOid":""`)))
-  assert { missing.state.failure.phase == "build" and missing.state.failure.error == "Missing PR head, base branch or base commit." }
+  assert { missing.state.failure.phase == "build" and missing.state.failure!.error.contains("observed heads, base branches and base commits") }
 }
 
 let checkHandoff(f: Dagger.Factory!): Void {
