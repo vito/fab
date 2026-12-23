@@ -164,7 +164,9 @@ let resolveRefs(c: Container!, p: Remote!): Remote! {
 let mergeBase(c: Container!, base: String!, head: String!): String! {
   let sha = run(c.withEnvVariable("RANGE", `${base}...${head}`), '''
     gh api "repos/$REPO/compare/$RANGE?per_page=1&page=2" --jq '.merge_base_commit.sha // empty'
-  ''')
+  ''') rescue { err: Error! =>
+    raise `Cannot verify merge base for ${base}...${head}. Check the refs and access before Retry. ${err.message}`
+  }
   if (!sha.containsMatch(`^[0-9a-f]{40}$`)) { raise `Cannot verify merge base for ${base}...${head}. Check the refs before Retry.` }
   sha
 }
@@ -183,7 +185,9 @@ let matchingBases(c: Container!, bases: [String!]!, live: String!, heads: [Strin
 
 let verifyOpen(c: Container!, prs: [Remote!]!, root: Int): [Remote!]! {
   prs.map { p =>
-    let live = readPR(c, p)
+    let live = readPR(c, p) rescue { err: Error! =>
+      raise `Cannot confirm ${p.branch} before publication. Inspect the PR and steer if it changed. ${err.message}`
+    }
     if (live.author != p.author) { raise `Author changed on ${p.branch}. Verify assignment before Retry.` }
     if (p.baseOid == "" or live.baseOid != p.baseOid) {
       if (root == null or root != p.number) { raise `Stack base ${p.base} moved before publication. Steer to inspect the stack.` }

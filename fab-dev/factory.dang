@@ -1563,7 +1563,7 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
   # Resolve the external delta against actual history: v1 belongs to
   # the author, v2 to us. Upstream progress leaves that range intact.
   let initial = pushed.replace(forward, pinned).trimSuffix("}") + `,"ownership":"external"}`
-  let seeded = nextState(stepOf(f, ws0.trimSuffix("}") + `,"prs":[${initial}]}`, ev("created"), JSON.encode({{spawned: builderH}})))
+  let seeded = nextState(stepOf(f, ws0.replace("vito/fab", "dagger/dagger").trimSuffix("}") + `,"prs":[${initial}]}`, ev("created"), JSON.encode({{spawned: builderH}})))
   let first = nextState(stepOf(f, seeded, receiptEvent("push", initial, pushed, forward), submittedPR("fixed", forward)))
   let passed = nextState(stepOf(f, first, ev("tick"), gateSaid(forward, passReport)))
   let scope: {{baseOverride: String!, since: String!, layers: [{{head: String!}}!]!}}! = JSON.decode(f.gateScope(first, gh))

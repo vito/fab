@@ -956,13 +956,17 @@ type Factory {
     let p = live.find { x => x.number == root.number }
     if (p == null or p.state != "OPEN" or p.base != root.base or p.head != root.head) { return live }
     let bases = [root.baseOid]
-    let last = s.lastGate.snapshot[0]
-    if (last != null and last.number == p.number and last.base == p.base) { bases += [last.baseOid] }
-    let prior = gatesOf(s).reverse.find { g =>
-      let l = g.snapshot[0]
-      l != null and l.number == p.number and l.base == p.base and l.head == p.head and coversBranch(g, p.branch)
+    # Gate launch and verify-only delivery need just the handoff pin.
+    # Scope selection and publication can also use prior layer coverage.
+    if (s.workstream.phase == "build" or (s.workstream.phase == "deliver" and s.publication != "No code changes")) {
+      let last = s.lastGate.snapshot[0]
+      if (last != null and last.number == p.number and last.base == p.base) { bases += [last.baseOid] }
+      let prior = gatesOf(s).reverse.find { g =>
+        let l = g.snapshot[0]
+        l != null and l.number == p.number and l.base == p.base and l.head == p.head and coversBranch(g, p.branch)
+      }
+      if (prior != null) { bases += [prior.snapshot[0]!.baseOid] }
     }
-    if (prior != null) { bases += [prior.snapshot[0]!.baseOid] }
     bases = bases.uniq.reject { b => b == "" or b == p.baseOid }
     if (bases.isEmpty) { return live }
     let heads = [root.head, snapshot.takeLast[0]!.head].uniq
@@ -983,6 +987,7 @@ type Factory {
         let since = if (s.workstream.phase == "intake") { "intake" } else { "Gate handoff" }
         let old = activeLayers(s).find { l => l.number == moved.number }
         let reason = if (old == null) { "head" } else { revisionDrift(old, moved) }
+        if (reason == "") { raise `${moved.branch} is now ${moved.state}. Steer to inspect the PR.` }
         raise `${moved.branch} (${moved.state}): ${reason} moved since ${since}. Steer to inspect the PR.`
       }
     }

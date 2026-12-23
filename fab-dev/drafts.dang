@@ -255,6 +255,9 @@ let checkDrafts(source: Workspace!): Void {
   let refusedEmpty = f.deliverWith(emptyGate, remote)
   assert(message: refusedEmpty) { parsed(refusedEmpty).state.failure!.error.contains("No review covers") and inspect("jq .draft pr") == "true" }
   let priorWrites = inspect("cat writes")
+  inspect("echo unknown > main-ref")
+  let unresolvedRange = f.deliverWith(adopted, remote)
+  assert { parsed(unresolvedRange).state.failure!.error.contains("Cannot verify merge base") }
   inspect("echo absorbed > main-ref")
   let baseDrift = f.deliverWith(adopted, remote)
   assert { parsed(baseDrift).state.failure!.error.contains("merge base") and inspect("cat writes") == priorWrites }
@@ -388,8 +391,16 @@ let checkDrafts(source: Workspace!): Void {
   let promoted = nextState(f.deliverWith(nextState(f.deliverWith(approved, remote)), remote))
   assert { inspect("tail -2 writes") == "ready 42\nready 43" and parsed(f.deliverWith(promoted, remote)).state.synced == 1 }
   inspect(`for p in pr upper; do jq '.draft=true' "$p" > next; mv next "$p"; done`)
-  let second = nextState(stepOf(f, back, receiptEvent("push", upper, repaired, "u2"), submittedPR("fixed", "u2")))
-  assert(message: f.gateScope(second)) { f.gateScope(second).contains(`"mode":"partial"`) }
+  # Round one covered the bottom at b0. Round two starts at another
+  # upstream tip, so publication must recognize *both* historical bases.
+  let journalEntry: {{delivery: Map[Decoded!]!}}! = JSON.decode(change)
+  let updatedStack = nextState(f.recoverWith(back, JSON.encode(journalEntry.delivery), remote))
+  inspect("echo between-rounds > main-ref")
+  let second = nextState(f.settleWith(updatedStack, remote, "fixed"))
+  let partialScope = f.gateScope(second)
+  assert(message: partialScope) { partialScope.contains(`"mode":"partial"`) and partialScope.contains(`"baseOid":"between-rounds"`) }
+  inspect("echo queued > main-ref")
+  assert { f.gateScope(second, remote) == partialScope }
   let passed = nextState(stepOf(f, second, ev("tick"), gateSaid("u2", "PASS")))
   let beforeStack = inspect("cat writes")
   inspect(`cp pr prior; jq '.head="changed"' prior > pr`)
@@ -524,6 +535,12 @@ let checkSettlement(source: Workspace!, f: Dagger.Factory!): Void {
   let owned = nextState(stepOf(f, build, adopt, none))
   let ownedGate = nextState(stepOf(f, owned, pushed, submittedPR("fixed", "fix")))
   let ownedPass = nextState(stepOf(f, ownedGate, ev("tick"), gateSaid("fix", passReport)))
+  [nextState(pass), ownedPass].each { reviewed =>
+    let progressing = nextState(stepOf(f, reviewed, ev("tick"), `{"pulls":[${ordinary}],"more":true}`))
+    assert { phaseOf(progressing) == "deliver" and f.gateScope(progressing).contains(`"mode":"skip"`) }
+    let snapshot: {{lastGate: {{snapshot: [{{baseOid: String!}}!]!}}!, prs: [{{baseOid: String!}}!]!}}! = JSON.decode(progressing)
+    assert { snapshot.lastGate.snapshot[0].baseOid == "base" and snapshot.prs[0].baseOid == "advanced" }
+  }
   let pending = nextState(stepOf(f, ownedPass, ev("tick"), `{"pulls":[${advanced}]}`))
   let resumed = nextState(stepOf(f, pending, steerEv("Recheck"), none))
   let newReview = nextState(stepOf(f, resumed, settledEv(builderH), `{"builderState":"IDLE","handoff":"verified","pulls":[${advanced}]}`))
@@ -619,6 +636,10 @@ let checkHandoff(f: Dagger.Factory!): Void {
   assert { parsed(decline).state.workstream.phase == "gate" and f.gateScope(nextState(decline)).contains(`"since":"c"`) }
   let passed = nextState(stepOf(f, nextState(decline), ev("tick"), gateSaid("c", passReport)))
   let advanced = ext.replace(`"baseOid":"a"`, `"baseOid":"new"`)
+  let unchanged = advanced.trimSuffix("}") + `,"equivalentBases":["a"]}`
+  let stillBlocked = stepOf(f, repair, settledEv(builderH), explained.trimSuffix("}") + `,"pulls":[${unchanged}]}`)
+  let sameDelta = f.gateScope(nextState(stillBlocked))
+  assert(message: sameDelta) { sameDelta.contains(`"since":"c"`) and sameDelta.contains(`"baseOverride":"old"`) }
   let drift = nextState(stepOf(f, passed, ev("tick"), `{"pulls":[${advanced}]}`))
   let again = nextState(stepOf(f, drift, steerEv("Recheck"), none))
   let recheck = stepOf(f, again, settledEv(builderH), `{"builderState":"IDLE","handoff":"checked new base","pulls":[${advanced}]}`)
