@@ -573,8 +573,8 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = [], handoff: String
   if (errChain != "") { return r.fail("build", errChain) }
   let empty = open.find { p => p.head != "" and p.head == p.baseOid }
   if (empty != null) { return r.fail("build", `${empty.branch} has no commits on top of ${empty.base}`) }
-  if (open.length > 8 or open.any { p => p.head == "" or p.base == "" or p.baseOid == "" }) {
-    return r.fail("build", "Expected at most eight PRs with distinct changes and observed heads and bases. It said: " + `"${excerpt(reply, 300)}"`)
+  if (open.any { p => p.head == "" or p.base == "" or p.baseOid == "" }) {
+    return r.fail("build", "All open PRs must have observed heads, base branches and base commits. It said: " + `"${excerpt(reply, 300)}"`)
   }
   r.state.publication = ""
   if ((r.state.lastGate.snapshot ?? []).map { l => l.number } != orderedActivePulls(r.state).map { p => p.number }) { r.state.stack = "" }
