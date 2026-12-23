@@ -192,6 +192,12 @@ test('a recorded question keeps its form; an answered one keeps its answer', asy
   await rounding.getByText('How should totals be rounded?').waitFor();
   await history.getByText('Recorded here', { exact: true }).waitFor();
   await rounding.getByText('Recommended: Half up, to cents').waitFor();
+  // The forms load after the transcript, without pushing its end off screen.
+  await card('export/currency').locator('.answer-quote').waitFor();
+  await page.waitForFunction(() => {
+    const h = document.querySelector('.chat-history');
+    return h.scrollTop > 0 && h.scrollTop + h.clientHeight >= h.scrollHeight - 1;
+  });
   assert.match(await history.locator('.chat-action').innerText(), /Wrote ·\s+export\/rounding/);
   assert.equal(await rounding.count(), 1);
   assert(await rounding.evaluate(el => !!(el.compareDocumentPosition(document.querySelectorAll('.chat-source')[1]) & Node.DOCUMENT_POSITION_FOLLOWING)));

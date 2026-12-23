@@ -910,8 +910,14 @@ update shared msg m =
                             note = Result.map .note result
                             saved = { entry | loading = False, result = Just note
                                             , answer = Result.toMaybe result |> Maybe.andThen NoteReader.answerRevision }
+                            -- The form replaces a one-line placeholder. Keep the
+                            -- end in view if that's where the owner is reading.
+                            follow =
+                                case ( entry.result, m.atEnd, m.active ) of
+                                    ( Nothing, True, Just (Thread name) ) -> followChat name
+                                    _ -> Cmd.none
                             store value cards =
-                                ( { m | recorded = Dict.insert path value m.recorded, cards = cards }, Cmd.none )
+                                ( { m | recorded = Dict.insert path value m.recorded, cards = cards }, follow )
                         in
                         case note of
                             Ok n ->
