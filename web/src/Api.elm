@@ -28,6 +28,7 @@ module Api exposing
     , searchConversations
     , getConversation
     , renameConversation
+    , chooseConversationModel
     , Organization(..)
     , ThreadSettings
     , organizeConversation
@@ -1247,6 +1248,11 @@ getConversation id =
 renameConversation : String -> String -> (Result Error String -> msg) -> Cmd msg
 renameConversation id title =
     conversationRequest ("/" ++ escape id ++ "/rename") (Just (E.object [ ( "title", E.string title ) ])) (D.field "title" D.string)
+
+
+chooseConversationModel : String -> ModelChoice -> (Result Error ModelChoice -> msg) -> Cmd msg
+chooseConversationModel id route =
+    conversationRequest ("/" ++ escape id ++ "/model") (Just (E.object (modelFields route))) modelChoice
 
 
 type Organization

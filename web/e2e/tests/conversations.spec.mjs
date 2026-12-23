@@ -185,6 +185,118 @@ test('live follow pauses during review and resumes on return to Latest', async (
   assert(await page.evaluate(atLatest));
 });
 
+test('a conversation shows, keeps and changes its model', async ({ browser, fab, screens }) => {
+  const page = await browser.newPage({ baseURL: fab, viewport: { width: 1280, height: 840 }, colorScheme: 'light' });
+  page.setDefaultTimeout(10000);
+  const button = name => page.getByRole('button', { name, exact: true });
+  const send = button('Send');
+  const box = page.getByRole('textbox', { name: 'Message to chief' });
+  const heading = page.locator('.chat-heading');
+  const trigger = page.locator('.model-trigger');
+  const menu = page.locator('model-menu');
+  const picker = page.getByRole('combobox', { name: 'Chief model' });
+  const effort = page.getByRole('combobox', { name: 'Effort' });
+  const shot = async name => {
+    await page.evaluate(() => document.fonts.ready);
+    await page.screenshot({ path: `${screens}/${name}.png` });
+  };
+  const writes = [];
+  page.on('request', r => { if (r.method() === 'POST') writes.push([new URL(r.url()).pathname.split('/').pop(), r.postDataJSON()]); });
+
+  await page.goto('/conversations');
+  assert.match(await trigger.innerText(), /Default model/);
+  await box.fill('Plan the release');
+  await send.click();
+  await heading.getByText('claude-opus-4-6 via anthropic', { exact: true }).waitFor();
+  await heading.getByText('running').waitFor();
+  assert.match(await trigger.innerText(), /Claude Opus 4\.6\s+Anthropic\s+Default effort/);
+  assert(await trigger.isDisabled());
+  await heading.getByText('idle').waitFor();
+  assert(await trigger.isEnabled());
+  assert.deepEqual(writes.splice(0), [['conversations', { text: 'Plan the release' }]]);
+  const saved = async () => (await (await page.request.get('/v1' + new URL(page.url()).pathname)).json()).conversation;
+
+  // The catalogue lists this route without a provider. It is still the
+  // selected one, with its own levels. The footer must not clip the menu.
+  await trigger.click();
+  assert.match(await page.getByRole('option').first().innerText(), /Claude Opus 4\.6/);
+  assert.equal(await page.getByRole('option').first().locator('.model-provider svg').count(), 1);
+  assert.deepEqual(await effort.locator('option').allTextContents(), ['Default', 'None', 'Low', 'Medium', 'High', 'Max']);
+  assert.equal(await button('Reset model and effort').count(), 0);
+  assert(await menu.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return [[r.left + 20, r.top + 3], [r.right - 20, r.bottom - 3]].every(([x, y]) => el.contains(document.elementFromPoint(x, y)));
+  }));
+  await page.keyboard.press('Enter'); // the current model: nothing to save
+  await menu.waitFor({ state: 'detached' });
+  assert.deepEqual(writes, []);
+
+  // Each arrow key is a change. Keep the menu open, save one at a time and
+  // finish on the last. No turn can start in between.
+  await box.fill('Then the notes');
+  await trigger.click();
+  const held = Promise.withResolvers();
+  await page.route('**/model', async route => { await held.promise; await route.continue(); }, { times: 1 });
+  await effort.focus();
+  for (const level of ['none', 'low', 'medium']) await effort.selectOption(level);
+  assert(await menu.isVisible() && await send.isDisabled());
+  await box.evaluate(el => el.form.requestSubmit());
+  held.resolve();
+  await heading.getByText('claude-opus-4-6 via anthropic · effort: medium', { exact: true }).waitFor();
+  assert(await menu.isVisible() && await effort.evaluate(el => el === document.activeElement));
+  assert(await send.isEnabled());
+  const route = { model: 'claude-opus-4-6', provider: 'anthropic' };
+  assert.deepEqual(writes.splice(0), [['model', { ...route, effort: 'none' }], ['model', { ...route, effort: 'medium' }]]);
+  await effort.selectOption('');
+  await heading.getByText('claude-opus-4-6 via anthropic', { exact: true }).waitFor();
+  assert.equal((await saved()).effort, undefined);
+  await effort.selectOption('high');
+  await heading.getByText(/effort: high/).waitFor();
+  writes.length = 0;
+  await shot('thread-model');
+
+  // The menu covers Send. A double click must not reach through it.
+  const target = await send.boundingBox();
+  assert(await menu.evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)), [target.x + 5, target.y + 5]));
+  await picker.fill('claude opus 4.6 openrouter');
+  await page.locator('model-menu [role=option]:only-child').dblclick();
+  await heading.getByText('anthropic/claude-opus-4.6 via openrouter · effort: high', { exact: true }).waitFor();
+  await trigger.and(page.locator('[aria-disabled=false]')).waitFor();
+  assert.deepEqual(writes.splice(0).map(([path]) => path), ['model']);
+  assert.equal(await box.inputValue(), 'Then the notes');
+
+  // A refused save keeps the draft and what was really saved.
+  await page.route('**/model', r => r.fulfill({ status: 409, json: { error: 'Already busy' } }), { times: 1 });
+  await trigger.click();
+  await picker.fill('gemini-2.5-pro');
+  await picker.press('Enter');
+  await page.getByText('Could not change the model: Already busy').waitFor();
+  assert.match(await trigger.innerText(), /Claude Opus 4\.6\s+OpenRouter\s+High/);
+  assert.equal(await box.inputValue(), 'Then the notes');
+
+  await page.reload();
+  await heading.getByText('anthropic/claude-opus-4.6 via openrouter · effort: high', { exact: true }).waitFor();
+  await send.click();
+  await heading.getByText('running').waitFor();
+  assert(await trigger.isDisabled());
+  await heading.getByText('idle').waitFor();
+  const { model, provider, effort: level } = await saved();
+  assert.deepEqual({ model, provider, level }, { model: 'anthropic/claude-opus-4.6', provider: 'openrouter', level: 'high' });
+
+  // Not in the catalogue on this route: any level the server would accept.
+  await page.request.post('/v1' + new URL(page.url()).pathname + '/model', { data: { model: 'gpt-5.4', provider: 'openai-codex' } });
+  await page.reload();
+  await heading.getByText('gpt-5.4 via openai-codex', { exact: true }).waitFor();
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.setViewportSize({ width: 375, height: 640 });
+  await trigger.click();
+  await effort.selectOption('max');
+  await heading.getByText(/effort: max/).waitFor({ state: 'attached' });
+  const bounds = await menu.boundingBox();
+  assert(bounds.x >= 0 && bounds.x + bounds.width <= 375 && bounds.y >= 0 && bounds.y + bounds.height <= 640);
+  await shot('thread-model-mobile');
+});
+
 test('proposal metadata before approval and in historical snapshots', async ({ browser, fab }) => {
   const page = await browser.newPage({ baseURL: fab });
   const post = async (path, data) => {
@@ -2917,7 +3029,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     const action = button(name);
     await action.waitFor();
     assert(await action.isEnabled());
-    assert.equal(await page.locator('.chat-composer button').count(), 1);
+    assert.equal(await page.locator('.chat-box button').count(), 1);
     assert(await action.evaluate(el => el.matches('.chat-composer .btn-primary')));
     assert.equal(await button('Pause').count(), 0);
     return action;

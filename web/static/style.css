@@ -766,6 +766,7 @@ pre.code {
   font-size: 13px; font-weight: 550; white-space: nowrap; cursor: pointer;
 }
 .model-trigger:hover, .model-trigger[aria-expanded=true] { background: var(--hover); }
+.model-trigger:is(:disabled, [aria-disabled=true]) { opacity: .55; cursor: default; background: transparent; }
 .model-trigger .muted { font-weight: 450; }
 .model-trigger .icon { color: var(--fg-muted); flex: none; }
 .model-picker model-options, model-menu {
@@ -773,10 +774,10 @@ pre.code {
   border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-lg);
   background: var(--surface); color: var(--fg); font: 13px/1.45 var(--sans);
 }
-.model-picker model-options, model-menu.above { top: auto; bottom: calc(100% + 5px); }
-.model-picker model-options { left: 0; max-height: min(290px, 38dvh); }
+.model-picker model-options { top: auto; bottom: calc(100% + 5px); left: 0; max-height: min(290px, 38dvh); }
+/* boot.js places it in the top layer. */
 model-menu {
-  display: flex; flex-direction: column; gap: 6px; top: calc(100% + 5px);
+  display: flex; flex-direction: column; gap: 6px; position: fixed; inset: auto; margin: 0; overflow: visible;
   width: min(100cqw, 380px); max-height: min(348px, var(--room)); padding: 8px;
 }
 model-menu .input { flex: none; }

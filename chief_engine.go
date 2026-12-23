@@ -33,7 +33,8 @@ type engineTurn struct {
 
 func (e EngineChief) canStart() bool { return e.Factory.FabPort != 0 }
 
-func (e EngineChief) open(ctx context.Context, t thread, attach bool) (chiefTurn, string, error) {
+func (e EngineChief) open(ctx context.Context, t thread, attach bool) (chiefTurn, chiefSeed, error) {
+	var none chiefSeed
 	x := t.latest()
 	f := e.Factory
 	c := &engineTurn{store: e.Store, name: x.session(), input: x.Input, handle: x.Handle}
@@ -50,18 +51,18 @@ func (e EngineChief) open(ctx context.Context, t thread, attach bool) (chiefTurn
 	if attach {
 		hs, ok := f.Sessions.(heldSessioner)
 		if !ok {
-			return nil, "", errSessionGone
+			return nil, none, errSessionGone
 		}
 		client, _, held := hs.HeldSession(c.name)
 		if !held {
-			return nil, "", errSessionGone
+			return nil, none, errSessionGone
 		}
 		c.client = client
-		return c, x.Handle, nil
+		return c, chiefSeed{handle: x.Handle}, nil
 	}
 	client, err := f.Sessions.Session(ctx, c.name)
 	if err != nil {
-		return nil, "", err
+		return nil, none, err
 	}
 	c.client = client
 	// A service ID belongs to this session only. Don't cache by port: the
@@ -69,11 +70,11 @@ func (e EngineChief) open(ctx context.Context, t thread, attach bool) (chiefTurn
 	tunnel := &EngineFactory{FabHost: f.FabHost, FabPort: f.FabPort}
 	api, err := tunnel.fab(ctx, client)
 	if err != nil {
-		return nil, "", err
+		return nil, none, err
 	}
 	history, err := json.Marshal(t.replay())
 	if err != nil {
-		return nil, "", err
+		return nil, none, err
 	}
 	var data struct{ Factory struct{ Chief string } }
 	query := fmt.Sprintf(`query($fab:ID!, $history:String!, $model:String!, $provider:String!, $effort:String!, $conversation:String!, $turn:Int!) {
@@ -83,12 +84,23 @@ func (e EngineChief) open(ctx context.Context, t thread, attach bool) (chiefTurn
 		"fab": api, "history": string(history), "conversation": x.ID, "turn": x.Number,
 		"model": x.Model, "provider": x.Provider, "effort": x.Effort,
 	}, &data); err != nil {
-		return nil, "", err
+		return nil, none, err
 	}
 	c.handle = data.Factory.Chief
 	if c.handle == "" {
-		return nil, "", errors.New("chief returned no handle")
+		return nil, none, errors.New("chief returned no handle")
 	}
+	// The factory seeds a concrete route, not the engine's default as of
+	// each step. Read it back so later turns can ask for the same one.
+	var agent struct {
+		Agent struct {
+			Seed struct{ Model, Provider string }
+		}
+	}
+	if err := client.Query(ctx, chiefRoute, map[string]any{"h": c.handle}, &agent); err != nil {
+		return nil, none, err
+	}
+	seed := chiefSeed{handle: c.handle, model: agent.Agent.Seed.Model, provider: agent.Agent.Seed.Provider}
 	// Bind before resume, after the seed. A missing display never
 	// prevents a turn from running.
 	if hs, ok := f.Sessions.(heldSessioner); ok {
@@ -96,8 +108,10 @@ func (e EngineChief) open(ctx context.Context, t thread, attach bool) (chiefTurn
 			info.display(ctx, "POST", c.handle)
 		}
 	}
-	return c, c.handle, nil
+	return c, seed, nil
 }
+
+const chiefRoute = `query($h:String!){agent(handle:$h){ seed { model provider } }}`
 
 // A failed or interrupted input is history too, never a pending request.
 // Close any calls with no observed result for providers requiring pairs.

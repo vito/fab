@@ -47,6 +47,8 @@ CREATE INDEX IF NOT EXISTS proposal_history ON conversation_proposals(conversati
 
 var errBusy = errors.New("conversation is busy or not in the requested state")
 
+var errUnpin = errors.New("this conversation already has a model; choose another one instead of the engine’s default")
+
 type threadSettings struct {
 	Pinned   bool `json:"pinned"`
 	Archived bool `json:"archived"`
@@ -67,9 +69,14 @@ func (s threadSummary) active() bool {
 	return s.State == "running" || s.State == "waiting" || s.State == "paused"
 }
 
+// The conversation's current choice, as columns of turn t and settings s.
+// A turn's own columns record what it ran with and never change afterwards.
+const currentChoice = `COALESCE(s.model,t.model),COALESCE(s.provider,t.provider),COALESCE(s.effort,t.effort)`
+
 type turn struct {
-	Images []ImageRef
-	threadSummary
+	Images        []ImageRef
+	threadSummary             // its modelChoice is what this turn ran with
+	Current       modelChoice // the conversation's, for the next turn
 	Number        int
 	Input, Handle string
 	Failure       string
@@ -146,6 +153,7 @@ func (t thread) detail() threadDetail {
 
 func (t thread) project(paths formerPaths, objects map[string]discussionLink, ps []proposal) threadDetail {
 	d := threadDetail{Conversation: t.latest().threadSummary, Related: []discussionLink{}}
+	d.Conversation.modelChoice = t.latest().Current
 	for _, x := range t {
 		// Only the replay copy needs signatures and private prompt payloads.
 		x.Output = slices.Clone(x.Output)
@@ -204,12 +212,72 @@ func (s *Store) organizeThread(ctx context.Context, id string, pinned, archived 
 	return out, err
 }
 
+// Record the route the engine resolved for a turn about to start, and keep
+// the conversation on it. Effort stays the owner's override.
+func (s *Store) pinModel(ctx context.Context, x turn) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE conversation_turns SET model=?,provider=? WHERE id=? AND turn=?`, x.Model, x.Provider, x.ID, x.Number); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_settings(id,pinned,archived,model,provider) VALUES(?,0,0,?,?)
+		ON CONFLICT(id) DO UPDATE SET model=excluded.model,provider=excluded.provider`, x.ID, x.Model, x.Provider); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Change what the next turn runs with. A failed turn's retained agent has
+// the old model, so forget it: Retry then starts a new turn. The caller
+// releases the returned turn's session, if any.
+func (s *Store) chooseModel(ctx context.Context, id string, choice modelChoice) (*turn, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	x := turn{threadSummary: threadSummary{ID: id}}
+	err = tx.QueryRowContext(ctx, `SELECT turn,state,handle,`+currentChoice+`
+		FROM conversation_turns t LEFT JOIN conversation_settings s USING(id) WHERE id=? ORDER BY turn DESC LIMIT 1`, id).
+		Scan(&x.Number, &x.State, &x.Handle, &x.Current.Model, &x.Current.Provider, &x.Current.Effort)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if x.active() {
+		return nil, errBusy
+	}
+	if choice.Model == "" && x.Current.Model != "" {
+		return nil, errUnpin
+	}
+	if choice == x.Current {
+		return nil, nil
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_settings(id,pinned,archived,model,provider,effort) VALUES(?,0,0,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET model=excluded.model,provider=excluded.provider,effort=excluded.effort`,
+		id, choice.Model, choice.Provider, choice.Effort); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE conversation_turns SET handle='' WHERE id=? AND turn=?`, id, x.Number); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil || x.Handle == "" {
+		return nil, err
+	}
+	return &x, nil
+}
+
 // Search and worker recovery need the full activity order, including archives.
 func (s *Store) threads(ctx context.Context) ([]threadSummary, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,title,model,provider,effort,state,updated_at,last_failed_at,
+	rows, err := s.db.QueryContext(ctx, `SELECT id,title,`+currentChoice+`,state,updated_at,last_failed_at,
 		(SELECT count(*) FROM conversation_proposals WHERE conversation=t.id AND pending),
 		COALESCE(pinned,0),COALESCE(archived,0)
-		FROM conversation_turns AS t LEFT JOIN conversation_settings USING(id)
+		FROM conversation_turns AS t LEFT JOIN conversation_settings AS s USING(id)
 		WHERE turn=(SELECT MAX(turn) FROM conversation_turns WHERE id=t.id) ORDER BY updated_at DESC,id`)
 	if err != nil {
 		return nil, err
@@ -227,9 +295,9 @@ func (s *Store) threads(ctx context.Context) ([]threadSummary, error) {
 }
 
 func (s *Store) thread(ctx context.Context, id string) (thread, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT title,model,provider,effort,state,updated_at,turn,input,handle,output,failure,last_failed_at,followups,images,
+	rows, err := s.db.QueryContext(ctx, `SELECT title,t.model,t.provider,t.effort,`+currentChoice+`,state,updated_at,turn,input,handle,output,failure,last_failed_at,followups,images,
 		COALESCE(pinned,0),COALESCE(archived,0)
-		FROM conversation_turns LEFT JOIN conversation_settings USING(id) WHERE id=? ORDER BY turn`, id)
+		FROM conversation_turns t LEFT JOIN conversation_settings s USING(id) WHERE id=? ORDER BY turn`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +307,7 @@ func (s *Store) thread(ctx context.Context, id string) (thread, error) {
 		var x turn
 		var raw, sends, images string
 		x.ID = id
-		if err := rows.Scan(&x.Title, &x.Model, &x.Provider, &x.Effort, &x.State, &x.UpdatedAt, &x.Number, &x.Input, &x.Handle, &raw, &x.Failure, &x.LastFailedAt, &sends, &images, &x.Pinned, &x.Archived); err != nil {
+		if err := rows.Scan(&x.Title, &x.Model, &x.Provider, &x.Effort, &x.Current.Model, &x.Current.Provider, &x.Current.Effort, &x.State, &x.UpdatedAt, &x.Number, &x.Input, &x.Handle, &raw, &x.Failure, &x.LastFailedAt, &sends, &images, &x.Pinned, &x.Archived); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(images), &x.Images); err != nil {
@@ -285,7 +353,8 @@ func (s *Store) acceptTurn(ctx context.Context, id, text string, choice modelCho
 		runes := []rune(strings.Join(strings.Fields(text), " "))
 		title = string(runes[:min(len(runes), 80)])
 	} else {
-		err = tx.QueryRowContext(ctx, `SELECT turn,title,model,provider,effort,state FROM conversation_turns WHERE id=? ORDER BY turn DESC LIMIT 1`, id).Scan(&n, &title, &choice.Model, &choice.Provider, &choice.Effort, &state)
+		err = tx.QueryRowContext(ctx, `SELECT turn,title,`+currentChoice+`,state
+			FROM conversation_turns t LEFT JOIN conversation_settings s USING(id) WHERE id=? ORDER BY turn DESC LIMIT 1`, id).Scan(&n, &title, &choice.Model, &choice.Provider, &choice.Effort, &state)
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", ErrNotFound
 		}
@@ -334,7 +403,7 @@ func (s *Store) retryTurn(ctx context.Context, x turn, resume bool) error {
 			input = "Continue the failed turn from where it stopped. Follow my latest instructions, including corrections and cancellations. Check uncertain outcomes first and do not repeat completed actions."
 		}
 		query = `INSERT INTO conversation_turns(id,turn,title,model,provider,effort,updated_at,state,input,images)
-			SELECT id,turn+1,title,model,provider,effort,?,'running',?,images FROM conversation_turns`
+			SELECT id,turn+1,title,` + currentChoice + `,?,'running',?,images FROM conversation_turns t LEFT JOIN conversation_settings s USING(id)`
 		args = append(args, input)
 	}
 	args = append(args, x.ID, x.Number, x.UpdatedAt, x.Handle, x.ID)

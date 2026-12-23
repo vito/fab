@@ -100,7 +100,7 @@ func (s *server) sendConversation(w http.ResponseWriter, r *http.Request) {
 		in.Text = "See attached images."
 	}
 	if strings.TrimSpace(in.Text) == "" || (id != "" && in.modelChoice != (modelChoice{})) {
-		httpError(w, 400, errors.New("text required; choose model, provider and effort only on creation"))
+		httpError(w, 400, errors.New("text required; change an existing conversation’s model, provider and effort with /model"))
 		return
 	}
 	if err := in.modelChoice.validate(); err != nil {
@@ -170,6 +170,27 @@ func (s *server) renameConversation(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, in)
 }
 
+func (s *server) chooseConversationModel(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !s.r.ownsThread(id) {
+		storeError(w, ErrNotFound)
+		return
+	}
+	var choice modelChoice
+	if !readBody(w, r, &choice) {
+		return
+	}
+	if err := choice.validate(); err != nil {
+		httpError(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := s.r.chooseModel(r.Context(), id, choice); err != nil {
+		conversationError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, choice)
+}
+
 func (s *server) controlConversation(w http.ResponseWriter, r *http.Request) {
 	if err := s.r.controlChief(r.Context(), r.PathValue("id"), strings.HasSuffix(r.Pattern, "/pause")); err != nil {
 		conversationError(w, err)
@@ -198,6 +219,10 @@ func (s *server) retryConversation(w http.ResponseWriter, r *http.Request) {
 func conversationError(w http.ResponseWriter, err error) {
 	if errors.Is(err, errBusy) {
 		httpError(w, http.StatusConflict, err)
+		return
+	}
+	if errors.Is(err, errUnpin) {
+		httpError(w, http.StatusBadRequest, err)
 		return
 	}
 	storeError(w, err)

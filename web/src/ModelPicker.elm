@@ -40,7 +40,16 @@ matches words m =
 
 selectedModel : List CatalogModel -> ModelChoice -> Maybe CatalogModel
 selectedModel models choice =
-    List.filter (\m -> m.model == choice.model && m.provider == choice.provider) models |> List.head
+    let
+        exact m =
+            m.model == choice.model && m.provider == choice.provider
+
+        -- A resolved route names the provider the catalogue leaves to be
+        -- inferred from the model.
+        inferred m =
+            m.model == choice.model && m.provider == "" && m.group == choice.provider
+    in
+    List.filter exact models ++ List.filter inferred models |> List.head
 
 
 unsupportedEffort : List CatalogModel -> ModelChoice -> Bool
@@ -52,8 +61,11 @@ unsupportedEffort models choice =
            )
 
 
+{-| While saving, a closed menu stays closed but an open one keeps taking
+effort changes, for the owner to queue. canReset offers the engine's default.
+-}
 type alias Config msg =
-    { label : String, busy : Bool, search : Search -> msg, choose : ModelChoice -> msg }
+    { label : String, busy : Bool, saving : Bool, canReset : Bool, search : Search -> msg, choose : ModelChoice -> msg }
 
 
 view : Config msg -> List CatalogModel -> Search -> ModelChoice -> Html msg
@@ -75,11 +87,18 @@ picker inMenu adjust config models search choice =
         picked =
             selectedModel models choice
 
+        -- Nothing is known about a route outside the loaded catalogue, so
+        -- offer what the server accepts for it.
         levels =
-            if choice.model == "" then
-                [ "none", "minimal", "low", "medium", "high", "xhigh", "max" ]
-            else
-                picked |> Maybe.map .efforts |> Maybe.withDefault []
+            case picked of
+                Just m ->
+                    m.efforts
+
+                Nothing ->
+                    if choice.model /= "" && List.isEmpty models then
+                        []
+                    else
+                        [ "none", "minimal", "low", "medium", "high", "xhigh", "max" ]
 
         -- Show a restored value even while the catalog loads. If it is no
         -- longer offered, let the owner change it back to Default.
@@ -90,7 +109,7 @@ picker inMenu adjust config models search choice =
                 []
 
         choose m =
-            config.choose (ModelChoice m.model m.provider (if List.member choice.effort m.efforts then choice.effort else ""))
+            config.choose (ModelChoice m.model (if picked == Just m then choice.provider else m.provider) (if List.member choice.effort m.efforts then choice.effort else ""))
 
         open =
             search /= Nothing && not config.busy
@@ -230,7 +249,9 @@ picker inMenu adjust config models search choice =
                 [ type_ "button", class "model-trigger", disabled config.busy, title (describe choice)
                 , attribute "aria-label" (config.label ++ " and effort: " ++ describe choice)
                 , attribute "aria-haspopup" "dialog", attribute "aria-expanded" (if open then "true" else "false")
-                , commit (if open then config.search Nothing else filter "")
+                -- Unlike disabled, this keeps the focus a selection returns.
+                , attribute "aria-disabled" (if config.saving && not open then "true" else "false")
+                , commit (if open || config.saving then config.search Nothing else filter "")
                 ]
                 [ span [ class "ellipsis" ] [ text (if current == "" then "Default model" else current) ]
                 , Ui.when (choice.provider /= "") (span [ class "muted ellipsis" ] [ text provider ])
@@ -242,7 +263,7 @@ picker inMenu adjust config models search choice =
                     [ attribute "role" "dialog", attribute "aria-label" (config.label ++ " and effort")
                     , Events.on "dismiss" (D.succeed (config.search Nothing))
                     ]
-                    [ input, options, div [ class "model-settings" ] [ effort, Ui.when (choice /= default) clear ] ]
+                    [ input, options, div [ class "model-settings" ] [ effort, Ui.when (config.canReset && choice /= default) clear ] ]
               else
                 Ui.none
             ]
@@ -254,7 +275,7 @@ picker inMenu adjust config models search choice =
                     [ Ui.icon Icon.bot, text (if provider == "" then "Model" else "Model · " ++ provider) ]
                 , input
                 , span [ class "model-current", attribute "aria-hidden" "true" ] [ text current ]
-                , if choice.model /= "" then
+                , if config.canReset && choice.model /= "" then
                     clear
                   else
                     span [ class "model-hint" ] [ Ui.icon Icon.search ]

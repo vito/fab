@@ -959,7 +959,7 @@ modelEditor w model =
             in
             div [ class "workstream-model" ]
                 [ Ui.when (not m.busy) warning
-                , ModelPicker.view { label = "Workstream model", busy = m.busy, search = SearchModels, choose = ChooseModel }
+                , ModelPicker.view { label = "Workstream model", busy = m.busy, saving = False, canReset = True, search = SearchModels, choose = ChooseModel }
                     catalog m.search m.choice
                 , div [ class "hint" ] [ text "Applies to the next turn and new agents. Saving won’t start or retry work." ]
                 , if changed then
