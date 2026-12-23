@@ -13,6 +13,13 @@ import (
 
 const finalName = "report.html"
 
+// Both workstream detail and private reports flag results predating the
+// latest steer (even during Build) or return to Build, beyond the feed window.
+const resultsSinceSQL = `SELECT coalesce((SELECT at FROM feed WHERE ws = ? AND (
+	(type = 'step' AND json_extract(data, '$.kind') = 'steer') OR
+	(type = 'transition' AND json_extract(data, '$.to') = 'build' AND json_extract(data, '$.from') != 'intake')
+) ORDER BY seq DESC LIMIT 1), '')`
+
 type reportSubmission struct {
 	HTML, Description string
 	Evidence          []string

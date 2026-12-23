@@ -69,7 +69,7 @@ func (r *Runner) finishReview(ctx context.Context, ws, key string, expected int6
 	}
 	if hs, ok := r.Sessions.(heldSessioner); ok {
 		if c, info, held := hs.HeldSession(ws); held {
-			if _, err := r.idleTarget(ctx, ws, c, info); err != nil {
+			if _, err := r.idleTarget(ctx, ws, c, info, State(raw).Agents()); err != nil {
 				return err
 			}
 		}
@@ -189,20 +189,25 @@ func finishReport(ctx context.Context, tx *sql.Tx, ev Event, state State) (repor
 	}
 	doc.Description = finishReason + " " + f.Summary()
 	doc.Evidence = workstreamEvidence(ev.WS, state)
-	rows, err := tx.QueryContext(ctx, `SELECT r.seq,n.rev,n.id,n.text FROM notes n JOIN note_revisions r ON r.id=n.id AND r.rev=n.rev
-		WHERE n.kind='RESULT' AND n.status!='DROPPED' AND n.id GLOB ?||'/*'
+	rows, err := tx.QueryContext(ctx, `SELECT r.seq,n.rev,n.id,n.text,n.updated_at < (`+resultsSinceSQL+`)
+		FROM notes n JOIN note_revisions r ON r.id=n.id AND r.rev=n.rev
+		WHERE n.kind='RESULT' AND n.status!='DROPPED' AND n.id GLOB ?1||'/*'
 		AND NOT EXISTS (SELECT 1 FROM final_reports WHERE seq=r.seq)
-		AND NOT EXISTS (SELECT 1 FROM notes child WHERE child.kind='TASK' AND child.id GLOB ?||'/*' AND n.id GLOB child.id||'/*')
-		ORDER BY r.seq`, ev.WS, ev.WS)
+		AND NOT EXISTS (SELECT 1 FROM notes child WHERE child.kind='TASK' AND child.id GLOB ?1||'/*' AND n.id GLOB child.id||'/*')
+		ORDER BY r.seq`, ev.WS)
 	if err != nil {
 		return doc, err
 	}
 	defer rows.Close()
-	var results []Note
+	type result struct {
+		Note
+		Stale bool
+	}
+	var results []result
 	for rows.Next() {
 		var seq int64
-		var n Note
-		if err := rows.Scan(&seq, &n.Rev, &n.ID, &n.Text); err != nil {
+		var n result
+		if err := rows.Scan(&seq, &n.Rev, &n.ID, &n.Text, &n.Stale); err != nil {
 			return doc, err
 		}
 		n.Citation = citation(seq, n.Rev)
@@ -216,7 +221,7 @@ func finishReport(ctx context.Context, tx *sql.Tx, ev Event, state State) (repor
 	err = finishTemplate.Execute(&html, struct {
 		finishRecord
 		Reason  string
-		Results []Note
+		Results []result
 	}{f, doc.Description, results})
 	doc.HTML = html.String()
 	return doc, err
@@ -228,7 +233,7 @@ var finishTemplate = template.Must(template.New("completion").Parse(`<!doctype h
 <style>:root{color-scheme:light dark}body{font:1rem/1.55 system-ui;max-width:48rem;margin:auto;padding:1.4rem;overflow-wrap:anywhere}aside{border-left:.3rem solid #c78132;padding:.8rem}pre{white-space:pre-wrap;font:inherit}details{padding:.6rem 0;border-top:1px solid #8886}summary{cursor:pointer}code{font-size:.9em}</style>
 <h1>{{.Workstream.Title}}</h1><aside><strong>{{.Reason}}</strong><br>This accepts the assignment, not the code. No approval or merge is implied.</aside>
 {{with .LastBuild.Reply}}<h2>Builder handoff</h2><pre>{{.}}</pre>{{end}}
-{{with .Results}}<h2>Saved results</h2>{{range .}}<details><summary>{{.ID}} · {{.Citation}}</summary><pre>{{.Text}}</pre></details>{{end}}{{end}}
+{{with .Results}}<h2>Saved results</h2>{{range .}}<details><summary>{{.ID}} · {{.Citation}}{{if .Stale}} · Stale — from an earlier round or before the latest steer{{end}}</summary><pre>{{.Text}}</pre></details>{{end}}{{end}}
 <h2>Recorded PRs</h2>{{range .PRs}}<p>{{.Repo}}#{{.Number}} · {{.State}}{{if .Draft}} · draft{{end}} · {{.Ownership}}<br>{{.Branch}} → {{.Base}}<br><code>{{.Head}}</code></p>{{end}}
 <h2>Review history</h2>
 {{range .Gates}}<h3>Round {{.Round}} · {{.Verdict}}</h3>{{template "attempt" .}}{{end}}

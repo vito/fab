@@ -614,13 +614,8 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
-	// A steer (even during Build) or a return to Build can supersede
-	// earlier results. Look beyond the recent activity window.
 	var resultsSince string
-	err = s.st.db.QueryRowContext(ctx, `SELECT coalesce((SELECT at FROM feed WHERE ws = ? AND (
-		(type = 'step' AND json_extract(data, '$.kind') = 'steer') OR
-		(type = 'transition' AND json_extract(data, '$.to') = 'build' AND json_extract(data, '$.from') != 'intake')
-	) ORDER BY seq DESC LIMIT 1), '')`, id).Scan(&resultsSince)
+	err = s.st.db.QueryRowContext(ctx, resultsSinceSQL, id).Scan(&resultsSince)
 	if err != nil {
 		storeError(w, err)
 		return

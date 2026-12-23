@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 )
@@ -51,7 +52,7 @@ func (r *Runner) upgradeTarget(ctx context.Context, ws, expected string) (*upgra
 	if len(w.WaitingOn) > 0 || w.Phase == "build" {
 		return nil, errors.New("build in progress or paused; finish and push first")
 	}
-	t, err := r.idleTarget(ctx, ws, c, info)
+	t, err := r.idleTarget(ctx, ws, c, info, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +68,7 @@ func (r *Runner) upgradeTarget(ctx context.Context, ws, expected string) (*upgra
 	return t, nil
 }
 
-func (r *Runner) idleTarget(ctx context.Context, ws string, c *Client, info HolderInfo) (*upgradeTarget, error) {
+func (r *Runner) idleTarget(ctx context.Context, ws string, c *Client, info HolderInfo, finishRoster []StateAgent) (*upgradeTarget, error) {
 	if err := r.upgradeQuiet(ctx, ws, c, info); err != nil {
 		return nil, err
 	}
@@ -89,7 +90,7 @@ func (r *Runner) idleTarget(ctx context.Context, ws string, c *Client, info Hold
 		}
 		t.agents = append(t.agents, a)
 	}
-	return t, t.checkIdle(ctx)
+	return t, t.checkIdle(ctx, finishRoster)
 }
 
 // Ordinary release leaves STOPPED and LOST rows in the ledger. Only
@@ -138,7 +139,7 @@ func (r *Runner) upgradeQuiet(ctx context.Context, ws string, c *Client, info Ho
 	return nil
 }
 
-func (t *upgradeTarget) checkIdle(ctx context.Context) error {
+func (t *upgradeTarget) checkIdle(ctx context.Context, finishRoster []StateAgent) error {
 	// Only IDLE guarantees both a completed turn and an empty mailbox.
 	// In particular FAILED can have queued messages and STOPPED can restart.
 	for _, a := range t.agents {
@@ -146,10 +147,16 @@ func (t *upgradeTarget) checkIdle(ctx context.Context) error {
 		if err := t.client.Query(ctx, `query($h: String!) { agent(handle: $h) { state } }`, map[string]any{"h": a.Handle}, &data); err != nil {
 			return fmt.Errorf("cannot check %s %s: %w", a.Role, a.Handle, err)
 		}
-		// The reviewer stops its temporary agents after collecting their
-		// responses. Check live even for these: a new send restarts one.
-		if a.Role == "gate" && data.Agent.State == "STOPPED" {
-			continue
+		// Check live even for temporary reviewers and replaced agents: a
+		// new send restarts them. Only Finish supplies a current roster;
+		// Upgrade still needs an idle workspace for every builder.
+		if data.Agent.State == "STOPPED" {
+			replaced := len(finishRoster) > 0 && !slices.ContainsFunc(finishRoster, func(active StateAgent) bool {
+				return active.Handle == a.Handle
+			})
+			if a.Role == "gate" || replaced {
+				continue
+			}
 		}
 		if data.Agent.State != "IDLE" {
 			return fmt.Errorf("%s %s is not idle (%s); finish any pending messages first", a.Role, a.Handle, data.Agent.State)
@@ -366,7 +373,7 @@ func (r *Runner) upgradeSession(ctx context.Context, ws, expected string) (strin
 		}
 	}
 	// Saving a long conversation can take time. Check again at release.
-	if err := t.checkIdle(check); err != nil {
+	if err := t.checkIdle(check, nil); err != nil {
 		return "", err
 	}
 	if err := r.upgradeQuiet(check, ws, t.client, t.info); err != nil {

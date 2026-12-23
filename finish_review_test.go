@@ -17,6 +17,11 @@ import (
 // usable as a disposable UI fixture with the installed factory.
 func seedParkedReview(t *testing.T, st *Store, id string, count int, draft bool) Question {
 	t.Helper()
+	return seedGateQuestion(t, st, id, count, draft, "gate-incomplete")
+}
+
+func seedGateQuestion(t *testing.T, st *Store, id string, count int, draft bool, kind string) Question {
+	t.Helper()
 	ctx := t.Context()
 	w, ev, err := st.CreateWorkstream(ctx, Workstream{ID: id, Title: "Restack the export changes", Repo: "sample/atlas", Base: "main"})
 	if err != nil {
@@ -64,6 +69,15 @@ func seedParkedReview(t *testing.T, st *Store, id string, count int, draft bool)
 	state["lastBuild"] = map[string]any{"round": 1, "head": tip.Head, "reply": reply}
 	state["round"] = map[string]int{"build": 1, "gate": 1}
 	state["incomplete"] = json.RawMessage(`[{"round":1,"head":"` + pulls[count-1].Head + `","verdict":"INCOMPLETE","report":"Partial review: one finder stopped","review":{"run":"partial","complete":false,"answered":1,"missing":["second"],"findings":[{"number":1,"path":"export.go","line":42,"section":"IMPORTANT","severity":"IMPORTANT","claim":"Empty exports overwrite existing files","worth":"data loss","fix":"check first","fixKind":"change","evidence":"write()","reproduction":"Export twice","anchored":true,"causedByChange":true,"finders":["first"],"sources":[1]}]}}]`)
+	if kind == "gate-cap" {
+		q = QuestionSpec{ID: "Q-1", Kind: kind, Text: "Gate round 3: BLOCK. IMPORTANT: Empty exports overwrite existing files", Options: []string{"Keep fixing", "Mark ready anyway", "Leave as draft", "Abandon"}, Recommended: "Keep fixing", Design: true}
+		block := demoGate{Round: 3, Head: tip.Head, Verdict: "BLOCK", Report: q.Text,
+			Review: json.RawMessage(`{"complete":true,"findings":[{"number":1,"path":"export.go","line":42,"section":"IMPORTANT","claim":"Empty exports overwrite existing files"}]}`)}
+		state["round"] = map[string]int{"build": 3, "gate": 3, "kickbacks": 2}
+		state["lastGate"] = block
+		state["gates"] = []demoGate{block}
+		delete(state, "incomplete")
+	}
 	state["questions"] = []QuestionSpec{q}
 	state["asked"] = 1
 	raw, err := json.Marshal(state)
@@ -83,6 +97,47 @@ func seedParkedReview(t *testing.T, st *Store, id string, count int, draft bool)
 		t.Fatal(qs, err)
 	}
 	return qs[0]
+}
+
+func TestFinishAfterBuilderReplacement(t *testing.T) {
+	const ws = "atlas/replaced"
+	const current = "builder-" + ws
+	e := newFakeGQL(t, DemoFactory{})
+	r, ctx := newTestRunner(t, e)
+	q := seedParkedReview(t, r.Store, ws, 1, true)
+	if _, err := e.Session(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	// Retry replaced the stopped builder in state, not in the ledger.
+	if _, err := r.Store.db.Exec(`INSERT INTO agents(handle,ws,role,state,created_at,updated_at)
+		VALUES('original',?,'builder','STOPPED',?2,?2)`, ws, now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Store.db.Exec(`UPDATE agents SET state='IDLE' WHERE handle=?`, current); err != nil {
+		t.Fatal(err)
+	}
+	finish := func() error { return r.finishReview(ctx, ws, q.Key, q.Instance) }
+	for _, h := range []string{"original", current} {
+		e.agents["original"], e.agents[current] = "STOPPED", "IDLE"
+		e.agents[h] = "RUNNING" // a new send can restart even the old handle
+		if err := finish(); err == nil || !strings.Contains(err.Error(), h+" is not idle (RUNNING)") {
+			t.Fatalf("live %s not checked: %v", h, err)
+		}
+	}
+	e.agents[current] = "STOPPED"
+	if err := finish(); err == nil || !strings.Contains(err.Error(), current+" is not idle (STOPPED)") {
+		t.Fatalf("only replaced builders may be stopped: %v", err)
+	}
+	e.agents[current] = "IDLE"
+	if _, err := r.upgradeTarget(ctx, ws, ""); err == nil || !strings.Contains(err.Error(), "original is not idle (STOPPED)") {
+		t.Fatalf("Upgrade must still require IDLE: %v", err)
+	}
+	if err := finish(); err != nil {
+		t.Fatal(err)
+	}
+	if phaseOf(t, r, ws) != "done" {
+		t.Fatal("stopped predecessor blocked completion")
+	}
 }
 
 func TestFinishReviewGuards(t *testing.T) {
@@ -121,6 +176,31 @@ func TestFinishReviewGuards(t *testing.T) {
 	}
 }
 
+func TestFinishReviewAnnotatedAnswer(t *testing.T) {
+	for _, kind := range []string{"gate-incomplete", "gate-cap"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx := t.Context()
+			st := openTestStore(t)
+			q := seedGateQuestion(t, st, "atlas/answer", 1, true, kind)
+			srv := httptest.NewServer(Handler(st, &Runner{Store: st}))
+			defer srv.Close()
+			path := "/v1/questions/" + url.PathEscape(q.ID) + "/answer"
+			for _, answer := range []string{finishChoice + "\n\nReview separately", "\n FINISH without review \r\nLater"} {
+				call(t, srv, "POST", path, map[string]string{"answer": answer}, 400, nil)
+			}
+			if pending, err := st.PendingEvents(ctx, q.WS); err != nil || len(pending) != 0 {
+				t.Fatal(pending, err)
+			}
+			// The phrase in guidance isn't the selected action.
+			choice := "Rerun the gate"
+			if kind == "gate-cap" {
+				choice = "Keep fixing"
+			}
+			call(t, srv, "POST", path, map[string]string{"answer": choice + "\n" + finishChoice}, 200, nil)
+		})
+	}
+}
+
 func TestFinishReviewPriorBlock(t *testing.T) {
 	const ws = "atlas/blocked"
 	ctx := t.Context()
@@ -148,6 +228,51 @@ func TestFinishReviewPriorBlock(t *testing.T) {
 				t.Fatalf("missing %q: %s", want, text)
 			}
 		}
+	}
+}
+
+func TestFinishReviewStaleResults(t *testing.T) {
+	for _, boundary := range []string{"kick-back", "steer"} {
+		t.Run(boundary, func(t *testing.T) {
+			ctx := t.Context()
+			st := openTestStore(t)
+			const ws = "atlas/recheck"
+			q := seedParkedReview(t, st, ws, 1, true)
+			old, _, err := st.Note(ctx, ws+"/checks")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if boundary == "kick-back" {
+				err = st.AddFeed(ctx, ws, "transition", Transition{From: "gate", To: "build"})
+			} else {
+				err = st.AddFeed(ctx, ws, "step", map[string]string{"kind": "steer"})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.PutNote(ctx, NoteInput{ID: ws + "/heads", Kind: "RESULT", Text: "Rechecked"}); err != nil {
+				t.Fatal(err)
+			}
+			r := &Runner{Store: st, Factory: DemoFactory{}}
+			if err := r.finishReview(ctx, ws, q.Key, q.Instance); err != nil {
+				t.Fatal(err)
+			}
+			rep, err := st.finalReport(ctx, ws, "")
+			if err != nil || rep == nil || !slices.Contains(rep.Result.Evidence, old.Citation) {
+				t.Fatal(rep, err)
+			}
+			srv := httptest.NewServer(Handler(st, r))
+			defer srv.Close()
+			resp, err := http.Get(srv.URL + rep.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			body, _ := io.ReadAll(resp.Body)
+			if !strings.Contains(string(body), old.ID+" · "+old.Citation+" · Stale") || strings.Count(string(body), "Stale") != 1 || !strings.Contains(string(body), "Rechecked") {
+				t.Fatalf("expected only earlier checks marked stale: %s", body)
+			}
+		})
 	}
 }
 

@@ -21,8 +21,7 @@ var (
 // The old answer endpoint (including option letters and annotations) must
 // not offer a back door around review of a stack or blocking questions.
 func abandons(q Question, answer string) bool {
-	first, _, _ := strings.Cut(strings.TrimSpace(answer), "\n")
-	a := strings.TrimSpace(first)
+	a := answerChoice(answer)
 	switch q.Kind {
 	case "dispatch-lost":
 		// Require the explicit option, but allow a note on the next line.

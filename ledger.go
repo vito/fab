@@ -1325,6 +1325,12 @@ func (s *Store) answerExpected(ctx context.Context, id, answer string, expected 
 	return q, ev, tx.Commit()
 }
 
+// Match optionIndex in the factory: later lines are guidance, not the choice.
+func answerChoice(answer string) string {
+	first, _, _ := strings.Cut(strings.TrimSpace(answer), "\n")
+	return strings.TrimSpace(first)
+}
+
 func answerQuestion(ctx context.Context, tx *sql.Tx, ws, key, answer string, expected *int64, action map[string]any) (Question, Event, error) {
 	q, err := scanQ(tx.QueryRowContext(ctx, `SELECT `+qCols+` FROM questions WHERE ws = ? AND key = ?`, ws, key))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1342,7 +1348,7 @@ func answerQuestion(ctx context.Context, tx *sql.Tx, ws, key, answer string, exp
 	if q.Kind == "dispatch-lost" && !retire && answer != "Retry" {
 		return q, Event{}, errDispatchChoice
 	}
-	if (q.Kind == "gate-cap" || q.Kind == "gate-incomplete") && strings.EqualFold(strings.TrimSpace(answer), finishChoice) && action["kind"] != finishEvent {
+	if (q.Kind == "gate-cap" || q.Kind == "gate-incomplete") && strings.EqualFold(answerChoice(answer), finishChoice) && action["kind"] != finishEvent {
 		return q, Event{}, errConfirmFinish
 	}
 	if retire != (action["kind"] == "abandon") {
