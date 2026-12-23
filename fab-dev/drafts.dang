@@ -511,8 +511,30 @@ let checkLedger(source: Workspace!, cases: String!): Void {
   null
 }
 
+let checkLongStack(f: Dagger.Factory!, start: String!): Void {
+  let numbers = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+  let pulls = numbers.map { n, i =>
+    {{repo: "vito/fab", headRepo: "vito/fab", number: n, state: "OPEN",
+      assigned: true, ownership: "external", descriptionPolicy: "preserve",
+      branch: `layer-${n}`, base: if (i == 0) { "main" } else { `layer-${i}` },
+      pinnedHead: `old${n}`, pushedHead: `h${n}`, head: `h${n}`, baseOid: `h${i}`}}
+  }
+  let inventory = start.replace(`"prs":[]`, `"prs":${JSON.encode(pulls)}`)
+  let observed = JSON.encode({{builderState: "IDLE", handoff: "verified stack", pulls}})
+  let settled = stepOf(f, inventory, settledEv(builderH), observed)
+  let r = parsed(settled)
+  assert(message: r.state.failure.error ?? "expected Gate") { r.state.workstream.phase == "gate" and r.again and r.state.lastBuild.head == "h11" }
+  let reviewed = nextState(stepOf(f, nextState(settled), ev("tick"), gateSaid("h11", passReport)))
+  let s: {{lastGate: {{branches: [String!]!, snapshot: [{{number: Int!}}!]!}}!}}! = JSON.decode(reviewed)
+  assert { s.lastGate.branches == pulls.map { p => p.branch } and s.lastGate.snapshot.map { l => l.number } == numbers }
+
+  let missing = parsed(stepOf(f, inventory, settledEv(builderH), observed.replace(`"baseOid":"h0"`, `"baseOid":""`)))
+  assert { missing.state.failure.phase == "build" and missing.state.failure.error == "Missing PR head, base branch or base commit." }
+}
+
 let checkHandoff(f: Dagger.Factory!): Void {
   let start = nextState(stepOf(f, ws0, ev("created"), JSON.encode({{spawned: builderH}})))
+  checkLongStack(f, start)
   let missing = parsed(stepOf(f, start, settledEv(builderH), submittedPR("no PR", "h1")))
   assert { missing.state.workstream.phase == "failed" and missing.state.prs.isEmpty and missing.sends.isEmpty }
   let low = `{"repo":"vito/fab","headRepo":"vito/fab","branch":"low","base":"main","baseOid":"b","head":"a","number":1,"state":"OPEN","createdHere":true,"lastReviewedHead":"a"}`
