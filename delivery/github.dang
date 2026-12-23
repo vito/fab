@@ -159,10 +159,38 @@ let resolveRefs(c: Container!, p: Remote!): Remote! {
   p
 }
 
-let verifyOpen(c: Container!, prs: [Remote!]!): [Remote!]! {
+# Compare immutable commits, not branch names or the cached PR resource.
+# Page two omits the file patches; even a one-commit range has the header.
+let mergeBase(c: Container!, base: String!, head: String!): String! {
+  let sha = run(c.withEnvVariable("RANGE", `${base}...${head}`), '''
+    gh api "repos/$REPO/compare/$RANGE?per_page=1&page=2" --jq '.merge_base_commit.sha // empty'
+  ''')
+  if (!sha.containsMatch(`^[0-9a-f]{40}$`)) { raise `Cannot verify merge base for ${base}...${head}. Check the refs before Retry.` }
+  sha
+}
+
+# Check both the bottom PR and the aggregate stack range. A commit
+# reachable only through the upper layer can also land upstream.
+let matchingBases(c: Container!, bases: [String!]!, live: String!, heads: [String!]!): [String!]! {
+  let candidates = bases.uniq.reject { b => b == "" or b == live }
+  if (candidates.isEmpty or live == "" or heads.isEmpty) { return [] }
+  heads.uniq.each { head =>
+    let fork = mergeBase(c, live, head)
+    candidates = candidates.filter { b => mergeBase(c, b, head) == fork }
+  }
+  candidates
+}
+
+let verifyOpen(c: Container!, prs: [Remote!]!, root: Int): [Remote!]! {
   prs.map { p =>
     let live = readPR(c, p)
-    if (live.author != p.author or live.baseOid != p.baseOid or p.baseOid == "") { raise "stack changed before publication" }
+    if (live.author != p.author) { raise `Author changed on ${p.branch}. Verify assignment before Retry.` }
+    if (p.baseOid == "" or live.baseOid != p.baseOid) {
+      if (root == null or root != p.number) { raise `Stack base ${p.base} moved before publication. Steer to inspect the stack.` }
+      if (matchingBases(c, [p.baseOid], live.baseOid, [p.head, prs.takeLast[0]!.head]).isEmpty) {
+        raise `The merge base with ${p.base} changed before publication. Steer for a fresh review.`
+      }
+    }
     live
   }
 }

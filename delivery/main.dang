@@ -40,7 +40,7 @@ type Delivery {
   let repository: String! = ""
   let pushRepo: String! = ""
   let origin: GitRepository = null
-  let plumbing = ["workstream", "agent", "reportTools", "observe", "linkStack", "confirmation", "recover", "publish"]
+  let plumbing = ["workstream", "agent", "reportTools", "observe", "equivalentBases", "linkStack", "confirmation", "recover", "publish"]
 
   new(
     workstream: String!,
@@ -321,19 +321,23 @@ type Delivery {
     JSON.encode(readPR(cli, p, false))
   }
 
-  linkStack(snapshot: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+  equivalentBases(bases: [String!]!, live: String!, heads: [String!]!): [String!]! {
+    matchingBases(cli, bases, live, heads)
+  }
+
+  linkStack(snapshot: String!, root: Int = null): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let prs: [Remote!]! = JSON.decode(snapshot)
     let c = cli
     let actor = currentActor(c)
     let urls = prs.map { p => p.url! }.join(" ")
     prs.each { p => authorize(p, actor, "link in stack", Random.string, urls) }
-    verifyOpen(c, prs)
+    verifyOpen(c, prs, root)
     run(c.withEnvVariable("BASE", prs[0]!.base).withEnvVariable("URLS", urls), linkScript)
   }
 
   # One idempotent delivery effect. Read back before acknowledging, and
   # skip a completed effect if the step receipt was lost.
-  publish(snapshot: String!, number: Int!, footer: String = null, ready: Boolean! = false): String! @cache(policy: FunctionCachePolicy.NEVER) {
+  publish(snapshot: String!, number: Int!, footer: String = null, ready: Boolean! = false, root: Int = null): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let prs: [Remote!]! = JSON.decode(snapshot)
     let p = prs.find { pr => pr.number == number }!
     let c = cli.withEnvVariable("NUM", toString(number))
@@ -349,7 +353,7 @@ type Delivery {
       let kind = if (ready) { "mark ready" } else { "refresh footer" }
       authorize(p, actor, kind, Random.string, "after review")
     }
-    let fresh = verifyOpen(c, prs).find { x => x.number == number }!
+    let fresh = verifyOpen(c, prs, root).find { x => x.number == number }!
     if (fresh.author != p.author or fresh.body != p.body or fresh.draft != p.draft) { raise "PR changed before publication" }
     if (!writing) { return JSON.encode(fresh) }
     if (ready) {

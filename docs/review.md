@@ -6,12 +6,13 @@ The gate reviews the pushed change against the brief and scoped decisions.
 Look at the verdict for the current head, not just the number of findings.
 
 - **PASS** means no in-scope merge blocker was found. Deliver checks the
-  reviewed PR numbers, head repositories, branches, bases and SHAs before
-  updating managed footers and marking eligible drafts ready. This does not
-  wait for GitHub CI. If the base advances before publication, steer for
-  re-review without another push. Once delivery has completed, a later
-  base advance alone doesn't trigger review on a metadata-only handoff.
-  A replaced or reverted head needs inspection, not a readiness override.
+  reviewed PR identities, head commits and target branches before updating
+  managed footers and marking eligible drafts ready. This does not wait for
+  GitHub CI. The outside target branch can advance while Gate is queued,
+  during review or during publication if the merge base with the PR head
+  (and stack tip) stays the same. The verdict still records the original
+  snapshot. Every layer's head must match exactly. A changed head, retarget
+  or changed merge base needs inspection, not a readiness override.
 - **BLOCK** means at least one in-scope IMPORTANT defect: evidence is
   reproducible or near-certain and the impact warrants holding the merge.
   Fab sends the first two blocks back for repairs automatically. After
@@ -42,8 +43,8 @@ Gate reviews the actual PRs as one chain, not one run per PR:
 - **Incremental fix on an external PR:** reviews
   `pinnedHead..currentHead` with the full PR tree checked out in the reviewer
   workspace for context, so Fab gates the new fix without re-reviewing
-  pre-existing lines. Rechecking the same fix after the base advances
-  repeats that range, not the whole external PR.
+  pre-existing lines. A blocker recheck on the same fix keeps that range,
+  even if the upstream tip has advanced.
 - **Partial stack edit (e.g., layers 2–3 of 3):** reviews
   `unchangedBelowHead..top`, omitting untouched lower layers from the diff
   range and layer list unless needed to recheck a blocker or cover a draft

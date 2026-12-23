@@ -1505,6 +1505,7 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
   let advanced = fixture.file("/advanced").contents.trimSpace
   let followup = fixture.file("/followup").contents.trimSpace
   let gh = container.from("alpine:3.22").withExec(["apk", "add", "git", "jq"])
+    .withDirectory("/history", fixture.directory("/src/.git"))
     .withMountedCache("/changes", cacheVolume("push-" + Random.string))
     .withEnvVariable("ADVANCED", advanced)
     .withEnvVariable("PR_BASE", base)
@@ -1517,6 +1518,9 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
       head=$(git ls-remote http://x-access-token:fixture@fixture:8080/cgi-bin/git/vito/dagger.git refs/heads/$branch | cut -f1)
       case "$1 $2" in
         'api user') echo operator ;;
+        'api repos/dagger/dagger/compare/'*)
+          range=${2##*/}; range=${range%%\?*}
+          git --git-dir=/history merge-base "${range%...*}" "${range#*...}" ;;
         'api repos/dagger/dagger/pulls/7')
           change=${CHANGE:-none}
           patch='{}'
@@ -1556,18 +1560,19 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
   let ff = tools(gh.withEnvVariable("CHANGE", "metadata")).push(branch: br, ws: repo.ref(forward).asWorkspace)
   assert(message: ff) { ff.contains("FAST_FORWARD") and ff.contains(pinned) and ff.contains(forward) and remoteRef(br) == forward }
   let pushed = tool.observe(`{"repo":"dagger/dagger","headRepo":"vito/dagger","number":7,"branch":"${br}","assigned":true}`).replace(advanced, base)
-  # Re-review the external delta after upstream movement. Resolve the
-  # comparison against actual history: v1 belongs to the author, v2 to us.
+  # Resolve the external delta against actual history: v1 belongs to
+  # the author, v2 to us. Upstream progress leaves that range intact.
   let initial = pushed.replace(forward, pinned).trimSuffix("}") + `,"ownership":"external"}`
   let seeded = nextState(stepOf(f, ws0.trimSuffix("}") + `,"prs":[${initial}]}`, ev("created"), JSON.encode({{spawned: builderH}})))
   let first = nextState(stepOf(f, seeded, receiptEvent("push", initial, pushed, forward), submittedPR("fixed", forward)))
   let passed = nextState(stepOf(f, first, ev("tick"), gateSaid(forward, passReport)))
-  let moved = pushed.replace(base, advanced)
-  let drift = nextState(stepOf(f, passed, ev("tick"), `{"pulls":[${moved}]}`))
-  let again = nextState(stepOf(f, drift, steerEv("Recheck"), none))
-  let recheck = nextState(stepOf(f, again, settledEv(builderH), `{"builderState":"IDLE","handoff":"rechecked","pulls":[${moved}]}`))
-  let scope: {{baseOverride: String!, since: String!, layers: [{{head: String!}}!]!}}! = JSON.decode(f.gateScope(recheck))
-  assert { scope.since == "" and scope.baseOverride == pinned and phaseOf(recheck) == "gate" }
+  let scope: {{baseOverride: String!, since: String!, layers: [{{head: String!}}!]!}}! = JSON.decode(f.gateScope(first, gh))
+  assert { scope.since == "" and scope.baseOverride == pinned }
+  let verified = f.deliverWith(passed, gh)
+  assert(message: verified) { parsed(verified).state.synced == 1 and parsed(verified).state.workstream.phase == "done" }
+  # Same PR, head and branch, but the base now contains v1.
+  let drift = f.deliverWith(passed, gh.withEnvVariable("ADVANCED", pinned))
+  assert { parsed(drift).state.failure!.error.contains("merge base") }
   let head = repo.ref(scope.layers[0]!.head)
   let fork = head.commonAncestor(repo.ref(scope.baseOverride))
   let patch = head.targetCommit.changes(against: fork.targetCommit).asPatch.contents

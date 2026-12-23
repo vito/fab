@@ -114,6 +114,9 @@ type Pull {
   """
   head: String! = ""
   baseOid: String! = ""
+  # Other upstream tips verified against the current heads on this read.
+  # Not part of the historical Layer or a push receipt.
+  equivalentBases: [String!]! = []
   author: String! = ""
   createdHere: Boolean! = false
   rewritten: Boolean! = false

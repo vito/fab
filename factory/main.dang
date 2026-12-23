@@ -508,7 +508,10 @@ type Factory {
   }
 
   let observeHandoff(s: State!, o: Observed!, gh: Container = null): Observed! {
-    if (o.builderState == "IDLE") { o.pulls = readPulls(s, gh) }
+    if (o.builderState == "IDLE") {
+      let live = readPulls(s, gh)
+      o.pulls = compareUpstream(s, live, activeLayers(withPulls(s, live)), gh)
+    }
     o
   }
 
@@ -944,13 +947,55 @@ type Factory {
     {{state: s, problem}}
   }
 
+  # Compare only the outside target, against the actual pin and any
+  # earlier review needed for a partial stack. Old snapshots need no
+  # migration: the two immutable endpoints suffice to recover the fork.
+  let compareUpstream(s: State!, live: [Pull!]!, snapshot: [Layer!]!, gh: Container): [Pull!]! {
+    if (snapshot.isEmpty) { return live }
+    let root = snapshot[0]!
+    let p = live.find { x => x.number == root.number }
+    if (p == null or p.state != "OPEN" or p.base != root.base or p.head != root.head) { return live }
+    let bases = [root.baseOid]
+    let last = s.lastGate.snapshot[0]
+    if (last != null and last.number == p.number and last.base == p.base) { bases += [last.baseOid] }
+    let prior = gatesOf(s).reverse.find { g =>
+      let l = g.snapshot[0]
+      l != null and l.number == p.number and l.base == p.base and l.head == p.head and coversBranch(g, p.branch)
+    }
+    if (prior != null) { bases += [prior.snapshot[0]!.baseOid] }
+    bases = bases.uniq.reject { b => b == "" or b == p.baseOid }
+    if (bases.isEmpty) { return live }
+    let heads = [root.head, snapshot.takeLast[0]!.head].uniq
+    let matches = github(s, gh).equivalentBases(bases, p.baseOid, heads)
+    live.map { x =>
+      if (x.number == root.number) { x.equivalentBases = matches }
+      x
+    }
+  }
+
   let refreshPulls(s: State!, work: String!, gh: Container = null): State! {
     let latest = readPulls(s, gh)
+    let pinned = work == "gate" and !s.workstream.reviewOnly
+    if (pinned) { latest = compareUpstream(s, latest, activeLayers(s), gh) }
     if (s.workstream.phase == "intake" or work == "gate" or work == "kickback") {
-      let moved = changedPull(s, latest, work == "gate" and !s.workstream.reviewOnly)
+      let moved = changedPull(s, latest, pinned)
       if (moved != null) {
         let since = if (s.workstream.phase == "intake") { "intake" } else { "Gate handoff" }
-        raise `${moved.branch} moved since ${since}. Steer to inspect the new head.`
+        let old = activeLayers(s).find { l => l.number == moved.number }
+        let reason = if (old == null) { "head" } else { revisionDrift(old, moved) }
+        raise `${moved.branch} (${moved.state}): ${reason} moved since ${since}. Steer to inspect the PR.`
+      }
+    }
+    # Review the handoff commit, including on an interrupted Gate retry.
+    # Keep the original comparison evidence and journal key with that pin.
+    if (pinned) {
+      let root = orderedActivePulls(s)[0]
+      latest = latest.map { p =>
+        if (root != null and root.number == p.number and p.state == "OPEN" and root.base == p.base) {
+          p.baseOid = root.baseOid
+          p.equivalentBases = root.equivalentBases
+        }
+        p
       }
     }
     withPulls(s, latest)
@@ -965,6 +1010,10 @@ type Factory {
 
   let observeDeliver(s: State!, prov: Provenance!, gh: Container = null): Observed! {
     let live = readPulls(s, gh) rescue { err: Error! => return Observed(pollError: plain(err.message)) }
+    let snapshot = if (s.publication == "No code changes") { activeLayers(s) } else { s.lastGate.snapshot ?? [] }
+    if (s.synced < s.round.gate and s.mergedBefore == "") {
+      live = compareUpstream(s, live, snapshot, gh)
+    }
     let problem = drift(s, live)
     if (problem != "") { return Observed(pulls: live) }
     if (live.any { p => p.state == "CLOSED" }) { return Observed(pulls: live) }
@@ -976,11 +1025,18 @@ type Factory {
         verifyHistory(activeLayers(view), open.map { p => repoFor(view, p.headRepo).ref(p.head) })
       }
     } else if (s.mergedBefore == "" and s.synced < s.round.gate and gate != null and !open.isEmpty) {
+      let root = snapshot[0]!.number
       let eligible = open.filter { p => publicationTarget(p) }
+      # The readback can itself observe a newer base. Check it against
+      # the same historical snapshot before acknowledging the effect.
+      let published(after: Pull!): Observed! {
+        let updated = live.map { p => if (p.number == after.number) { after } else { p } }
+        return Observed(pulls: compareUpstream(s, updated, snapshot, gh), more: true)
+      }
       let uncovered = activeLayers(view).find { l => lacksCoverage(view, l) }
       if (uncovered != null) { raise `No review covers ${uncovered.branch} at ${uncovered.head}. Steer for review.` }
       if (s.stack == "" and open.length > 1 and open.any { p => p.createdHere } and open.all { p => p.createdHere or p.assigned == true }) {
-        let result = github(s, gh).linkStack(JSON.encode(open))
+        let result = github(s, gh).linkStack(JSON.encode(open), root: root)
         if (result != "linked" and result != "unsupported") { raise result }
         return Observed(pulls: live, stackLink: result, more: true)
       }
@@ -990,19 +1046,19 @@ type Factory {
       }
       if (managed != null) {
         let layer = gate.snapshot.find { l => l.number == managed.number }!
-        let text = footer(s, prov, layer)
+        let text = footer(view, prov, layer)
         if (view.stack == "unsupported" and layer.layer > 1) {
           text = `Depends on #${gate.snapshot[layer.layer - 2]!.number!}` + "\n\n" + text
         }
-        let after: Pull! = JSON.decode(github(s, gh).publish(JSON.encode(open), managed.number!, footer: text))
+        let after: Pull! = JSON.decode(github(s, gh).publish(snapshot: JSON.encode(open), root: root, number: managed.number!, footer: text))
         after.lastSyncedRound = gate.round
         after.lastSyncedHead = after.head
-        return Observed(pulls: live.map { p => if (p.number == after.number) { after } else { p } }, more: true)
+        return published(after)
       }
       let draft = eligible.find { p => p.draft }
       if (draft != null and (gate.verdict == "PASS" or s.publication == "Mark ready anyway")) {
-        let after: Pull! = JSON.decode(github(s, gh).publish(JSON.encode(open), draft.number!, ready: true))
-        return Observed(pulls: live.map { p => if (p.number == after.number) { after } else { p } }, more: true)
+        let after: Pull! = JSON.decode(github(s, gh).publish(snapshot: JSON.encode(open), root: root, number: draft.number!, ready: true))
+        return published(after)
       }
     }
     let o = Observed(pulls: live)

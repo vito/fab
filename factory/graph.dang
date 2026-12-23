@@ -40,8 +40,14 @@ let withPulls(s: State!, pulls: [Pull!]!): State! {
   s
 }
 
+# A lower PR's head is reviewed code. Only the outside target can move,
+# and only with evidence that it leaves the review range unchanged.
+let sameBase(oid: String!, root: Boolean!, p: Pull!): Boolean! {
+  oid != "" and p.baseOid != "" and (oid == p.baseOid or (root and p.equivalentBases.contains(oid)))
+}
+
 # Handoff accepts an advanced upstream ref, but not a different target or
-# head. After pinning, a queued Gate launch must still see the same pair.
+# head. A queued Gate must still see the same change.
 # GitHub can retarget the surviving stack when its parent merges.
 let changedPull(s: State!, live: [Pull!]!, pinned: Boolean!): Pull {
   # A merge may already have been observed on an earlier steer or edit.
@@ -52,7 +58,7 @@ let changedPull(s: State!, live: [Pull!]!, pinned: Boolean!): Pull {
       old.pushedHead != "" and old.pushedHead != p.head
     } else {
       let parentMerged = live.any { x => x.state == "MERGED" and x.branch == old.base and x.headRepo.toLower == old.repo.toLower }
-      p.state != "OPEN" or old.head != p.head or (!parentMerged and (old.base != p.base or (pinned and old.baseOid != p.baseOid)))
+      p.state != "OPEN" or old.head != p.head or (!parentMerged and (old.base != p.base or (pinned and !sameBase(old.baseOid, old.layer == 1, p))))
     }
   }
 }
@@ -69,12 +75,17 @@ let drift(s: State!, live: [Pull!]!): String! {
     }
     snapshot = g.snapshot
   }
+  let reason = ""
   let mismatch = snapshot.find { layer =>
     let p = live.find { x => x.number == layer.number } ?? s.prs.find { x => x.number == layer.number and x.state == "MERGED" }
-    p == null or p.repo.toLower != layer.repo.toLower or p.headRepo.toLower != layer.headRepo.toLower or p.branch != layer.branch or p.head != layer.head or p.base != layer.base or (p.state == "OPEN" and (layer.baseOid == "" or p.baseOid != layer.baseOid))
+    reason = revisionDrift(layer, p)
+    reason != ""
   }
-  if (mismatch != null or live.any { p => !snapshot.any { l => l.number == p.number } }) {
-    return "PR identity, head or base moved since Gate handoff. Steer to inspect the live PRs."
+  if (mismatch != null) {
+    return `${mismatch.branch}: ${reason} moved since Gate handoff. Steer to inspect the PR and request review.`
+  }
+  if (live.any { p => !snapshot.any { l => l.number == p.number } }) {
+    return "PR added since Gate handoff. Steer to inspect the stack."
   }
   ""
 }
@@ -249,15 +260,23 @@ let layerBaseChanged(s: State!, l: Layer!): Boolean! {
   p.priorBase != "" and p.priorBase != p.base
 }
 
-let sameRevision(old: Layer!, l: Layer!): Boolean! {
-  old.number == l.number and old.repo == l.repo and old.branch == l.branch and old.headRepo == l.headRepo and
-    old.base == l.base and old.baseOid == l.baseOid and old.head == l.head
+let revisionDrift(old: Layer!, p: Pull): String! {
+  if (p == null or p.number != old.number or p.repo.toLower != old.repo.toLower or p.headRepo.toLower != old.headRepo.toLower or p.branch != old.branch) { return "PR identity" }
+  if (p.head != old.head) { return "head" }
+  if (p.base != old.base) { return "target branch" }
+  if (p.state == "OPEN" and !sameBase(old.baseOid, old.layer == 1, p)) {
+    return if (old.layer == 1) { `merge base with ${old.base}` } else { `lower branch ${old.base}` }
+  }
+  ""
 }
 
 # A snapshot includes omitted PRs too; only a scoped layer was reviewed.
-let coveredBy(g: LastGate!, l: Layer!): Boolean! {
-  if (g.reviewOnly or g.review.emptyRange == true or g.deltaBase == g.head) { return false }
-  g.branches.contains(l.branch) and g.snapshot.any { old => sameRevision(old, l) }
+let coversBranch(g: LastGate!, branch: String!): Boolean! {
+  !g.reviewOnly and g.review.emptyRange != true and g.deltaBase != g.head and g.branches.contains(branch)
+}
+
+let coveredBy(g: LastGate!, p: Pull!): Boolean! {
+  coversBranch(g, p.branch) and g.snapshot.any { old => revisionDrift(old, p) == "" }
 }
 
 # Only layers eligible for a footer or promotion need publication coverage.
@@ -266,7 +285,8 @@ let publicationTarget(p: Pull!): Boolean! {
 }
 
 let lacksCoverage(s: State!, l: Layer!): Boolean! {
-  publicationTarget(latestPull(s, l.branch)!) and !gatesOf(s).any { g => coveredBy(g, l) }
+  let p = latestPull(s, l.branch)!
+  publicationTarget(p) and !gatesOf(s).any { g => coveredBy(g, p) }
 }
 
 let layerCommitsChanged(s: State!, l: Layer!): Boolean! {
@@ -295,7 +315,7 @@ let gateScopeOf(s: State!): GateScope! {
     gateFindings(g!).filter { f => f.section == "IMPORTANT" }.map { f => findingBranch(g!, f.layer) }
   } else { [] }
   let branches = ls.map { l => l.branch }
-  let unchanged = g != null and g.snapshot.length == ls.length and ls.all { l => sameRevision(g!.snapshot[l.layer - 1]!, l) }
+  let unchanged = g != null and g.snapshot.length == ls.length and ls.all { l => revisionDrift(g!.snapshot[l.layer - 1]!, latestPull(s, l.branch)) == "" }
   let recheck = blocked and unchanged
   let pending = g != null and g.verdict == "PASS" and s.synced < g.round and s.synced >= 0
 
@@ -309,7 +329,7 @@ let gateScopeOf(s: State!): GateScope! {
     firstChanged = 0
   }
   ls.each { l, i =>
-    let movedBase = pending and g!.snapshot.any { old => old.number == l.number and old.baseOid != l.baseOid }
+    let movedBase = pending and g!.snapshot.any { old => old.number == l.number and !sameBase(old.baseOid, old.layer == 1, latestPull(s, l.branch)!) }
     if (firstChanged == null and (layerCommitsChanged(s, l) or blockers.contains(l.branch) or movedBase)) { firstChanged = i }
   }
 
@@ -405,8 +425,9 @@ let effectiveBaseBranch(s: State!, scope: GateScope!): String! {
 # Changed stack boundaries or bases require the scoped review again.
 let comparisonHead(s: State!, scope: GateScope!, g: LastGate): String! {
   if (g == null or scope.mode == "skip" or scope.mode == "rebase" or (g.head == tipPull(s).head and g.verdict != "BLOCK")) { return "" }
-  let root = activeLayers(s)[0]
-  if (g.snapshot[0].base != root.base or g.snapshot[0].baseOid != root.baseOid) { return "" }
+  let root = orderedActivePulls(s)[0]
+  let old = g.snapshot[0]
+  if (old == null or root == null or old.number != root.number or old.base != root.base or !sameBase(old.baseOid, true, root)) { return "" }
   if (g.boundaries != scopeBoundaries(s, scope) or g.branches != scope.layers.map { l => l.branch }) { return "" }
   g.head
 }

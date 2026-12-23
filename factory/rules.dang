@@ -1743,7 +1743,8 @@ let footer(s: State!, p: Provenance!, layer: Layer!): String! {
   let count = (if (open == 0) { "no open findings" } else if (open == 1) { "1 open finding" } else { `${open} open findings` }) + (if (stack) { " in this pull request" } else { "" })
   lines += [`**Review gate round ${lg.round}: ${lg.verdict}**${scope} at ${short(lg.head)} · ${count}`, ""]
   if (partial and !lg.branches.contains(layer.branch)) {
-    let covered = earlier.reverse.find { g => coveredBy(g, layer) }!
+    let p = latestPull(s, layer.branch)!
+    let covered = earlier.reverse.find { g => coveredBy(g, p) }!
     lines += [`This layer was unchanged at ${short(layer.head)} since review in round ${covered.round}; it was not re-reviewed in this round.`, ""]
   }
   if (lg.verdict == "BLOCK" and s.publication == "Mark ready anyway") {

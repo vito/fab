@@ -106,7 +106,7 @@ This doesn't grant branch cleanup rights or waive confirmation for closes
 or edits to another author's PR. Don't use bulk adoption for this recovery.
 Then **Steer** to request a fresh handoff, including for a parked old
 delivery decision.
-Never treat an earlier gate verdict as approval for new heads or bases.
+Never treat an earlier gate verdict as approval for new heads or targets.
 
 If a draft creation is **unresolved**, Retry looks up the original receipt;
 it doesn't create another PR. Check GitHub for the exact repository, author,
@@ -116,8 +116,12 @@ Don't copy it onto another PR. An empty listing isn't proof of failure.
 
 Git confirms pushes. Review uses the open PR's repository and branch
 names, but resolves the commits from the branch refs themselves. A cached
-PR head or base SHA needs no intervention. If a ref actually moved after
-review or the PR was retargeted, **Steer** for inspection and a fresh
+PR head or base SHA needs no intervention. Neither does upstream progress
+that leaves the [review range](review.md) unchanged. If an older session
+failed Deliver solely because the target tip advanced, **Upgrade session**
+when quiet, then **Retry**. Deliver checks the live refs against the saved
+review without another handoff. If a PR head (including a lower layer),
+target branch or merge base changed, **Steer** for inspection and a fresh
 handoff. Don't repeat a push just because its receipt wasn't acknowledged.
 
 Deploy the updated runner before reopening held sessions: it stores the
