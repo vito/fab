@@ -268,7 +268,7 @@ test('a conversation shows, keeps and changes its model', async ({ browser, fab,
   // A refused save keeps the draft and what was really saved.
   await page.route('**/model', r => r.fulfill({ status: 409, json: { error: 'Already busy' } }), { times: 1 });
   await trigger.click();
-  await picker.fill('gemini-2.5-pro');
+  await picker.fill('gemini-2.5-flash');
   await picker.press('Enter');
   await page.getByText('Could not change the model: Already busy').waitFor();
   assert.match(await trigger.innerText(), /Claude Opus 4\.6\s+OpenRouter\s+High/);
