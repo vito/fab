@@ -197,8 +197,8 @@ severity. See [gate outcomes](docs/review.md) and the
   `factory:`, `ui:`, `notes:`, `fab-dev:`), then a short body that says why
   when it isn't obvious.
 - For PR delivery, push and open a draft with `openPullRequest` as soon as
-  a coherent change is worth sharing, before all tests necessarily pass.
-  Continue testing and repairing on that PR. Avoid placeholders and pushing
+  a coherent change is worth sharing, even if you are still testing.
+  Keep testing and repairing on that PR. Avoid placeholders and pushing
   after every commit. Use `updatePullRequest` to patch metadata. Only `closePullRequest`
   retires a PR; omission leaves it alone. On a kick-back, use `answerFinding` for
   that round, not historical reports. Fix material regressions from this

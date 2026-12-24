@@ -825,6 +825,21 @@ let checkFactoryFindingScope(f: Dagger.Factory!): String! {
     assert(message: repair) { repair.split("Fix the rule, not just the example").length == 2 }
     assert { repair.contains("invariant") and repair.contains("alternate path or ordering") and repair.contains("must remain unaffected") }
   }
+  # Each assignment gives the hosted CI rule once, even where a kick-back is
+  # part of a replacement's opening task or a retry.
+  let steer = parsed(stepOf(f, build, steerEv("Keep it short."), none)).sends[0]!.message
+  let crashed = nextState(stepOf(f, build, settledEv(builderH), JSON.encode({{
+    builderState: "FAILED",
+    builderError: "quota exceeded"
+  }})))
+  let plainRetry = parsed(stepOf(f, crashed, answerEv("Q-1", "Retry"), none)).sends[0]!.message
+  assert(message: plainRetry) { plainRetry.contains("quota exceeded") }
+  [initial, live, fresh, guided, resumed, replay, retried, plainRetry, steer].each { message =>
+    ["Don't look at hosted CI", "Never sleep or poll", "call submit(assignment:"].each { phrase =>
+      assert(message: `want "${phrase}" once in:\n${message}`) { message.split(phrase).length == 2 }
+    }
+  }
+  assert(message: initial) { !initial.contains("before all checks pass") }
   "scope: live and replacement builders get the same kick-back, not a new brief"
 }
 

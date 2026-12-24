@@ -83,8 +83,8 @@ type Delivery {
   }
 
   """
-  Submit the completed PR assignment, after all writes, checks and finding
-  answers. The same call whatever stage follows. Only submit if the
+  Submit the completed PR assignment, after all writes, your own checks and
+  finding answers. The same call whatever stage follows. Only submit if the
   objective is met. If a required write was denied or remains uncertain,
   stop and report the blocker instead. After a successful receipt, reply
   briefly and end your turn.
@@ -613,8 +613,8 @@ let deliveryGuide: String! = """
   Do not push or declare PRs for that outcome.
 
   Push and open a real draft as soon as a coherent change is worth sharing,
-  even before all checks pass. No empty placeholders or push per commit.
-  Continue testing and repairing on the same PR. Tools write immediately.
+  even if you are still testing. No empty placeholders or push per commit.
+  Keep testing and repairing on that PR. Tools write immediately.
   Use the scoped push tool for publication. The committer handles local Git
   history only; its post-rebase message about harvesting does not apply.
   Push directly to assigned branches (including ready PRs). For a rebase
