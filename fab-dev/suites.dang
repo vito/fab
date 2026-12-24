@@ -311,6 +311,8 @@ let probeNames: [String!]! = [
   "note-files",
   "upgrade-session",
   "change-model",
+  "compaction",
+  "no-compaction",
   "live-index",
 ]
 
@@ -443,6 +445,11 @@ let runProbe(source: Workspace!, name: String!): Void {
         .withExec(["python3", "-u", "fab-dev/change-model.py"], disableDaggerInDagger: true)
         .stdout)
     }
+    # Dagger compacts a builder twice in one turn; fab keeps and counts all of
+    # it. dagger/dagger#15639 adds this: use the release image once it's in one.
+    "compaction" => print(runCompactionProbe(source, "2a0cf70fdc42d6ec8aacc1313d4a8c79d882b202", true))
+    # The same turn on an engine that can't compact, or return compacted messages.
+    "no-compaction" => print(runCompactionProbe(source, null, false))
     # `fab index --once` lists this engine's archives and indexes them (not isolated).
     "live-index" => print(runLiveIndex(source))
     else => raise `no probe ${name}`
@@ -528,6 +535,28 @@ let runHolderSpawnsBuilder(source: Workspace!, engineRef: String): String! {
     .withExec(["sh", "-c", "printf '\\n[modules.factory.settings]\\ngithubToken = \"cmd://printf %s\"\\n' \"''\" >> dagger.toml"])
     .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
     .withExec(["fab", "probe", "--spawn"], disableDaggerInDagger: true)
+    .stdout
+}
+
+let runCompactionProbe(source: Workspace!, engineRef: String, compacts: Boolean!): String! {
+  let compactions = if (compacts) { "2" } else { "0" }
+  let provider = container.from("python:3.13-alpine")
+    .withFile("/probe.py", source.file("fab-dev/compaction.py"))
+    .withEnvVariable("COMPACTIONS", compactions)
+    .withEnvVariable("INSTANCE", Random.string)
+    .withExposedPort(8080)
+    .asService(args: ["python", "/probe.py", "provider"])
+  devClient(source, engineRef, provider: provider)
+    .withServiceBinding("provider", provider)
+    .withExec(["apk", "add", "git", "python3"])
+    .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
+    .withWorkdir("/fab")
+    .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
+    .withEnvVariable("FAB_HOME", "/tmp/compaction")
+    .withEnvVariable("COMPACTIONS", compactions)
+    .withEnvVariable("OPENAI_BASE_URL", "http://provider:8080/")
+    .withEnvVariable("OPENAI_API_KEY", "fixture")
+    .withExec(["python3", "-u", "fab-dev/compaction.py"], disableDaggerInDagger: true)
     .stdout
 }
 
