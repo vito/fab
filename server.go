@@ -74,6 +74,8 @@ func Handler(st *Store, r *Runner) http.Handler {
 	// A distinct path so a chief calling an older server cannot silently
 	// send just the text (the original endpoint ignores extra JSON fields).
 	mux.HandleFunc("POST /v1/workstreams/{ws}/steer/images", s.needRunner(s.steer))
+	mux.HandleFunc("POST /v1/notifications", s.needRunner(s.notify))
+	mux.HandleFunc("POST /v1/notifications/{id}/withdraw", s.needRunner(s.withdrawNotification))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/tick", s.needRunner(s.tick))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/adopt", s.needRunner(s.adopt))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/abandon", s.needRunner(s.abandon))
@@ -633,20 +635,26 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
+	notifications, err := s.st.Notifications(ctx, id)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"resultsSince": resultsSince,
-		"steers":       steers,
-		"task":         task,
-		"origin":       origins[id],
-		"parents":      parents,
-		"workstream":   ws,
-		"session":      session,
-		"state":        state,
-		"delivery":     delivery,
-		"agents":       agents,
-		"questions":    qs,
-		"reports":      reports,
-		"log":          conversationFeed(r, feed),
+		"resultsSince":  resultsSince,
+		"steers":        steers,
+		"notifications": notifications,
+		"task":          task,
+		"origin":        origins[id],
+		"parents":       parents,
+		"workstream":    ws,
+		"session":       session,
+		"state":         state,
+		"delivery":      delivery,
+		"agents":        agents,
+		"questions":     qs,
+		"reports":       reports,
+		"log":           conversationFeed(r, feed),
 		// Provenance: where links to traces go (null without a Cloud
 		// org), the workstream's sessions and their traces, and fab's own
 		// trace (what fab did from its own session, a message you sent).
@@ -1274,16 +1282,26 @@ func (s *server) answerNote(w http.ResponseWriter, r *http.Request) {
 // (ws:<id> is the workstream's scope). ?fold=decisions folds only the
 // decisions (the scope's, its ancestors' constraints, the answers its
 // work waited on elsewhere, and one-hop direct child decisions of its
-// blockedBy and context links): empty if none.
+// blockedBy and context links): empty if none. A workstream's own active
+// notifications come first, in full: builders and reviewers start with this
+// fold. ?fold=notifications is those alone, for a reporter.
 func (s *server) brief(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	b, err := s.st.Brief(r.Context(), BriefQuery{Scope: q.Get("scope"), Label: q.Get("label"), Decisions: q.Get("fold") == "decisions"})
+	out, err := s.st.OpeningNotifications(r.Context(), q.Get("scope"))
 	if err != nil {
 		storeError(w, err)
 		return
 	}
+	if fold := q.Get("fold"); fold != "notifications" {
+		b, err := s.st.Brief(r.Context(), BriefQuery{Scope: q.Get("scope"), Label: q.Get("label"), Decisions: fold == "decisions"})
+		if err != nil {
+			storeError(w, err)
+			return
+		}
+		out += b
+	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	io.WriteString(w, b)
+	io.WriteString(w, out)
 }
 
 func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {

@@ -27,6 +27,14 @@ sessions must reach the same engine.
   engine holding one can message the agent.
 - **`messages` / `tokenUsage`** are cached by the conversation's digest;
   `transcript` / `lastReply` aren't.
+- **Passive sends** (dagger/dagger#15633, after v1.0.0): `send(passive: true)`
+  joins the turn's next model step if there is one, and otherwise expires. It
+  never wakes an agent, extends a turn or waits out a pause. `delivery` blocks
+  until `STEERED` (in the model's context) or `EXPIRED`; read it with
+  `agent(handle:) { message(ref:) }`, which works after a fab restart. Only
+  `notify.go` uses it. v1.0.0 refuses the argument, so only agents spawned
+  later get a notification there. Check with `fab-dev/probes`' `notify` and
+  `notify-unsupported` cases.
 - **Compaction** (v1.0.1): before a request gets too large, Dagger replaces
   older messages with a summary. `messages` then returns only the active
   ones. Read `messages(includeCompacted: true)` instead: every original once,

@@ -29,7 +29,8 @@ curl -fsS "$api/brief?scope=fab&fold=decisions"
 - `GET /scopes` lists the tree with counts. `GET /notes?scope=fab` lists
   the subtree with blocking relationships and leverage. `GET /notes/{id}`
   reads one note. `GET /brief` returns plain text. Omit `fold=decisions`
-  for the full scoped brief.
+  for the full scoped brief. Either leads with the workstream's active
+  notifications; `fold=notifications` returns only those.
 - `POST /workstreams` creates work (201, `workstream`), e.g. the following
   body. `base` defaults to `main`. Pick an available path or the TASK to
   adopt. Optional `stages` lists those to run, by default
@@ -76,6 +77,15 @@ curl -fsS "$api/brief?scope=fab&fold=decisions"
   and `answer` with any annotation on this confirmation, not `/answer`.
 - `POST /workstreams/{ws}/steer` with `{"text":"Also test empty rows"}`
   changes the brief. A 202 acknowledges the event, not agent consumption.
+- `POST /notifications` with
+  `{"workstreams":["atlas/export"],"text":"Ignore the Cloud check failures"}`
+  gives their agents [context](workstreams.md#change-direction), starting
+  nothing. The 201 lists the new `notifications` and the finished workstreams
+  it `skipped`, with a `reason`. An unknown workstream is a 404 and all
+  finished a 409, recording nothing. Add `"replaces":<id>` to supersede an
+  active one of a single workstream, or `POST /notifications/{id}/withdraw`.
+  `GET /workstreams/{ws}` returns `notifications` newest first; `deliveries`
+  are the agents that have it in their context.
 - `POST /notes/{id}/answer` or `POST /questions/{id}/answer` with
   `{"answer":"…"}` answers a QUESTION note or factory question respectively.
   Use `GET /questions?open=1` for factory IDs. `GET /prompts` lists engine

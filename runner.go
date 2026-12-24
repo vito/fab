@@ -109,6 +109,9 @@ type Runner struct {
 	controls   sync.Map     // handle -> in-flight owner control; don't race Resume with Stop
 	sessionUse sync.Map     // workstream -> *sync.RWMutex; see sessionLock
 
+	notifyMu  sync.Mutex
+	notifying map[string]*notifyAgent // by handle (notify.go)
+
 	mu       sync.Mutex
 	kicks    map[string]chan struct{}
 	watching map[string]*watcher
@@ -932,6 +935,7 @@ func (r *Runner) poll() {
 		if changed {
 			r.publish()
 		}
+		r.deliverNotifications()
 	}
 }
 
