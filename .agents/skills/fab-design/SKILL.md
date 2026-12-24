@@ -81,7 +81,8 @@ How a phase reacts to an event:
 - **agent-settled** (builder, in build) requires a current `submit`
   report and checks the real PR chain before going to gate. A mutation is
   neither necessary nor sufficient. Without new code or unresolved Build
-  blockers, verify the PRs in Deliver without launching reviewers, recording
+  blockers, finish publishing a PASS that Deliver hadn't yet; otherwise
+  verify the PRs in Deliver without launching reviewers, recording
   a verdict or promoting a draft. For an agreed outcome without a PR, the
   builder can instead call `finishWithResults` with the assignment ID from
   its instructions, pinned RESULT evidence and a private final report.
@@ -99,8 +100,13 @@ How a phase reacts to an event:
   - BLOCK → two automatic repairs, then Keep fixing, Mark ready anyway,
     Leave as draft (when applicable), or Abandon through the preview.
   - Incomplete → retry; no completed finder → failed.
-- **tick in deliver** checks the entire snapshot before each publication
-  checkpoint, then polls for merge. It never pushes or creates a PR.
+- **tick in deliver** checks the entire chain once (`publicationDrift`), then
+  publishes one effect a step (`state.publishing`), each checking its own PR
+  and the heads below it. Then it polls for merge. It never pushes or
+  creates a PR. The outside target's tip is recorded, never compared.
+  - Something the review can't cover: known work (a retarget because the
+    parent merged, an adopted PR) goes back to gate; anyone else's change
+    asks the owner to accept what it shows (`askChange`).
   - Merged → done.
   - Closed unmerged → a question.
 - **steer** appends to the brief (the gate and the reporter read it), sends

@@ -130,7 +130,7 @@ This doesn't grant branch cleanup rights or waive confirmation for closes
 or edits to another author's PR. Don't use bulk adoption for this recovery.
 Then **Steer** to request a fresh handoff, including for a parked old
 delivery decision.
-Never treat an earlier gate verdict as approval for new heads or bases.
+Never treat an earlier gate verdict as approval for new heads or targets.
 
 If a draft creation is **unresolved**, Retry looks up the original receipt;
 it doesn't create another PR. Check GitHub for the exact repository, author,
@@ -140,9 +140,22 @@ Don't copy it onto another PR. An empty listing isn't proof of failure.
 
 Git confirms pushes. Review uses the open PR's repository and branch
 names, but resolves the commits from the branch refs themselves. A cached
-PR head or base SHA needs no intervention. If a ref actually moved after
-review or the PR was retargeted, **Steer** for inspection and a fresh
-handoff. Don't repeat a push just because its receipt wasn't acknowledged.
+PR head or base SHA needs no intervention, and neither does the target
+branch moving. If a head moved or the PR was retargeted after review, see
+[what Fab does about it](review.md#decide-on-delivery).
+Don't repeat a push just because its receipt wasn't acknowledged.
+
+Deliver reads the chain once, then makes one change per step and checks only
+the PR it is changing and the heads below it. If the response to a footer or
+ready write is lost, it reads the PR to see whether the write happened. Only
+if that fails too does it stop; **Retry** looks again and doesn't repeat a
+change that is already there.
+
+If a session from before this policy failed with "PR identity, head or base
+moved since Gate handoff", restart serve on the updated checkout, use
+**Upgrade session** when the workstream is quiet, then **Retry**. If only the
+target branch had moved, the recorded PASS is published without a builder or
+another review.
 
 Deploy the updated runner before reopening held sessions: it stores the
 Git result separately from PR readbacks. Existing receipts remain valid.
