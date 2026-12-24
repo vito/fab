@@ -25,6 +25,7 @@ import NoteCompletion as Paths
 import Prose exposing (prose)
 import Proposals
 import Related
+import Set exposing (Set)
 import Shared exposing (Shared)
 import Task
 import Time
@@ -129,11 +130,10 @@ emptyAnswer slot =
     Answer slot "" "" ""
 
 
--- Keep the position and last open question across detail refreshes: a
--- write can change Related to DECISION before the answer receipt arrives.
+-- Keep the last open question across refreshes: the note can become a
+-- DECISION before the answer receipt arrives.
 type alias Recorded =
-    { turn : Int
-    , question : Maybe Api.Note
+    { question : Maybe Api.Note
     , answer : Maybe Api.Note
     , interrupted : Maybe ( String, String ) -- question creation and submitted text
     , result : Maybe (Result Api.Error Api.Note)
@@ -142,9 +142,9 @@ type alias Recorded =
     }
 
 
-emptyRecord : Int -> Recorded
-emptyRecord turn =
-    { turn = turn, question = Nothing, answer = Nothing, interrupted = Nothing
+emptyRecord : Recorded
+emptyRecord =
+    { question = Nothing, answer = Nothing, interrupted = Nothing
     , result = Nothing, loading = False, again = False
     }
 
@@ -286,6 +286,7 @@ type Msg
     | RefreshQuestions String
     | GotQuestion Int String (Result Api.Error Api.NoteHistory)
     | JumpToDraft Int
+    | JumpToQuestion String
     | Search Search.Msg
     | BackToResults
     | Latest String
@@ -384,11 +385,9 @@ reset m =
                             case Maybe.andThen (Needs.sendingAnswer m.cards) entry.question of
                                 Just sent -> Just sent
                                 Nothing -> entry.interrupted
-
-                        blank = emptyRecord entry.turn
                     in
                     if copy == Nothing then acc
-                    else Dict.insert path { blank | interrupted = copy } acc
+                    else Dict.insert path { emptyRecord | interrupted = copy } acc
 
                 interrupted = Dict.foldl preserve Dict.empty m.recorded
                 parked =
@@ -838,6 +837,9 @@ update shared msg m =
         JumpToDraft slot ->
             update shared (Review (Proposals.Fold slot False)) m
 
+        JumpToQuestion path ->
+            ( { m | atEnd = False, reviewing = True, pendingTurn = 0 }, revealChat (questionId path) )
+
         -- Two inputs can arrive before the next animation frame. Merge
         -- against the model, not a selection captured by the old view.
         PickAnswer key slot pick ->
@@ -908,8 +910,14 @@ update shared msg m =
                             note = Result.map .note result
                             saved = { entry | loading = False, result = Just note
                                             , answer = Result.toMaybe result |> Maybe.andThen NoteReader.answerRevision }
+                            -- The form replaces a one-line placeholder. Keep the
+                            -- end in view if that's where the owner is reading.
+                            follow =
+                                case ( entry.result, m.atEnd, m.active ) of
+                                    ( Nothing, True, Just (Thread name) ) -> followChat name
+                                    _ -> Cmd.none
                             store value cards =
-                                ( { m | recorded = Dict.insert path value m.recorded, cards = cards }, Cmd.none )
+                                ( { m | recorded = Dict.insert path value m.recorded, cards = cards }, follow )
                         in
                         case note of
                             Ok n ->
@@ -2032,11 +2040,7 @@ saveAcceptedAnswer key saved answer ( m, cmd ) =
         anchor old =
             case old of
                 Just entry -> Just { entry | question = Just n }
-                Nothing ->
-                    let
-                        blank = emptyRecord (Maybe.withDefault 0 (List.maximum saved.turns))
-                    in
-                    Just { blank | question = Just n, result = Just (Ok n) }
+                Nothing -> Just { emptyRecord | question = Just n, result = Just (Ok n) }
     in
     case Needs.answerAccepted n answer.pick answer.context m.cards of
         Nothing -> ( m, cmd )
@@ -2048,17 +2052,31 @@ saveAcceptedAnswer key saved answer ( m, cmd ) =
 
 -- The ledger can change without any change to this conversation. Resolve
 -- questions independently; never submit a historical proposal as current.
-questionPaths : List Api.Proposal -> List Api.Related -> Dict String Int
-questionPaths proposals links =
-    let
-        add p paths =
-            if p.operation == Api.Draft && p.state == "accepted" && p.note.kind == "QUESTION" then
-                Dict.insert p.note.id (List.maximum p.turns |> Maybe.withDefault 0) paths
-            else
-                paths
-    in
-    links |> List.filter (\l -> l.kind == "QUESTION") |> List.map (\l -> ( l.path, l.turn )) |> Dict.fromList
-        |> (\paths -> List.foldl add paths proposals)
+-- Related lists every reference, but only a saved proposal or an explicit
+-- call (see askedHere) asks for an answer.
+questionPaths : ConversationDetail -> Set String
+questionPaths d =
+    d.proposals
+        |> List.filter savedQuestion
+        |> List.map (.note >> .id)
+        |> Set.fromList
+        |> Set.union (askedHere d)
+
+
+savedQuestion : Api.Proposal -> Bool
+savedQuestion p =
+    p.state == "accepted" && p.operation == Api.Draft && p.note.kind == "QUESTION"
+
+
+-- Questions whose one live form is at a confirmed call, not at a proposal.
+askedHere : ConversationDetail -> Set String
+askedHere d =
+    d.messages
+        |> List.concatMap .blocks
+        |> List.filterMap .asked
+        |> List.filter (not << .later)
+        |> List.map .path
+        |> Set.fromList
 
 
 -- Discover anchors once. The normal conversation poll (including every
@@ -2066,22 +2084,17 @@ questionPaths proposals links =
 loadQuestions : ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
 loadQuestions ( m, cmd ) =
     let
-        add path turn ( model, pending ) =
-            case Dict.get path model.recorded of
-                Just entry ->
-                    if entry.result == Nothing && not entry.loading then
-                        refreshQuestion path ( model, pending )
-                    else if entry.turn == turn || answerAnchor model.cards entry /= Nothing then
-                        ( model, pending )
-                    else
-                        ( { model | recorded = Dict.insert path { entry | turn = turn } model.recorded }, pending )
-
-                Nothing ->
-                    refreshQuestion path
-                        ( { model | recorded = Dict.insert path (emptyRecord turn) model.recorded }, pending )
+        add path ( model, pending ) =
+            let
+                entry = Dict.get path model.recorded |> Maybe.withDefault emptyRecord
+            in
+            if entry.result == Nothing && not entry.loading then
+                refreshQuestion path ( { model | recorded = Dict.insert path entry model.recorded }, pending )
+            else
+                ( model, pending )
     in
     case m.detail of
-        Just d -> Dict.foldl add ( m, cmd ) (questionPaths d.proposals d.related)
+        Just d -> Set.foldl add ( m, cmd ) (questionPaths d)
         Nothing -> ( m, cmd )
 
 
@@ -2171,8 +2184,10 @@ recordedControls editing questions accepted path =
                                             ])
 
                                 Nothing -> Ui.none
+                            , Ui.when (List.isEmpty n.options && n.recommended /= "")
+                                (div [ class "hint" ] [ text ("Recommended: " ++ n.recommended) ])
                             , div [ class "small" ]
-                                [ text ("Recorded · r" ++ String.fromInt n.rev ++ (if n.blocking then " · Blocking" else "") ++ ". Sending records a decision and can steer or reopen work. No chat message.") ]
+                                [ text ((if accepted == Nothing then "Recorded" else "Saved for later here") ++ " · r" ++ String.fromInt n.rev ++ (if n.blocking then " · Blocking" else "") ++ ". Sending records a decision and can steer or reopen work. No chat message.") ]
                             ]
                       else if n.kind == "DECISION" then
                         recordedDecision editing accepted n (Dict.get path questions.recorded |> Maybe.andThen .answer)
@@ -2235,6 +2250,11 @@ turnId name turn =
     "turn-" ++ name ++ "-" ++ String.fromInt turn
 
 
+questionId : String -> String
+questionId path =
+    "question-" ++ path
+
+
 committed : ConversationDetail -> List Api.Transcript -> Maybe Api.ConversationHit -> Proposals.Model -> Dict ReplyKey Answer -> Dict String Recorded -> Needs.Model -> Availability -> Html Msg
 committed d messages hit review answers current cards availability =
     let
@@ -2242,9 +2262,8 @@ committed d messages hit review answers current cards availability =
         questions = Questions answers current cards availability
         name = d.conversation.id
         proposals = d.proposals
-        links = d.related
         paths =
-            Related.index links
+            Related.index d.related
 
         followup item located =
             let
@@ -2267,17 +2286,38 @@ committed d messages hit review answers current cards availability =
                 _ ->
                     article True label [ body, warning "Delivery uncertain. Check before sending again." ]
 
-        retained =
-            current
-                |> Dict.filter (\_ entry -> answerAnchor cards entry /= Nothing)
-                |> Dict.map (\_ entry -> entry.turn)
-
-        recorded = Dict.union retained (questionPaths proposals links)
+        atCalls =
+            askedHere d
 
         latestQuestion path =
             proposals
-                |> List.filter (\p -> p.state == "accepted" && p.operation == Api.Draft && p.note.kind == "QUESTION" && p.note.id == path)
+                |> List.filter (\p -> savedQuestion p && p.note.id == path)
                 |> List.reverse |> List.head
+
+        -- One live form per question. Anywhere else that asked links to it.
+        moved path =
+            let
+                jump action =
+                    Ui.btn "ghost" [ class "draft-jump", onClick action ] [ text ("Asked again below · /" ++ path ++ " ↓") ]
+            in
+            if Set.member path atCalls then
+                jump (JumpToQuestion path)
+            else
+                latestQuestion path |> Maybe.map (\p -> jump (JumpToDraft p.slot)) |> Maybe.withDefault Ui.none
+
+        question { path, how, later } =
+            if later then
+                moved path
+            else
+                Keyed.node "section" [ class "chat-document" ]
+                    [ ( path
+                      , div []
+                            [ div [ class "small muted", id (questionId path), attribute "tabindex" "-1" ]
+                                [ text (if how == "recorded" then "Recorded here" else "Presented by the chief") ]
+                            , recordedControls editing questions Nothing path
+                            ]
+                      )
+                    ]
 
         earlierReplies p =
             answers
@@ -2309,7 +2349,10 @@ committed d messages hit review answers current cards availability =
                         , if awaiting then
                             div [ class "small muted" ] [ text "Question saved. Waiting for confirmation before answering…" ]
                           else if p.note.kind == "QUESTION" && latestQuestion p.note.id == Just p then
-                            recordedControls editing questions (Just p.note) p.note.id
+                            if Set.member p.note.id atCalls then
+                                moved p.note.id
+                            else
+                                recordedControls editing questions (Just p.note) p.note.id
                           else
                             Ui.none
                         , if p.state == "pending" && p.note.kind == "QUESTION" && p.base == Nothing && p.prerequisite /= "" then
@@ -2330,8 +2373,13 @@ committed d messages hit review answers current cards availability =
         anchored =
             messages |> List.concatMap .blocks |> List.filterMap (.activity >> proposalVersion)
 
-        atCall version =
+        proposalAt version =
             List.filter (\p -> p.version == version) proposals |> List.head |> Maybe.map card
+
+        atCall b =
+            case b.asked of
+                Just asked -> Just (question asked)
+                Nothing -> proposalVersion b.activity |> Maybe.andThen proposalAt
 
         fallback turn p =
             if not (List.member turn p.turns) then
@@ -2346,9 +2394,6 @@ committed d messages hit review answers current cards availability =
 
         refs turn =
             List.filterMap (fallback turn) proposals
-                ++ (Dict.toList recorded
-                        |> List.filter (\( path, t ) -> t == turn && latestQuestion path == Nothing)
-                        |> List.map (\( path, _ ) -> div [ class "chat-document" ] [ recordedControls editing questions Nothing path ]))
 
         -- Anchor even when a tool result never made it to the transcript.
         append row ( turn, acc ) =
@@ -2442,7 +2487,7 @@ collect selected ( i, item ) rows =
         rows
 
     else if List.isEmpty item.blocks then
-        add ( 0, Api.Block "TEXT" item.text "" "" "" False Nothing ) rows
+        add ( 0, Api.Block "TEXT" item.text "" "" "" False Nothing Nothing ) rows
 
     else
         List.foldr add rows (List.indexedMap Tuple.pair item.blocks)
@@ -2463,7 +2508,7 @@ proposalVersion activityInfo =
 an actual call, not just its name: results can arrive out of order. Unmatched
 blocks stay visible and don't invent calls.
 -}
-reply : (String -> Maybe (Html Msg)) -> String -> Bool -> Related.Index -> List Located -> List (Html Msg)
+reply : (Api.Block -> Maybe (Html Msg)) -> String -> Bool -> Related.Index -> List Located -> List (Html Msg)
 reply atCall name editing paths blocks =
     let
         pair ( i, located ) ( calls, matches, entries ) =
@@ -2502,7 +2547,7 @@ reply atCall name editing paths blocks =
                 let
                     entry = Entry b (Dict.get i results |> Maybe.withDefault [] |> List.reverse)
                 in
-                case proposalVersion b.content.activity |> Maybe.andThen atCall of
+                case atCall b.content of
                     Just doc -> ( [ entry ], doc :: flush pending rows )
                     Nothing -> ( entry :: pending, rows )
 

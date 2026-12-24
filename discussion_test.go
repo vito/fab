@@ -2,7 +2,9 @@ package fab
 
 import (
 	"encoding/json"
+	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -41,6 +43,84 @@ func TestProposalPlacement(t *testing.T) {
 		} else if c.block.Activity != nil {
 			t.Fatalf("promoted %s", c.block.CallID)
 		}
+	}
+}
+
+// Only an explicit request puts a question's form in the conversation, and
+// only the last one keeps it.
+func TestQuestionPlacement(t *testing.T) {
+	const q = "atlas/export/format"
+	objects := map[string]discussionLink{"atlas/saved": {Path: "atlas/saved", Kind: "DECISION"}}
+	for _, id := range []string{q, "atlas/a", "atlas/b", "atlas/new"} {
+		objects[id] = discussionLink{Path: id, Kind: "QUESTION"}
+	}
+	type step struct{ tool, path, receipt string }
+	reply := func(n int, steps ...step) turn {
+		x := turn{Number: n, Input: "Compare /" + q + " with /atlas/a"}
+		for i, s := range steps {
+			key := fmt.Sprint(i)
+			x.Output = append(x.Output,
+				AgentMessage{Role: "ASSISTANT", Blocks: []MessageBlock{{Kind: "TOOL_CALL", CallID: key, ToolName: s.tool, Arguments: json.RawMessage(`{"id":"/` + s.path + `"}`)}}},
+				AgentMessage{Role: "USER", Blocks: []MessageBlock{{Kind: "TOOL_RESULT", CallID: key, Text: s.receipt, Errored: s.receipt == "failed"}}})
+		}
+		return x
+	}
+	present := func(path string) step { return step{"presentQuestion", path, "presented " + path + " (rev 2)"} }
+	propose := step{"proposeNote", q, "Pending owner review, not written: " + q + " · version v"}
+	draft := func(state string, turn int) []proposal {
+		return []proposal{{State: state, Turns: []int{turn}, Version: "v", Note: Note{ID: q, Kind: "QUESTION"}}}
+	}
+	for name, tc := range map[string]struct {
+		history thread
+		ps      []proposal
+		want    []string
+	}{
+		"reads and mentions": {history: thread{reply(1, step{"readNote", q, "a note"}, step{"readNote", "atlas/b", "presented atlas/b (rev 1)"}), reply(2)}},
+		"not confirmed":      {history: thread{reply(1, step{"presentQuestion", q, "failed"}, step{"presentQuestion", "atlas/a", "unknown"}, present("atlas/deleted"))}},
+		"later reads and revisions stay put": {
+			history: thread{reply(1, present(q)), reply(2, step{"readNote", q, "a note"}, step{"writeNote", q, "noted " + q + " (rev 3): QUESTION OPEN"})},
+			want:    []string{"1 presented " + q},
+		},
+		"presented again": {
+			history: thread{reply(1, present(q), present("atlas/a")), reply(2, present(q), present(q))},
+			want:    []string{"1 presented " + q + " later", "1 presented atlas/a", "2 presented " + q + " later", "2 presented " + q},
+		},
+		"former path": {
+			history: thread{reply(1, present("atlas/old")), reply(2, present(q))},
+			want:    []string{"1 presented " + q + " later", "2 presented " + q},
+		},
+		"direct write": {
+			history: thread{reply(1, step{"writeNote", "atlas/new", "noted atlas/new (rev 1): QUESTION OPEN, the owner's to answer"}, step{"writeNote", "atlas/b", "noted atlas/b (rev 1): TASK OPEN"})},
+			want:    []string{"1 recorded atlas/new"},
+		},
+		"answered since":                  {history: thread{reply(1, present("atlas/saved"))}, want: []string{"1 presented atlas/saved"}},
+		"saved proposal, then presented":  {thread{reply(1), reply(2, present(q))}, draft("accepted", 1), []string{"2 presented " + q}},
+		"presented, then saved proposal":  {thread{reply(1, present(q)), reply(2)}, draft("accepted", 2), []string{"1 presented " + q + " later"}},
+		"saved proposal in the same turn": {thread{reply(1, present(q), propose)}, draft("accepted", 1), []string{"1 presented " + q + " later"}},
+		"pending proposal":                {thread{reply(1, present(q), propose)}, draft("pending", 1), []string{"1 presented " + q}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := tc.history.project(formerPaths{"atlas/old": q}, objects, tc.ps)
+			var got []string
+			n := 0
+			for _, msg := range d.Messages {
+				if msg.Role == "USER" && msg.Blocks[0].Kind == "TEXT" {
+					n++
+				}
+				for _, b := range msg.Blocks {
+					if a := b.Activity; a != nil && a.Question != "" {
+						at := fmt.Sprintf("%d %s %s", n, a.Question, a.Path)
+						if a.Later {
+							at += " later"
+						}
+						got = append(got, at)
+					}
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

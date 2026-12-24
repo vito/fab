@@ -1027,6 +1027,12 @@ toolActivity =
         ]
 
 
+-- A call that asked the owner to answer a question here, "presented" or
+-- "recorded". Its live form may have since moved further down.
+type alias Asked =
+    { path : String, how : String, later : Bool }
+
+
 type alias Block =
     { kind : String
     , text : String
@@ -1035,12 +1041,13 @@ type alias Block =
     , arguments : String
     , errored : Bool
     , activity : Maybe ToolActivity
+    , asked : Maybe Asked
     }
 
 
 block : Decoder Block
 block =
-    D.map7 Block
+    D.map8 Block
         (str "kind")
         (str "text")
         (str "toolName")
@@ -1051,6 +1058,7 @@ block =
         )
         (bool "errored")
         (opt "activity" (D.map Just toolActivity) Nothing)
+        (D.maybe (D.field "activity" (D.map3 Asked (D.field "path" D.string) (D.field "question" D.string) (bool "later"))))
 
 
 type alias Transcript =

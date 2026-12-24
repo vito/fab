@@ -81,6 +81,7 @@ type FabDev {
       .from(`mcr.microsoft.com/playwright:v${version}-noble`)
       .withFile("/usr/local/bin/fab", fabBinaryWithUi(source))
       .withFile("/fixtures/conversations.db", seedLedger(source, "conversation_test.go", "TestSeedConversation"))
+      .withFile("/fixtures/questions.db", seedLedger(source, "conversation_test.go", "TestSeedQuestions"))
       .withFile("/fixtures/findings.db", seedLedger(source, "findings_test.go", "TestSeedFindings"))
       .withFile("/fixtures/delivery.db", deliveryDb(source))
       .withEnvVariable("MACHINE", f.machine)

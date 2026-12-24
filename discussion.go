@@ -254,6 +254,11 @@ type toolActivity struct {
 	Path     string `json:"path,omitempty"`
 	Target   string `json:"target,omitempty"`
 	Read     string `json:"read,omitempty"` // one unit per successful query
+
+	// Asked the owner to answer the QUESTION at Path here: "presented" or
+	// "recorded". Later means the live form has since moved further down.
+	Question string `json:"question,omitempty"`
+	Later    bool   `json:"later,omitempty"`
 }
 
 type toolCall struct {
@@ -336,6 +341,39 @@ func placeProposals(turn int, calls []*toolCall, ps []proposal) {
 	}
 }
 
+// Give each question one live form, at the last place that asked for an
+// answer: a presentation, a direct write or a proposal the owner saved.
+// Reads, mentions and later revisions are references, not requests.
+// Call once per turn, in order, after placing its proposals.
+func placeQuestions(turn int, paths formerPaths, calls []*toolCall, ps []proposal, live map[string]*toolActivity) {
+	supersede := func(path string) {
+		if a := live[path]; a != nil {
+			a.Later = true
+			delete(live, path)
+		}
+	}
+	saved := map[string]string{}
+	for _, p := range ps {
+		if p.State == "accepted" && p.Operation == "" && p.Note.Kind == "QUESTION" && len(p.Turns) > 0 && p.Turns[len(p.Turns)-1] == turn {
+			saved[p.Version] = paths.current(p.Note.ID)
+			supersede(saved[p.Version])
+		}
+	}
+	for _, c := range calls {
+		a := c.block.Activity
+		if a == nil {
+			continue
+		}
+		if path, ok := saved[a.Proposal]; ok {
+			supersede(path)
+		}
+		if a.Question != "" {
+			supersede(a.Path)
+			live[a.Path] = a
+		}
+	}
+}
+
 // Called only on the display copy. Activity search uses this same copy.
 func (c *toolCall) display(objects map[string]discussionLink) {
 	if c.private {
@@ -344,17 +382,31 @@ func (c *toolCall) display(objects map[string]discussionLink) {
 			result.Text = ""
 		}
 	}
+	link, ok := objects[c.Path]
+	if !ok || link.Kind == "scope" {
+		c.Question = "" // deleted since: nothing here to answer
+	}
 	if c.Read != "" {
-		c.block.Activity = &toolActivity{Read: c.Read}
+		a := toolActivity{Read: c.Read}
+		if c.Question != "" {
+			a.Path, a.Question = c.Path, c.Question
+		}
+		c.block.Activity = &a
 	} else if c.Verb != "" && ValidPath(c.Path) == nil {
 		a := c.toolActivity
-		link, ok := objects[a.Path]
 		if !ok || link.Kind == "scope" || (a.Target == "workstream" && !link.Workstream) {
 			a.Target = "" // keep the history, not a dead link
 		}
 		c.block.Activity = &a
 	}
 }
+
+// Trust the receipts, not the arguments: the tool checks that a presented
+// question is open, and only a first revision records a new one.
+var (
+	presentedQuestion = regexp.MustCompile(`^presented (\S+) \(rev \d+\)`)
+	recordedQuestion  = regexp.MustCompile(`^noted \S+ \(rev 1\): QUESTION OPEN`)
+)
 
 func (b MessageBlock) reference(receipt string) toolActivity {
 	args := b.Arguments
@@ -372,8 +424,16 @@ func (b MessageBlock) reference(receipt string) toolActivity {
 				return toolActivity{Verb: "Started workstream", Path: id, Target: "workstream"}
 			}
 		}
+	case "presentQuestion":
+		if m := presentedQuestion.FindStringSubmatch(receipt); m != nil && ValidPath(m[1]) == nil {
+			return toolActivity{Read: "question", Path: m[1], Question: "presented"}
+		}
 	case "writeNote":
-		return toolActivity{Verb: "Wrote note", Path: clean(a.ID), Target: "note"}
+		act := toolActivity{Verb: "Wrote note", Path: clean(a.ID), Target: "note"}
+		if recordedQuestion.MatchString(receipt) {
+			act.Question = "recorded"
+		}
+		return act
 	case "answerNote":
 		return toolActivity{Verb: "Answered question", Path: clean(a.ID), Target: "note"}
 	case "answerQuestion", "answerPrompt":

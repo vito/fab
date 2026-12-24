@@ -154,6 +154,7 @@ func (t thread) detail() threadDetail {
 func (t thread) project(paths formerPaths, objects map[string]discussionLink, ps []proposal) threadDetail {
 	d := threadDetail{Conversation: t.latest().threadSummary, Related: []discussionLink{}}
 	d.Conversation.modelChoice = t.latest().Current
+	live := map[string]*toolActivity{} // where each question can be answered
 	for _, x := range t {
 		// Only the replay copy needs signatures and private prompt payloads.
 		x.Output = slices.Clone(x.Output)
@@ -168,6 +169,7 @@ func (t thread) project(paths formerPaths, objects map[string]discussionLink, ps
 			call.display(objects)
 		}
 		placeProposals(x.Number, calls, ps)
+		placeQuestions(x.Number, paths, calls, ps, live)
 		if objects != nil {
 			d.Related = append(d.Related, x.related(paths, objects, ps, calls)...)
 		}

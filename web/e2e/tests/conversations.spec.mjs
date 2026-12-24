@@ -1917,7 +1917,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   assert.equal(await strike.evaluate(el => getComputedStyle(el).textDecorationLine), 'line-through');
   assert.equal(await history.locator('.draft-changes del').last().evaluate(el => getComputedStyle(el).display), 'block');
   assert.equal((await history.locator('.draft-changes ins').last().innerText()).trim(), '+ Which ~~old~~ **format**?');
-  await button('Accept').click();
+  await button('Accept').press('Enter'); // where Save draft was just clicked
   await history.getByRole('link', {name:/Accepted QUESTION/}).waitFor();
   assert.deepEqual((await (await page.request.get('/v1/notes/probe%2Fa%2Fformat')).json()).note.options, ['CSV\nJSON']);
   await probe([{ kind: 'TASK', id: 'probe/b/child', text: 'Export' },
@@ -2166,6 +2166,8 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     assert.equal(await field.inputValue(), 'Blue');
     const saveAnswer = color.getByText('Save answer', { exact: true });
     assert(await saveAnswer.isEnabled());
+    // As above: a one-shot route must not end interception mid-refresh.
+    await page.route('**/proposals/accept', keepInterception);
     const refusal = await holdRequest('**/proposals/accept');
     await saveAnswer.click();
     const refused = await refusal.held;
@@ -2234,48 +2236,37 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     assert.equal(result.note.text, 'Include');
     assert.deepEqual(messagesSent, []);
     assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/book%2Fintro%2Fcount/answer']);
+    await page.unroute('**/proposals/accept', keepInterception);
     console.log('✔ amendment and sibling review, refused acceptance, Save answer with exact parent and version, retry only the answer');
   }
 
   {
-    // This question is only mentioned. Related can switch to DECISION
-    // while the actual routing receipt is still on the wire.
+    // A mention is a link, not a request for an answer. The cards the
+    // chief presents on purpose are in question-cards.spec.mjs.
     const q = { ...questionDraft, id: 'print/binding', text: 'Hard covers?' };
     await postJSON('/v1/notes', { id: 'print', kind: 'TASK', text: 'Print copies' });
     await postJSON('/v1/notes', q);
     const { conversation } = await postJSON(api, { text: 'Discuss /print/binding' });
-    const path = api + '/' + conversation.id;
     await visit('/conversations/' + conversation.id);
-    const card = history.locator('[data-question="print/binding"]');
-    await card.getByText('Hard covers?').waitFor();
-    const reads = [];
-    const track = req => { if (req.method() === 'GET' && req.url().includes('/v1/notes/')) reads.push(req.url()); };
-    page.on('request', track);
-    await postJSON('/v1/notes', { ...q, text: 'Hard covers for all copies?' });
-    await card.getByText('Hard covers for all copies?').waitFor();
-    await card.getByRole('radio', { name: 'Include' }).check();
-    const delivery = await holdRequest('**/notes/*/answer');
-    await card.getByRole('button', { name: 'Answer', exact: true }).click();
-    const route = await delivery.held;
-    const response = await route.fetch();
-    assert.deepEqual((await response.json()).ready, ['print']);
-    const fresh = page.waitForResponse(r => r.url().endsWith(path));
-    await toggleRelated.click();
-    assert((await (await fresh).json()).related.some(r => r.path === q.id && r.kind === 'DECISION'));
-    await route.fulfill({ response });
-    await card.getByText(/Ready to start/).waitFor();
+    const mention = history.locator('.mine .inline-note').filter({ hasText: 'print/binding' });
+    await mention.waitFor();
     await page.locator('.chat-heading').getByText('idle').waitFor({ timeout: 15000 });
-    await page.waitForTimeout(300);
-    reads.length = 0;
-    await postJSON('/v1/notes', { id: 'elsewhere', kind: 'DECISION', text: 'Unrelated change' });
-    await page.waitForTimeout(5500);
-    assert.deepEqual(reads, []);
-    page.off('request', track);
-    assert.equal(await card.locator('[data-answered]').count(), 1);
-    await card.locator('[title="dismiss"]').click();
-    await card.waitFor({ state: 'hidden' });
+    await postJSON('/v1/notes', { ...q, text: 'Hard covers for all copies?' });
+    assert.equal(await history.locator('[data-question], .chat-document').count(), 0);
+    assert.equal((await (await page.request.get('/v1/notes/print%2Fbinding')).json()).note.kind, 'QUESTION');
+    assert.deepEqual(otherWrites, []);
+    await mention.click();
+    await questionReader.getByText('Hard covers for all copies?').waitFor();
+    await questionReader.getByRole('radio', { name: 'Include' }).check();
+    await questionReader.getByText('Send answer').click();
+    await questionReader.locator('[data-answered]').getByText(/Ready to start/).waitFor();
+    await page.keyboard.press('Escape');
+    await questionReader.waitFor({ state: 'hidden' });
+    assert.equal(new URL(page.url()).pathname, '/conversations/' + conversation.id);
+    assert.equal(await history.locator('[data-question]').count(), 0);
+    assert.deepEqual(messagesSent, []);
     assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/print%2Fbinding/answer']);
-    console.log('✔ referenced question: live revision, receipt after detail refresh, no idle history polling');
+    console.log('✔ a mentioned question stays a link, answered in the reader without leaving the conversation');
   }
 
   {
@@ -2394,8 +2385,9 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
       accept.fulfill({ response: saved }),
     ]);
     assert.equal(conflict.status(), 409);
-    await page.unroute('**' + detailPath, holdDetail);
     await price.getByText('Hide price?').waitFor();
+    // Only now: ending interception can strand the refresh above.
+    await page.unroute('**' + detailPath, holdDetail);
     await price.locator('.need-warn').getByText(/Ask before printing prices/).waitFor();
     assert(await answer(price).isDisabled());
     assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/edition%2Fprice/answer']);

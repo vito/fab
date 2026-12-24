@@ -195,6 +195,20 @@ writeNote(id: "/atlas/export/format", kind: QUESTION, by: AGENT,
   options: ["CSV", "JSON"], recommended: "CSV", blocking: true)
 ```
 
+**To ask the owner an existing open QUESTION in Conversations**, say why it
+matters now, then present it. Its live answer form appears at that point:
+
+> Two blockers are waiting on upstream changes. This is the only choice
+> holding up the CSV export that you can settle now:
+
+```
+presentQuestion(id: "/atlas/export/format")
+```
+
+Don't repeat its text and options, propose it again or present every
+question you read. A link is enough for background: the owner can open it
+and answer there. Presenting records and starts nothing.
+
 **Before `answerNote`**, check `noteProposals()` in Conversations. The
 owner can accept the TASK first, then save a question with an answer or
 for later. These controls don't send chat messages. Check stored answers;
