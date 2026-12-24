@@ -835,7 +835,7 @@ let checkFactoryFindingScope(f: Dagger.Factory!): String! {
   let plainRetry = parsed(stepOf(f, crashed, answerEv("Q-1", "Retry"), none)).sends[0]!.message
   assert(message: plainRetry) { plainRetry.contains("quota exceeded") }
   [initial, live, fresh, guided, resumed, replay, retried, plainRetry, steer].each { message =>
-    ["Don't look at hosted CI", "Never sleep or poll", "call submit(assignment:"].each { phrase =>
+    ["Don't look at hosted CI", "Don't sleep or poll", "call submit(assignment:"].each { phrase =>
       assert(message: `want "${phrase}" once in:\n${message}`) { message.split(phrase).length == 2 }
     }
   }

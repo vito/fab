@@ -1624,7 +1624,7 @@ let submitGuide(s: State!): String! {
   routeGuide(s) + "\n" + hostedCIGuide + "\n" + `Once the PR assignment is complete, call submit(assignment: "${assignmentID(s)}", report: ...) before replying. Explain the outcome, commits, checks you ran (expected vs observed), verification limits and why no edit was needed if applicable. A denied required write is not completion: report the blocker instead. After a Retry or Steer, reassess and use only the latest assignment ID.`
 }
 
-let hostedCIGuide: String! = "Don't look at hosted CI (GitHub checks) unless the owner's brief or a steer asks you to. Run the checks that cover your change yourself, then submit, even if CI is pending or red. Never sleep or poll to wait for it. If asked to check CI, read it once and report what is still pending. Wait only if asked to wait for it or get it green."
+let hostedCIGuide: String! = "Don't look at hosted CI (GitHub checks) unless the owner's brief or a steer asks you to. Run the checks that cover your change yourself, then submit, even if CI is pending or red. Don't sleep or poll to wait for it. If asked to check CI, read it once and report what is still pending. Only if asked to wait for it or get it green, keep checking until it finishes before you submit; sleeping between reads is fine then."
 
 let privateFinishGuide(s: State!): String! {
   if (s.round.gate != 0 or s.lastGate != null or !s.prs.isEmpty) {
