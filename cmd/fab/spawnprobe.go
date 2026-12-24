@@ -25,7 +25,7 @@ import (
 // session whose model is an empty recording spawns a builder, which loads
 // its tools and then fails for want of a reply; its conversation so far,
 // plus writeNote, openPullRequest and a final reply, is the recording a
-// second workstream names as its model (state.workstream.model), in a session
+// second workstream names as its Build model (state.workstream.models.build), in a session
 // whose default is still the empty one. Only the workstream's model calls
 // the real tools. Check the note in the ledger and a scoped tool refusal.
 func probeSpawn(ctx context.Context) error {
@@ -123,9 +123,10 @@ func probeSpawn(ctx context.Context) error {
 	// default is still the empty recording, under which the builder would
 	// fail as the first one did.
 	return withRecordedSession(ctx, dir, empty, func(c *fab.Client) error {
-		_, _, err := store.CreateWorkstream(ctx, fab.Workstream{ID: spawnWS, Title: "Spawn probe", Repo: "vito/fab", Base: "main",
-			Brief: "Nothing to do: fab probe --spawn checks that a builder spawns.", Model: "recording/" + base64.StdEncoding.EncodeToString(recording), Effort: "high"})
-		if err != nil {
+		w := fab.Workstream{ID: spawnWS, Title: "Spawn probe", Repo: "vito/fab", Base: "main",
+			Brief: "Nothing to do: fab probe --spawn checks that a builder spawns."}
+		w.Models.Build.Model, w.Models.Build.Effort = "recording/"+base64.StdEncoding.EncodeToString(recording), "high"
+		if _, _, err := store.CreateWorkstream(ctx, w); err != nil {
 			return err
 		}
 		r := fab.Runner{Store: store, Sessions: fab.NoSessions{}, Factory: &fab.EngineFactory{Sessions: single{c}, FabPort: port, FabHost: "127.0.0.1"}}

@@ -133,21 +133,30 @@ func TestTokenUsageSummary(t *testing.T) {
 
 func TestTokenUsageSettings(t *testing.T) {
 	st := openTestStore(t)
-	for _, ws := range []string{"explicit", "auto", "default", "unknown"} {
+	for _, ws := range []string{"explicit", "auto", "split", "default", "unknown"} {
 		auditRow(t, st, ws, ws, "builder", "", 1)
 	}
-	if _, err := st.db.Exec(`INSERT INTO workstreams(id,title,phase,state,created_at,updated_at,provider,model) VALUES
-		('explicit','','Build','{}','','','openrouter','vendor/model'),
-		('auto','','Build','{}','','','','gpt-5'),
-		('default','','Build','{}','','','','')`); err != nil {
+	auditRow(t, st, "split-gate", "split", "gate", "r1/finder-general", 1)
+	if _, err := st.db.Exec(`INSERT INTO workstreams(id,title,phase,state,created_at,updated_at) VALUES
+		('explicit','','Build','{"workstream":{"models":{"build":{"model":"vendor/model","provider":"openrouter"},"gate":{"model":"unused"}}}}','',''),
+		('auto','','Build','{"workstream":{"models":{"build":{"model":"gpt-5"}}}}','',''),
+		('split','','Build','{"workstream":{"models":{"build":{"model":"gpt-5"},"gate":{"model":"claude-opus-4-6"}}}}','',''),
+		('default','','Build','{}','','')`); err != nil {
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()
 	Handler(st, &Runner{}).ServeHTTP(w, httptest.NewRequest("GET", "/v1/token-usage/summary?window=all", nil))
 	var got struct {
-		Streams map[string]struct{ Configured *struct{ Provider, Model string } }
+		Streams map[string]struct {
+			Configured *struct{ Provider, Model string }
+			Mixed      bool
+		}
+		Agents []struct {
+			WS, Role   string
+			Configured *struct{ Model string }
+		}
 	}
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got.Streams) != 4 {
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got.Streams) != 5 {
 		t.Fatal(w.Body.String())
 	}
 	explicit, auto, inherited := got.Streams["explicit"].Configured, got.Streams["auto"].Configured, got.Streams["default"].Configured
@@ -155,6 +164,15 @@ func TestTokenUsageSettings(t *testing.T) {
 		auto == nil || auto.Provider != "" || auto.Model != "gpt-5" ||
 		inherited == nil || inherited.Provider != "" || inherited.Model != "" || got.Streams["unknown"].Configured != nil {
 		t.Fatalf("wrong settings for agents without archives: %s", w.Body.String())
+	}
+	// Each agent has its own stage's; the workstream then has no single one.
+	if s := got.Streams["split"]; s.Configured != nil || !s.Mixed {
+		t.Errorf("split: %+v", s)
+	}
+	for _, a := range got.Agents {
+		if want := map[string]string{"builder": "gpt-5", "finder": "claude-opus-4-6"}[a.Role]; a.WS == "split" && a.Configured.Model != want {
+			t.Errorf("%s ran on %+v, want %s", a.Role, a.Configured, want)
+		}
 	}
 }
 

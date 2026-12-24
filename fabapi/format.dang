@@ -351,6 +351,21 @@ let traceLink(cloud: Map[Decoded!], trace: String!): String! {
   `${base}/${org}/traces/${trace}`
 }
 
+# Which models its agents get, when that isn't just the engine's default.
+let modelsText(models: Map[Decoded!]!): String! {
+  let each = ["build", "gate", "report"].map { stage =>
+    let c = obj(models, stage) ?? [:]
+    let model = str(c, "model")
+    let provider = str(c, "provider")
+    let effort = str(c, "effort")
+    (if (model == "") { "engine default" } else { model })
+      + (if (provider == "") { "" } else { " via " + provider })
+      + (if (effort == "") { "" } else { ` (effort ${effort})` })
+  }
+  if (each.uniq.length > 1) { return ` · models: build ${each[0]!}, gate ${each[1]!}, report ${each[2]!}` }
+  if (each[0]! == "engine default") { "" } else { " · model " + each[0]! }
+}
+
 let workstreamText(body: String!, promptsBody: String!, events: Int!): String! {
   let top = decode(body)
   let w = obj(top, "workstream") ?? [:]
@@ -358,16 +373,13 @@ let workstreamText(body: String!, promptsBody: String!, events: Int!): String! {
   let task = obj(top, "task") ?? [:]
   let cloud = obj(top, "cloud")
   let round = obj(st, "round") ?? [:]
-  let model = str(w, "model")
-  let effort = str(w, "effort")
   let head = [
     `WORKSTREAM ${str(w, "id")} — ${str(w, "title")}`,
     [`phase ${str(w, "phase")}`, `${str(w, "repo")}@${str(w, "base")}`]
       .join(" · ")
       + ` · stages ${strs(w, "stages").join(" → ")}`
       + (if (str(st, "publication") == "Not reviewed") { " · NOT REVIEWED" } else { "" })
-      + (if (model != "") { ` · model ${model}` } else { "" })
-      + (if (effort != "") { ` · effort ${effort}` } else { "" })
+      + modelsText(obj(w, "models") ?? [:])
       + ` · session ${str(top, "session")}`
       + ` · round: build ${toString(num(round, "build"))}, gate ${toString(num(round, "gate"))}, kick-backs ${toString(num(round, "kickbacks"))}`,
     `created ${when(str(w, "createdAt"))} · updated ${when(str(w, "updatedAt"))}`,

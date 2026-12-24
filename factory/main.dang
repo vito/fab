@@ -164,7 +164,7 @@ type Factory {
       {"schema": 1,
        "workstream": {"id", "title", "brief", "repo": "owner/name", "base": "main", "phase": "intake",
                       "stages": ["build", "gate", "deliver"],
-                      "model": "", "provider": "", "effort": ""},    # "": engine defaults
+                      "models": {"build": {"model": "", "provider": "", "effort": ""}, "gate": ..., "report": ...}},  # "": engine defaults
        "privateRepo": null,                   # requires authenticated Git reads, once known
        "agents": [{"handle", "role": "builder" | "report", "unit": "U1"}],
        "prs": [{"repo", "branch", "base", "layer", "number"?, "url"?, "state", "draft", "head"}],
@@ -183,8 +183,8 @@ type Factory {
 
   A new workstream needs only {"workstream": {"id", "title", "brief",
   "repo", "base"}}; the rest defaults. Its agents (builders, the gate's
-  sub-agents, the reporter) converse with workstream.model (served by
-  workstream.provider, when given), else the engine's default model.
+  sub-agents, the reporter) converse with their stage's choice in
+  workstream.models, else the engine's default model.
   Store the returned state whole: fields this module does not know are
   dropped.
 
@@ -750,7 +750,7 @@ type Factory {
     let exp = expertiseIn(tw, "dag://editor/agent")
     # Compose just the local git tools before adding project or agent prompts.
     # The standalone readonly role's harvest-only guidance doesn't apply.
-    let gitTools = agentLLM(s.workstream).compose(expertiseIn(tw, "dag://committer/readonly")).withoutSystemPrompts
+    let gitTools = agentLLM(s.workstream.models.build).compose(expertiseIn(tw, "dag://committer/readonly")).withoutSystemPrompts
     let base = project(gitTools, ws, "build")
     if (token == null) {
       base = base.withSystemPrompt(noTokenPrompt)
@@ -871,7 +871,7 @@ type Factory {
       since: since,
       previous: previous,
       maxRounds: gateMaxRounds(s),
-      project: project(agentLLM(s.workstream), tip.asWorkspace, "gate"),
+      project: project(agentLLM(s.workstream.models.gate), tip.asWorkspace, "gate"),
       scopeNote: gateScopeNote(s, scope),
       rebaseFrom: rebaseFrom,
       rebaseNew: rebaseNew,
@@ -1023,7 +1023,7 @@ type Factory {
     let ws = if (head != "") { repoFor(s, checkoutSlug).ref(start).asWorkspace } else { workstreamRepo(s).ref(start).asWorkspace }
     let tw = toolsWs.id
     let exp = expertiseIn(tw, "dag://editor/agent") + expertiseIn(tw, "dag://committer/readonly")
-    let reporting = project(agentLLM(s.workstream), ws, "report")
+    let reporting = project(agentLLM(s.workstream.models.report), ws, "report")
     let base = Dagger.delivery(workstream: s.workstream.wsid, fab: fabSvc, writer: writer).reportTools.agent(base: reporting)
     let handle = base.spawn(name: "reporter-" + s.workstream.wsid, expertise: exp).handle
     let opened = Dagger.agent(handle: handle).send(reporterTask(s, pulls)).ref
@@ -1159,10 +1159,10 @@ let toolsWorkspace(reviewerDir: Directory!, jevDir: Directory!, callbackDir: Dir
     .asWorkspace
 }
 
-# The conversation a workstream's agents start from: the model chosen for
-# it (and its provider, when given), else the engine's configured default.
-let agentLLM(w: Workstream!): LLM! {
-  configuredLLM(w.model, w.provider, w.effort)
+# The conversation an agent starts from: the model chosen for its stage (and
+# its provider, when given), else the engine's configured default.
+let agentLLM(c: ModelChoice!): LLM! {
+  configuredLLM(c.model, c.provider, c.effort)
 }
 
 let configuredLLM(model: String!, provider: String!, effort: String!): LLM! {

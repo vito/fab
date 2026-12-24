@@ -172,7 +172,9 @@ customElements.define('model-menu', class extends HTMLElement {
     document.addEventListener('pointerdown', outside, {signal});
     document.addEventListener('focusin', outside, {signal});
     picker.addEventListener('keydown', e => {
-      if (e.key === 'Escape' && !e.isComposing) dismiss();
+      if (e.key !== 'Escape' || e.isComposing) return;
+      e.preventDefault(); // not the dialog around it too
+      dismiss();
     }, {signal});
     // The top layer floats it outside the thread footer's scroll clip.
     // Hang it off the trigger's right edge, growing away from it.
@@ -194,7 +196,7 @@ customElements.define('model-menu', class extends HTMLElement {
     document.addEventListener('scroll', place, {signal, capture: true});
     // A warning or a new reply can move the trigger under an open menu.
     this.resized = new ResizeObserver(place);
-    for (const el of [picker, picker.closest('form'), document.body]) this.resized.observe(el);
+    for (const el of [picker, picker.closest('form') ?? picker, document.body]) this.resized.observe(el);
     place();
     this.querySelector('input').focus({preventScroll:true});
   }
@@ -518,7 +520,7 @@ document.addEventListener('keydown', e => {
   dark.addEventListener("change", apply);
 
   // Every feed entry type the API streams (see Broker in the runner).
-  var FEED = ["workstream.created", "workstream.model", "workstream.error", "event", "step", "step.refused", "transition",
+  var FEED = ["workstream.created", "workstream.models", "workstream.error", "event", "step", "step.refused", "transition",
     "agent.added", "agent.state", "agent.sent", "agent.paused", "agent.resumed", "agent.resume-failed", "agent.stopped", "question.asked",
     "question.answered", "question.closed", "question.reopened", "report.added", "note", "note.recorded",
     "delivery.receipt", "delivery.plan", "delivery.open", "delivery.withdraw", "delivery.update", "delivery.close", "delivery.answer", "delivery.report", "delivery.finish",

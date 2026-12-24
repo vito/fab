@@ -32,9 +32,32 @@ type Workstream {
   """
   phase: String! = "intake"
   """
-  The model its agents (builders, the gate's finders and editor, the
-  reporter) converse with, as Dagger's `llm(model:)` takes it, e.g.
-  "claude-opus-4-6"; "" for the engine's configured default.
+  The models its agents converse with, fixed at Start by the runner.
+  """
+  models: StageModels! = StageModels()
+  """
+  The stages this workstream runs, of "build", "gate" and "deliver": at
+  least one of Build or Gate, and Deliver needs both. The owner can change
+  those not reached yet (the "stages" event); Steer turns Build on.
+  """
+  stages: [String!]! = ["build", "gate", "deliver"]
+}
+
+"""
+Deliver runs no model. Its reporter also follows routes without it.
+"""
+type StageModels {
+  # Builders, their replacements, and a report one writes itself.
+  build: ModelChoice! = ModelChoice()
+  # All finders and the editor.
+  gate: ModelChoice! = ModelChoice()
+  report: ModelChoice! = ModelChoice()
+}
+
+type ModelChoice {
+  """
+  As Dagger's `llm(model:)` takes it, e.g. "claude-opus-4-6"; "" for the
+  engine's configured default.
   """
   model: String! = ""
   """
@@ -44,12 +67,6 @@ type Workstream {
   provider: String! = ""
   # Empty inherits engine effort; "none" clears it. Providers may still reason.
   effort: String! = ""
-  """
-  The stages this workstream runs, of "build", "gate" and "deliver": at
-  least one of Build or Gate, and Deliver needs both. The owner can change
-  those not reached yet (the "stages" event); Steer turns Build on.
-  """
-  stages: [String!]! = ["build", "gate", "deliver"]
 }
 
 """
@@ -741,8 +758,9 @@ type Machine {
   draftFirst: Boolean! = true
   steerImages: Boolean! = true
   # The runner's stateVersion (factory.go). It refuses to step a held
-  # factory which would drop newer fields. 1 added stages.
-  stateVersion: Int! = 1
+  # factory which would drop newer fields. 1 added stages, 2 a
+  # model per stage.
+  stateVersion: Int! = 2
   phases: [String!]!
   transitions: [Edge!]!
 }

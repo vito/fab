@@ -28,10 +28,12 @@ waitfor() {
   done
   fail
 }
+models='{"build":{"model":"recording/W10=","effort":"low"},"gate":{"model":"recording/W10=","effort":"high"},"report":{"model":"recording/WyBd","effort":"medium"}}'
+stages='["build","gate","deliver"]'
 create() {
   ws=$api/$1
   info=$FAB_HOME/sessions/$1.json
-  curl -sf --json "{\"title\":\"Restart\",\"path\":\"$1\",\"repo\":\"vito/agents\",\"model\":\"recording/W10=\"}" "$api" >/dev/null || fail
+  curl -sf --json "{\"title\":\"Restart\",\"path\":\"$1\",\"repo\":\"vito/agents\",\"stages\":$stages,\"models\":$models}" "$api" >/dev/null || fail
 }
 interrupt() {
   for i in $(seq 80); do test ! -s /tmp/$1 || break; sleep 1; done
@@ -173,13 +175,29 @@ waitfor '(.state.incomplete|length)==1 and (.state.gates|length)==0'
 echo "Pause survived restart. Stop prevented PASS."
 kill -TERM "$(cat /tmp/serve.pid)"; wait "$pid" || :
 serve
-curl -sf --json '{"expected":{"model":"recording/W10="},"choice":{"model":"recording/WyBd"}}' "$ws/model" >/dev/null || fail
+curl -sf --json "{\"expected\":$models,\"choice\":$(echo "$models" | jq -c '.gate={model:"recording/WyBd",effort:"max"}')}" "$ws/model" >/dev/null || fail
 curl -sf --json '{"answer":"Rerun the gate"}' http://127.0.0.1:7070/v1/questions/controls:Q-1/answer >/dev/null || fail
 waitfor '.workstream.phase=="deliver" and .state.lastGate.round==2' retry
 jq -e '.state.lastGate.review.findings | length==1 and (.[0].sources|length)==4' /tmp/detail || fail
 curl -sf "$ws/reviews" | jq -e 'length==2 and .[1].carryFrom==.[0].run and ([.[1].entries[] | select(.origin)]|length)==2' || fail
 curl -sf 'http://127.0.0.1:7070/v1/findings?scope=controls' | jq -e '.findings | length==1 and .[0].first==1 and (.[0].last|contains("PASS")) and (.[0].detail|contains("INCOMPLETE"))' || fail
+python3 - <<'PY'
+import sqlite3
+with sqlite3.connect('/tmp/probe/fab.db') as db:
+    for ws, run, want in ('restart', 'r1/', 'done on recording/W10= high'), ('controls', 'r2/', 'done on recording/WyBd max'):
+        agents = db.execute("select name, conversation from agents where role='gate' and ws=? and name like ?", (ws, run + '%')).fetchall()
+        assert len(agents) == 3, agents
+        for name, conversation in agents:
+            assert want in (conversation or ''), (ws, name, (conversation or '')[-300:])
+PY
+echo "Every finder and editor ran on the gate's model, the next round on its new one"
 echo 'Retry after restart and model change ruled on stopped and fresh submissions together.'
+
+stages='["build","gate"]'
+create report
+waitfor '.workstream.phase=="done" and any(.agents[]; .role=="report")'
+stages='["build","gate","deliver"]'
+echo "The reporter ran on the report's model"
 
 # The holder has a receipt but serve hasn't committed it. Delete retires
 # that holder; crash before removing the ledger rows. A replacement must

@@ -66,7 +66,9 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("POST /v1/workstreams/{ws}/reviews", s.callback(s.startReview))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/reviews/{run}", s.callback(s.recordReview))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/reviews", s.needRunner(s.reviews))
-	mux.HandleFunc("POST /v1/workstreams/{ws}/model", s.needRunner(s.changeModel))
+	mux.HandleFunc("GET /v1/settings", s.getSettings)
+	mux.HandleFunc("POST /v1/settings/models", s.setDefaultModels)
+	mux.HandleFunc("POST /v1/workstreams/{ws}/model", s.needRunner(s.changeModels))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/stages", s.needRunner(s.changeStages))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/steer", s.needRunner(s.steer))
 	// A distinct path so a chief calling an older server cannot silently
@@ -175,6 +177,7 @@ func webHandlers(mux *http.ServeMux, web fs.FS) {
 	mux.HandleFunc("GET /findings", page)
 	mux.HandleFunc("GET /sessions", page)
 	mux.HandleFunc("GET /usage", page)
+	mux.HandleFunc("GET /settings", page)
 	mux.HandleFunc("GET /memory", page)
 	mux.HandleFunc("GET /how-it-works", page)
 	static := http.StripPrefix("/static/", http.FileServerFS(web))
@@ -448,16 +451,16 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 }
 
 // createWorkstream starts a workstream: {title, brief, repo, base, path,
-// unique, blockedBy, context, prs, adopt, stages, model, provider, effort}. path is where its TASK note goes and
+// unique, blockedBy, context, prs, adopt, stages, models}. path is where its TASK note goes and
 // its id (e.g. "fab/notes/dogfood"); without one, a slug of the title. With
 // unique (a path suggested, not typed), a taken path gets a -2, -3...
 // suffix, as a slug does. blockedBy are notes in other scopes it waits on;
 // context are non-blocking cross-scope paths whose direct decisions or results it needs.
 // stages are those it runs (checkStages), by default all; without build, prs
 // names the pull requests to review.
-// model (and its provider) is what its agents converse with, as Dagger's
-// llm(model:, provider:) takes them (GET /v1/models lists a catalogue);
-// none: the engine's default. 400: a bad path, blockedBy, context or provider; 409:
+// models overrides fab's defaults for any of build, gate and report, each a
+// whole {model, provider, effort} as Dagger's llm(model:, provider:) takes
+// them (GET /v1/models lists a catalogue); {} is the engine's default. 400: a bad path, blockedBy, context or provider; 409:
 // the path is a workstream's already, or belongs to a non-TASK note.
 func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 	var in struct {
@@ -469,7 +472,7 @@ func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 		PRs                            []string
 		Adopt                          bool
 		Stages                         []string
-		modelChoice
+		Models                         modelSelection
 	}
 	if !readBody(w, r, &in) {
 		return
@@ -487,12 +490,18 @@ func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 	if in.Base == "" && len(in.PRs) == 0 {
 		in.Base = "main"
 	}
-	if err := in.modelChoice.validate(); err != nil {
+	models, err := s.st.DefaultModels(r.Context())
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	models = in.Models.over(models)
+	if err := models.validate(); err != nil {
 		httpError(w, http.StatusBadRequest, err)
 		return
 	}
 	w0 := Workstream{ID: in.Path, Title: in.Title, Brief: in.Brief, Repo: in.Repo, Base: in.Base, BlockedBy: in.BlockedBy, Context: in.Context,
-		PRs: in.PRs, Adopt: in.Adopt, Stages: in.Stages, Model: in.Model, Provider: in.Provider, Effort: in.Effort, acceptedVersion: in.AcceptedVersion}
+		PRs: in.PRs, Adopt: in.Adopt, Stages: in.Stages, Models: models, acceptedVersion: in.AcceptedVersion}
 	if len(w0.PRs) > 0 {
 		if err := s.r.resolveSeedPRs(r.Context(), &w0); err != nil {
 			var bad ErrInvalidWorkstream

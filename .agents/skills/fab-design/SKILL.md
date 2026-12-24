@@ -35,7 +35,7 @@ factory(fab: <Host.service tunnel>) {
 
 - **state**: the whole workstream state, owned by the factory's shapes
   (`factory/types.dang`). Its keys include `workstream {id, title, brief, repo,
-  base, phase, stages}`, `agents`, `prs`, `questions`, `round {build, assignment,
+  base, phase, stages, models}`, `agents`, `prs`, `questions`, `round {build, assignment,
   gate, kickbacks}`, `prs`, `answers`, `resultEvidence` and `lastBuild`. The runner stores it
   verbatim. `workstream.id` is the workstream's **path** (`fab/notes/dogfood`;
   see §8): ids from before paths are one segment and kept as they were.

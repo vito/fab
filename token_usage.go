@@ -59,7 +59,7 @@ type usageMessage struct {
 	Blocks     []struct{ Kind, ToolName string }
 }
 
-// The workstream's creation settings, not an observed route. An empty
+// The workstream's setting for an agent's role, not an observed route. An empty
 // model inherits the engine default; a missing workstream is unknown.
 type usageConfig struct {
 	Provider string `json:"provider"`
@@ -146,29 +146,40 @@ type usageAudit struct {
 func (s *Store) archivedUsage(ctx context.Context, since, until time.Time, ws string) (usageAudit, error) {
 	var audit usageAudit
 	rows, err := s.db.QueryContext(ctx, `SELECT a.handle, a.ws, a.role, a.name, a.created_at, a.conversation,
-		w.id IS NOT NULL, coalesce(w.provider,''), coalesce(w.model,'') FROM agents a LEFT JOIN workstreams w ON w.id=a.ws
+		w.id IS NOT NULL, coalesce(json_extract(w.state,'$.workstream.models'),'{}') FROM agents a LEFT JOIN workstreams w ON w.id=a.ws
 		WHERE a.created_at >= ? AND a.created_at < ? AND (?='' OR a.ws=?) ORDER BY a.rowid`,
 		since.UTC().Format(timeFormat), until.UTC().Format(timeFormat), ws, ws)
 	if err != nil {
 		return audit, err
 	}
 	defer rows.Close()
-	models, sets := map[string]int{}, map[string]int{}
+	groups, sets := map[string]int{}, map[string]int{}
 	for rows.Next() {
 		var a usageAgent
-		var role, name, provider, model string
+		var role, name, models string
 		var raw []byte
 		var known bool
-		if err := rows.Scan(&a.handle, &a.ws, &role, &name, &a.created, &raw, &known, &provider, &model); err != nil {
+		if err := rows.Scan(&a.handle, &a.ws, &role, &name, &a.created, &raw, &known, &models); err != nil {
 			return audit, err
 		}
-		if known {
-			a.config = &usageConfig{Provider: provider, Model: model}
+		var saved modelSettings
+		if err := json.Unmarshal([]byte(models), &saved); err != nil {
+			return audit, err
 		}
 		a.role, a.round = factoryRole(role, name)
 		if a.role == "" {
 			audit.omitted++
 			continue
+		}
+		own := saved.Gate // finders and the editor
+		switch a.role {
+		case "builder":
+			own = saved.Build
+		case "report":
+			own = saved.Report
+		}
+		if known {
+			a.config = &usageConfig{Provider: own.Provider, Model: own.Model}
 		}
 		var conv struct{ Messages []usageMessage }
 		switch {
@@ -181,7 +192,7 @@ func (s *Store) archivedUsage(ctx context.Context, since, until time.Time, ws st
 			a.counts = measure(conv.Messages, &a.gap)
 			a.archiveCalls = a.counts.calls
 			audit.archiveInput += a.counts.uncached
-			a.model = groupID(models, provider+"\x00"+model)
+			a.model = groupID(groups, own.Provider+"\x00"+own.Model)
 			a.profile(conv.Messages, sets)
 		}
 		audit.agents = append(audit.agents, a)
@@ -378,6 +389,8 @@ type streamUsage struct {
 	Total      usageGroup   `json:"total"`
 	Parts      rankings     `json:"parts"`
 	Configured *usageConfig `json:"configured"`
+	// Mixed: its agents here have different settings, each its own.
+	Mixed bool `json:"mixed,omitempty"`
 }
 
 type agentUsage struct {
@@ -388,6 +401,8 @@ type agentUsage struct {
 	Round   string       `json:"round"`
 	Total   usageGroup   `json:"total"`
 	Series  []*usageCall `json:"series"`
+
+	Configured *usageConfig `json:"configured"`
 }
 
 // Use stable drill-down keys without exposing handles or conversation content.
@@ -422,7 +437,7 @@ func (s *server) tokenUsageSummary(w http.ResponseWriter, r *http.Request) {
 		key := sha256.Sum256([]byte(a.handle))
 		agent := agentUsage{
 			Key: fmt.Sprintf("%x", key[:12]), WS: a.ws, Created: a.created,
-			Role: a.role, Round: a.round, Series: a.counts.series,
+			Role: a.role, Round: a.round, Series: a.counts.series, Configured: a.config,
 		}
 		if agent.Series == nil {
 			agent.Series = []*usageCall{}
@@ -433,6 +448,9 @@ func (s *server) tokenUsageSummary(w http.ResponseWriter, r *http.Request) {
 			streams[a.ws] = &streamUsage{Parts: rankings{}, Configured: a.config}
 		}
 		stream := streams[a.ws]
+		if stream.Configured != nil && *stream.Configured != *a.config {
+			stream.Configured, stream.Mixed = nil, true
+		}
 		total.add(a.counts)
 		stream.Total.add(a.counts)
 		// Gate agents carry a round. Builders can span several repairs.

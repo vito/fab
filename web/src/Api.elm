@@ -9,7 +9,12 @@ module Api exposing
     , block
     , CatalogModel
     , ModelChoice
+    , Models
     , modelChoice
+    , models
+    , engineModels
+    , getDefaultModels
+    , saveDefaultModels
     , Choice
     , ChoiceOption
     , Cloud
@@ -122,7 +127,7 @@ module Api exposing
     , previewAbandon
     , abandon
     , tick
-    , changeModel
+    , changeModels
     , changeStages
     , upgradeSession
     , wsHref
@@ -412,7 +417,7 @@ type alias Workstream =
     , error : String
     , createdAt : Int
     , updatedAt : Int
-    , choice : ModelChoice
+    , models : Models
     , modelUncertain : Bool
     , waitingOn : List String
     , stages : List String
@@ -431,7 +436,7 @@ workstream =
         |> andMap (str "error")
         |> andMap (time "createdAt")
         |> andMap (time "updatedAt")
-        |> andMap modelChoice
+        |> andMap (opt "models" models engineModels)
         |> andMap (bool "modelUncertain")
         |> andMap (strs "waitingOn")
         |> andMap (strs "stages")
@@ -591,7 +596,7 @@ getWorkstreamsIn inScope =
 
 
 createWorkstream :
-    { title : String, repo : String, base : String, path : String, brief : String, unique : Bool, stages : List String, prs : List String, choice : ModelChoice }
+    { title : String, repo : String, base : String, path : String, brief : String, unique : Bool, stages : List String, prs : List String, models : List ( String, ModelChoice ) }
     -> (Result Error Workstream -> msg)
     -> Cmd msg
 createWorkstream w =
@@ -605,8 +610,10 @@ createWorkstream w =
             , ( "unique", E.bool w.unique )
             , ( "stages", E.list E.string w.stages )
             , ( "prs", E.list E.string w.prs )
+
+            -- Only the overrides: fab fills in its defaults.
+            , ( "models", E.object (List.map (Tuple.mapSecond (modelFields >> E.object)) w.models) )
             ]
-                ++ modelFields w.choice
         )
         (D.field "workstream" workstream)
 
@@ -625,6 +632,38 @@ modelFields route =
     [ ( "model", route.model ), ( "provider", route.provider ), ( "effort", route.effort ) ]
         |> List.filter (Tuple.second >> (/=) "")
         |> List.map (Tuple.mapSecond E.string)
+
+
+{-| Models are the choices for a workstream's agents: the builder, the gate's
+finders and editor, and the reporter.
+-}
+type alias Models =
+    { build : ModelChoice, gate : ModelChoice, report : ModelChoice }
+
+
+engineModels : Models
+engineModels =
+    Models (ModelChoice "" "" "") (ModelChoice "" "" "") (ModelChoice "" "" "")
+
+
+models : Decoder Models
+models =
+    D.map3 Models (D.field "build" modelChoice) (D.field "gate" modelChoice) (D.field "report" modelChoice)
+
+
+encodeModels : Models -> E.Value
+encodeModels m =
+    E.object (List.map (Tuple.mapSecond (modelFields >> E.object)) [ ( "build", m.build ), ( "gate", m.gate ), ( "report", m.report ) ])
+
+
+getDefaultModels : (Result Error Models -> msg) -> Cmd msg
+getDefaultModels =
+    get "/v1/settings" (D.field "models" models)
+
+
+saveDefaultModels : Models -> (Result Error Models -> msg) -> Cmd msg
+saveDefaultModels m =
+    post "/v1/settings/models" (encodeModels m) (D.field "models" models)
 
 
 {-| CatalogModel is a model a workstream's agents can be given: model and
@@ -839,11 +878,11 @@ steer id text =
     post ("/v1/workstreams/" ++ escape id ++ "/steer") (E.object [ ( "text", E.string text ) ]) (D.succeed ())
 
 
-changeModel : String -> ModelChoice -> ModelChoice -> (Result Error ModelChoice -> msg) -> Cmd msg
-changeModel id expected route =
+changeModels : String -> Models -> Models -> (Result Error Models -> msg) -> Cmd msg
+changeModels id expected next =
     post ("/v1/workstreams/" ++ escape id ++ "/model")
-        (E.object [ ( "expected", E.object (modelFields expected) ), ( "choice", E.object (modelFields route) ) ])
-        modelChoice
+        (E.object [ ( "expected", encodeModels expected ), ( "choice", encodeModels next ) ])
+        models
 
 
 {-| changeStages queues the choice: the factory applies it to where the
@@ -891,7 +930,7 @@ type alias UsageCall =
 
 type alias AgentUsage =
     { key : String, ws : String, created : String, role : String, round : String
-    , total : UsageGroup, series : List (Maybe UsageCall)
+    , total : UsageGroup, series : List (Maybe UsageCall), configured : Maybe UsageConfig
     }
 
 
@@ -900,7 +939,7 @@ type alias UsageConfig =
 
 
 type alias StreamUsage =
-    { total : UsageGroup, parts : List ( String, UsageGroup ), configured : Maybe UsageConfig }
+    { total : UsageGroup, parts : List ( String, UsageGroup ), configured : Maybe UsageConfig, mixed : Bool }
 
 
 type alias UsageSummary =
@@ -931,12 +970,14 @@ getUsage window ws =
             D.map4 UsageCall (D.index 0 D.int) (D.index 1 D.int) (D.index 2 D.int) (D.index 3 D.int)
 
         agentUsage =
-            D.map7 AgentUsage (str "key") (str "ws") (str "created") (str "role") (str "round")
-                (D.field "total" group) (D.field "series" (D.list (D.nullable call)))
+            D.map8 AgentUsage (str "key") (str "ws") (str "created") (str "role") (str "round")
+                (D.field "total" group) (D.field "series" (D.list (D.nullable call))) configured
+
+        configured =
+            opt "configured" (D.map Just (D.map2 UsageConfig (str "provider") (str "model"))) Nothing
 
         stream =
-            D.map3 StreamUsage (D.field "total" group) (D.field "parts" (D.keyValuePairs group))
-                (opt "configured" (D.map Just (D.map2 UsageConfig (str "provider") (str "model"))) Nothing)
+            D.map4 StreamUsage (D.field "total" group) (D.field "parts" (D.keyValuePairs group)) configured (bool "mixed")
 
         usageSummary =
             D.succeed UsageSummary

@@ -6,26 +6,28 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
 
 var errModelUncertain = errors.New("builder model change not confirmed; save the model again before continuing")
 
-func (s *server) changeModel(w http.ResponseWriter, req *http.Request) {
-	var in struct{ Expected, Choice *modelChoice }
+// settingRoles are the ledger's role for the agents of each model setting.
+var settingRoles = []struct{ setting, role string }{{"build", "builder"}, {"gate", "gate"}, {"report", "report"}}
+
+func (s *server) changeModels(w http.ResponseWriter, req *http.Request) {
+	var in struct{ Expected, Choice *modelSelection }
 	if !readBody(w, req, &in) {
 		return
 	}
-	if in.Expected == nil || in.Choice == nil {
-		httpError(w, http.StatusBadRequest, errors.New("expected and choice are required"))
-		return
-	}
-	if err := in.Choice.validate(); err != nil {
+	expected, e1 := in.Expected.complete()
+	choice, e2 := in.Choice.complete()
+	if err := errors.Join(e1, e2); err != nil {
 		httpError(w, http.StatusBadRequest, err)
 		return
 	}
-	if err := s.r.changeModel(req.Context(), req.PathValue("ws"), *in.Expected, *in.Choice); err != nil {
+	if err := s.r.changeModels(req.Context(), req.PathValue("ws"), expected, choice); err != nil {
 		if errors.Is(err, ErrNotFound) {
 			storeError(w, err)
 		} else {
@@ -33,10 +35,13 @@ func (s *server) changeModel(w http.ResponseWriter, req *http.Request) {
 		}
 		return
 	}
-	writeJSON(w, http.StatusOK, in.Choice)
+	writeJSON(w, http.StatusOK, choice)
 }
 
-func (r *Runner) changeModel(ctx context.Context, ws string, expected, choice modelChoice) error {
+// changeModels saves all the settings or none. Each one changed needs its
+// own agents quiet, so the gate's can change while the builder works. Only
+// a builder outlives its turn: reseed the one retained.
+func (r *Runner) changeModels(ctx context.Context, ws string, expected, choice modelSettings) error {
 	if !r.deleteMu.TryRLock() {
 		return errors.New("move or deletion in progress")
 	}
@@ -55,7 +60,7 @@ func (r *Runner) changeModel(ctx context.Context, ws string, expected, choice mo
 	if w.Phase == "abandoned" {
 		return errAbandoned
 	}
-	if expected != (modelChoice{w.Model, w.Provider, w.Effort}) {
+	if expected != w.Models {
 		return errors.New("the saved model or effort changed; cancel and edit the new settings")
 	}
 	var state struct {
@@ -65,8 +70,18 @@ func (r *Runner) changeModel(ctx context.Context, ws string, expected, choice mo
 	if err := json.Unmarshal(raw, &state); err != nil {
 		return err
 	}
-	if state.GateWork != nil {
-		return errors.New("wait for the current review to finish before changing the model")
+	var roles []string
+	for _, s := range settingRoles {
+		if *expected.all()[s.setting] != *choice.all()[s.setting] || s.setting == "build" && w.ModelUncertain {
+			roles = append(roles, s.role)
+		}
+	}
+	if len(roles) == 0 {
+		return nil
+	}
+	// A review in progress spawns its editor later.
+	if slices.Contains(roles, "gate") && state.GateWork != nil {
+		return errors.New("wait for the current review to finish before changing the gate's model")
 	}
 	// The holder can still be executing a dispatched step after serve restarts.
 	var started bool
@@ -77,12 +92,12 @@ func (r *Runner) changeModel(ctx context.Context, ws string, expected, choice mo
 	if started {
 		return errors.New("wait for the unfinished step before changing the model")
 	}
-	client, builder, err := r.quietBuilder(ctx, ws, state.Agents)
+	client, builder, err := r.quietAgents(ctx, ws, roles, state.Agents)
 	if err != nil {
 		return err
 	}
 	if builder != "" {
-		id, err := client.snapshotWithModel(ctx, builder, choice)
+		id, err := client.snapshotWithModel(ctx, builder, choice.Build)
 		if err != nil {
 			return fmt.Errorf("prepare builder model: %w", err)
 		}
@@ -103,7 +118,7 @@ func (r *Runner) changeModel(ctx context.Context, ws string, expected, choice mo
 			return errModelUncertain
 		}
 	}
-	if err := r.Store.saveModel(ctx, ws, choice); err != nil {
+	if err := r.Store.saveModels(ctx, ws, choice); err != nil {
 		if builder != "" {
 			return fmt.Errorf("%w: %v", errModelUncertain, err)
 		}
@@ -113,9 +128,11 @@ func (r *Runner) changeModel(ctx context.Context, ws string, expected, choice mo
 	return nil
 }
 
-// The ledger discovers handles, not activity. An old agent may have been
-// messaged again; only the builder still named in state is reused by step.
-func (r *Runner) quietBuilder(ctx context.Context, ws string, current []StateAgent) (*Client, string, error) {
+// quietAgents refuses while an agent of one of the roles is at work, and
+// returns the builder to reseed, if that is one of them. The ledger discovers
+// handles, not activity. An old agent may have been messaged again; only the
+// builder still named in state is reused by step.
+func (r *Runner) quietAgents(ctx context.Context, ws string, changed []string, current []StateAgent) (*Client, string, error) {
 	var client *Client
 	var state func(context.Context, string) (string, error)
 	if hs, ok := r.Sessions.(heldSessioner); ok {
@@ -151,6 +168,9 @@ func (r *Runner) quietBuilder(ctx context.Context, ws string, current []StateAge
 	}
 	var retained string
 	for h, role := range roles {
+		if !slices.Contains(changed, role) {
+			continue
+		}
 		st, err := state(ctx, h)
 		if err != nil {
 			var gql GraphQLErrors
@@ -201,18 +221,21 @@ func (c *Client) snapshotWithModel(ctx context.Context, builder string, choice m
 	return id, nil
 }
 
-func (s *Store) saveModel(ctx context.Context, ws string, choice modelChoice) error {
+func (s *Store) saveModels(ctx context.Context, ws string, choice modelSettings) error {
+	raw, err := json.Marshal(choice)
+	if err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE workstreams SET model=?1, provider=?2, effort=?3,
-		state=json_set(state,'$.workstream.model',?1,'$.workstream.provider',?2,'$.workstream.effort',?3),
-		model_uncertain=0, updated_at=?4 WHERE id=?5`, choice.Model, choice.Provider, choice.Effort, now(), ws); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE workstreams SET state=json_set(state,'$.workstream.models',json(?)),
+		model_uncertain=0, updated_at=? WHERE id=?`, string(raw), now(), ws); err != nil {
 		return err
 	}
-	if err := addFeed(ctx, tx, ws, "workstream.model", choice); err != nil {
+	if err := addFeed(ctx, tx, ws, "workstream.models", choice); err != nil {
 		return err
 	}
 	return tx.Commit()

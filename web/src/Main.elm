@@ -1,7 +1,7 @@
 port module Main exposing (main)
 
 {-| fab's web UI: one Elm application over the public /v1 API. The pages
-are Home, Conversations, a workstream, Notes, Sessions, Usage and How it works; the shell around them
+are Home, Conversations, a workstream, Notes, Sessions, Usage, Settings and How it works; the shell around them
 has the navigation, the live feed's health, and the colour scheme.
 -}
 
@@ -27,6 +27,7 @@ import Page.Findings as Findings
 import NoteReader
 import Page.Notes as Notes
 import Page.Sessions as Sessions
+import Page.Settings as Settings
 import Page.Usage as Usage
 import Page.Workstream as Workstream
 import Process
@@ -111,6 +112,7 @@ type Page
     | Findings Findings.Model
     | Sessions Sessions.Model
     | Usage Usage.Model
+    | Settings Settings.Model
     | HowItWorks Guide.Model
     | NotFound
 
@@ -180,6 +182,7 @@ type PageMsg
     | FindingsMsg Findings.Msg
     | SessionsMsg Sessions.Msg
     | UsageMsg Usage.Msg
+    | SettingsMsg Settings.Msg
     | GuideStep Guide.Msg
 
 
@@ -321,6 +324,9 @@ route shared url coldNote =
 
     else if path == "/usage" then
         Usage.init q |> Tuple.mapBoth Usage (Cmd.map UsageMsg)
+
+    else if path == "/settings" then
+        Settings.init |> Tuple.mapBoth Settings (Cmd.map SettingsMsg)
 
     else if path == "/sessions" then
         Sessions.init shared |> Tuple.mapBoth Sessions (Cmd.map SessionsMsg)
@@ -818,6 +824,9 @@ updatePage shared event page =
         ( UsageMsg m, Usage p ) ->
             Usage.update shared.key m p |> Tuple.mapBoth Usage (Cmd.map UsageMsg)
 
+        ( SettingsMsg m, Settings p ) ->
+            Settings.update m p |> Tuple.mapBoth Settings (Cmd.map SettingsMsg)
+
         ( SessionsMsg m, Sessions p ) ->
             Sessions.update shared m p |> Tuple.mapBoth Sessions (Cmd.map SessionsMsg)
 
@@ -866,6 +875,9 @@ view model =
 
                 Usage m ->
                     mapDoc (UsageMsg >> OnPage model.visit) (Usage.view m)
+
+                Settings m ->
+                    mapDoc (SettingsMsg >> OnPage model.visit) (Settings.view m)
 
                 Sessions m ->
                     mapDoc (SessionsMsg >> OnPage model.visit) (Sessions.view model.shared m)
@@ -921,6 +933,7 @@ topbar model =
             , link Icon.notebookPen "Notes" "/notes" (isNotes model.page)
             , link Icon.history "Sessions" "/sessions" (isSessions model.page)
             , link Icon.activity "Usage" "/usage" (model.url.path == "/usage")
+            , link Icon.settings "Settings" "/settings" (model.url.path == "/settings")
             , link Icon.circleQuestionMark "How it works" "/how-it-works" (isGuide model.page)
             ]
         , Html.map ActivityMsg (Activity.notice model.activity)

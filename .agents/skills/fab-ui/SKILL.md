@@ -159,6 +159,9 @@ In `/v1` calls a workstream or note id is one segment, slashes escaped
   applies it. The editor (`stagesEffect`) says what saving does right now from
   the live detail; `settleStages` mirrors `stagesFrom` in `rules.dang`.
   Shares `Stages.elm` with the composer.
+- **Models** (`Models.elm`: Settings, Start and the workstream's header): one
+  row each for Build, Gate and Report, over `ModelPicker`. Start sends only
+  overrides, and the server fills in the defaults.
 - **Message this agent:** goes straight to that agent's mailbox, and the
   factory never sees it. It's safe mid-build; after build, it can produce
   ungated work.

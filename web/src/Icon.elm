@@ -66,6 +66,7 @@ module Icon exposing
     , scrollText
     , search
     , send
+    , settings
     , shieldAlert
     , shieldCheck
     , sparkles
@@ -423,6 +424,11 @@ search =
 send : Icon
 send =
     L.sendIcon
+
+
+settings : Icon
+settings =
+    L.settingsIcon
 
 
 shieldAlert : Icon

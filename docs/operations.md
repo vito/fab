@@ -90,9 +90,10 @@ use **Upgrade session** on quiet workstreams still using the old recorder.
 If a version mismatch left a review incomplete or failed, rerun the gate
 or retry the failed step **after** refreshing the session.
 
-### Upgrade to per-workstream stages
+### Upgrade to per-workstream stages and models
 
 This converts saved records once, when the new server first opens `fab.db`.
+Each workstream's single model becomes its choice for Build, Gate and Report.
 A session held from before runs the old factory, which would drop the new
 fields. The new runner never steps one: the workstream shows an error, its
 events wait and nothing is lost. End those sessions before upgrading, so

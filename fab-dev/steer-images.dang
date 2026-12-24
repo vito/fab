@@ -59,7 +59,7 @@ let checkSteerImages(source: Workspace!, svc: Service!): Void {
   let live = seed.withModel("recording/" + recording.toBase64).spawn(name: "steer-check").handle
   let pending = JSON.encode({{
     privateRepo: false, waitingOn: ["shots/layout"], agents: [{{role: "builder", handle: live}}],
-    workstream: {{id: "shots", title: "Screenshots", repo: "vito/fab", phase: "build", model: "recording/W10=", images: [task]}},
+    workstream: {{id: "shots", title: "Screenshots", repo: "vito/fab", phase: "build", models: {{build: {{model: "recording/W10="}}}}, images: [task]}},
   }})
   grouped.takeFirst(2).each { group =>
     let event = JSON.encode({{kind: "steer", text: group.heading, images: group.indices.map { i => body.images[i]! }, waitingOn: ["shots/layout"]}})
@@ -101,7 +101,7 @@ let checkSteerImages(source: Workspace!, svc: Service!): Void {
   # before delivery. Even a queued answer to A must not Retry B's batch.
   let ready = JSON.encode({{
     privateRepo: false, agents: [{{role: "builder", handle: probe}}],
-    workstream: {{id: "shots", title: "Screenshots", repo: "vito/fab", phase: "build", model: "recording/W10=", images: [task]}},
+    workstream: {{id: "shots", title: "Screenshots", repo: "vito/fab", phase: "build", models: {{build: {{model: "recording/W10="}}}}, images: [task]}},
   }})
   let a = JSON.encode({{kind: "steer", text: first, images: [body.images[0]!]}})
   let b = JSON.encode({{kind: "steer", text: second, images: [body.images[1]!, body.images[2]!]}})

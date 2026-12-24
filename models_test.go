@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -133,10 +134,12 @@ func TestChangeModel(t *testing.T) {
 	srv := httptest.NewServer(Handler(r.Store, r))
 	defer srv.Close()
 	path := "/v1/workstreams/" + url.PathEscape(upgradeWS)
-	var saved modelChoice
-	save := func(choice modelChoice, status int) {
+	var saved modelSettings
+	save := func(build modelChoice, status int) {
 		t.Helper()
-		call(t, srv, "POST", path+"/model", map[string]modelChoice{"expected": saved, "choice": choice}, status, nil)
+		choice := saved
+		choice.Build = build
+		call(t, srv, "POST", path+"/model", map[string]modelSettings{"expected": saved, "choice": choice}, status, nil)
 		if status == 200 {
 			saved = choice
 		}
@@ -146,8 +149,10 @@ func TestChangeModel(t *testing.T) {
 		var d wsDetail
 		call(t, srv, "GET", path, nil, 200, &d)
 		w := d.Workstream
-		var state struct{ Workstream modelChoice }
-		if err := json.Unmarshal(d.State, &state); err != nil || state.Workstream != saved || (modelChoice{w.Model, w.Provider, w.Effort}) != saved || w.ModelUncertain {
+		var state struct {
+			Workstream struct{ Models modelSettings }
+		}
+		if err := json.Unmarshal(d.State, &state); err != nil || state.Workstream.Models != saved || w.Models != saved || w.ModelUncertain {
 			t.Fatalf("want %+v: row %+v, state %s: %v", saved, w, d.State, err)
 		}
 		if w.Phase != "failed" || len(d.Questions) != 1 || !strings.Contains(string(d.State), `"images":"keep"`) {
@@ -168,7 +173,9 @@ func TestChangeModel(t *testing.T) {
 	if e.Held(upgradeWS) {
 		t.Fatal("Save opened a session")
 	}
-	call(t, srv, "POST", path+"/model", map[string]modelChoice{"expected": {}, "choice": {}}, 409, nil)
+	call(t, srv, "POST", path+"/model", map[string]modelSettings{"expected": {}, "choice": {}}, 409, nil)
+	// A partial body would reset what it leaves out.
+	call(t, srv, "POST", path+"/model", map[string]any{"expected": saved, "choice": map[string]any{"gate": explicit}}, 400, nil)
 	if _, err := e.Session(ctx, upgradeWS); err != nil {
 		t.Fatal(err)
 	}
@@ -180,6 +187,14 @@ func TestChangeModel(t *testing.T) {
 		e.agents["builder"] = state
 		save(modelChoice{}, 409)
 	}
+	// Meanwhile the other stages' agents are quiet: only theirs can change.
+	gate, both := saved, saved
+	gate.Gate = modelChoice{Model: "claude-opus-4-6"}
+	both.Gate, both.Build = modelChoice{Model: "gpt-5"}, modelChoice{}
+	call(t, srv, "POST", path+"/model", map[string]modelSettings{"expected": saved, "choice": both}, 409, nil)
+	call(t, srv, "POST", path+"/model", map[string]modelSettings{"expected": saved, "choice": gate}, 200, nil)
+	saved = gate
+	check()
 	e.agents["builder"] = "STOPPED"
 	check() // becoming quiet didn't apply a rejected choice
 	save(modelChoice{Model: "gpt-5"}, 200)
@@ -197,7 +212,9 @@ func TestChangeModel(t *testing.T) {
 		if _, err := r.Store.db.ExecContext(ctx, sql); err != nil {
 			t.Fatal(err)
 		}
-		save(explicit, 409)
+		gate := saved
+		gate.Gate = modelChoice{}
+		call(t, srv, "POST", path+"/model", map[string]modelSettings{"expected": saved, "choice": gate}, 409, nil)
 	}
 }
 
@@ -218,7 +235,9 @@ func TestChangeModelDoesNotWaitForStep(t *testing.T) {
 	go func() { stepped <- r.Drain(ctx, w.ID) }()
 	eventually(t, "step in flight", func() bool { e.mu.Lock(); defer e.mu.Unlock(); return e.held })
 	saved := make(chan error, 1)
-	go func() { saved <- r.changeModel(ctx, w.ID, modelChoice{}, modelChoice{Effort: "high"}) }()
+	go func() {
+		saved <- r.changeModels(ctx, w.ID, modelSettings{}, modelSettings{Build: modelChoice{Effort: "high"}})
+	}()
 	select {
 	case err = <-saved:
 	case <-time.After(2 * time.Second):
@@ -231,7 +250,7 @@ func TestChangeModelDoesNotWaitForStep(t *testing.T) {
 	if err := <-stepped; err != nil {
 		t.Fatal(err)
 	}
-	if after, _, err := r.Store.Workstream(ctx, w.ID); err != nil || after.Effort != "" {
+	if after, _, err := r.Store.Workstream(ctx, w.ID); err != nil || after.Models != (modelSettings{}) {
 		t.Fatalf("after step: %+v, %v", after, err)
 	}
 }
@@ -243,7 +262,7 @@ func TestModelSaveFailureAfterReseed(t *testing.T) {
 		t.Fatal(err)
 	}
 	failedGate(t, r, "builder", strings.Repeat("a", 40))
-	if _, err := r.Store.db.ExecContext(ctx, `CREATE TRIGGER fail_save BEFORE UPDATE OF model ON workstreams
+	if _, err := r.Store.db.ExecContext(ctx, `CREATE TRIGGER fail_save BEFORE UPDATE OF state ON workstreams
 		BEGIN SELECT RAISE(ABORT,'write failed'); END`); err != nil {
 		t.Fatal(err)
 	}
@@ -253,11 +272,11 @@ func TestModelSaveFailureAfterReseed(t *testing.T) {
 			t.Errorf("concurrent stop: %v", err)
 		}
 	}
-	if err := r.changeModel(ctx, upgradeWS, modelChoice{}, modelChoice{Effort: "high"}); !errors.Is(err, errModelUncertain) {
+	if err := r.changeModels(ctx, upgradeWS, modelSettings{}, modelSettings{Build: modelChoice{Effort: "high"}}); !errors.Is(err, errModelUncertain) {
 		t.Fatalf("failed save: %v", err)
 	}
 	w, _, err := r.Store.Workstream(ctx, upgradeWS)
-	if err != nil || !w.ModelUncertain || w.Effort != "" {
+	if err != nil || !w.ModelUncertain || w.Models != (modelSettings{}) {
 		t.Fatal(w, err)
 	}
 	if _, err := r.Send(ctx, "builder", "hello", false); !errors.Is(err, errModelUncertain) {
@@ -270,7 +289,7 @@ func TestModelSaveFailureAfterReseed(t *testing.T) {
 		t.Fatal(err)
 	}
 	// An explicit confirmation of the original choice must also reseed.
-	if err := r.changeModel(ctx, upgradeWS, modelChoice{}, modelChoice{}); err != nil {
+	if err := r.changeModels(ctx, upgradeWS, modelSettings{}, modelSettings{}); err != nil {
 		t.Fatal(err)
 	}
 	if e.callsTo(upgradeWS, "reseed") != 2 || r.canMessage(ctx, upgradeWS) != nil {
@@ -287,45 +306,111 @@ func TestAPIWorkstreamModel(t *testing.T) {
 		t.Fatalf("GET /v1/models: %d models, want %d", len(cat.Models), len(Models()))
 	}
 
-	call(t, srv, "POST", "/v1/workstreams", map[string]string{"title": "No model", "provider": "openrouter"}, 400, nil)
-	call(t, srv, "POST", "/v1/workstreams", map[string]string{"title": "Bad provider", "model": "gpt-5", "provider": "nope"}, 400, nil)
+	start := func(title string, models any, status int) (w Workstream) {
+		t.Helper()
+		var out struct{ Workstream Workstream }
+		call(t, srv, "POST", "/v1/workstreams", map[string]any{"title": title, "repo": "vito/fab", "models": models}, status, &out)
+		return out.Workstream
+	}
+	for _, bad := range []modelChoice{{Provider: "openrouter"}, {Model: "gpt-5", Provider: "nope"}, {Model: "gpt-4.1", Effort: "high"}} {
+		start("Bad", map[string]any{"report": bad}, 400)
+		call(t, srv, "POST", "/v1/settings/models", modelSettings{Gate: bad}, 400, nil)
+	}
+	call(t, srv, "POST", "/v1/settings/models", map[string]any{"gate": modelChoice{}}, 400, nil)
 
-	call(t, srv, "POST", "/v1/workstreams", map[string]string{"title": "Unsupported", "model": "gpt-4.1", "effort": "high"}, 400, nil)
+	// Nothing chosen anywhere: the engine's default.
+	plain := start("Plain", nil, 201)
+	if plain.Models != (modelSettings{}) {
+		t.Fatalf("plain: %+v", plain.Models)
+	}
 
-	var created struct{ Workstream Workstream }
-	call(t, srv, "POST", "/v1/workstreams", map[string]string{"title": "Pick a model", "repo": "vito/fab",
-		"model": " anthropic/claude-opus-4.6 ", "provider": "openrouter", "effort": " high "}, 201, &created)
-	if created.Workstream.Model != "anthropic/claude-opus-4.6" || created.Workstream.Provider != "openrouter" {
-		t.Fatalf("created %+v", created.Workstream)
+	defaults := modelSettings{
+		Build: modelChoice{Model: "claude-opus-4-6", Effort: "high"},
+		Gate:  modelChoice{Model: "anthropic/claude-opus-4.6", Provider: "openrouter", Effort: "low"},
 	}
-	var d wsDetail
-	call(t, srv, "GET", "/v1/workstreams/"+created.Workstream.ID, nil, 200, &d)
-	var st struct {
-		Workstream struct{ Model, Provider, Effort string }
+	call(t, srv, "POST", "/v1/settings/models", defaults, 200, nil)
+	var got struct{ Models modelSettings }
+	call(t, srv, "GET", "/v1/settings", nil, 200, &got)
+	if got.Models != defaults {
+		t.Fatalf("settings %+v", got.Models)
 	}
-	if err := json.Unmarshal(d.State, &st); err != nil {
-		t.Fatal(err)
+	// An override replaces a whole choice: no effort left over from the
+	// default, and {} is the engine's own.
+	mixed := start("Mixed", map[string]any{"build": map[string]string{}, "gate": map[string]string{"model": " gpt-5 "}}, 201)
+	if want := (modelSettings{Gate: modelChoice{Model: "gpt-5"}}); mixed.Models != want {
+		t.Errorf("overridden: %+v, want %+v", mixed.Models, want)
 	}
-	if d.Workstream.Model != "anthropic/claude-opus-4.6" || st.Workstream.Model != "anthropic/claude-opus-4.6" || st.Workstream.Provider != "openrouter" ||
-		d.Workstream.Effort != "high" || st.Workstream.Effort != "high" {
-		t.Fatalf("workstream %+v, state %s", d.Workstream, d.State)
-	}
+	inherits := start("Inherits", nil, 201)
+
+	// Fixed at Start: a later default reaches only later workstreams.
+	call(t, srv, "POST", "/v1/settings/models", modelSettings{}, 200, nil)
 	var list struct{ Workstreams []WorkstreamSummary }
 	call(t, srv, "GET", "/v1/workstreams", nil, 200, &list)
-	if len(list.Workstreams) != 1 || list.Workstreams[0].Model != "anthropic/claude-opus-4.6" {
-		t.Fatalf("list %+v", list.Workstreams)
+	for id, want := range map[string]modelSettings{plain.ID: {}, mixed.ID: mixed.Models, inherits.ID: defaults, start("Later", nil, 201).ID: {}} {
+		var d wsDetail
+		call(t, srv, "GET", wsURL(id), nil, 200, &d)
+		var st struct {
+			Workstream struct{ Models modelSettings }
+		}
+		if err := json.Unmarshal(d.State, &st); err != nil || d.Workstream.Models != want || st.Workstream.Models != want {
+			t.Errorf("%s: %+v, state %+v, want %+v: %v", id, d.Workstream.Models, st.Workstream.Models, want, err)
+		}
+		if i := slices.IndexFunc(list.Workstreams, func(w WorkstreamSummary) bool { return w.ID == id }); i >= 0 && list.Workstreams[i].Models != want {
+			t.Errorf("listed %+v", list.Workstreams[i].Models)
+		}
 	}
+}
 
-	// None chosen: the engine's default, and nothing in the state.
-	var plain struct{ Workstream Workstream }
-	call(t, srv, "POST", "/v1/workstreams", map[string]string{"title": "Default model", "repo": "vito/fab"}, 201, &plain)
-	var pd wsDetail
-	call(t, srv, "GET", "/v1/workstreams/"+plain.Workstream.ID, nil, 200, &pd)
-	var pst struct {
-		Workstream struct{ Model, Provider, Effort string }
+// A database from before each stage had a model.
+func TestMigrateModels(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fab.db")
+	st, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
 	}
-	json.Unmarshal(pd.State, &pst)
-	if pd.Workstream.Model != "" || pst.Workstream.Model != "" || pst.Workstream.Provider != "" || pst.Workstream.Effort != "" {
-		t.Fatalf("default: workstream %+v, state %s", pd.Workstream, pd.State)
+	for _, sql := range []string{
+		`ALTER TABLE workstreams ADD COLUMN model TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE workstreams ADD COLUMN provider TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE workstreams ADD COLUMN effort TEXT NOT NULL DEFAULT ''`,
+		`INSERT INTO workstreams(id,title,phase,state,created_at,updated_at,model,provider,effort) VALUES
+			('one','','build','{"workstream":{"id":"one","model":"vendor/x","provider":"openrouter","effort":"high","brief":"a & b"},"round":{"build":2}}','','','vendor/x','openrouter','high'),
+			('none','','done','{"workstream":{"id":"none","model":"","provider":""}}','','','','','')`,
+	} {
+		if _, err := st.db.Exec(sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.Close()
+	one := modelChoice{Model: "vendor/x", Provider: "openrouter", Effort: "high"}
+	var before string
+	for range 2 {
+		st, err := OpenStore(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w, raw, err := st.Workstream(t.Context(), "one")
+		var kept struct {
+			Workstream struct{ Brief, Model, Provider, Effort string }
+			Round      struct{ Build int }
+		}
+		if err := errors.Join(err, json.Unmarshal(raw, &kept)); err != nil || w.Models != (modelSettings{one, one, one}) {
+			t.Errorf("%+v %s: %v", w.Models, raw, err)
+		}
+		if old := kept.Workstream; old.Brief != "a & b" || old.Model+old.Provider+old.Effort != "" || kept.Round.Build != 2 {
+			t.Errorf("state %s", raw)
+		}
+		if w, _, _ := st.Workstream(t.Context(), "none"); w.Models != (modelSettings{}) {
+			t.Errorf("none: %+v", w.Models)
+		}
+		var after string
+		var left int
+		if err := st.db.QueryRow(`SELECT (SELECT group_concat(state) FROM workstreams), (SELECT count(*) FROM pragma_table_info('workstreams') WHERE name IN ('model','provider','effort'))`).Scan(&after, &left); err != nil {
+			t.Fatal(err)
+		}
+		if left != 0 || before != "" && after != before {
+			t.Errorf("%d old columns; %s then %s", left, before, after)
+		}
+		before = after
+		st.Close()
 	}
 }

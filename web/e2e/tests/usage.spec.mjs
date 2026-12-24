@@ -25,7 +25,7 @@ function activity(sparse = false) {
     const created = new Date(Date.parse(since) + i * (sparse ? 350000 : 1300000)).toISOString();
     const stream = streams[ws] ??= { total: group(), parts: {}, configured };
     const part = stream.parts[round || role] ??= group();
-    const agent = { ws, key: 'agent' + i, role, round, created, series: [], total: group() };
+    const agent = { ws, key: 'agent' + i, role, round, created, configured, series: [], total: group() };
     agents.push(agent);
     const length = 10 + (i * 17 + i * i) % 27 + (i % 5 === 0 ? 16 : 0) + (i >= 30 ? 6 : 0);
     const missing = sparse && (id === 20 || i % 7 < 4);
@@ -65,7 +65,7 @@ test('token rankings and individual gate rounds', async ({ browser, fab }) => {
     assert.ok(res.ok(), await res.text());
   };
   const ws = 'atlas/export';
-  await post('workstreams', { path: ws, title: 'Order export', repo: 'sample/atlas', provider: 'openrouter', model: 'vendor/model' });
+  await post('workstreams', { path: ws, title: 'Order export', repo: 'sample/atlas', models: { gate: { provider: 'openrouter', model: 'vendor/model' } } });
   for (let i = 0; i < 60; i++) {
     const activity = await (await page.request.get('/v1/activity')).json();
     if (activity.some(e => e.id === ws + ':Q-1')) break;
@@ -98,6 +98,8 @@ test('token rankings and individual gate rounds', async ({ browser, fab }) => {
   assert.equal(await columns.count(), 4);
   const gate = page.locator('.usage-column[aria-label*="Gate round 2"]');
   const inspector = page.locator('.usage-context');
+  // Build and Report ran on the engine's default, the gate on its own.
+  assert.match(await rows.first().innerText(), /Configured: Different models by stage/);
   await gate.hover();
   await inspector.filter({ hasText: 'Gate round 2' }).waitFor();
   assert.match(await page.locator('.usage-actions').innerText(), /Click for calls/);

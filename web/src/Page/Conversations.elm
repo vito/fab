@@ -1858,7 +1858,7 @@ composer target m =
         , div [ class "chat-settings" ] <|
             case target of
                 Thread name ->
-                    [ ModelPicker.compact (ChooseModel name)
+                    [ ModelPicker.view (ChooseModel name)
                         { label = "Chief model", busy = not (canChoose name m), saving = Dict.member name m.choosing, canReset = False
                         , search = ModelSearch target, choose = SetModel target
                         }
@@ -1867,7 +1867,7 @@ composer target m =
 
                 _ ->
                     [ a [ class "small", href "/" ] [ text "Start a workstream instead" ]
-                    , ModelPicker.compact (\choice -> Edit target { draft | choice = choice })
+                    , ModelPicker.view (\choice -> Edit target { draft | choice = choice })
                         { label = "Chief model", busy = busy, saving = False, canReset = True, search = ModelSearch target, choose = SetModel target }
                         m.models m.modelSearch draft.choice
                     ]

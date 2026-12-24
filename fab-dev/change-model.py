@@ -98,14 +98,17 @@ def wait(test):
     raise AssertionError((detail['workstream'], detail['state'].get('failure'), len(call(provider))))
 
 
-def save(choice, count):
+# Never served: a request for either would mean an agent got the wrong stage's.
+others = dict(gate=dict(model='gate-only'), report=dict(model='report-only'))
+
+
+def save(build, count):
     before = call(ws)
-    keys = ['model', 'provider', 'effort']
-    expected = {k: before['workstream'].get(k, '') for k in keys}
-    call(ws + '/model', dict(expected=expected, choice=choice))
+    call(ws + '/model', dict(expected=before['workstream']['models'], choice=dict(others, build=build)))
     after = call(ws)
     for row in [after['workstream'], after['state']['workstream']]:
-        assert all(row.get(k, '') == choice.get(k, '') for k in keys), row
+        for stage, choice in dict(others, build=build).items():
+            assert all(row['models'][stage].get(k, '') == choice.get(k, '') for k in ['model', 'provider', 'effort']), row
     assert after['questions'] == before['questions']
     assert after['state'].get('failure') == before['state'].get('failure')
     assert after['workstream']['phase'] == before['workstream']['phase']
@@ -119,7 +122,7 @@ def failed(d):
 
 server = serve()
 call(api + 'workstreams', dict(path='switch', title='Switch', brief='original-fixture-input',
-                              repo='vito/fab', model='gpt-4.1'))
+                              repo='vito/fab', models=dict(others, build=dict(model='gpt-4.1'))))
 d = wait(failed)
 assert d['agents'] and d['agents'][0]['state'] == 'FAILED', d['state']['failure']
 h = d['agents'][0]['handle']
@@ -165,4 +168,5 @@ assert d['state']['agents'][0]['handle'] != h
 calls = call(provider)
 assert len(calls) == 8 and calls[7][1:3] == ['fixture-model', {'effort': 'medium'}]
 assert json.dumps(calls[7][3]).count('replacement-check') == 1
+assert not {'gate-only', 'report-only'} & {c[1] for c in calls}
 print('Reset on retained builder; Stop → Save → Steer: new builder, inherited effort')
