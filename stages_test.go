@@ -276,7 +276,7 @@ func TestMigrateStages(t *testing.T) {
 			"gates":[{"round":3,"verdict":"BLOCK"}],"lastGate":{"round":3,"verdict":"BLOCK"}}`,
 	}
 	for id, state := range olds {
-		if _, err := st.db.Exec(`INSERT INTO workstreams(id,title,phase,state,created_at,updated_at,model) VALUES(?1,?1,json_extract(?2,'$.workstream.phase'),?2,?3,?3,'claude-opus-4-6')`, id, state, now()); err != nil {
+		if _, err := st.db.Exec(`INSERT INTO workstreams(id,title,phase,state,created_at,updated_at) VALUES(?1,?1,json_extract(?2,'$.workstream.phase'),?2,?3,?3)`, id, state, now()); err != nil {
 			t.Fatal(err)
 		}
 	}

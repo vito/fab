@@ -63,7 +63,7 @@ func OpenStore(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(schema + ledgerSchema + dispatchSchema + deliverySchema + reviewsSchema + followUpSchema + notesSchema + promptsSchema + conversationsSchema); err != nil {
+	if _, err := db.Exec(schema + ledgerSchema + dispatchSchema + deliverySchema + reviewsSchema + followUpSchema + notesSchema + promptsSchema + conversationsSchema + settingsSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("init %s: %w", path, err)
 	}
@@ -83,6 +83,10 @@ func OpenStore(path string) (*Store, error) {
 	if err := migrateStages(context.Background(), db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate %s to stages: %w", path, err)
+	}
+	if err := migrateModels(context.Background(), db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate %s to a model per stage: %w", path, err)
 	}
 	blobs, err := openBlobs(filepath.Dir(path))
 	if err != nil {

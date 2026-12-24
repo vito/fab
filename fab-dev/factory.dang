@@ -296,6 +296,15 @@ let prWithReporter(n: Int!, st: String!): String! {
   }})
 }
 
+# A step's saved models: Build's, Gate's, then Report's.
+let modelsOf(out: String!): [[String!]!]! {
+  let r: {{state: {{workstream: {{models: Map[{{model: String!, provider: String!, effort: String!}}!]!}}!}}!}}! = JSON.decode(out)
+  ["build", "gate", "report"].map { stage =>
+    let c = r.state.workstream.models[stage]!
+    [c.model, c.provider, c.effort]
+  }
+}
+
 # intake -> build -> gate -> deliver -> done, with the final report.
 let checkFactoryHappyPath(f: Dagger.Factory!): String! {
   let initial = JSON.decode(ws0) :: Map[Decoded!]!
@@ -313,29 +322,28 @@ let checkFactoryHappyPath(f: Dagger.Factory!): String! {
   assert { r1.state.round.build == 1 }
   assert { !r1.again }
 
-  # The model chosen for a workstream stays in its state, step to step:
-  # each agent the factory spawns for it (builder, gate, reporter) gets it.
-  # None chosen: "", the engine's default model.
+  # The models chosen for a workstream stay in its state, step to step, for
+  # whichever agent comes next. None chosen: "", the engine's default.
   let chosen = JSON.encode({{
     workstream: {{
       id: "typo",
       title: "Fix the typo in README",
       repo: "github.com/vito/fab",
-      model: "anthropic/claude-opus-4.6",
-      provider: "openrouter",
-      effort: "high"
+      models: {{
+        build: {{model: "anthropic/claude-opus-4.6", provider: "openrouter", effort: "high"}},
+        gate: {{model: "gpt-5"}},
+        report: {{effort: "low"}}
+      }}
     }}
   }})
-  let picked: {{state: {{workstream: {{model: String!, provider: String!, effort: String!}}!}}!}}! = JSON.decode(stepOf(
+  let picked = modelsOf(stepOf(
     f,
     chosen,
     ev("created"),
     JSON.encode({{spawned: builderH}}),
   ))
-  assert { picked.state.workstream.model == "anthropic/claude-opus-4.6" and picked.state.workstream.provider == "openrouter" }
-  let unpicked: {{state: {{workstream: {{model: String!, provider: String!, effort: String!}}!}}!}}! = JSON.decode(o1)
-  assert { unpicked.state.workstream.model == "" and unpicked.state.workstream.provider == "" }
-  assert { picked.state.workstream.effort == "high" and unpicked.state.workstream.effort == "" }
+  assert { picked == [["anthropic/claude-opus-4.6", "openrouter", "high"], ["gpt-5", "", ""], ["", "", "low"]] }
+  assert { modelsOf(o1) == [["", "", ""], ["", "", ""], ["", "", ""]] }
 
   # A builder still running: wait again, nothing moves.
   let o1b = stepOf(f, nextState(o1), ev("tick"), JSON.encode({{

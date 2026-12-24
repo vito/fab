@@ -28,9 +28,7 @@ CREATE TABLE IF NOT EXISTS workstreams (
 	state      TEXT NOT NULL,          -- the factory state JSON, as of the last step
 	error      TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL,
-	updated_at TEXT NOT NULL,
-	model      TEXT NOT NULL DEFAULT '', -- its agents' model ('': the engine's default)
-	provider   TEXT NOT NULL DEFAULT ''  -- the model's provider ('': inferred from its name)
+	updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS events (
 	seq  INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -140,10 +138,6 @@ var migrations = []string{
 	`ALTER TABLE notes ADD COLUMN context TEXT NOT NULL DEFAULT '[]'`,
 	// Archive titles use the path at session start, even after a move.
 	`ALTER TABLE ws_sessions ADD COLUMN original TEXT NOT NULL DEFAULT ''`,
-	// The model a workstream's agents converse with.
-	`ALTER TABLE workstreams ADD COLUMN model TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE workstreams ADD COLUMN provider TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE workstreams ADD COLUMN effort TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE workstreams ADD COLUMN model_uncertain INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE conversation_turns ADD COLUMN provider TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE conversation_turns ADD COLUMN effort TEXT NOT NULL DEFAULT ''`,
@@ -166,13 +160,11 @@ type Workstream struct {
 	Error     string     `json:"error,omitempty"`
 	CreatedAt time.Time  `json:"createdAt"`
 	UpdatedAt time.Time  `json:"updatedAt"`
-	// Model is what its agents (builders, the gate's, the reporter)
-	// converse with, as Dagger's llm(model:) takes it; "" for the engine's
-	// default. Provider serves it ("": inferred from its name).
-	Model          string `json:"model,omitempty"`
-	Provider       string `json:"provider,omitempty"`
-	Effort         string `json:"effort,omitempty"` // "": engine default; "none": clear engine effort
-	ModelUncertain bool   `json:"modelUncertain,omitempty"`
+	// Models are what its agents converse with, kept in the factory's
+	// state. Fixed at creation: fab's defaults with the owner's overrides.
+	Models modelSettings `json:"models"`
+	// ModelUncertain fences a builder whose model change wasn't confirmed.
+	ModelUncertain bool `json:"modelUncertain,omitempty"`
 	// BlockedBy, given at creation only, are notes in other scopes the
 	// workstream waits on: its TASK note's blockedBy, where they are kept.
 	BlockedBy []string `json:"blockedBy,omitempty"`
@@ -414,8 +406,8 @@ func (s *Store) CreateWorkstream(ctx context.Context, w Workstream) (Workstream,
 	if err != nil {
 		return w, Event{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO workstreams (id, title, brief, repo, base, phase, state, created_at, updated_at, model, provider, effort)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, w.ID, w.Title, w.Brief, w.Repo, w.Base, w.Phase, string(state), t, t, w.Model, w.Provider, w.Effort); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO workstreams (id, title, brief, repo, base, phase, state, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, w.ID, w.Title, w.Brief, w.Repo, w.Base, w.Phase, string(state), t, t); err != nil {
 		return w, Event{}, err
 	}
 	if err := addFeed(ctx, tx, w.ID, "workstream.created", w); err != nil {
@@ -708,20 +700,21 @@ func (s *Store) strings(ctx context.Context, q string, args ...any) ([]string, e
 	return out, rows.Err()
 }
 
-const wsCols = `id, title, brief, repo, base, phase, error, created_at, updated_at, model, provider, effort, model_uncertain,
+const wsCols = `id, title, brief, repo, base, phase, error, created_at, updated_at, model_uncertain,
 	coalesce((SELECT old FROM former_paths WHERE id = workstreams.id AND files), ''),
 	CASE WHEN phase = 'build' THEN json_extract(state, '$.waitingOn') END, coalesce(json_extract(state,'$.workstream.images'),'null'),
-	coalesce(json_extract(state,'$.workstream.stages'),'[]')`
+	coalesce(json_extract(state,'$.workstream.stages'),'[]'),
+	coalesce(json_extract(state,'$.workstream.models'),'{}')`
 
 func scanWS(sc interface{ Scan(...any) error }, extra ...any) (Workstream, error) {
 	var w Workstream
 	var c, u string
-	var images, stages string
+	var images, stages, models string
 	var waiting sql.NullString
-	cols := []any{&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u, &w.Model, &w.Provider, &w.Effort, &w.ModelUncertain, &w.original, &waiting, &images, &stages}
+	cols := []any{&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u, &w.ModelUncertain, &w.original, &waiting, &images, &stages, &models}
 	err := sc.Scan(append(cols, extra...)...)
 	if err == nil {
-		err = errors.Join(json.Unmarshal([]byte(images), &w.Images), json.Unmarshal([]byte(stages), &w.Stages))
+		err = errors.Join(json.Unmarshal([]byte(images), &w.Images), json.Unmarshal([]byte(stages), &w.Stages), json.Unmarshal([]byte(models), &w.Models))
 	}
 	if err == nil && waiting.Valid {
 		err = json.Unmarshal([]byte(waiting.String), &w.WaitingOn)

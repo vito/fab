@@ -595,7 +595,8 @@ func checkInterruptedChief(t *testing.T, pause, wait context.Context, st *Store,
 // its very first task, before the empty recording can issue any tool call.
 func verifyImageBuilder(t *testing.T, st *Store, f *EngineFactory, client *Client, data string) {
 	ctx := t.Context()
-	w, _, err := st.CreateWorkstream(ctx, Workstream{ID: "atlas/export", Title: "Revised", Repo: "vito/fab", Base: "main", Model: "recording/W10="})
+	w, _, err := st.CreateWorkstream(ctx, Workstream{ID: "atlas/export", Title: "Revised", Repo: "vito/fab", Base: "main",
+		Models: modelSettings{Build: modelChoice{Model: "recording/W10="}}})
 	if err != nil {
 		t.Fatal(err)
 	}

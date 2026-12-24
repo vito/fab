@@ -91,21 +91,12 @@ func reportDue(s State) bool {
 func InitialState(w Workstream) map[string]any {
 	ws := map[string]any{
 		"id": w.ID, "title": w.Title, "brief": w.Brief,
-		"repo": w.Repo, "base": w.Base, "phase": w.Phase, "stages": w.Stages,
+		"repo": w.Repo, "base": w.Base, "phase": w.Phase, "stages": w.Stages, "models": w.Models,
 	}
 	if len(w.Images) > 0 {
 		ws["images"] = w.Images
 	}
 	// The model its agents get; none: the engine's default.
-	if w.Model != "" {
-		ws["model"] = w.Model
-	}
-	if w.Provider != "" {
-		ws["provider"] = w.Provider
-	}
-	if w.Effort != "" {
-		ws["effort"] = w.Effort
-	}
 	prs := any([]any{})
 	if len(w.seedPulls) > 0 {
 		prs = w.seedPulls
@@ -239,8 +230,9 @@ type Machine struct {
 	StateVersion int `json:"stateVersion,omitempty"`
 }
 
-// stateVersion is the state this runner stores. 1 added stages.
-const stateVersion = 1
+// stateVersion is the state this runner stores. 1 added stages, 2 a model per
+// stage.
+const stateVersion = 2
 
 // Allows reports whether from → to is in the table.
 func (m Machine) Allows(from, to string) bool {
