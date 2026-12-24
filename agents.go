@@ -27,7 +27,7 @@ type Agents interface {
 	// Stop releases the agent's runtime, killing the turn in flight
 	// (stop(kill: true)). Waiting on it returns STOPPED.
 	Stop(ctx context.Context, handle string) error
-	// Conversation is the agent's conversation as of its last committed
+	// Conversation is the agent's whole conversation as of its last committed
 	// step, or ErrNoMessages on an engine without Agent.messages.
 	Conversation(ctx context.Context, handle string) (Conversation, error)
 }
@@ -42,7 +42,7 @@ type Conversation struct {
 // AgentMessage is one message of an agent's conversation.
 type AgentMessage struct {
 	Images    []ImageRef `json:"images,omitempty"`
-	Role      string     `json:"role"`                // SYSTEM, USER, ASSISTANT
+	Role      string     `json:"role"`                // SYSTEM, USER, ASSISTANT, SUMMARY (a compaction)
 	TurnState string     `json:"turnState,omitempty"` // initial input of a conversation turn
 	Ref       string     `json:"ref,omitempty"`       // mailbox ref within that turn
 	SendState string     `json:"sendState,omitempty"` // pending, interrupted, uncertain or confirmed follow-up
@@ -80,10 +80,25 @@ var ErrNoMessages = errors.New("not yet: this engine has no Agent.messages; chec
 
 const tokenUsageFields = `{ inputTokens outputTokens cachedTokenReads cachedTokenWrites totalTokens }`
 
+// allMessages is every original message once, in order, with a SUMMARY where
+// each compaction happened. The default leaves out what a summary replaced.
+// Read it with queryMessages.
+const allMessages = `messages(includeCompacted: true)`
+
+// queryMessages runs a query that selects allMessages. Dagger v1.0.0 refuses
+// the argument, but never compacts: its messages are already complete.
+func (c *Client) queryMessages(ctx context.Context, query string, vars map[string]any, dest any) error {
+	err := c.Query(ctx, query, vars, dest)
+	if err != nil && strings.Contains(err.Error(), `Unknown argument "includeCompacted"`) {
+		return c.Query(ctx, strings.ReplaceAll(query, allMessages, "messages"), vars, dest)
+	}
+	return err
+}
+
 // conversationQuery reads an agent's conversation; a tool result's text is
 // kept, its nested content is not.
 const conversationQuery = `query($h: String!) { agent(handle: $h) {
-	messages { role tokenUsage ` + tokenUsageFields + ` content { kind text toolName arguments errored } }
+	` + allMessages + ` { role tokenUsage ` + tokenUsageFields + ` content { kind text toolName arguments errored } }
 	lastReply
 	tokenUsage ` + tokenUsageFields + `
 } }`
@@ -277,7 +292,7 @@ func ReadConversation(ctx context.Context, c *Client, handle string) (Conversati
 			TokenUsage *TokenUsage
 		}
 	}
-	if err := c.Query(ctx, conversationQuery, map[string]any{"h": handle}, &d); err != nil {
+	if err := c.queryMessages(ctx, conversationQuery, map[string]any{"h": handle}, &d); err != nil {
 		if strings.Contains(err.Error(), `Cannot query field "messages" on type "Agent"`) {
 			return Conversation{}, ErrNoMessages
 		}

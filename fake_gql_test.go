@@ -356,7 +356,7 @@ func (e *fakeGQL) answer(ctx context.Context, session, q string, vars map[string
 			if state == "FAILED" {
 				a["error"] = e.failAgents
 			}
-		case strings.Contains(q, "messages {"):
+		case strings.Contains(q, allMessages+" {"), strings.Contains(q, "messages {"):
 			if e.noMessages {
 				return nil, fmt.Errorf(`Cannot query field "messages" on type "Agent".`)
 			}

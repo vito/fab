@@ -206,7 +206,9 @@ func (c *engineTurn) send(ctx context.Context, text string) string {
 	return receipt.Node.Ref
 }
 
-const chiefMessages = `query($h:String!){ agent(handle:$h){ messages {role origin {kind ref} content {kind text signature toolName arguments callId errored content { kind text }}} } }`
+// The turn's input and its earlier steps must survive a compaction: project
+// finds the input by counting the prompts before it.
+const chiefMessages = `query($h:String!){ agent(handle:$h){ ` + allMessages + ` {role origin {kind ref} content {kind text signature toolName arguments callId errored content { kind text }}} } }`
 
 type engineMessage struct {
 	Role    string
@@ -267,7 +269,7 @@ func (c *engineTurn) observeOnce(ctx context.Context, sends []followup) (string,
 	var data struct {
 		Agent struct{ Messages []engineMessage }
 	}
-	if err := c.client.Query(ctx, chiefMessages, map[string]any{"h": c.handle}, &data); err != nil {
+	if err := c.client.queryMessages(ctx, chiefMessages, map[string]any{"h": c.handle}, &data); err != nil {
 		return "", nil, err
 	}
 	out, err := c.project(data.Agent.Messages, sends)

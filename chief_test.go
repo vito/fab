@@ -671,6 +671,7 @@ func TestChiefFollowupProjection(t *testing.T) {
  {"role":"ASSISTANT","content":[{"kind":"TEXT","text":"earlier"}]},
  {"role":"USER","content":[{"kind":"TEXT","text":"same"}]},
  {"role":"ASSISTANT","content":[{"kind":"TEXT","text":"checking"}]},
+ {"role":"SUMMARY","content":[{"kind":"TEXT","text":"same"}]},
  {"role":"USER","origin":{"kind":"EVENT","ref":"#1"},"content":[{"kind":"TEXT","text":"injected"}]},
  {"role":"USER","origin":{"kind":"USER","ref":"#2"},"content":[{"kind":"TEXT","text":"same"}]},
  {"role":"USER","content":[{"kind":"TEXT","text":"same"}]},
