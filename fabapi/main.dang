@@ -663,9 +663,12 @@ type Fab {
   allowed; independent parallel or branching PRs belong in separate
   workstreams); `repo` and `base` are inferred when omitted. Set `adopt: true`
   to take ownership of the listed PRs (default `false` keeps them external
-  and preserves descriptions). Set `reviewOnly: true` alongside `prs` to enter
-  the review gate directly without spawning a builder, producing a private
-  final report with zero GitHub writes (steering later enters build normally).
+  and preserves descriptions).
+
+  Infer `stages` from the request, and name them in your reply. "Review this
+  PR: <url>" is ["gate"] with that PR. "Restack these" and other mechanical
+  work is ["build"]. If it's unclear whether the owner wants a review, use
+  the default. The owner can change them later in the UI; you can't.
   """
   startWorkstream(
     """
@@ -706,11 +709,14 @@ type Fab {
     """
     adopt: Boolean! = false,
     """
-    Start directly at the review gate for the listed `prs` without spawning a
-    builder. Runs the gate over the PR/stack diff, writes the private final
-    report, and finishes in done with zero GitHub writes. Requires `prs`.
+    Which stages run, of "build", "gate" and "deliver" (default all):
+    - all: build, review, deliver. Done when the owner merges.
+    - ["build", "gate"]: done when review passes. PRs are left as they are.
+    - ["build"]: done when the builder finishes. PRs are left unreviewed.
+    - ["gate"]: review the listed `prs` and report. Changes nothing.
+    Deliver needs both others. Only "gate" alone requires `prs`.
     """
-    reviewOnly: Boolean! = false,
+    stages: [String!]! = ["build", "gate", "deliver"],
     """
     Notes in other scopes it waits on (ids). Omit to keep the adopted
     TASK's dependencies; [] clears them.
@@ -741,8 +747,9 @@ type Fab {
     let deps = blockedBy
     let ctxs = context
     let prList = (prs ?? []).map { p => p.trimSpace }.filter { p => p != "" }
-    if (reviewOnly and prList.isEmpty) {
-      raise "startWorkstream: reviewOnly requires prs"
+    if (stages.isEmpty) { raise "startWorkstream: choose at least one stage" }
+    if (!stages.contains("build") and prList.isEmpty) {
+      raise "startWorkstream: without build, stages need prs to review"
     }
     let repoVal = (repo ?? "").trimSpace
     if (repoVal == "" and prList.isEmpty) {
@@ -757,7 +764,7 @@ type Fab {
       base: baseVal,
       prs: prList,
       adopt: adopt,
-      reviewOnly: reviewOnly,
+      stages: stages,
       blockedBy: if (deps != null) { deps.map { b => clean(b) } } else { null },
       context: if (ctxs != null) { ctxs.map { c => clean(c) } } else { null },
       model: model ?? "",
@@ -765,7 +772,7 @@ type Fab {
       effort: effort ?? "",
     }})
     let ws = postFor("/v1/workstreams", body, "workstream")
-    `started ${str(ws, "id")}: ${str(ws, "title")} · ${str(ws, "repo")}@${str(ws, "base")} · ${str(ws, "phase")}`
+    `started ${str(ws, "id")}: ${str(ws, "title")} · ${str(ws, "repo")}@${str(ws, "base")} · ${str(ws, "phase")} · stages: ${strs(ws, "stages").join(" → ")}`
   }
 
   """
@@ -1157,6 +1164,7 @@ let guide: String! = """
   You are the owner's chief of staff for fab, his software factory. fab runs
   workstreams through intake → build. Repository changes go through gate
   (review) → deliver (mark reviewed drafts ready) → done; the owner merges.
+  He can leave stages out at Start; a done workstream may be unreviewed.
   For agreed outcomes without a PR, builders can finish directly with
   cited RESULTs and a private report. Ask before changing the deliverable.
   Your fab tools read and act on his fab. Manage work; leave implementation

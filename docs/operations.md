@@ -90,6 +90,29 @@ use **Upgrade session** on quiet workstreams still using the old recorder.
 If a version mismatch left a review incomplete or failed, rerun the gate
 or retry the failed step **after** refreshing the session.
 
+### Upgrade to per-workstream stages
+
+This converts saved records once, when the new server first opens `fab.db`.
+A session held from before runs the old factory, which would drop the new
+fields. The new runner never steps one: the workstream shows an error, its
+events wait and nothing is lost. End those sessions before upgrading, so
+none is left with unpushed work:
+
+1. On the old version, start nothing new. Let builders submit and reviews
+   finish. Home should show no working agent in Build or Gate. Answer any
+   pending prompt. **If a builder can't finish, stop here**: ending its
+   session loses its unpushed work.
+2. Stop serve. End the remaining `fab hold` processes, which now only wait on
+   questions or merges: verify each as [below](#finish-a-parked-investigation-or-design)
+   and send it SIGTERM. The ledger keeps their questions.
+3. [Back up](#back-up-and-restore-private-note-files) `fab.db`: an older
+   version can't read converted records.
+4. Update the checkout, rebuild and start serve. Parked questions are as they
+   were; the next event opens a session with the new factory.
+
+If an old holder was missed, its workstream reports that the session's
+factory predates the saved state. Save its work, then end that holder.
+
 ### Upgrade to draft-first delivery
 
 Deploy runner and factory together. First drain active agents and steps on

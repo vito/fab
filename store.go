@@ -80,6 +80,10 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate %s to scopes: %w", path, err)
 	}
+	if err := migrateStages(context.Background(), db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate %s to stages: %w", path, err)
+	}
 	blobs, err := openBlobs(filepath.Dir(path))
 	if err != nil {
 		db.Close()

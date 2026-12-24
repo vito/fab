@@ -132,7 +132,7 @@ the factory decides what happens next.
 ## Answering a kick-back
 
 Answer each assigned finding with `answerFinding`, even as a replacement
-builder. Call `submitForReview` after the answers and verification, even
+builder. Call `submit` after the answers and verification, even
 for a no-code repair. Don't answer historical rounds. Compare against the merge base:
 fix regressions from this work or an earlier fix (`FIXED`, pushed SHA),
 decline incorrect findings or noise (`DECLINED`, reason, no TASK), and

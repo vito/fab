@@ -35,12 +35,13 @@ factory(fab: <Host.service tunnel>) {
 
 - **state**: the whole workstream state, owned by the factory's shapes
   (`factory/types.dang`). Its keys include `workstream {id, title, brief, repo,
-  base, phase}`, `agents`, `prs`, `questions`, `round {build, assignment,
+  base, phase, stages}`, `agents`, `prs`, `questions`, `round {build, assignment,
   gate, kickbacks}`, `prs`, `answers`, `resultEvidence` and `lastBuild`. The runner stores it
   verbatim. `workstream.id` is the workstream's **path** (`fab/notes/dogfood`;
   see §8): ids from before paths are one segment and kept as they were.
 - **event**: `created` | `agent-settled{handle,state,error?}` | `answered{question,
-  answer}` | `steer{text}` | `tick` | `abandon{retired}`.
+  answer}` | `steer{text}` | `stages{stages}` | `adopt{pr}` | `tick` |
+  `abandon{retired}`.
 - **provenance** (optional; an old factory refuses it and the runner falls
   back): `{cloud: {org, url}|null, fabUrl: null, traces: [...], agents:
   [{handle, name, role, traceId, url}]}`. `fabUrl` is always null: fab is
@@ -55,7 +56,7 @@ factory(fab: <Host.service tunnel>) {
     A reviewer needs both IDLE settlement and explicit journal completion.
 - `machine` publishes `{phases, transitions}`. The runner refuses a step whose
   transitions aren't listed. Phases: intake → build → gate → deliver → done,
-  or build → done for explicit results, plus `failed` and terminal `abandoned`. done → build reopens
+  minus the stages a workstream skips; build → done also takes explicit results. Plus `failed` and terminal `abandoned`. done → build reopens
   on a steer, and failed → build | gate |
   deliver is a retry.
 - `preflight(state)` reports what a workstream would need (tools found, the
@@ -68,7 +69,16 @@ How a phase reacts to an event:
   being the path (`fab/fab/notes/dogfood/1-<slug>`). Git can't hold both a
   ref and refs under it, so a workstream path may not have a segment like
   `<n>-<slug>`: a child's branches then never clash with a parent's.
-- **agent-settled** (builder, in build) requires a current `submitForReview`
+- **stages** (the owner's) sets `workstream.stages`, read at each decision,
+  never cached in an assignment. Stages it has passed are fixed. In build it
+  changes nothing else; turning off the current stage goes to done, a running
+  review kept as an incomplete round. It is a pure step: the runner never marks
+  it started, so a restart can't end the builder's session over it.
+- **Routes without Deliver** end in done with `report.status: "due"`: the next
+  tick spawns the reporter. `publication: "Not reviewed"` marks a build Gate
+  never looked at. A verdict's `build` is the round it reviewed; 0 (no builder
+  ran) is history, never a repair, baseline or permission to publish.
+- **agent-settled** (builder, in build) requires a current `submit`
   report and checks the real PR chain before going to gate. A mutation is
   neither necessary nor sufficient. Without new code or unresolved Build
   blockers, verify the PRs in Deliver without launching reviewers, recording
@@ -149,7 +159,7 @@ How a phase reacts to an event:
     **read-only** role, built with the factory's `githubToken`.
 - **Also:** notes (scoped to the workstream's path, labelled with the
   branch) and `delivery/` (`openPullRequest`, `push`,
-  `updatePullRequest`, `closePullRequest`, `answerFinding`, `submitForReview`, `finishWithResults`).
+  `updatePullRequest`, `closePullRequest`, `answerFinding`, `submit`, `finishWithResults`).
 - **Built-in engine tools,** for every agent: DangEval/DangCheck,
   FindArtifacts, trace readers, skills (any `**/SKILL.md` in the bound
   checkout), Timeout.

@@ -45,11 +45,11 @@ type Workstream {
   # Empty inherits engine effort; "none" clears it. Providers may still reason.
   effort: String! = ""
   """
-  True when started directly at Gate for existing PRs without a builder:
-  reviews the PR/stack diff, writes the private final report, and finishes
-  in done with zero GitHub writes. Cleared when steered into build.
+  The stages this workstream runs, of "build", "gate" and "deliver": at
+  least one of Build or Gate, and Deliver needs both. The owner can change
+  those not reached yet (the "stages" event); Steer turns Build on.
   """
-  reviewOnly: Boolean! = false
+  stages: [String!]! = ["build", "gate", "deliver"]
 }
 
 """
@@ -249,8 +249,9 @@ the next round reviews only what changed since `head`,
 restating what still holds.
 """
 type LastGate {
-  # A private review is history, not a Build repair or publication grant.
-  reviewOnly: Boolean! = false
+  # The build round it reviewed; 0 when no builder ran. Such a review is
+  # history, not a Build repair or publication grant.
+  build: Int! = 0
   round: Int! = 0
   head: String! = ""
   verdict: String! = ""
@@ -334,6 +335,7 @@ type ReportRun {
   """
   round: Int! = 0
   """
+  "due" (Done without Deliver: the next tick spawns the reporter),
   "writing", "done" or "failed".
   """
   status: String! = ""
@@ -462,9 +464,10 @@ type State {
 
 """
 What happened. kind is "created", "agent-settled" (handle), "answered"
-(question, answer), "steer" (text and optional private images), "tick", or
-"abandon" (retired: verified delivery PR outcomes, plus question and answer
-when initiated on a question card). Abandoned ignores every event.
+(question, answer), "steer" (text and optional private images), "tick",
+"adopt" (pr), "stages" (the owner's choice of stages), or "abandon"
+(retired: verified delivery PR outcomes, plus question and answer when
+initiated on a question card). Abandoned ignores every event.
 """
 type Event {
   state: String! = ""
@@ -488,6 +491,37 @@ type Event {
   # For "adopt" event: PR selector ("" adopts all open external PRs).
   pr: String = null
   manageDescription: Boolean! = false
+  stages: [String!]! = []
+  # With "stages" during a review: its journal so far, from the runner.
+  # Private, not part of the stored event.
+  journal: ReviewJournal = null
+}
+
+# What a stopped review recorded, before screening or triage.
+type ReviewJournal {
+  labels: [String!]! = []
+  entries: [JournalEntry!]! = []
+}
+
+type JournalEntry {
+  actor: String! = ""
+  kind: String! = ""
+  finding: Discovery = null
+}
+
+type Discovery {
+  layer: Int! = 0
+  claim: String! = ""
+  worth: String! = ""
+  severity: String! = ""
+  fix: String! = ""
+  fixKind: String! = ""
+  reproduction: String! = ""
+  causedByChange: Boolean! = false
+  previous: Int! = 0
+  regression: String! = ""
+  locations: [Location!]! = []
+  public: PublicSummary = null
 }
 
 type Finish {
@@ -706,6 +740,9 @@ The phases and the transitions `step` may emit.
 type Machine {
   draftFirst: Boolean! = true
   steerImages: Boolean! = true
+  # The runner's stateVersion (factory.go). It refuses to step a held
+  # factory which would drop newer fields. 1 added stages.
+  stateVersion: Int! = 1
   phases: [String!]!
   transitions: [Edge!]!
 }

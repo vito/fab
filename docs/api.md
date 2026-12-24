@@ -32,7 +32,9 @@ curl -fsS "$api/brief?scope=fab&fold=decisions"
   for the full scoped brief.
 - `POST /workstreams` creates work (201, `workstream`), e.g. the following
   body. `base` defaults to `main`. Pick an available path or the TASK to
-  adopt. Optional `model`, `provider` and `effort` apply to all its agents.
+  adopt. Optional `stages` lists those to run, by default
+  `["build","gate","deliver"]` ([valid choices](workstreams.md#choose-the-stages));
+  `["gate"]` needs `prs`. Optional `model`, `provider` and `effort` apply to all its agents.
   Use `GET /models` for routes and supported `efforts`. Send `provider`,
   not the display `group`; empty means infer from the model. Omit `model`
   for the engine default. Omit `effort` to inherit the engine’s setting or
@@ -56,6 +58,10 @@ curl -fsS "$api/brief?scope=fab&fold=decisions"
   and future spawns without starting work. A busy session or stale selection
   returns 409, never a queued change. If `modelUncertain` is true after an
   interrupted save, save again to confirm the settings before continuing.
+- `POST /workstreams/{ws}/stages` with e.g. `{"stages":["build"]}` changes
+  the remaining stages any time before Done. Send the complete selection. A 202
+  acknowledges the event: it applies after the current step, to wherever the
+  workstream is by then, and can finish it. Stages it has passed stay fixed.
 - `GET /workstreams/{ws}/abandon` previews delivery PRs and questions.
   Confirm with `POST` to the same URL and `{"token":"…","closeDraftPRs":true}`.
   Set `closeDraftPRs` to `false` to leave the listed drafts open. Ready PRs

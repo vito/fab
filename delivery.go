@@ -511,7 +511,7 @@ func (s *server) submitDelivery(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if finishing {
-			httpError(w, 409, errors.New("already submitted for review or finishing with results"))
+			httpError(w, 409, errors.New("already submitted, or finishing with results"))
 			return
 		}
 	}

@@ -97,6 +97,7 @@ view model d status results =
 
         progress =
             case status of
+                "due" -> Just "The final report comes next."
                 "writing" -> Just "The reporter is writing the final report."
                 "submitted" -> Just "Private report submitted."
                 "failed" -> Just "No final report was published."

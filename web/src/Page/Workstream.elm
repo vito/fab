@@ -1,4 +1,4 @@
-module Page.Workstream exposing (Model, Msg, init, loadedBlockers, reload, reloadNeeds, update, view)
+module Page.Workstream exposing (Model, Msg, editStages, init, loadedBlockers, reload, reloadNeeds, update, view)
 
 {-| A workstream: where it is, its agents (with their transcripts, and
 your pause, resume, stop and messages), what happened, what needs you, and what
@@ -30,6 +30,7 @@ import Process
 import Prose
 import Set exposing (Set)
 import Shared exposing (Shared)
+import Stages
 import Task
 import Ui exposing (Tone(..))
 import When
@@ -48,9 +49,22 @@ type alias ModelEdit =
     }
 
 
+{-| StagesEdit keeps only what the owner chose, or Nothing until they choose.
+The page may move on while it is open: what a choice does now, and what is
+fixed, always comes from the latest detail (settleStages).
+-}
+type alias StagesEdit =
+    { choice : Maybe (List String)
+    , busy : Bool
+    , error : String
+    }
+
+
 type alias Model =
     { id : String
     , modelEdit : Maybe ModelEdit
+    , stagesEdit : Maybe StagesEdit
+    , stagesSaved : Maybe (List String)
     , catalog : List Api.CatalogModel
     , readSequence : Int
     , lastRead : Dict String Int
@@ -120,6 +134,11 @@ type Msg
     | CancelModel
     | SaveModel
     | SavedModel (Result Api.Error Api.ModelChoice)
+    | EditStages
+    | ChooseStages (List String)
+    | CancelStages
+    | SaveStages (List String)
+    | SavedStages (List String) (Result Api.Error ())
     | CheckedUpgrade Int (Result Api.Error String)
     | UpgradeSession
     | GotUpgrade (Result Api.Error String)
@@ -146,12 +165,14 @@ type Msg
     | NoOp
 
 
-init : Shared -> String -> Maybe String -> ( Model, Cmd Msg )
-init _ wsId agent =
+init : Shared -> String -> Maybe String -> Bool -> ( Model, Cmd Msg )
+init _ wsId agent editing =
     let
         model =
             { id = wsId
             , modelEdit = Nothing
+            , stagesEdit = if editing then Just (StagesEdit Nothing False "") else Nothing
+            , stagesSaved = Nothing
             , catalog = []
             , readSequence = 0
             , lastRead = Dict.empty
@@ -185,6 +206,17 @@ init _ wsId agent =
             }
     in
     reload model |> withCmd (Maybe.map scrollTo agent |> Maybe.withDefault Cmd.none)
+
+
+{-| editStages opens the stage editor, keeping an edit in progress.
+-}
+editStages : Model -> ( Model, Cmd Msg )
+editStages model =
+    ( { model | menu = False, stagesEdit = Just (Maybe.withDefault (StagesEdit Nothing False "") model.stagesEdit) }
+    , Process.sleep 50
+        |> Task.andThen (\_ -> Dom.focus "stages-editor")
+        |> Task.attempt (\_ -> NoOp)
+    )
 
 
 withCmd : Cmd Msg -> ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
@@ -625,6 +657,37 @@ update shared msg model =
                 Err e ->
                     reload { fresh | modelEdit = Maybe.map (\m -> { m | busy = False, error = e.message }) model.modelEdit }
 
+        EditStages ->
+            editStages model
+
+        ChooseStages stages ->
+            ( { model | stagesEdit = Maybe.map (\m -> { m | choice = Just stages, error = "" }) model.stagesEdit }, Cmd.none )
+
+        CancelStages ->
+            ( { model | stagesEdit = Nothing }, Cmd.none )
+
+        SaveStages stages ->
+            case model.stagesEdit of
+                Just m ->
+                    if m.busy || not (hasTarget model) then
+                        ( model, Cmd.none )
+
+                    else
+                        ( { model | stagesEdit = Just { m | busy = True, error = "" } }
+                        , Api.changeStages model.id stages (SavedStages stages)
+                        )
+
+                Nothing ->
+                    ( model, Cmd.none )
+
+        SavedStages stages result ->
+            case result of
+                Ok () ->
+                    reload { model | stagesEdit = Nothing, stagesSaved = Just stages }
+
+                Err e ->
+                    ( { model | stagesEdit = Maybe.map (\m -> { m | busy = False, error = e.message }) model.stagesEdit }, Cmd.none )
+
         ToggleRaw ->
             ( { model | raw = not model.raw }, Cmd.none )
 
@@ -755,7 +818,7 @@ parentOf id =
 
 
 type alias Gate =
-    { round : Int, verdict : String, report : String, head : String, attention : String, claims : Dict Int String, reviewers : Maybe (List String) }
+    { round : Int, verdict : String, report : String, head : String, attention : String, claims : Dict Int String, reviewers : Maybe (List String), important : Int }
 
 
 type alias FindingAnswer =
@@ -769,6 +832,8 @@ type alias State =
     , answers : List FindingAnswer
     , report : String
     , resultEvidence : List String
+    , publication : String
+    , failedAt : String
     }
 
 
@@ -802,19 +867,22 @@ stateOf v =
                 ]
 
         gate =
-            D.map7 Gate (int "round") (str "verdict") (str "report") (str "head") (D.oneOf [ D.field "review" (str "attention"), D.succeed "" ]) claims
+            D.map8 Gate (int "round") (str "verdict") (str "report") (str "head") (D.oneOf [ D.field "review" (str "attention"), D.succeed "" ]) claims
                 (D.maybe (D.at [ "review", "reviewers" ] (D.list (str "handle"))))
+                (D.oneOf [ D.at [ "review", "findings" ] (D.list (str "section")), D.succeed [] ] |> D.map (List.filter ((==) "IMPORTANT") >> List.length))
 
         dec =
-            D.map6 State
+            D.map8 State
                 (listOf "prs" pullDec |> D.map (List.filter (\pr -> pr.number > 0)))
                 Api.rounds
                 (D.map2 (++) (listOf "gates" gate) (listOf "incomplete" gate))
                 (listOf "answers" (D.map5 FindingAnswer (int "round") (int "finding") (str "status") (str "commit") (str "note")))
                 (D.oneOf [ D.field "report" (str "status"), D.succeed "" ])
                 (listOf "resultEvidence" D.string)
+                (str "publication")
+                (D.oneOf [ D.field "failure" (str "phase"), D.succeed "" ])
     in
-    D.decodeValue dec v |> Result.withDefault { prs = [], round = { build = 0, gate = 0, hasGateWork = False }, gates = [], answers = [], report = "", resultEvidence = [] }
+    D.decodeValue dec v |> Result.withDefault { prs = [], round = { build = 0, gate = 0, hasGateWork = False }, gates = [], answers = [], report = "", resultEvidence = [], publication = "", failedAt = "" }
 
 
 
@@ -979,6 +1047,241 @@ modelEditor w model =
                 ]
 
 
+-- STAGES
+
+
+{-| canEditStages: any time before Done, held session or not.
+-}
+canEditStages : Api.Workstream -> Bool
+canEditStages w =
+    not (List.member w.phase [ "done", "abandoned" ])
+
+
+{-| position is the phase a workstream is in, or the one a failed one's
+Retry returns to.
+-}
+position : Api.Workstream -> State -> String
+position w st =
+    if w.phase == "failed" then
+        if st.failedAt == "" then "build" else st.failedAt
+
+    else
+        w.phase
+
+
+{-| lockedStage says why a stage can't change any more. It mirrors
+stagesFrom in factory/rules.dang, which decides.
+-}
+lockedStage : Api.Workstream -> State -> String -> Maybe String
+lockedStage w st stage =
+    let
+        at =
+            position w st
+
+        builds =
+            List.member "build" w.stages
+    in
+    case stage of
+        "build" ->
+            if at == "intake" then
+                if st.prs == [] then Just "There are no existing PRs to review instead" else Nothing
+
+            else if builds then
+                Just "Build has started"
+
+            else
+                Just "Steer the workstream to start a build"
+
+        "gate" ->
+            if at == "deliver" then
+                Just "Gate is over"
+
+            else if not builds && at /= "intake" then
+                Just "Gate is all that runs here"
+
+            else
+                Nothing
+
+        _ ->
+            if not builds && at /= "intake" then Just "Deliver needs Build" else Nothing
+
+
+{-| settleStages keeps a choice within what can still change.
+-}
+settleStages : Api.Workstream -> State -> List String -> List String
+settleStages w st wanted =
+    let
+        on stage =
+            List.member stage (if lockedStage w st stage == Nothing then wanted else w.stages)
+    in
+    List.filter (\s -> on s && (s /= "deliver" || (on "build" && on "gate"))) Stages.all
+
+
+{-| stagesEffect says what saving does right now, and names the button for it.
+-}
+stagesEffect : WorkstreamDetail -> State -> List String -> ( String, String )
+stagesEffect d st next =
+    let
+        w =
+            d.ws
+
+        on stage =
+            List.member stage next
+
+        open =
+            List.length (List.filter (\pr -> String.toUpper pr.state == "OPEN") st.prs)
+
+        prs suffix =
+            if open == 0 then
+                ""
+
+            else if open == 1 then
+                " Its PR stays as it is" ++ suffix ++ "."
+
+            else
+                " Its " ++ String.fromInt open ++ " PRs stay as they are" ++ suffix ++ "."
+
+        parked =
+            List.any (\q -> String.startsWith "gate-" q.kind && q.answer == Nothing && q.closedAt == Nothing) d.questions
+
+        reviewing =
+            st.round.hasGateWork || List.any (\ag -> ag.role == "gate" && ag.waiting) d.agents
+
+        latest =
+            List.filter (\g -> g.round == st.round.gate) st.gates |> List.head
+
+        findings g =
+            if g.important == 1 then
+                "important finding"
+
+            else
+                "important findings"
+
+        kept =
+            case latest of
+                Just g ->
+                    if g.verdict == "BLOCK" then
+                        " The BLOCK" ++ (if g.important > 0 then " and its " ++ String.fromInt g.important ++ " " ++ findings g else "") ++ (if g.important > 0 then " are kept." else " is kept.")
+
+                    else if g.important > 0 then
+                        " The " ++ String.fromInt g.important ++ " " ++ findings g ++ " from the incomplete review " ++ (if g.important == 1 then "is" else "are") ++ " kept."
+
+                    else
+                        ""
+
+                Nothing ->
+                    ""
+
+        blocked =
+            Maybe.map .verdict latest == Just "BLOCK"
+
+        rest =
+            if on "deliver" then
+                " Then Gate reviews, and Deliver marks eligible drafts ready."
+
+            else if on "gate" then
+                " Then Gate reviews. When review passes, the workstream is done. PRs are left as they are."
+
+            else
+                " When it finishes, the workstream is done. PRs are left as they are, unreviewed."
+    in
+    if w.phase == "failed" then
+        ( if (st.failedAt == "gate" && not (on "gate")) || (st.failedAt == "deliver" && not (on "deliver")) then
+            "Nothing happens until you retry. Retry then finishes the workstream." ++ prs "" ++ kept
+
+          else
+            "Nothing happens until you retry. Retry then follows the new stages."
+        , "Save"
+        )
+
+    else if w.phase == "gate" && not (on "gate") then
+        if reviewing then
+            ( "This stops the review and finishes the workstream now. Findings recorded so far are kept." ++ prs ", unreviewed", "Stop review and finish" )
+
+        else if parked then
+            ( "This finishes the workstream now." ++ prs (if blocked then "" else ", unreviewed") ++ kept, "Save and finish" )
+
+        else
+            ( "This finishes the workstream now, before its review starts." ++ prs ", unreviewed", "Save and finish" )
+
+    else if w.phase == "gate" then
+        ( if on "deliver" then
+            "The review carries on. When it passes, Deliver marks eligible drafts ready."
+
+          else
+            "The review carries on. When it passes, the workstream is done. PRs are left as they are."
+        , "Save"
+        )
+
+    else if w.phase == "deliver" && not (on "deliver") then
+        ( "This finishes the workstream now." ++ prs "" ++ " fab stops waiting for a merge.", "Save and finish" )
+
+    else if w.phase == "build" then
+        ( (if w.waitingOn == [] then "The builder keeps working." else "The builder keeps waiting for your answer.") ++ rest, "Save" )
+
+    else
+        ( Stages.outcome next, "Save" )
+
+
+stagesEditor : WorkstreamDetail -> State -> Model -> Html Msg
+stagesEditor d st model =
+    let
+        w =
+            d.ws
+
+        settled =
+            settleStages w st
+
+        pending =
+            Maybe.map settled model.stagesSaved
+    in
+    if not (canEditStages w) then
+        Ui.none
+
+    else
+        case model.stagesEdit of
+            Just m ->
+                let
+                    next =
+                        settled (Maybe.withDefault w.stages m.choice)
+
+                    ( effect, save ) =
+                        stagesEffect d st next
+
+                    fixed =
+                        List.all (\s -> lockedStage w st s /= Nothing) Stages.all
+                in
+                div [ class "workstream-stages", id "stages-editor", Html.Attributes.tabindex -1, attribute "role" "group", attribute "aria-label" "Edit stages" ]
+                    [ Stages.view { busy = m.busy, locked = lockedStage w st, choose = ChooseStages } next
+                    , div [ class "stages-effect", attribute "role" "status" ]
+                        [ text
+                            (if fixed then
+                                "Only Gate runs here, so there is nothing to turn off. Steer the workstream to start a build."
+
+                             else if next == w.stages then
+                                "Turn off what you don’t need. Stages it has passed are fixed."
+
+                             else
+                                effect
+                            )
+                        ]
+                    , Ui.when (m.error /= "") (Ui.errorBanner m.error)
+                    , div [ class "model-actions" ]
+                        [ span [] []
+                        , Ui.btn "ghost" [ disabled m.busy, onClick CancelStages ] [ text "Cancel" ]
+                        , Ui.when (not fixed)
+                            (Ui.btn "primary" [ disabled (m.busy || next == w.stages), onClick (SaveStages next) ]
+                                [ text (if m.busy then "Saving…" else if next == w.stages then "Save" else save) ]
+                            )
+                        ]
+                    ]
+
+            Nothing ->
+                -- A step in progress finishes first, GitHub writes included.
+                Ui.when (pending /= Nothing && pending /= Just w.stages)
+                    (div [ class "hint", attribute "role" "status" ] [ text "Stages saved. They apply after the current step." ])
+
+
 -- A saved explicit route need not be in Start’s catalogue. Keep it
 -- selectable for effort-only edits without turning it into an inferred one.
 workstreamModels : Api.ModelChoice -> List Api.CatalogModel -> List Api.CatalogModel
@@ -1043,6 +1346,7 @@ header shared model d st blockers =
         , div [ class "page-title-row" ]
             [ h1 [ class "page-title" ] [ Prose.heading w.title w.brief ]
             , Ui.phasePill w.phase
+            , Ui.when (w.phase == "done" && st.publication == "Not reviewed") Ui.notReviewed
             , Needs.waitingOn w
             , Ui.when (not (List.isEmpty blockers))
                 (Ui.pill Red [ title ("blocked on " ++ String.join ", " blockers) ] [ Ui.icon Icon.ban, text "blocked" ])
@@ -1063,6 +1367,7 @@ header shared model d st blockers =
                 , Ui.when model.menu
                     (div [ class "menu" ]
                         [ Ui.when (w.phase /= "abandoned") (button [ type_ "button", class "menu-item", onClick Tick, id "tick", title "Step the factory now, as the ticker would" ] [ Ui.icon Icon.refreshCw, text "Tick" ])
+                        , Ui.when (canEditStages w) (button [ type_ "button", class "menu-item", onClick EditStages, id "edit-stages", title "Choose which stages still run" ] [ Ui.icon Icon.listTodo, text "Edit stages…" ])
                         , a [ class "menu-item", href (Api.usageHref "all" w.id) ] [ Ui.icon Icon.activity, text "Token usage" ]
                         , a [ class "menu-item", href (Api.scopeHref w.id) ] [ Ui.icon Icon.notebookPen, text "Notes" ]
                         , button [ type_ "button", class "menu-item danger", onClick OpenDelete, id "delete" ] [ Ui.icon Icon.trash2, text "Delete…" ]
@@ -1090,11 +1395,12 @@ header shared model d st blockers =
 
           else
             modelEditor w model
+        , stagesEditor d st model
         , if w.phase == "abandoned" then
             p [ class "muted" ] [ text "Task dropped. This workstream cannot be restarted." ]
 
           else
-            stepper w.phase st.round (st.resultEvidence /= [])
+            stepper w st
         , instructions d
         , Ui.when (model.notice /= "") (div [ class "hint" ] [ text model.notice ])
         , case model.upgrade of
@@ -1240,15 +1546,18 @@ upgradeMenu upgrade =
         )
 
 
-stepper : String -> Api.Rounds -> Bool -> Html msg
-stepper phase r withResults =
+-- Only the stages that run. Results without a PR end the build directly.
+stepper : Api.Workstream -> State -> Html msg
+stepper w st =
     let
-        order =
-            if withResults then
-                [ "intake", "build", "done" ]
+        phase =
+            w.phase
 
-            else
-                Ui.mainPhases
+        r =
+            st.round
+
+        order =
+            "intake" :: (if st.resultEvidence /= [] then [ "build" ] else w.stages) ++ [ "done" ]
 
         at =
             List.indexedMap Tuple.pair order |> List.filter (\( _, p ) -> p == phase) |> List.head |> Maybe.map Tuple.first
@@ -2074,7 +2383,7 @@ delivery d st =
     in
     Ui.when (rows /= [])
         (Ui.section { icon = Icon.gitPullRequest, title = if cited == [] then "Delivery" else "Other pull requests", count = Nothing, aside = [] }
-            [ Ui.when (List.member d.ws.phase [ "build", "gate" ]) (Ui.pill Orange [] [ text "Review pending" ]), div [ class "list" ] rows ]
+            [ Ui.when (List.member d.ws.phase [ "build", "gate" ] && List.member "gate" d.ws.stages) (Ui.pill Orange [] [ text "Review pending" ]), div [ class "list" ] rows ]
         )
 
 

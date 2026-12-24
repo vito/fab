@@ -20,6 +20,7 @@ module Ui exposing
     , moveHint
     , navigate
     , none
+    , notReviewed
     , onEnter
     , phaseIcon
     , phaseLabel
@@ -426,6 +427,13 @@ toneOfPhase p =
 phasePill : String -> Html msg
 phasePill p =
     pill (toneOfPhase p) [] [ icon (phaseIcon p), text (phaseLabel p) ]
+
+
+{-| notReviewed marks work that finished without a review: never a PASS.
+-}
+notReviewed : Html msg
+notReviewed =
+    pill Orange [ title "Gate was off for this build, so nothing reviewed it." ] [ icon Icon.circleDashed, text "Not reviewed" ]
 
 
 {-| prChip is a pull request from the factory's state: a link once it has

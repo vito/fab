@@ -20,8 +20,10 @@ Look at the verdict for the current head, not just the number of findings.
   For eligible drafts, **Mark ready anyway** explicitly accepts the risk;
   **Leave as draft** ends repairs but still waits in Deliver for your merge.
   Neither changes BLOCK or its evidence. **Abandon** opens the cleanup preview.
-- **INCOMPLETE** isn't a pass. Rerun the gate. If no finder finished, the step
-  fails instead. Resuming a paused reviewer continues the same attempt.
+  If [Deliver is off](workstreams.md#choose-the-stages), there is no draft to
+  decide on: **Finish with findings** ends the workstream instead.
+- **INCOMPLETE** isn't a pass. Rerun the gate. With Deliver off you can also
+  **Finish without a verdict**. If no finder finished, the step fails instead. Resuming a paused reviewer continues the same attempt.
   Retrying the same assignment, stack and range brings forward all recorded
   findings, even from stopped reviewers. A model change doesn't clear them.
   The gate checks the evidence and rules on it again alongside fresh findings;
@@ -34,7 +36,7 @@ Gate reviews code, not PR metadata. After an explicit handoff with no new
 code or outstanding Build blockers, Deliver verifies the live PRs without
 launching reviewers. This is not a PASS and does not mark drafts ready,
 even if you adopt a PR. An unresolved Build blocker still gets rechecked
-without new commits. A private review-only finding is not a Build blocker.
+without new commits. A finding from before any build is not a Build blocker.
 
 Gate reviews the actual PRs as one chain, not one run per PR:
 
@@ -54,10 +56,9 @@ Gate reviews the actual PRs as one chain, not one run per PR:
   against the pre-rebase commits so reviewers focus on conflict resolutions,
   altered or dropped hunks, and semantic drift rather than re-reviewing
   unchanged commits.
-- **Review-only run (`reviewOnly: true`):** reviews the full PR or stack diff
-  (`pr.base..pr.head`) without spawning a builder, writes the private final
-  report, and transitions directly to Done with zero GitHub writes (on PASS or
-  BLOCK). Steer the workstream later to enter Build and implement fixes.
+- **Gate alone:** reviews the full PR or stack diff (`pr.base..pr.head`), then
+  is Done on PASS or BLOCK without a GitHub write. Steer it later to have a
+  builder implement fixes; that review covers only the new commits.
 
 On follow-up rounds after a verdict, Fab rechecks prior findings and reviews
 the delta since the last verdict when stack boundaries and branches match. A

@@ -656,7 +656,7 @@ let checkChief(fabSvc: Service!): String! {
   let cleared = f.startWorkstream(path: "fab/chief/clear", title: "Clear effort", brief: "Use the default model.", repo: "vito/fab", effort: "none")
   assert(message: cleared) { cleared.contains("started fab/chief/clear") }
   let detail = f.workstream(id: "fab/chief/clear")
-  assert(message: detail) { detail.contains("vito/fab@main · effort none · ") }
+  assert(message: detail) { detail.contains("vito/fab@main · stages build → gate → deliver · effort none · ") }
 
   # startWorkstream without repo or prs is refused; with prs, repo and base are inferred.
   let noRepo = f.startWorkstream(path: "fab/chief/no-repo", title: "No repo", brief: "Missing repo.") rescue { err: Error! => err.message }
@@ -666,10 +666,13 @@ let checkChief(fabSvc: Service!): String! {
   let prRef = "vito/fab#" + (prNumMatch!.captures[0] ?? "")
   let fromPr = f.startWorkstream(path: "fab/chief/from-pr", title: "Update existing PR", brief: "Follow up on PR.", prs: [prRef], adopt: false)
   assert(message: fromPr) { fromPr.contains("started fab/chief/from-pr: Update existing PR · vito/fab@main") }
-  let roNoPr = f.startWorkstream(path: "fab/chief/ro-no-pr", title: "Review only", brief: "No PRs.", repo: "vito/fab", reviewOnly: true) rescue { err: Error! => err.message }
-  assert(message: roNoPr) { roNoPr.contains("reviewOnly requires prs") }
-  let roPr = f.startWorkstream(path: "fab/chief/ro-pr", title: "Review PR only", brief: "Audit PR.", prs: [prRef], reviewOnly: true)
-  assert(message: roPr) { roPr.contains("started fab/chief/ro-pr: Review PR only · vito/fab@main") }
+  assert(message: fromPr) { fromPr.contains("stages: build → gate → deliver") }
+  let noPr = f.startWorkstream(path: "fab/chief/no-pr", title: "Review", brief: "No PRs.", repo: "vito/fab", stages: ["gate"]) rescue { err: Error! => err.message }
+  assert(message: noPr) { noPr.contains("need prs to review") }
+  let review = f.startWorkstream(path: "fab/chief/review", title: "Review one PR", brief: "Audit PR.", prs: [prRef], stages: ["gate"])
+  assert(message: review) { review.contains("started fab/chief/review: Review one PR · vito/fab@main") and review.hasSuffix("stages: gate") }
+  let odd = f.startWorkstream(path: "fab/chief/odd", title: "Skip review", brief: "Ship.", repo: "vito/fab", stages: ["build", "deliver"]) rescue { err: Error! => err.message }
+  assert(message: odd) { odd.contains("deliver needs both build and gate") }
 
   checkChiefHistory()
   [ov, w, n, after.split("RECENT EVENTS")[0]!].join("\n\n────────\n\n")

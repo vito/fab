@@ -381,6 +381,9 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	if _, live := r.Factory.(*EngineFactory); live && !m.DraftFirst {
 		return errors.New("pre-draft-first session: preserve local work and release the old holder before retrying")
 	}
+	if _, live := r.Factory.(*EngineFactory); live && m.StateVersion < stateVersion {
+		return errors.New("this session's factory predates the saved state and would drop part of it: preserve local work and release the old holder (docs/operations.md)")
+	}
 	if _, ok := r.Sessions.(heldSessioner); ok {
 		// Open it now (the step would), so its trace is in the provenance
 		// the step gets.
@@ -563,7 +566,9 @@ func idlePhase(phase string, s State) bool {
 		return false
 	}
 	switch phase {
-	case "done", "failed", "abandoned":
+	case "done":
+		return !reportDue(s) // its reporter is still to start
+	case "failed", "abandoned":
 		return true
 	case "deliver":
 		var f struct {
@@ -1096,8 +1101,8 @@ func (r *Runner) resolveSeedPRs(ctx context.Context, w *Workstream) error {
 	for _, d := range ordered {
 		num := d.Number
 		lastReviewed := d.Head
-		if w.ReviewOnly {
-			lastReviewed = ""
+		if len(w.Stages) > 0 && !slices.Contains(w.Stages, "build") {
+			lastReviewed = "" // the review covers the PRs as they are
 		}
 		w.seedPulls = append(w.seedPulls, trackedPull{
 			ID:                fmt.Sprintf("pr:%s#%d", d.Repo, num),
@@ -1127,8 +1132,12 @@ func (r *Runner) resolveSeedPRs(ctx context.Context, w *Workstream) error {
 
 // Create records a new workstream and runs its first step.
 func (r *Runner) Create(ctx context.Context, w Workstream) (Workstream, error) {
-	if w.ReviewOnly && len(w.PRs) == 0 {
-		return w, ErrInvalidWorkstream{"reviewOnly requires at least one pull request in prs"}
+	stages, err := checkStages(w.Stages)
+	if err != nil {
+		return w, ErrInvalidWorkstream{err.Error()}
+	}
+	if w.Stages = stages; !slices.Contains(stages, "build") && len(w.PRs) == 0 {
+		return w, ErrInvalidWorkstream{"without build, name at least one existing pull request in prs"}
 	}
 	if len(w.PRs) > 0 {
 		if err := r.resolveSeedPRs(ctx, &w); err != nil {
@@ -1138,7 +1147,7 @@ func (r *Runner) Create(ctx context.Context, w Workstream) (Workstream, error) {
 	if w.Base == "" {
 		w.Base = "main"
 	}
-	w, _, err := r.Store.CreateWorkstream(ctx, w)
+	w, _, err = r.Store.CreateWorkstream(ctx, w)
 	if err != nil {
 		return w, err
 	}

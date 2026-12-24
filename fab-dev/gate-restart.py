@@ -20,7 +20,7 @@ patch('factory', 'self.writer = e.writer', '''self.writer = e.writer
       s.privateRepo = false
       s.prs = [Pull(repo: "vito/agents", headRepo: "vito/agents", branch: "fab/restart/1-probe", base: "main", baseOid: "bde7479d46be481a5735e73c164b53064850cb3d", head: "322af2b1bd70168d4f02790e80e902518eb307fc", number: 7, state: "OPEN", ownership: "external")]
       if (s.workstream.wsid.hasPrefix("deleted")) {
-        let g = LastGate(round: 2, snapshot: activeLayers(s), verdict: "PASS")
+        let g = LastGate(build: 1, round: 2, snapshot: activeLayers(s), verdict: "PASS")
         s.lastGate = g
         s.round.gate = 2
         s.synced = 1
