@@ -2385,8 +2385,9 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
       accept.fulfill({ response: saved }),
     ]);
     assert.equal(conflict.status(), 409);
-    await page.unroute('**' + detailPath, holdDetail);
     await price.getByText('Hide price?').waitFor();
+    // Only now: ending interception can strand the refresh above.
+    await page.unroute('**' + detailPath, holdDetail);
     await price.locator('.need-warn').getByText(/Ask before printing prices/).waitFor();
     assert(await answer(price).isDisabled());
     assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/edition%2Fprice/answer']);
