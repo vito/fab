@@ -25,6 +25,7 @@ import Page.Results as Results
 import Json.Decode as D
 import Json.Encode as E
 import ModelPicker
+import Models
 import Needs
 import Process
 import Prose
@@ -41,9 +42,9 @@ type alias BlockerSummary =
 
 
 type alias ModelEdit =
-    { saved : Api.ModelChoice
-    , choice : Api.ModelChoice
-    , search : ModelPicker.Search
+    { saved : Api.Models
+    , choice : Api.Models
+    , search : Models.Search
     , busy : Bool
     , error : String
     }
@@ -127,13 +128,14 @@ type Msg
     = Loaded Int Read
     | ResultMsg Results.Msg
     | Review Findings.Msg
-    | EditModel Api.ModelChoice
+    | EditModel Api.Models
     | GotModels (Result Api.Error (List Api.CatalogModel))
-    | SearchModels ModelPicker.Search
-    | ChooseModel Api.ModelChoice
+    | SearchModels Models.Search
+    | ChooseModel Models.Search String Api.ModelChoice
+    | ResetModels
     | CancelModel
     | SaveModel
-    | SavedModel (Result Api.Error Api.ModelChoice)
+    | SavedModel (Result Api.Error Api.Models)
     | EditStages
     | ChooseStages (List String)
     | CancelStages
@@ -606,7 +608,7 @@ update shared msg model =
                         ( { model | steerStatus = Receipt e.message }, Cmd.none )
 
         EditModel choice ->
-            ( { model | modelEdit = Just (ModelEdit choice choice Nothing False "") }
+            ( { model | modelEdit = Just (ModelEdit choice choice Models.closed False "") }
             , Api.getModels GotModels
             )
 
@@ -619,8 +621,11 @@ update shared msg model =
         SearchModels search ->
             ( { model | modelEdit = Maybe.map (\m -> { m | search = search }) model.modelEdit }, Cmd.none )
 
-        ChooseModel choice ->
-            ( { model | modelEdit = Maybe.map (\m -> { m | search = Nothing, choice = choice, error = "" }) model.modelEdit }, Cmd.none )
+        ChooseModel search setting choice ->
+            ( { model | modelEdit = Maybe.map (\m -> { m | search = search, choice = Models.set setting choice m.choice, error = "" }) model.modelEdit }, Cmd.none )
+
+        ResetModels ->
+            ( { model | modelEdit = Maybe.map (\m -> { m | search = Models.closed, choice = Api.engineModels, error = "" }) model.modelEdit }, Cmd.none )
 
         CancelModel ->
             ( { model | modelEdit = Nothing }, Cmd.none )
@@ -632,8 +637,8 @@ update shared msg model =
                         ( model, Cmd.none )
 
                     else
-                        ( { model | modelEdit = Just { m | busy = True, error = "" } }
-                        , Api.changeModel model.id m.saved m.choice SavedModel
+                        ( { model | modelEdit = Just { m | search = Models.closed, busy = True, error = "" } }
+                        , Api.changeModels model.id m.saved m.choice SavedModel
                         )
 
                 Nothing ->
@@ -648,7 +653,7 @@ update shared msg model =
                     let
                         w = d.ws
                     in
-                    { d | ws = { w | choice = choice, modelUncertain = False } }
+                    { d | ws = { w | models = choice, modelUncertain = False } }
             in
             case result of
                 Ok choice ->
@@ -991,7 +996,7 @@ modelLabel : Api.Workstream -> Bool -> Html Msg
 modelLabel w editing =
     let
         label =
-            if w.choice == ModelPicker.default then "Engine default" else ModelPicker.describe w.choice
+            Models.describe w.models
 
         contents =
             [ Ui.icon Icon.bot, text label ]
@@ -1001,8 +1006,8 @@ modelLabel w editing =
 
     else
         button
-            [ type_ "button", class "link-btn", onClick (EditModel w.choice)
-            , title "Change model and effort", attribute "aria-label" ("Change model and effort: " ++ label)
+            [ type_ "button", class "link-btn", onClick (EditModel w.models)
+            , title "Change models and effort", attribute "aria-label" ("Change models and effort: " ++ label)
             ]
             (contents ++ [ Ui.icon Icon.chevronDown ])
 
@@ -1019,27 +1024,35 @@ modelEditor w model =
 
         Just m ->
             let
-                catalog =
-                    workstreamModels m.saved model.catalog
-
                 changed =
-                    m.saved /= w.choice
+                    m.saved /= w.models
+
+                row setting =
+                    { setting = setting
+                    , saved = Models.get setting m.saved
+                    , choice = Models.get setting m.choice
+                    , note =
+                        if setting /= "report" && not (List.member setting w.stages) then
+                            text "Stage is off"
+
+                        else
+                            Ui.when (Models.get setting m.choice == ModelPicker.default) (text "Engine default")
+                    }
             in
             div [ class "workstream-model" ]
                 [ Ui.when (not m.busy) warning
-                , ModelPicker.view { label = "Workstream model", busy = m.busy, saving = False, canReset = True, search = SearchModels, choose = ChooseModel }
-                    catalog m.search m.choice
-                , div [ class "hint" ] [ text "Applies to the next turn and new agents. Saving won’t start or retry work." ]
+                , Models.view { busy = m.busy, search = m.search, toSearch = SearchModels, choose = ChooseModel } model.catalog (List.map row Models.settings)
+                , div [ class "hint" ] [ text "Applies to the next turn and new agents. A stage can change while its own agents are idle. Saving won’t start or retry work." ]
                 , if changed then
                     Ui.errorBanner "The saved settings changed. Cancel and edit the new settings."
 
                   else
                     Ui.when (m.error /= "") (Ui.errorBanner m.error)
                 , div [ class "model-actions" ]
-                    [ Ui.btn "ghost" [ disabled (m.busy || m.choice == ModelPicker.default), onClick (ChooseModel ModelPicker.default) ] [ text "Reset to defaults" ]
+                    [ Ui.btn "ghost" [ disabled (m.busy || m.choice == Api.engineModels), onClick ResetModels ] [ text "Reset to engine defaults" ]
                     , Ui.btn "ghost" [ disabled m.busy, onClick CancelModel ] [ text "Cancel" ]
                     , Ui.btn "primary"
-                        [ disabled (m.busy || changed || (not w.modelUncertain && m.choice == m.saved) || ModelPicker.unsupportedEffort catalog m.choice)
+                        [ disabled (m.busy || changed || (not w.modelUncertain && m.choice == m.saved) || Models.unsupported model.catalog m.choice)
                         , onClick SaveModel
                         ]
                         [ text (if m.busy then "Saving…" else "Save") ]
@@ -1280,38 +1293,6 @@ stagesEditor d st model =
                 -- A step in progress finishes first, GitHub writes included.
                 Ui.when (pending /= Nothing && pending /= Just w.stages)
                     (div [ class "hint", attribute "role" "status" ] [ text "Stages saved. They apply after the current step." ])
-
-
--- A saved explicit route need not be in Start’s catalogue. Keep it
--- selectable for effort-only edits without turning it into an inferred one.
-workstreamModels : Api.ModelChoice -> List Api.CatalogModel -> List Api.CatalogModel
-workstreamModels saved models =
-    let
-        same m =
-            m.model == saved.model && m.provider == saved.provider
-
-        explicit =
-            models
-                |> List.filter (\m -> m.group == saved.provider && m.model == saved.model)
-                |> List.head
-    in
-    if saved.model == "" || List.any same models then
-        models
-
-    else
-        case explicit of
-            Just m ->
-                { m | provider = saved.provider, groupName = m.groupName ++ " (explicit)" } :: models
-
-            Nothing ->
-                let
-                    group =
-                        if saved.provider == "" then "Inferred" else saved.provider
-
-                    levels =
-                        [ "none", "minimal", "low", "medium", "high", "xhigh", "max" ]
-                in
-                Api.CatalogModel saved.model saved.provider saved.provider group saved.model 0 0 0 False levels :: models
 
 
 header : Shared -> Model -> WorkstreamDetail -> State -> List String -> Html Msg
@@ -2048,8 +2029,8 @@ story roles questions e =
         "workstream.created" ->
             Just ( Icon.sparkles, "tone-green", [ text "Started: ", b [] [ text (fieldStr "title" d) ] ] )
 
-        "workstream.model" ->
-            Just ( Icon.bot, "", [ text "Model settings saved: ", text (D.decodeValue Api.modelChoice d |> Result.map ModelPicker.describe |> Result.withDefault "") ] )
+        "workstream.models" ->
+            Just ( Icon.bot, "", [ text "Models saved: ", text (D.decodeValue Api.models d |> Result.map Models.describe |> Result.withDefault "") ] )
 
         "workstream.error" ->
             if fieldStr "error" d == "" then

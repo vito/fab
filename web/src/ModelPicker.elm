@@ -1,4 +1,4 @@
-module ModelPicker exposing (Search, compact, default, describe, unsupportedEffort, view)
+module ModelPicker exposing (Search, default, describe, unsupportedEffort, view)
 
 {-| Only the choice belongs to the draft. Focus, filtering and arrow keys
 change the transient search without changing the route sent on creation.
@@ -7,7 +7,7 @@ change the transient search without changing the route sent on creation.
 import Api exposing (CatalogModel, ModelChoice)
 import Html exposing (Html, div, span, text)
 import Html.Attributes exposing (attribute, class, disabled, id, placeholder, selected, title, type_, value)
-import Html.Events as Events exposing (onBlur, onClick, onFocus, onInput)
+import Html.Events as Events exposing (onInput)
 import Icon
 import Json.Decode as D
 import Ui
@@ -68,21 +68,11 @@ type alias Config msg =
     { label : String, busy : Bool, saving : Bool, canReset : Bool, search : Search -> msg, choose : ModelChoice -> msg }
 
 
-view : Config msg -> List CatalogModel -> Search -> ModelChoice -> Html msg
-view config =
-    picker False config.choose config
-
-
 {-| Keep the menu open while adjusting effort: a native select can emit an
 input event for each arrow key, not just the final selection.
 -}
-compact : (ModelChoice -> msg) -> Config msg -> List CatalogModel -> Search -> ModelChoice -> Html msg
-compact =
-    picker True
-
-
-picker : Bool -> (ModelChoice -> msg) -> Config msg -> List CatalogModel -> Search -> ModelChoice -> Html msg
-picker inMenu adjust config models search choice =
+view : (ModelChoice -> msg) -> Config msg -> List CatalogModel -> Search -> ModelChoice -> Html msg
+view adjust config models search choice =
     let
         picked =
             selectedModel models choice
@@ -124,7 +114,7 @@ picker inMenu adjust config models search choice =
             else if query == "" then
                 case picked of
                     Just m ->
-                        if inMenu then m :: List.filter ((/=) m) models else models
+                        m :: List.filter ((/=) m) models
 
                     Nothing ->
                         models
@@ -150,7 +140,7 @@ picker inMenu adjust config models search choice =
                 "Enter" ->
                     D.field "ctrlKey" D.bool
                         |> D.andThen (\ctrl ->
-                            if inMenu && ctrl then
+                            if ctrl then
                                 -- The conversation form handles Send. Don't select
                                 -- the highlighted result or submit implicitly.
                                 D.succeed { message = config.search search, stopPropagation = False, preventDefault = True }
@@ -183,7 +173,7 @@ picker inMenu adjust config models search choice =
                 [ div [ class "model-name" ]
                     [ span [ class "ellipsis" ] [ text m.name ]
                     , span [ class "model-provider" ]
-                        [ Ui.when (inMenu && picked == Just m) (Ui.icon Icon.check), text m.groupName ]
+                        [ Ui.when (picked == Just m) (Ui.icon Icon.check), text m.groupName ]
                     ]
                 , div [ class "model-detail" ] [ text (details m) ]
                 ]
@@ -201,25 +191,20 @@ picker inMenu adjust config models search choice =
                     (D.field "isComposing" D.bool |> D.andThen (\composing ->
                         if composing then D.fail "composing" else D.field "key" D.string |> D.andThen keydown))
                  ]
-                    ++ (if inMenu then [] else
-                            [ onFocus (filter ""), onBlur (config.search Nothing)
-                            , onClick (if open then config.search search else filter "")
-                            ]
-                       )
                     ++ (if open then [ attribute "aria-controls" "model-options" ] else [])
                     ++ (if List.isEmpty results then [] else [ attribute "aria-activedescendant" (optionId index) ])
                 ) []
 
         clear =
             Html.button
-                [ class (if inMenu then "link-btn" else "link-btn model-clear"), type_ "button", disabled config.busy
+                [ class "link-btn", type_ "button", disabled config.busy
                 , title "Reset model and effort to engine defaults"
-                , attribute "aria-label" (if inMenu then "Reset model and effort" else "Clear model")
+                , attribute "aria-label" "Reset model and effort"
                 , commit (config.choose default) ]
-                [ if inMenu then text "Reset" else Ui.icon Icon.x ]
+                [ text "Reset" ]
 
         effort =
-            Html.label [ class (if inMenu then "model-effort" else "field") ]
+            Html.label [ class "model-effort" ]
                 [ span [ class "field-label" ] [ text "Effort" ]
                 , Html.select [ class "select", attribute "aria-label" "Effort"
                     , disabled (config.busy || (List.isEmpty levels && (picked == Nothing || List.isEmpty savedLevel)))
@@ -243,46 +228,29 @@ picker inMenu adjust config models search choice =
                     List.indexedMap option results
                 )
     in
-    if inMenu then
-        div [ class "model-compact" ]
-            [ Html.button
-                [ type_ "button", class "model-trigger", disabled config.busy, title (describe choice)
-                , attribute "aria-label" (config.label ++ " and effort: " ++ describe choice)
-                , attribute "aria-haspopup" "dialog", attribute "aria-expanded" (if open then "true" else "false")
-                -- Unlike disabled, this keeps the focus a selection returns.
-                , attribute "aria-disabled" (if config.saving && not open then "true" else "false")
-                , commit (if open || config.saving then config.search Nothing else filter "")
-                ]
-                [ span [ class "ellipsis" ] [ text (if current == "" then "Default model" else current) ]
-                , Ui.when (choice.provider /= "") (span [ class "muted ellipsis" ] [ text provider ])
-                , span [ class "muted" ] [ text (if choice.effort == "" then "Default effort" else effortLabel choice.effort) ]
-                , Ui.icon Icon.chevronDown
-                ]
-            , if open then
-                Html.node "model-menu"
-                    [ attribute "role" "dialog", attribute "aria-label" (config.label ++ " and effort")
-                    , Events.on "dismiss" (D.succeed (config.search Nothing))
-                    ]
-                    [ input, options, div [ class "model-settings" ] [ effort, Ui.when (config.canReset && choice /= default) clear ] ]
-              else
-                Ui.none
+    div [ class "model-compact" ]
+        [ Html.button
+            [ type_ "button", class "model-trigger", disabled config.busy, title (describe choice)
+            , attribute "aria-label" (config.label ++ " and effort: " ++ describe choice)
+            , attribute "aria-haspopup" "dialog", attribute "aria-expanded" (if open then "true" else "false")
+            -- Unlike disabled, this keeps the focus a selection returns.
+            , attribute "aria-disabled" (if config.saving && not open then "true" else "false")
+            , commit (if open || config.saving then config.search Nothing else filter "")
             ]
-
-    else
-        div [ class "model-picker" ]
-            [ div [ class "model-field field" ]
-                [ Html.label [ class "field-label", Html.Attributes.for "model-input" ]
-                    [ Ui.icon Icon.bot, text (if provider == "" then "Model" else "Model · " ++ provider) ]
-                , input
-                , span [ class "model-current", attribute "aria-hidden" "true" ] [ text current ]
-                , if config.canReset && choice.model /= "" then
-                    clear
-                  else
-                    span [ class "model-hint" ] [ Ui.icon Icon.search ]
-                ]
-            , effort
-            , Ui.when open options
+            [ span [ class "ellipsis" ] [ text (if current == "" then "Default model" else current) ]
+            , Ui.when (choice.provider /= "") (span [ class "muted ellipsis" ] [ text provider ])
+            , span [ class "muted" ] [ text (if choice.effort == "" then "Default effort" else effortLabel choice.effort) ]
+            , Ui.icon Icon.chevronDown
             ]
+        , if open then
+            Html.node "model-menu"
+                [ attribute "role" "dialog", attribute "aria-label" (config.label ++ " and effort")
+                , Events.on "dismiss" (D.succeed (config.search Nothing))
+                ]
+                [ input, options, div [ class "model-settings" ] [ effort, Ui.when (config.canReset && choice /= default) clear ] ]
+          else
+            Ui.none
+        ]
 
 
 effortLabel : String -> String

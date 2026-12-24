@@ -21,6 +21,7 @@ import Icon
 import NoteRef
 import NoteView
 import ModelPicker
+import Models
 import Needs
 import Prose
 import Shared exposing (Shared)
@@ -53,8 +54,8 @@ type alias Composer =
     , repos : List String
     , stages : List String
     , prs : String
-    , choice : Api.ModelChoice
-    , modelSearch : ModelPicker.Search
+    , overrides : Dict.Dict String Api.ModelChoice
+    , modelSearch : Models.Search
     , status : ComposerStatus
     }
 
@@ -68,7 +69,7 @@ type ComposerStatus
 
 emptyComposer : Composer
 emptyComposer =
-    { open = False, title = "", repo = "", base = "", path = "", brief = "", pathEdited = False, start = "", repos = [], stages = Stages.all, prs = "", choice = ModelPicker.default, modelSearch = Nothing, status = Idle }
+    { open = False, title = "", repo = "", base = "", path = "", brief = "", pathEdited = False, start = "", repos = [], stages = Stages.all, prs = "", overrides = Dict.empty, modelSearch = Models.closed, status = Idle }
 
 
 {-| existing are the pull requests typed so far, separated by spaces, commas
@@ -123,6 +124,7 @@ type alias Model =
     , detail : Maybe (Result Api.Error Api.NoteHistory)
     , detailRequest : Int
     , models : List CatalogModel
+    , defaults : Api.Models
     , errors : Dict.Dict String String
     , composer : Composer
     , cards : Needs.Model
@@ -144,6 +146,7 @@ type Msg
     | CloseReader
     | Search (Maybe String)
     | GotModels (Result Api.Error (List CatalogModel))
+    | GotDefaults (Result Api.Error Api.Models)
     | Open
     | Collapse
     | SetTitle String
@@ -153,8 +156,9 @@ type Msg
     | SetBrief String
     | SetStages (List String)
     | SetPrs String
-    | SetModel Api.ModelChoice
-    | ModelSearch ModelPicker.Search
+    | SetModel Models.Search String Api.ModelChoice
+    | UseDefault String
+    | ModelSearch Models.Search
     | Submit
     | Created (Result Api.Error Api.Workstream)
     | StartReady Ready
@@ -167,7 +171,7 @@ init : Shared -> Maybe Prefill -> String -> ( Model, Cmd Msg )
 init _ prefill fragment =
     let
         model =
-            { workstreams = [], needs = [], ready = [], detail = Nothing, detailRequest = 0, models = [], errors = Dict.empty, composer = emptyComposer, cards = Needs.init, delete = Delete.init
+            { workstreams = [], needs = [], ready = [], detail = Nothing, detailRequest = 0, models = [], defaults = Api.engineModels, errors = Dict.empty, composer = emptyComposer, cards = Needs.init, delete = Delete.init
             , generation = 0, applied = Dict.empty, barrier = 0, jumpTarget = fragment, queue = Nothing, selection = Nothing
             , narrow = False, reading = False, search = Nothing
             }
@@ -180,7 +184,7 @@ init _ prefill fragment =
                 Nothing ->
                     ( model, Cmd.none )
     in
-    reloadWith (Cmd.batch [ Api.getModels GotModels, Task.perform (.viewport >> .width >> round >> Resize) Dom.getViewport, cmd ]) filled
+    reloadWith (Cmd.batch [ Api.getModels GotModels, Api.getDefaultModels GotDefaults, Task.perform (.viewport >> .width >> round >> Resize) Dom.getViewport, cmd ]) filled
 
 
 subscriptions : Sub Msg
@@ -500,11 +504,17 @@ step shared msg model =
             ( { model | models = ms }, Cmd.none )
 
         GotModels (Err _) ->
-            -- Without the catalogue, workstreams get the engine's default.
+            -- Without the catalogue, workstreams get fab's defaults.
+            ( model, Cmd.none )
+
+        GotDefaults (Ok defaults) ->
+            ( { model | defaults = defaults }, Cmd.none )
+
+        GotDefaults (Err _) ->
             ( model, Cmd.none )
 
         Open ->
-            setComposer { emptyComposer | open = True, base = "main" }
+            ( { model | composer = { emptyComposer | open = True, base = "main" } }, Api.getDefaultModels GotDefaults )
 
         Collapse ->
             if composer.status == Starting then
@@ -536,8 +546,11 @@ step shared msg model =
         ModelSearch search ->
             setComposer { composer | modelSearch = search }
 
-        SetModel choice ->
-            setComposer { composer | choice = choice, modelSearch = Nothing }
+        SetModel search setting choice ->
+            setComposer { composer | overrides = Dict.insert setting choice composer.overrides, modelSearch = search }
+
+        UseDefault setting ->
+            setComposer { composer | overrides = Dict.remove setting composer.overrides, modelSearch = Models.closed }
 
         Submit ->
             if missing composer /= Nothing || composer.status == Starting then
@@ -563,7 +576,7 @@ step shared msg model =
                     , path = String.trim composer.path
                     , brief = String.trim composer.brief
                     , unique = not composer.pathEdited
-                    , choice = composer.choice
+                    , models = List.filterMap (\s -> Dict.get s composer.overrides |> Maybe.map (Tuple.pair s)) (modelled composer)
                     }
                     Created
                 )
@@ -659,7 +672,7 @@ view shared model =
             , case model.search of
                 Just query -> searchDialog shared query model.workstreams
                 Nothing -> Ui.none
-            , if model.composer.open then viewComposer model.models model.composer else Ui.none
+            , if model.composer.open then viewComposer model.models model.defaults model.composer else Ui.none
             ]
         , Html.map NeedsMsg (Needs.dialog model.cards)
         , Html.map DeleteMsg (Delete.view model.delete)
@@ -1277,11 +1290,34 @@ searchDialog shared query ws =
         ]
 
 
-viewComposer : List CatalogModel -> Composer -> Html Msg
-viewComposer models c =
+{-| modelled are the settings in use: those of the stages that run, and the
+report's.
+-}
+modelled : Composer -> List String
+modelled c =
+    List.filter (\s -> s == "report" || List.member s c.stages) Models.settings
+
+
+viewComposer : List CatalogModel -> Api.Models -> Composer -> Html Msg
+viewComposer models defaults c =
     let
         busy = c.status == Starting
         builds = List.member "build" c.stages
+        modelRow setting =
+            let
+                inherited = Models.get setting defaults
+            in
+            { setting = setting
+            , saved = inherited
+            , choice = Dict.get setting c.overrides |> Maybe.withDefault inherited
+            , note =
+                if Dict.member setting c.overrides then
+                    Html.button [ class "link-btn", Html.Attributes.type_ "button", disabled busy, onClick (UseDefault setting) ] [ text "Use default" ]
+                else if inherited == ModelPicker.default then
+                    text "Engine default"
+                else
+                    text "Fab default"
+            }
         control label name val msg attrs =
             Html.label [ class "field" ]
                 [ text label, input ([ class "input", value val, onInput msg, attribute "name" name, disabled busy ] ++ attrs) [] ]
@@ -1304,7 +1340,10 @@ viewComposer models c =
                 ]
             , Html.datalist [ id "composer-repos" ] (List.map (\r -> Html.option [ value r ] []) c.repos)
             , control "Path" "path" c.path SetPath [ placeholder "fab/notes/dogfood", title "Suggested from the title, under the repo’s name." ]
-            , ModelPicker.view { label = "Model", busy = busy, saving = False, canReset = True, search = ModelSearch, choose = SetModel } models c.modelSearch c.choice
+            , div [ class "field" ]
+                [ span [] [ text "Models" ]
+                , Models.view { busy = busy, search = c.modelSearch, toSearch = ModelSearch, choose = SetModel } models (List.map modelRow (modelled c))
+                ]
             , Ui.when (c.start /= "")
                 (div [ class "small" ]
                     [ text "Starting at ", Ui.mono c.start, text " adopts its TASK note. "

@@ -733,7 +733,6 @@ pre.code {
   display: grid; gap: 10px; width: min(100%, 510px); padding: 14px;
   border: 1px solid var(--border); background: var(--surface); border-radius: var(--radius);
 }
-.workstream-model .model-picker model-options { top: calc(100% + 5px); bottom: auto; }
 .workstream-stages {
   display: grid; gap: 12px; width: min(100%, 510px); padding: 14px; outline: none;
   border: 1px solid var(--border); background: var(--surface); border-radius: var(--radius);
@@ -759,23 +758,15 @@ pre.code {
 
 .field { display: flex; flex-direction: column; gap: 4px; }
 .field-label { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 600; color: var(--fg-muted); }
-.model-picker { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 104px; gap: 10px; }
-.model-picker .field { min-width: 0; }
-.model-picker .select { padding-right: 4px; }
-.model-picker .model-field { display: grid; grid-template-columns: minmax(0, 1fr); }
-.model-picker > label { justify-content: space-between; }
-.model-field .input, .model-current { grid-area: 2 / 1; min-height: 34px; height: auto; padding-right: 32px; }
-.model-current {
-  z-index: 1; align-content: center; pointer-events: none; padding: 6px 32px 6px 12px;
-  font: 13.5px/1.4 var(--sans); color: var(--fg); overflow-wrap: anywhere;
-}
-.model-field [aria-expanded=true] + .model-current { visibility: hidden; }
-.model-field [aria-expanded=false]::placeholder { color: var(--fg); opacity: 1; }
-.model-clear, .model-hint {
-  grid-area: 2 / 1; place-self: center end; margin-right: 4px; width: 26px; height: 28px; z-index: 2;
-  display: grid; place-items: center; color: var(--fg-muted);
-}
-.model-hint { pointer-events: none; }
+.default-models { display: grid; gap: 12px; max-width: 560px; }
+.model-rows { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.model-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 3px 3px 11px; }
+.model-row + .model-row { border-top: 1px solid var(--border-soft); }
+.model-row .model-compact { min-width: 0; }
+.model-setting { display: inline-flex; align-items: center; gap: 7px; flex: none; font-size: 13px; font-weight: 550; color: var(--fg); }
+.model-setting .icon { color: var(--fg-muted); }
+.model-note, .model-note .link-btn { flex: none; font-size: 12px; font-weight: 450; color: var(--fg-muted); }
+.model-note .link-btn { text-decoration: underline; text-underline-offset: 3px; }
 .chat-settings { container-type: inline-size; display: flex; align-items: center; flex-wrap: wrap-reverse; gap: 8px; margin-top: 6px; }
 .model-compact { position: relative; display: flex; max-width: 100%; margin-left: auto; }
 .model-trigger {
@@ -787,12 +778,11 @@ pre.code {
 .model-trigger:is(:disabled, [aria-disabled=true]) { opacity: .55; cursor: default; background: transparent; }
 .model-trigger .muted { font-weight: 450; }
 .model-trigger .icon { color: var(--fg-muted); flex: none; }
-.model-picker model-options, model-menu {
+model-menu {
   position: absolute; z-index: 21; right: 0; padding: 4px;
   border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-lg);
   background: var(--surface); color: var(--fg); font: 13px/1.45 var(--sans);
 }
-.model-picker model-options { top: auto; bottom: calc(100% + 5px); left: 0; max-height: min(290px, 38dvh); }
 /* boot.js places it in the top layer. */
 model-menu {
   display: flex; flex-direction: column; gap: 6px; position: fixed; inset: auto; margin: 0; overflow: visible;
@@ -812,8 +802,6 @@ model-options [aria-selected=true] { background: color-mix(in srgb, var(--accent
 .model-provider { flex: none; font-size: 12px; color: var(--accent); }
 .model-detail { font-size: 12px; color: var(--fg-muted); overflow-wrap: anywhere; }
 @media (max-width: 480px) {
-  .model-picker { grid-template-columns: minmax(0, 1fr) 87px; gap: 6px; }
-  .model-picker .select { padding-left: 6px; }
   model-menu .input { font-size: 16px; }
 }
 .field-wide { grid-column: 1 / -1; }

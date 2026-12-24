@@ -825,7 +825,10 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   await page.locator('.floor-ready [data-start="app/task-0"]').click();
   assert.equal(await page.locator('[name=path]').inputValue(), 'app/task-0');
   assert.equal(await page.locator('[name=repo]').inputValue(), 'sample/app');
-  const picker = page.getByRole('combobox', { name: 'Model', exact: true });
+  const build = page.locator('.composer [data-setting=build]');
+  const trigger = build.locator('.model-trigger');
+  const picker = page.getByRole('combobox', { name: 'Build model', exact: true });
+  await trigger.click();
   const effort = page.getByRole('combobox', { name: 'Effort' });
   await effort.selectOption('none'); // legal even with the default model
   await picker.fill('claude-sonnet-5');
@@ -836,17 +839,23 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   const index = await duplicate.evaluate(el => Array.from(el.parentNode.children).indexOf(el));
   for (let i = 0; i < index; i++) await picker.press('ArrowDown');
   await picker.press('Enter');
-  await page.locator('.model-field').getByText(/GitHub Copilot/).waitFor();
+  await trigger.getByText(/GitHub Copilot/).waitFor();
+  await trigger.click();
   assert.equal(await effort.inputValue(), ''); // Copilot lists no efforts for this ID
   await picker.fill('no-such-model');
   await page.getByText('No matching models').waitFor();
   await picker.press('Escape');
+  await trigger.click();
   await picker.fill('anthropic claude-sonnet-5');
   await matches.first().click();
+  await trigger.click();
   await effort.selectOption('high');
-  await page.getByLabel('Clear model').click();
-  await page.getByPlaceholder('Default model').waitFor();
-  assert.equal(await effort.inputValue(), '');
+  // Escape in the menu leaves the form open.
+  await effort.press('Escape');
+  await picker.waitFor({ state: 'detached' });
+  await build.getByText('Use default').click();
+  await trigger.getByText('Default effort').waitFor();
+  await build.getByText('Engine default').waitFor();
   assert.equal(writes.length, unwritten);
   await page.getByText('Cancel', {exact:true}).click();
   console.log('✔ 1280 Done + 30 Build: lanes capped, Ready in reach, search, older work and Start…');
@@ -856,35 +865,40 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   settings.setDefaultTimeout(8000);
   const modelURL = '/v1/workstreams/' + encodeURIComponent(checkout) + '/model';
   const explicit = { model: 'gpt-5', provider: 'openai', effort: 'high' };
-  const set = await settings.request.post(modelURL, { data: { expected: {}, choice: explicit } });
+  const models = build => ({ build, gate: {}, report: {} });
+  const set = await settings.request.post(modelURL, { data: { expected: models({}), choice: models(explicit) } });
   assert(set.ok(), await set.text());
   await settings.goto('/ws/' + checkout);
-  const edit = settings.getByRole('button', { name: /^Change model and effort/ });
+  const edit = settings.getByRole('button', { name: /^Change models and effort/ });
   const panel = settings.locator('.workstream-model');
+  const choose = panel.locator('[data-setting=build] .model-trigger');
   const save = async choice => {
     const response = settings.waitForResponse(r => r.url().endsWith(modelURL));
     await panel.getByText('Save', { exact: true }).click();
     const result = await response;
     assert(result.ok(), await result.text());
-    assert.deepEqual(result.request().postDataJSON().choice, choice);
+    assert.deepEqual(result.request().postDataJSON().choice, models(choice));
     await edit.waitFor();
   };
   await edit.click();
-  await panel.getByText('Model · OpenAI (explicit)').waitFor();
+  await choose.getByText('OpenAI (explicit)').waitFor();
+  await choose.click();
   assert.equal(await panel.locator('select').inputValue(), 'high');
   await panel.locator('select').selectOption('low');
   await save({ ...explicit, effort: 'low' });
   await settings.reload();
   await edit.click();
+  await choose.click();
   assert.equal(await panel.locator('select').inputValue(), 'low');
-  await panel.getByRole('combobox', { name: 'Workstream model' }).fill('gpt-5');
+  await panel.getByRole('combobox', { name: 'Build model' }).fill('gpt-5');
   await panel.getByRole('option').filter({ has: settings.getByText('OpenAI', { exact: true }) })
     .filter({ hasText: /gpt-5 ·/ }).first().click();
   await save({ model: 'gpt-5', effort: 'low' });
   await edit.click();
-  await panel.getByText('Reset to defaults').click();
+  await panel.getByText('Reset to engine defaults').click();
   await save({});
   await edit.filter({ hasText: 'Engine default' }).click();
+  await choose.click();
   await panel.locator('select').selectOption('none');
   await panel.getByText('Cancel').click();
   await edit.filter({ hasText: 'Engine default' }).waitFor();

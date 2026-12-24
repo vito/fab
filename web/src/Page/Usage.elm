@@ -1,6 +1,6 @@
 module Page.Usage exposing (Model, Msg, follow, init, update, view)
 
-import Api exposing (AgentUsage, StreamUsage, UsageCall, UsageGroup, UsageSummary)
+import Api exposing (AgentUsage, StreamUsage, UsageCall, UsageConfig, UsageGroup, UsageSummary)
 import Array exposing (Array)
 import Browser.Dom as Dom
 import Browser.Navigation as Nav
@@ -420,13 +420,18 @@ agentName item =
 routeKey : StreamUsage -> String
 routeKey stream =
     case stream.configured of
-        Nothing -> "unknown"
+        Nothing -> if stream.mixed then "mixed" else "unknown"
         Just c -> c.provider ++ "/" ++ c.model
 
 
 routeLabel : StreamUsage -> String
 routeLabel stream =
-    case stream.configured of
+    if stream.mixed then "Different models by stage" else configLabel stream.configured
+
+
+configLabel : Maybe UsageConfig -> String
+configLabel configured =
+    case configured of
         Nothing -> "Unknown"
         Just c ->
             if c.model == "" then "Engine default (unknown)"
@@ -479,7 +484,7 @@ chart s report =
             case streams of
                 [] -> "Unknown"
                 ( _, first ) :: rest ->
-                    if List.all (\( _, stream ) -> stream.configured == first.configured) rest then
+                    if List.all (\( _, stream ) -> routeKey stream == routeKey first) rest then
                         routeLabel first
 
                     else
@@ -494,7 +499,7 @@ chart s report =
         agentPoint item =
             Point ((if s.ws == "" then item.ws ++ " · " else "") ++ agentName item)
                 (if s.ws == "" then item.ws else if item.round == "" then partLabel item.role else item.round ++ " " ++ item.role)
-                (Dict.get item.ws byId |> Maybe.map routeLabel |> Maybe.withDefault "Unknown")
+                (configLabel item.configured)
                 item.total
                 (Just { s | ws = item.ws, agent = item.key })
 
@@ -507,7 +512,7 @@ chart s report =
 
         points =
             if s.agent /= "" then
-                Maybe.map .series agent |> Maybe.withDefault [] |> List.map (callPoint configured)
+                Maybe.map .series agent |> Maybe.withDefault [] |> List.map (callPoint (Maybe.andThen .configured agent |> configLabel))
 
             else if s.streams && s.ws == "" then
                 let
