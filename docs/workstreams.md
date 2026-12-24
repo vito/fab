@@ -116,6 +116,17 @@ TASK doesn't start automatically.
 
 - **Steer** updates the factory brief and can return the workstream to build.
   Use it for changes the next builder, reviewers and reporter should see.
+- **Notify** gives context to work already underway: “Cloud's PR checks
+  failed because its engine was too old. Ignore only those failures.” It
+  changes no brief, phase or review, and wakes nobody. Running agents get it
+  with their next model step; reviewers, reporters and replacement builders
+  start with it. It lasts until the work is done, so withdraw or replace it
+  once it stops being true: agents that have it are told. The workstream
+  lists which agents have it. Nothing waits for that, so an agent on its
+  last step may finish without it. To tell several workstreams at once, use
+  **Notify…** on the factory floor. Reaching agents mid-turn needs a Dagger
+  build with passive sends; on v1.0.0, only agents started later get it.
+- **A note** is for later work. Agents already running aren't told.
 - **Message an agent** for a correction to that agent alone. Pausing doesn't
   undo actions. A paused agent can queue messages; resume it to continue.
   Stopping releases its runtime. Check [recovery steps](operations.md#avoid-repeating-a-write)

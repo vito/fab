@@ -122,6 +122,10 @@ module Api exposing
     , getWorkstreamsIn
     , sendToAgent
     , steer
+    , Notification
+    , Notified
+    , notify
+    , withdrawNotification
     , previewUpgrade
     , AbandonPreview
     , previewAbandon
@@ -832,6 +836,7 @@ type alias WorkstreamDetail =
     , task : Maybe Note
     , origin : String
     , steers : List String
+    , notifications : List Notification
     , resultsSince : Int
     , parents : List String
     , session : String
@@ -854,6 +859,7 @@ workstreamDetail =
         |> andMap (opt "task" (D.map Just note) Nothing)
         |> andMap (str "origin")
         |> andMap (strs "steers")
+        |> andMap (opt "notifications" (D.list notification) [])
         |> andMap (time "resultsSince")
         |> andMap (strs "parents")
         |> andMap (str "session")
@@ -876,6 +882,47 @@ getWorkstream id =
 steer : String -> String -> (Result Error () -> msg) -> Cmd msg
 steer id text =
     post ("/v1/workstreams/" ++ escape id ++ "/steer") (E.object [ ( "text", E.string text ) ]) (D.succeed ())
+
+
+{-| Notification is context you gave a workstream, and the agents that have
+it. It is active until withdrawn or replaced (by another's id, else 0).
+-}
+type alias Notification =
+    { id : Int
+    , text : String
+    , createdAt : Int
+    , withdrawnAt : Maybe Int
+    , replacedBy : Int
+    , deliveries : List { handle : String, role : String, unit : String }
+    }
+
+
+notification : Decoder Notification
+notification =
+    D.map6 Notification (int "id") (str "text") (time "createdAt") (maybeTime "withdrawnAt") (int "replacedBy")
+        (opt "deliveries" (D.list (D.map3 (\handle r name -> { handle = handle, role = r, unit = name }) (str "handle") (str "role") (str "name"))) [])
+
+
+{-| Notified is what became of a selection: the workstreams that took it, and
+the finished ones, each with its phase.
+-}
+type alias Notified =
+    { sent : List String, skipped : List ( String, String ) }
+
+
+notify : { workstreams : List String, text : String, replaces : Int } -> (Result Error Notified -> msg) -> Cmd msg
+notify n =
+    post "/v1/notifications"
+        (E.object [ ( "workstreams", E.list E.string n.workstreams ), ( "text", E.string n.text ), ( "replaces", E.int n.replaces ) ])
+        (D.map2 Notified
+            (opt "notifications" (D.list (str "ws")) [])
+            (opt "skipped" (D.list (D.map2 Tuple.pair (str "ws") (str "reason"))) [])
+        )
+
+
+withdrawNotification : Int -> (Result Error () -> msg) -> Cmd msg
+withdrawNotification id =
+    post ("/v1/notifications/" ++ String.fromInt id ++ "/withdraw") (E.object []) (D.succeed ())
 
 
 changeModels : String -> Models -> Models -> (Result Error Models -> msg) -> Cmd msg
