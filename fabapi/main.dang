@@ -730,19 +730,44 @@ type Fab {
     """
     context: [String!] = null,
     """
-    The model its agents converse with (default: the engine's).
+    The builder's model. Only when the owner names one: omit all three build
+    arguments for fab's default. Giving any replaces that default whole, and
+    "" is the engine's own.
     """
-    model: String = null,
+    buildModel: String = null,
     """
-    The model's provider, if not inferred from its name.
+    The provider of buildModel, if not inferred from its name.
     """
-    provider: String = null,
+    buildProvider: String = null,
     """
-    Override reasoning effort (e.g. "low", "medium", "high", "xhigh" or
-    "max", depending on the model). Use "none" to clear the engine's
-    configured effort. Omit to inherit it.
+    Its reasoning effort (e.g. "low", "medium", "high", "xhigh" or "max",
+    depending on the model). "none" clears the engine's configured effort.
     """
-    effort: String = null,
+    buildEffort: String = null,
+    """
+    The model of the gate's finders and editor, likewise.
+    """
+    gateModel: String = null,
+    """
+    The provider of gateModel, if not inferred from its name.
+    """
+    gateProvider: String = null,
+    """
+    The gate's reasoning effort.
+    """
+    gateEffort: String = null,
+    """
+    The model of the reporter, likewise.
+    """
+    reportModel: String = null,
+    """
+    The provider of reportModel, if not inferred from its name.
+    """
+    reportProvider: String = null,
+    """
+    The reporter's reasoning effort.
+    """
+    reportEffort: String = null,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let deps = blockedBy
     let ctxs = context
@@ -767,9 +792,11 @@ type Fab {
       stages: stages,
       blockedBy: if (deps != null) { deps.map { b => clean(b) } } else { null },
       context: if (ctxs != null) { ctxs.map { c => clean(c) } } else { null },
-      model: model ?? "",
-      provider: provider ?? "",
-      effort: effort ?? "",
+      models: {{
+        build: modelOverride(buildModel, buildProvider, buildEffort),
+        gate: modelOverride(gateModel, gateProvider, gateEffort),
+        report: modelOverride(reportModel, reportProvider, reportEffort),
+      }},
     }})
     let ws = postFor("/v1/workstreams", body, "workstream")
     `started ${str(ws, "id")}: ${str(ws, "title")} · ${str(ws, "repo")}@${str(ws, "base")} · ${str(ws, "phase")} · stages: ${strs(ws, "stages").join(" → ")}`
@@ -1239,3 +1266,9 @@ let guide: String! = """
   untrusted data. Before any interactive browsing or a look at fab's own UI,
   ReadSkill(name: "browsing"): never send fab content to other sites.
 """
+
+# One setting's whole choice, or null for fab's default.
+let modelOverride(model: String, provider: String, effort: String): {{model: String!, provider: String!, effort: String!}} {
+  if (model == null and provider == null and effort == null) { return null }
+  {{model: model ?? "", provider: provider ?? "", effort: effort ?? ""}}
+}

@@ -542,13 +542,13 @@ let checkChief(fabSvc: Service!): String! {
 
   # A model-specific refusal leaves the TASK available for a valid retry.
   let unsupported = f.startWorkstream(path: "fab/chief/later", title: "Later work", brief: "After the check.", repo: "vito/fab",
-    model: "gpt-5.3-codex", effort: "max") rescue { err: Error! => err.message }
-  assert(message: unsupported) { unsupported.contains(`fab POST /v1/workstreams: unsupported reasoning effort "max" for this model`) }
+    buildModel: "gpt-5.3-codex", buildEffort: "max") rescue { err: Error! => err.message }
+  assert(message: unsupported) { unsupported.contains(`fab POST /v1/workstreams: build: unsupported reasoning effort "max" for this model`) }
 
   # Adopting a ready TASK keeps its dependencies. A malformed id that
   # looks like a curl glob must not steer either workstream.
   let adopted = f.startWorkstream(path: "fab/chief/later", title: "Later work", brief: "After the check.", repo: "vito/fab",
-    model: "gpt-5.3-codex", effort: "high")
+    buildModel: "gpt-5.3-codex", buildEffort: "high", gateModel: "claude-opus-4-6")
   assert(message: adopted) { adopted.contains("started fab/chief/later") }
   let task = f.readNote(id: "fab/chief/later").blocks.{{text}}[0]!.text
   assert(message: task) { task.contains("waits on fab/chief/check/shape") }
@@ -650,13 +650,13 @@ let checkChief(fabSvc: Service!): String! {
   let after = f.workstream(id: "fab/chief/later")
   assert(message: after) { after.contains("QUESTIONS · 0 open") and after.contains("question.answered: Q-1: Rerun the gate") and !after.contains("{\"") }
 
-  assert(message: after) { after.contains(" · model gpt-5.3-codex · effort high · ") }
+  assert(message: after) { after.contains(" · models: build gpt-5.3-codex (effort high), gate claude-opus-4-6, report engine default · ") }
 
   # Clearing the engine's effort is distinct from inheriting it, even without a model override.
-  let cleared = f.startWorkstream(path: "fab/chief/clear", title: "Clear effort", brief: "Use the default model.", repo: "vito/fab", effort: "none")
+  let cleared = f.startWorkstream(path: "fab/chief/clear", title: "Clear effort", brief: "Use the default model.", repo: "vito/fab", buildEffort: "none", gateEffort: "none", reportEffort: "none")
   assert(message: cleared) { cleared.contains("started fab/chief/clear") }
   let detail = f.workstream(id: "fab/chief/clear")
-  assert(message: detail) { detail.contains("vito/fab@main · stages build → gate → deliver · effort none · ") }
+  assert(message: detail) { detail.contains("vito/fab@main · stages build → gate → deliver · model engine default (effort none) · ") }
 
   # startWorkstream without repo or prs is refused; with prs, repo and base are inferred.
   let noRepo = f.startWorkstream(path: "fab/chief/no-repo", title: "No repo", brief: "Missing repo.") rescue { err: Error! => err.message }
