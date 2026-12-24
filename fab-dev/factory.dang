@@ -175,6 +175,20 @@ let checkFactoryCheckout(f: Dagger.Factory!): Void {
   assert { f.checkStack(stack.replace(base, sibling), repo).contains("Restack upper") }
   assert { f.checkStack(stack.replace(`"head":"${base}"`, `"head":"${sibling}"`), repo).contains("Restack upper") }
   assert { f.checkStack(stack.replace(`"number":1`, `"number":1,"headRepo":"fork/fab"`), repo).contains("Restack upper") }
+  # An old commit narrows the review only while it can be read. Gone, after
+  # a rewrite say, it leaves the whole current change to review.
+  let gone = "0123456789abcdef0123456789abcdef01234567"
+  let scopeFrom(pin: String!, extra: String! = "", head: String! = tip): String! {
+    f.gateScope(state: `{"workstream":{"id":"check","repo":"vito/fab"},"round":{"build":1},"prs":[{"repo":"vito/fab","number":1,"state":"OPEN","branch":"work","base":"main","baseOid":"${base}","head":"${head}","assigned":true,"ownership":"external","pinnedHead":"${pin}"${extra}}]}`, repo: repo)
+  }
+  let narrowed = scopeFrom(base)
+  assert(message: narrowed) { narrowed.contains(`"mode":"delta"`) and narrowed.contains(`"baseOverride":"${base}"`) and narrowed.contains(`"historyMissing":false`) }
+  [scopeFrom(gone), scopeFrom(gone, `,"rewritten":true`)].each { whole =>
+    assert(message: whole) { whole.contains(`"mode":"full"`) and whole.contains(`"historyMissing":true`) and whole.contains(`"baseOverride":""`) and whole.contains(`"head":"${tip}"`) and !whole.contains(gone) }
+  }
+  # Unlike the change itself, which must be there to be reviewed.
+  let unreadable = scopeFrom(base, head: gone) rescue { err: Error! => err.message }
+  assert(message: unreadable) { unreadable.contains("not found") }
   let initial = repo.ref(base).asWorkspace
   assert { initial.file("dagger.toml").contents.trimSpace == "# fixture" }
   # Later stages use the stored access decision with a fresh ref. An
@@ -1546,6 +1560,7 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
         *) echo "unexpected: $*" >&2; exit 1 ;;
       esac
     ''', permissions: 493)
+    .withNewFile("/usr/local/bin/git", fakeGit, permissions: 493)
   let tools(client: Container!): Dagger.Delivery! {
     Dagger.delivery(workstream: "partial", writer: "test-partial", fab: svc, base: "main", repo: "dagger/dagger", headRepo: "vito/dagger", gh: client, token: cred, origin: repo)
   }
@@ -1563,19 +1578,17 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
   # Both ordinary and leased pushes see a PR still targeting main at A.
   let ff = tools(gh.withEnvVariable("CHANGE", "metadata")).push(branch: br, ws: repo.ref(forward).asWorkspace)
   assert(message: ff) { ff.contains("FAST_FORWARD") and ff.contains(pinned) and ff.contains(forward) and remoteRef(br) == forward }
-  let pushed = tool.observe(`{"repo":"dagger/dagger","headRepo":"vito/dagger","number":7,"branch":"${br}","assigned":true}`).replace(advanced, base)
-  # Re-review the external delta after upstream movement. Resolve the
-  # comparison against actual history: v1 belongs to the author, v2 to us.
+  let pushed = tool.observe(`[{"repo":"dagger/dagger","headRepo":"vito/dagger","number":7,"branch":"${br}","assigned":true}]`).trimPrefix("[").trimSuffix("]").replace(advanced, base)
+  # Resolve the external delta against actual history: v1 belongs to the
+  # author, v2 to us. Upstream movement leaves the finished review alone.
   let initial = pushed.replace(forward, pinned).trimSuffix("}") + `,"ownership":"external"}`
   let seeded = nextState(stepOf(f, ws0.trimSuffix("}") + `,"prs":[${initial}]}`, ev("created"), JSON.encode({{spawned: builderH}})))
   let first = nextState(stepOf(f, seeded, receiptEvent("push", initial, pushed, forward), submittedPR("fixed", forward)))
+  let scope: {{baseOverride: String!, since: String!, layers: [{{head: String!}}!]!}}! = JSON.decode(f.gateScope(first))
+  assert { scope.since == "" and scope.baseOverride == pinned and phaseOf(first) == "gate" }
   let passed = nextState(stepOf(f, first, ev("tick"), gateSaid(forward, passReport)))
   let moved = pushed.replace(base, advanced)
-  let drift = nextState(stepOf(f, passed, ev("tick"), `{"pulls":[${moved}]}`))
-  let again = nextState(stepOf(f, drift, steerEv("Recheck"), none))
-  let recheck = nextState(stepOf(f, again, settledEv(builderH), `{"builderState":"IDLE","handoff":"rechecked","pulls":[${moved}]}`))
-  let scope: {{baseOverride: String!, since: String!, layers: [{{head: String!}}!]!}}! = JSON.decode(f.gateScope(recheck))
-  assert { scope.since == "" and scope.baseOverride == pinned and phaseOf(recheck) == "gate" }
+  assert { phaseOf(nextState(stepOf(f, passed, ev("tick"), `{"pulls":[${moved}]}`))) == "done" }
   let head = repo.ref(scope.layers[0]!.head)
   let fork = head.commonAncestor(repo.ref(scope.baseOverride))
   let patch = head.targetCommit.changes(against: fork.targetCommit).asPatch.contents
@@ -1617,11 +1630,11 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
   let missed = lagging.withEnvVariable("CHANGE", "merge")
   assert { parsed(f.settleWith(saved, missed, "verified")).state.failure!.error.contains("not the pushed head") }
   let late = f.gateScope(nextState(settled), missed) rescue { e: Error! => e.message }
-  assert { late.contains("moved since Gate") }
+  assert { late.contains("changed since Gate") }
   assert { parsed(f.settleWith(saved, current.withEnvVariable("CHANGE", "merge"), "verified")).state.workstream.phase == "deliver" }
   let verdict = nextState(stepOf(f, nextState(settled), ev("tick"), gateSaid(rebased, passReport)))
   assert { parsed(f.deliverWith(verdict, lagging)).state.synced == 2 }
-  assert { parsed(f.deliverWith(verdict, lagging.withEnvVariable("ADVANCED", external))).state.failure!.error.contains("moved since Gate") }
+  assert { parsed(f.deliverWith(verdict, lagging.withEnvVariable("ADVANCED", external))).state.synced == 2 }
   let reverted = stepOf(f, saved, settledEv(builderH), `{"builderState":"IDLE","pulls":[${pushed}]}`)
   checkLedger(source, `{"delayed push":[${launch},${settled}],"reverted":[${launch},${reverted}]}`)
 
@@ -1634,7 +1647,7 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
   let restarted = f.recoverWith(saved, lastJournal(svc, "partial"), lagging)
   let second = f.settleWith(nextState(restarted), lagging, "verified followup")
   assert { parsed(second).state.lastBuild.head == followup and f.gateScope(nextState(second)).contains(`"baseOid":"${advanced}"`) }
-  assert { parsed(f.deliverWith(verdict, lagging)).state.failure!.error.contains("moved since Gate") }
+  assert { parsed(f.deliverWith(verdict, lagging)).state.failure!.error.contains("moved from " + rebased.truncate(7) + " to " + followup.truncate(7)) }
   # A restart after later movement cannot replay a push or turn a known
   # success into a request for an absence attestation.
   assert { f.recoverWith(build, journal, gh) == confirmed }

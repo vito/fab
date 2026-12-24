@@ -194,8 +194,9 @@ type Question {
   """
   qid: String! @JSON.field(name: "id")
   """
-  "failed", "dispatch-lost", "gate-cap", "gate-incomplete", "pr-closed": what answering it
-  does.
+  "failed", "dispatch-lost", "changed", "gate-cap", "gate-incomplete",
+  "pr-closed": what answering it does. "dispatch-lost" and "changed" take
+  only their options, verbatim.
   """
   kind: String!
   text: String!
@@ -320,6 +321,13 @@ type WriteReceipt {
 type BranchUpdate {
   ref: String!
   sha: String!
+}
+
+# What became of one publication write: the PR as it is now; or no write,
+# because it is no longer the reviewed PR (null) or couldn't be read (why).
+type Effect {
+  pr: Pull = null
+  unread: String! = ""
 }
 
 """
@@ -460,6 +468,11 @@ type State {
   review (including before the first verdict, when round.gate is zero).
   """
   synced: Int! = 0
+  """
+  Deliver verified the whole chain and is publishing it, one effect a step.
+  Leaving Deliver, or a chain that changed meanwhile, verifies it again.
+  """
+  publishing: Boolean! = false
   """
   How the stack's pull requests are linked: "linked" (gh stack link),
   "unsupported" (stacks are not enabled on the repository: each body above
@@ -690,6 +703,8 @@ type Observed {
   The base branch's head commit.
   """
   baseHead: String = null
+  # A PR in `pulls` isn't what Gate was handed, so nothing ran.
+  changed: Boolean! = false
   more: Boolean! = false
   """
   The builder's answers to gate findings from the runner's snapshot.
@@ -797,4 +812,9 @@ type GateScope {
   rebaseBranch: String! = ""
   rebaseBaseBranch: String! = ""
   summary: String! = ""
+  """
+  An older commit this scope would compare against is gone, so it covers
+  the whole current change instead.
+  """
+  historyMissing: Boolean! = false
 }

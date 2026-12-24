@@ -1,0 +1,377 @@
+# Publication of a synthetic chain against a disposable GitHub. Unlike
+# drafts.dang's fixture this one has any number of PRs, keeps the branch
+# refs apart from the (possibly stale) PR resource, and logs every call, so
+# a check can count reads and writes as well as compare outcomes.
+#
+# on-<event> scripts run just before a call answers: user (authorization),
+# edit, ready. lose-<event> applies the write, then fails its response;
+# deny-<event> fails without applying it. blind-<event> also hides the
+# readback, as if GitHub went away.
+let chainGh: String! = '''
+  #!/bin/sh
+  set -eu
+  cd /remote
+  act() { if [ -e "on-$1" ]; then mv "on-$1" running; sh -eu running; fi; }
+  written() {
+    if [ -e "blind-$1" ]; then mv "blind-$1" down; echo 'connection lost' >&2; exit 1; fi
+    if [ -e "lose-$1" ]; then rm "lose-$1"; echo "lost $1 response" >&2; exit 1; fi
+  }
+  refused() { if [ -e "deny-$1" ]; then rm "deny-$1"; echo "$1 refused" >&2; exit 1; fi; }
+  if [ -z "${QUIET:-}" ]; then
+    case "$1 $2" in
+      'extension install') exit 0 ;;
+      'pr ready'|'pr edit'|'stack link') echo "write $1 $2 $3" >> calls ;;
+      *) echo "read gh $2" >> calls ;;
+    esac
+    if [ -e down ]; then rm down; echo 'GitHub unavailable' >&2; exit 1; fi
+  fi
+  case "$1 $2" in
+    'api user') act user; echo owner ;;
+    'api repos/vito/fab/pulls/'*) cat "prs/${2##*/}" ;;
+    'api repos/vito/fab/git/matching-refs/heads/'*)
+      b=${2#*matching-refs/heads/}
+      if [ -e "refs/$b" ]; then jq -n --arg ref "refs/heads/$b" --rawfile sha "refs/$b" '[{ref:$ref,object:{sha:($sha|rtrimstr("\n"))}}]'; else echo '[]'; fi ;;
+    'stack link') : ;;
+    'pr edit')
+      act edit; refused edit
+      jq --rawfile b /body '.body=$b' "prs/$3" > next; mv next "prs/$3"
+      written edit ;;
+    'pr ready')
+      act ready; refused ready
+      jq '.draft=false' "prs/$3" > next; mv next "prs/$3"
+      written ready ;;
+    *) echo "unexpected: $*" >&2; exit 1 ;;
+  esac
+'''
+
+# Branch tips come from Git itself. Answer for github.com only.
+let fakeGit: String! = '''
+  #!/bin/sh
+  set -eu
+  case "$*" in
+    *ls-remote*https://github.com/*) ;;
+    *) exec /usr/bin/git "$@" ;;
+  esac
+  while [ "$1" != ls-remote ]; do shift; done
+  repo=${2#https://github.com/}; repo=${repo%.git}
+  shift 2
+  if [ -d /remote ]; then echo "read git $repo" >> /remote/calls; fi
+  for ref in "$@"; do
+    QUIET=1 gh api "repos/$repo/git/matching-refs/${ref#refs/}" | jq -r --arg ref "$ref" '.[] | select(.ref == $ref and .object.sha != "") | .object.sha + "\t" + .ref'
+  done
+'''
+
+type Chain {
+  gh: Container!
+
+  # Read or change the fake remote.
+  sh(script: String!): String! {
+    gh.withWorkdir("/remote").withEnvVariable("READ", Random.string).withExec(["sh", "-ec", script]).stdout.trimSpace
+  }
+
+  calls(kind: String!): Int! { sh(`grep -c '^${kind} ' calls || true`).toInt }
+  writes: [String!]! { sh("grep '^write ' calls || true").split("\n").map { l => l.trimPrefix("write ") }.filter { l => l != "" } }
+  forget: String! { sh(": > calls") }
+}
+
+let chainOf(count: Int!): Chain! {
+  let numbers = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].takeFirst(count)
+  let files = directory.withNewFile("refs/main", "b0").withNewFile("calls", "")
+  numbers.each { n, i =>
+    files = files.withNewFile(`refs/layer-${n}`, "h" + toString(n))
+      .withNewFile(`prs/${n}`, JSON.encode({{repo: "vito/fab", headRepo: "vito/fab", number: n, url: `https://github.com/vito/fab/pull/${n}`,
+        branch: `layer-${n}`, base: if (i == 0) { "main" } else { `layer-${i}` }, baseOid: if (i == 0) { "b0" } else { `h${i}` },
+        head: `h${n}`, draft: true, state: "OPEN", author: "owner", title: `Layer ${n}`, body: `Prose ${n}`}}))
+  }
+  let gh = container.from("alpine:3.22").withExec(["apk", "add", "jq"])
+    .withNewFile("/usr/local/bin/gh", chainGh, permissions: 493)
+    .withNewFile("/usr/local/bin/git", fakeGit, permissions: 493)
+    .withMountedCache("/remote", cacheVolume("chain-" + Random.string))
+  let c = Chain(gh: gh)
+  gh.withDirectory("/seed", files).withExec(["sh", "-ec", "cp -a /seed/. /remote/"]).sync
+  c
+}
+
+# A builder's handoff of the whole chain, then PASS.
+let chainGate(f: Dagger.Factory!, c: Chain!, count: Int!): String! {
+  let prs = c.sh("jq -sc 'sort_by(.number) | map(.createdHere=true)' prs/*")
+  let build = nextState(stepOf(f, ws0.trimSuffix("}") + `,"prs":${prs}}`, ev("created"), JSON.encode({{spawned: builderH}})))
+  let settled = f.settleWith(build, c.gh, "opened the chain")
+  assert(message: settled) { phaseOf(nextState(settled)) == "gate" }
+  nextState(settled)
+}
+
+let chainPass(f: Dagger.Factory!, c: Chain!, count: Int!): String! {
+  nextState(stepOf(f, chainGate(f, c, count), ev("tick"), gateSaid(`h${count}`, passReport)))
+}
+
+type Published {
+  steps: Int!
+  out: String!
+  state: String! { nextState(out) }
+}
+
+# Tick until the factory has nothing more to do at once.
+let publishChain(f: Dagger.Factory!, c: Chain!, state: String!): Published! {
+  let out = ""
+  let steps = 0
+  loop {
+    out = f.deliverWith(state, c.gh)
+    state = nextState(out)
+    steps += 1
+    if (!parsed(out).again or phaseOf(state) != "deliver" or steps > 40) { break }
+  }
+  Published(steps: steps, out: out)
+}
+# Everything a workstream's PRs go through between PASS and waiting on the
+# owner's merge, against a chain which does not hold still.
+let checkPublication(source: Workspace!): String! {
+  let f = factory(ws: source)
+  let counts = [1, 11].map { n => checkCalls(f, n) }
+  checkAdvance(f)
+  checkRaces(f)
+  checkLostResponses(f)
+  checkChainChanges(f)
+  checkOldPins(f)
+  counts.join("; ")
+}
+
+# One read of the chain, one for linking it, then a constant number per
+# effect however long the chain is. Before, every effect read it all twice:
+# 23 reads for one PR and 1640 for eleven.
+let checkCalls(f: Dagger.Factory!, count: Int!): String! {
+  let c = chainOf(count)
+  let pass = chainPass(f, c, count)
+  c.forget
+  let done = publishChain(f, c, pass)
+  assert(message: done.out) { parsed(done.out).state.synced == 1 and phaseOf(done.state) == "deliver" }
+  let effects = 2 * count + (if (count > 1) { 1 } else { 0 })
+  let chainReads = (count + 1) * (if (count > 1) { 2 } else { 1 })
+  let linkActor = if (count > 1) { 1 } else { 0 }
+  let reads = c.calls("read")
+  assert(message: c.sh("cat calls")) { reads == chainReads + linkActor + 4 * 2 * count }
+  assert(message: c.sh("cat calls")) { c.writes.length == effects and c.writes.uniq.length == effects and !c.sh("cat calls").contains("compare") }
+  assert { c.sh("jq -s 'all(.draft == false and (.body | startswith(\"Prose\") and contains(\"round 1: PASS\")))' prs/*") == "true" }
+  # The next poll finds nothing to do.
+  let poll = f.deliverWith(done.state, c.gh)
+  assert(message: poll) { !parsed(poll).again and c.writes.length == effects }
+  `${count} PR: ${reads} reads, ${effects} writes, ${done.steps} steps`
+}
+
+# The target advances while Gate is queued, during review, and between and
+# during the writes, while the PR resource still shows the old commits.
+let checkAdvance(f: Dagger.Factory!): Void {
+  let c = chainOf(2)
+  let queued = chainGate(f, c, 2)
+  c.sh(`printf b1 > refs/main; jq '.head="stale" | .baseOid="stale"' prs/1 > next; mv next prs/1`)
+  assert { f.gateScope(queued, c.gh).contains(`"baseOid":"b1"`) }
+  let state = nextState(stepOf(f, queued, ev("tick"), gateSaid("h2", passReport)))
+  let n = 2
+  loop {
+    c.sh(`printf b${n} > refs/main; echo 'printf b${n}x > refs/main' > on-user`)
+    let out = f.deliverWith(state, c.gh)
+    assert(message: out) { parsed(out).state.failure == null and phaseOf(nextState(out)) == "deliver" and parsed(out).state.questions.isEmpty }
+    state = nextState(out)
+    n += 1
+    if (!parsed(out).again) { break }
+  }
+  let s: {{synced: Int!, gates: [{{snapshot: [{{baseOid: String!}}!]!}}!]!}}! = JSON.decode(state)
+  assert(message: state) { s.synced == 1 and s.gates.length == 1 and s.gates[0]!.snapshot.map { l => l.baseOid } == ["b0", "h1"] }
+  assert { c.writes == ["stack link --base", "pr edit 1", "pr edit 2", "pr ready 1", "pr ready 2"] }
+}
+
+# People edit PRs while fab publishes them.
+let checkRaces(f: Dagger.Factory!): Void {
+  let c = chainOf(1)
+  let pass = chainPass(f, c, 1)
+  let edit(filter: String!): String! { `jq '${filter}' prs/1 > next; mv next prs/1` }
+  c.forget
+  # Prose changed and the draft marked ready after the chain was read:
+  # neither stops the footer, and the new prose stays.
+  c.sh("cat > on-user <<'EOF'\n" + edit(`.body = "Rewritten ![shot](https://example.org/shot)" | .draft = false`) + "\nEOF")
+  let footer = f.deliverWith(pass, c.gh)
+  let body = c.sh("jq -r .body prs/1")
+  assert(message: body) { parsed(footer).again and body.hasPrefix("Rewritten ![shot](https://example.org/shot)") and body.contains("round 1: PASS") and !body.contains("Prose 1") }
+  # Already ready is the outcome fab wanted. It never demotes or rewrites.
+  let done = publishChain(f, c, nextState(footer))
+  assert(message: done.out) { parsed(done.out).state.synced == 1 and c.writes == ["pr edit 1"] }
+
+  # Ready by hand between the check and the write's turn; and an edit of
+  # the text alone doesn't hold up a reviewed draft.
+  let second = chainOf(1)
+  let edited = nextState(f.deliverWith(chainPass(f, second, 1), second.gh))
+  second.sh("cat > on-user <<'EOF'\n" + edit(`.body += "\n\nAnd a note"`) + "\nEOF")
+  let ready = f.deliverWith(edited, second.gh)
+  assert(message: ready) { parsed(ready).again and second.writes == ["pr edit 1", "pr ready 1"] and second.sh("jq -r .body prs/1").hasSuffix("And a note") }
+  # A second section fab can't tell from its own: overwrite neither.
+  let third = chainOf(1)
+  let marked = chainPass(f, third, 1)
+  third.sh(edit(`.body = "<!-- fab:footer:start -->a<!-- fab:footer:end --> <!-- fab:footer:start -->b<!-- fab:footer:end -->"`))
+  let ambiguous = f.deliverWith(marked, third.gh)
+  assert(message: ambiguous) { parsed(ambiguous).state.failure!.error.contains("Ambiguous footer markers on vito/fab#1") and third.writes.isEmpty }
+  # Half a pair, or one inside out, marks nothing either.
+  ["old text<!-- fab:footer:end -->", "<!-- fab:footer:start -->old text", "<!-- fab:footer:end -->old<!-- fab:footer:start -->"].each { broken =>
+    third.sh(edit(`.body = "${broken}"`))
+    let left = f.deliverWith(marked, third.gh)
+    assert(message: left) { parsed(left).state.failure!.error.contains("Ambiguous footer markers") and third.writes.isEmpty }
+  }
+  third.sh(edit(`.body = "Cleaned up"`))
+  let retried = publishChain(f, third, nextState(stepOf(f, nextState(ambiguous), answerEv("Q-1", "Retry"), none)))
+  assert(message: retried.out) { parsed(retried.out).state.synced == 1 and third.writes == ["pr edit 1", "pr ready 1"] }
+}
+
+# A write's response, GitHub itself, or fab's own receipt goes missing.
+let checkLostResponses(f: Dagger.Factory!): Void {
+  # The PR shows the write worked. Nobody has to say so.
+  let c = chainOf(1)
+  let pass = chainPass(f, c, 1)
+  c.sh("touch lose-edit lose-ready")
+  let done = publishChain(f, c, pass)
+  assert(message: done.out) { parsed(done.out).state.synced == 1 and c.writes == ["pr edit 1", "pr ready 1"] }
+  # The step's receipt is lost with the process: replay each saved state.
+  let replayed = chainOf(2)
+  let state = chainPass(f, replayed, 2)
+  loop {
+    let first = f.deliverWith(state, replayed.gh)
+    let again = f.deliverWith(state, replayed.gh)
+    assert(message: again) { parsed(again).state.failure == null and parsed(again).again == parsed(first).again }
+    state = nextState(again)
+    if (!parsed(again).again) { break }
+  }
+  # Linking has no readback and is safe to repeat. The others happen once.
+  assert(message: replayed.sh("cat calls")) { replayed.writes.filter { w => w.hasPrefix("pr ") } == ["pr edit 1", "pr edit 2", "pr ready 1", "pr ready 2"] }
+  # The write worked, but neither its response nor the PR can be read. Say
+  # so once; Retry looks instead of writing again.
+  let blind = chainOf(1)
+  let edited = nextState(f.deliverWith(chainPass(f, blind, 1), blind.gh))
+  blind.sh("touch blind-ready")
+  let unknown = f.deliverWith(edited, blind.gh)
+  assert(message: unknown) { parsed(unknown).state.failure!.error.contains("connection lost") and phaseOf(nextState(unknown)) == "failed" }
+  let settled = publishChain(f, blind, nextState(stepOf(f, nextState(unknown), answerEv("Q-1", "Retry"), none)))
+  assert(message: settled.out) { parsed(settled.out).state.synced == 1 and blind.writes == ["pr edit 1", "pr ready 1"] }
+  # A refusal is not success.
+  let denied = chainOf(1)
+  let waiting = nextState(f.deliverWith(chainPass(f, denied, 1), denied.gh))
+  denied.sh("touch deny-ready")
+  let refused = f.deliverWith(waiting, denied.gh)
+  assert(message: refused) { parsed(refused).state.failure!.error.contains("ready refused") and denied.sh("jq .draft prs/1") == "true" }
+  # GitHub was away before anything was written: just look again.
+  let away = chainOf(1)
+  let later = nextState(f.deliverWith(chainPass(f, away, 1), away.gh))
+  away.sh("echo 'touch down' > on-user")
+  let skipped = f.deliverWith(later, away.gh)
+  assert(message: skipped) { parsed(skipped).state.failure == null and phaseOf(nextState(skipped)) == "deliver" and away.writes.length <= 2 }
+  let resumed = publishChain(f, away, nextState(skipped))
+  assert(message: resumed.out) { parsed(resumed.out).state.synced == 1 and away.writes == ["pr edit 1", "pr ready 1"] }
+  assert(message: skipped) { parsed(skipped).notes.any { x => x.contains("GitHub unavailable") } }
+  # If it stays that way, every tick and the failure say what GitHub said.
+  let forbidden = chainOf(1)
+  let blocked = chainPass(f, forbidden, 1)
+  [1, 2, 3, 4, 5].each { i =>
+    forbidden.sh("echo 'echo HTTP 403: Resource not accessible >&2; exit 1' > on-user")
+    let out = f.deliverWith(blocked, forbidden.gh)
+    let said = if (i < 5) { parsed(out).notes.join(" ") } else { parsed(out).state.failure!.error }
+    assert(message: out) { said.contains("HTTP 403: Resource not accessible") }
+    blocked = nextState(out)
+  }
+  assert { phaseOf(blocked) == "failed" and forbidden.writes.isEmpty }
+}
+
+# The chain itself changes halfway: the PRs above it can't be published on
+# the old verdict, whatever was already verified or written.
+let checkChainChanges(f: Dagger.Factory!): Void {
+  let c = chainOf(3)
+  # Linked, three footers and the bottom PR ready.
+  let state = chainPass(f, c, 3)
+  [1, 2, 3, 4, 5].each { i => state = nextState(f.deliverWith(state, c.gh)) }
+  let before = c.writes
+  assert(message: state) { before.length == 5 and before.takeLast[0] == "pr ready 1" }
+  c.sh("mkdir keep; cp -a prs refs keep/")
+  let reset: String! { c.sh("rm -rf prs refs; cp -a keep/prs keep/refs .") }
+
+  # Not #3's direct parent: a push to the bottom PR still counts.
+  let above = nextState(f.deliverWith(state, c.gh))
+  assert { c.writes == before + ["pr ready 2"] }
+  c.sh("printf theirs > refs/layer-1")
+  let pushed = f.deliverWith(above, c.gh)
+  let asked = parsed(pushed).questions[0]!
+  assert(message: pushed) { asked.text.contains("#1 (layer-1) moved from h1 to theirs") and asked.options == ["Review the current change", "Abandon"] and c.writes == before + ["pr ready 2"] }
+  assert { c.sh("jq .draft prs/3") == "true" }
+  let accepted = nextState(stepOf(f, nextState(pushed), answerEv(asked.id, asked.options[0]!), none))
+  assert(message: accepted) { phaseOf(accepted) == "gate" and f.gateScope(accepted, c.gh).contains(`"head":"theirs"`) }
+
+  # The owner merges the bottom PR as soon as it is ready. GitHub retargets
+  # the next one, so review the rest against main without asking.
+  reset
+  c.sh(`jq '.state="MERGED"' prs/1 > next; mv next prs/1; rm refs/layer-1; jq '.base="main"' prs/2 > next; mv next prs/2; printf merged > refs/main`)
+  let merged = f.deliverWith(state, c.gh)
+  assert(message: merged) { parsed(merged).transitions.map { t => [t.from, t.to] } == [["deliver", "gate"]] and parsed(merged).again and parsed(merged).state.questions.isEmpty }
+  let rest = f.gateScope(nextState(merged), c.gh)
+  assert(message: rest) { rest.contains(`"mode":"full"`) and rest.contains(`"baseOid":"merged"`) and !rest.contains("layer-1\",\"head") and !rest.contains(`"number":1,`) }
+  let secondPass = nextState(stepOf(f, nextState(merged), ev("tick"), gateSaid("h3", passReport)))
+  c.forget
+  let finished = publishChain(f, c, secondPass)
+  assert(message: finished.out) { parsed(finished.out).state.synced == 2 and parsed(finished.out).state.round.kickbacks == 0 and c.sh("jq -s 'map(.draft)' prs/* | jq -c .") == "[false,false,false]" and !c.writes.contains("pr edit 1") }
+
+  # Any other target is a decision, and so is reopening a closed PR.
+  reset
+  c.sh(`jq '.base="release"' prs/2 > next; mv next prs/2; printf r0 > refs/release`)
+  let elsewhere = f.deliverWith(state, c.gh)
+  assert(message: elsewhere) { parsed(elsewhere).questions[0]!.text.contains("#2 now targets release, not layer-1") }
+  reset
+  c.sh(`jq '.state="CLOSED"' prs/2 > next; mv next prs/2`)
+  let closed = f.deliverWith(state, c.gh)
+  assert(message: closed) { parsed(closed).questions[0]!.kind == "pr-closed" }
+  # Reopened as asked, one Retry carries on where publication stopped.
+  reset
+  let reopened = publishChain(f, c, nextState(stepOf(f, nextState(closed), answerEv(parsed(closed).questions[0]!.id, "Retry"), none)))
+  assert(message: reopened.out) { parsed(reopened.out).state.synced == 1 and parsed(reopened.out).state.failure == null }
+  # A push beside the close doesn't slip through with either answer.
+  reset
+  c.sh(`jq '.state="CLOSED"' prs/3 > next; mv next prs/3; printf theirs > refs/layer-2`)
+  let both = f.deliverWith(state, c.gh)
+  assert(message: both) { parsed(both).questions[0]!.kind == "pr-closed" }
+  c.sh("cp keep/prs/3 prs/3")
+  let second = f.deliverWith(nextState(stepOf(f, nextState(both), answerEv(parsed(both).questions[0]!.id, "Retry"), none)), c.gh)
+  assert(message: second) { parsed(second).questions[0]!.kind == "changed" and parsed(second).questions[0]!.text.contains("#2 (layer-2) moved from h2 to theirs") }
+
+  # Accepting takes on the chain as it is, so the question names every
+  # change in it, at a queued Gate as much as in Deliver.
+  let restack = chainOf(3)
+  let queued = chainGate(f, restack, 3)
+  let moved = restack.sh(`for n in 1 2 3; do printf x$n > refs/layer-$n; done; jq -sc 'map(.head = "x\(.number)" | .baseOid = (if .number == 1 then "b0" else "x\(.number - 1)" end))' prs/*`)
+  let atGate = stepOf(f, queued, ev("tick"), `{"changed":true,"pulls":${moved}}`)
+  let inDeliver = f.deliverWith(nextState(stepOf(f, queued, ev("tick"), gateSaid("h3", passReport))), restack.gh)
+  [atGate, inDeliver].each { asked =>
+    let text = parsed(asked).questions[0]!.text
+    assert(message: text) { parsed(asked).questions[0]!.kind == "changed" and [1, 2, 3].all { n => text.contains(`#${n} (layer-${n}) moved from h${n} to x${n}`) } }
+  }
+  assert { restack.writes.isEmpty }
+}
+
+# The commit an old verdict was made against is gone. Neither publishing
+# that verdict nor handing off new work needs it.
+let checkOldPins(f: Dagger.Factory!): Void {
+  let c = chainOf(1)
+  let pass = chainPass(f, c, 1)
+  let forgetBase(state: String!): String! {
+    let s: Map[Decoded!]! = JSON.decode(state)
+    let lost(v: Decoded): Decoded! { JSON.decode(JSON.encode(v).replace(`"baseOid":"b0"`, `"baseOid":"unknown"`)) }
+    JSON.encode(s.with("lastGate", lost(s["lastGate"])).with("gates", lost(s["gates"])))
+  }
+  let unpublished = forgetBase(nextState(stepOf(f, pass, steerEv("Title only"), none)))
+  let title = f.settleWith(unpublished, c.gh, "retitled")
+  assert(message: title) { phaseOf(nextState(title)) == "deliver" and nextState(title).contains(`"publication":""`) and parsed(title).state.gates.length == 1 }
+  let done = publishChain(f, c, nextState(title))
+  assert(message: done.out) { parsed(done.out).state.synced == 1 and c.writes == ["pr edit 1", "pr ready 1"] }
+  # Once published, the same handoff is a skip. That is not another PASS.
+  let after = f.settleWith(nextState(stepOf(f, done.state, steerEv("Title again"), none)), c.gh, "retitled")
+  assert(message: after) { nextState(after).contains("No code changes") and parsed(after).state.gates.length == 1 }
+  # New work gets a new review.
+  let was = c.sh("jq -c . prs/1")
+  let now = c.sh(`printf h2 > refs/layer-1; jq -c '.head="h2" | .baseOid="b1"' prs/1`)
+  let push = receiptEvent("push", was, now, "h2").replace(`"key":"fixture"`, `"key":"fixture","rewrite":true`)
+  let rewritten = nextState(stepOf(f, unpublished, push, `{"builderState":"IDLE","handoff":"rebased","pulls":[${now}]}`))
+  let scope = f.gateScope(rewritten, c.gh)
+  assert(message: scope) { phaseOf(rewritten) == "gate" and scope.contains(`"mode":"rebase"`) and scope.contains(`"rebaseOldHead":"h1"`) }
+}

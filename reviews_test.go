@@ -115,8 +115,10 @@ func TestReviewJournal(t *testing.T) {
 	retry := func() grants {
 		st.Close()
 		open()
-		body := strings.Replace(subject(rand.Text()), `}`, `,"carryFrom":"`+g.Run+`"}`, 1)
+		// The target advances between attempts; the head may not.
+		body := strings.Replace(subject(rand.Text()), `}`, `,"base":"`+rand.Text()+`","carryFrom":"`+g.Run+`"}`, 1)
 		request("POST", "", strings.Replace(body, "abc", "def", 1), 409)
+		request("POST", "", strings.Replace(body, `"round"`, `"since":"def","round"`, 1), 409)
 		var next grants
 		raw := request("POST", "", body, 200)
 		if request("POST", "", body, 200) != raw || json.Unmarshal([]byte(raw), &next) != nil {

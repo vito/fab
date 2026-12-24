@@ -1332,8 +1332,10 @@ func answerQuestion(ctx context.Context, tx *sql.Tx, ws, key, answer string, exp
 		return q, Event{}, errQuestionChanged
 	}
 	retire := abandons(q, answer)
-	if q.Kind == "dispatch-lost" && !retire && answer != "Retry" {
-		return q, Event{}, errDispatchChoice
+	// Consent to repeat a write, or to take on someone else's change, is
+	// the exact option. Any other text might be a refusal.
+	if (q.Kind == "dispatch-lost" || q.Kind == "changed") && !retire && (len(q.Options) == 0 || answer != q.Options[0]) {
+		return q, Event{}, errExactChoice
 	}
 	if retire != (retirement != nil) {
 		return q, Event{}, errPreviewAbandon

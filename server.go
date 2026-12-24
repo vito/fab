@@ -284,7 +284,7 @@ func storeError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		httpError(w, http.StatusNotFound, err)
-	case errors.Is(err, errDispatchChoice):
+	case errors.Is(err, errExactChoice):
 		httpError(w, http.StatusBadRequest, err)
 	case errors.Is(err, ErrAnswered), errors.Is(err, errQuestionChanged), errors.Is(err, errAbandoned), errors.Is(err, errPreviewAbandon):
 		httpError(w, http.StatusConflict, err)

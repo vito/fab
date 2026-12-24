@@ -128,6 +128,19 @@ let existingFooter(body: String!): String! {
   "\n\n" + startMarker + rest[1]!.split(endMarker)[0]! + endMarker
 }
 
+# The live description with only fab's own section replaced or added. That
+# section must be unmistakable: no markers, or one start before one end.
+let withFooter(p: Remote!, footer: String!): String! {
+  let marked = startMarker + "\n" + footer + "\n" + endMarker
+  if (!p.body.contains(startMarker) and !p.body.contains(endMarker)) { return p.body + "\n\n" + marked }
+  let start = p.body.split(startMarker)
+  let end = p.body.split(endMarker)
+  if (start.length != 2 or end.length != 2 or !start[1]!.contains(endMarker)) {
+    raise `Ambiguous footer markers on ${p.repo}#${p.number!}: leave one fab:footer:start and fab:footer:end pair, or none, then Retry.`
+  }
+  start[0]! + marked + end[1]!
+}
+
 let run(c: Container!, script: String!): String! {
   let result = c.withEnvVariable("INVOCATION", Random.string)
     .withExec(["sh", "-c", "export GH_TOKEN=$(printf %s \"$GH_TOKEN\" | tr -d '[:space:]'); sh -ec \"$1\" || exit 1", "sh", script], expect: ReturnType.ANY)
@@ -159,13 +172,83 @@ let resolveRefs(c: Container!, p: Remote!): Remote! {
   p
 }
 
-let verifyOpen(c: Container!, prs: [Remote!]!): [Remote!]! {
-  prs.map { p =>
-    let live = readPR(c, p)
-    if (live.author != p.author or live.baseOid != p.baseOid or p.baseOid == "") { raise "stack changed before publication" }
-    live
+# A whole inventory: each PR once, then the tips of all their branches and
+# bases together, straight from Git.
+let readChain(c: Container!, prs: [Remote!]!): [Remote!]! {
+  let live = prs.map { p => readMetadata(c, p, false) }
+  let open = live.filter { p => p.state == "OPEN" }
+  let tips = branchTips(c, open + open.map { p => Remote(repo: p.repo, headRepo: p.repo, branch: p.base) })
+  live.map { p =>
+    let i = open.map { x => x.number }.indexOf(p.number)
+    if (i != null) {
+      p.head = tips[i]!
+      p.baseOid = tips[open.length + i]!
+      if (p.head == "") { raise `Missing head ${p.headRepo}:${p.branch}` }
+      if (p.baseOid == "") { raise `Missing base ${p.repo}:${p.base}` }
+    }
+    p
   }
 }
+
+# What a write to the last of these PRs relies on: it is open against the
+# same target, and it and every PR below it are at the reviewed commits.
+# The outside target may move, and so may anything the write won't touch.
+# Null if one of those facts changed. Read the PR last: its text and draft
+# state are what the write starts from.
+let stillReviewed(c: Container!, chain: [Remote!]!): Remote {
+  let p = chain.takeLast[0]!
+  if (branchTips(c, chain) != chain.map { x => x.head }) { return null }
+  let live = readMetadata(c, p, false)
+  if (live.state != "OPEN" or live.base != p.base) { return null }
+  # The PR resource can lag behind the refs just checked.
+  live.head = p.head
+  live.baseOid = p.baseOid
+  live
+}
+
+# Run a write whose outcome GitHub can show. A lost response is settled by
+# reading the PR, never by writing again.
+let settle(c: Container!, p: Remote!, script: String!): {{live: Remote!, error: String!}}! {
+  let error = ""
+  let said = run(c, script) rescue { err: Error! => {
+    error = err.message
+    ""
+  } }
+  let live = readMetadata(c, p, false) rescue { err: Error! => raise (if (error == "") { err.message } else { error }) }
+  if (live.state == "OPEN") {
+    live.head = p.head
+    live.baseOid = p.baseOid
+  }
+  {{live, error}}
+}
+
+type Tip {
+  repo: String!
+  branch: String!
+  sha: String!
+}
+
+# Branch tips with one Git request per repository, in the order asked; ""
+# for a branch that does not exist.
+let branchTips(c: Container!, refs: [Remote!]!): [String!]! {
+  let tips = refs.map { r => r.headRepo.toLower }.uniq.flatMap { repo =>
+    let mine = refs.filter { r => r.headRepo.toLower == repo }
+    let names = mine.map { r => "refs/heads/" + r.branch }.uniq
+    let out = run(c.withEnvVariable("HR", mine[0]!.headRepo).withEnvVariable("REFS", names.join(" ")), tipsScript)
+    out.split("\n").filter { l => l != "" }.map { l =>
+      let cells = l.split("\t")
+      Tip(repo: repo, branch: cells[1]!.trimPrefix("refs/heads/"), sha: cells[0]!)
+    }
+  }
+  refs.map { r => tips.find { t => t.repo == r.headRepo.toLower and t.branch == r.branch }.sha ?? "" }
+}
+
+let tipsScript = '''
+  set -f
+  export GIT_TERMINAL_PROMPT=0
+  auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '[:space:]')
+  git -c "http.extraHeader=Authorization: Basic $auth" ls-remote "https://github.com/$HR.git" $REFS
+'''
 
 let branchHead(c: Container!, p: Remote!): String! {
   run(c.withEnvVariable("HR", p.headRepo).withEnvVariable("BR", p.branch), '''

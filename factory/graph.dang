@@ -40,43 +40,105 @@ let withPulls(s: State!, pulls: [Pull!]!): State! {
   s
 }
 
-# Handoff accepts an advanced upstream ref, but not a different target or
-# head. After pinning, a queued Gate launch must still see the same pair.
-# GitHub can retarget the surviving stack when its parent merges.
-let changedPull(s: State!, live: [Pull!]!, pinned: Boolean!): Pull {
-  # A merge may already have been observed on an earlier steer or edit.
-  let merged = s.prs.filter { p => p.state == "MERGED" and !p.retired }
-  (live + merged).find { p =>
+# A PR which is no longer what was handed off: another head or target, or
+# not open. The target's own tip is not compared: the outside branch moves
+# whenever anyone merges, and integration is the owner's.
+let changedPull(s: State!, live: [Pull!]!): Pull {
+  let known = withMerged(s, live)
+  known.find { p =>
     let old = s.prs.find { x => x.number == p.number }
     if (old == null) { false } else if (p.state == "MERGED") {
       old.pushedHead != "" and old.pushedHead != p.head
     } else {
-      let parentMerged = live.any { x => x.state == "MERGED" and x.branch == old.base and x.headRepo.toLower == old.repo.toLower }
-      p.state != "OPEN" or old.head != p.head or (!parentMerged and (old.base != p.base or (pinned and old.baseOid != p.baseOid)))
+      p.state != "OPEN" or old.head != p.head or (old.base != p.base and !followsMerge(old.base, old.repo, p.base, known))
     }
   }
 }
 
-# Once published, ordinary merge polls must tolerate owner changes. Until
-# then check every PR (not just the tip) before even the first footer edit.
-let drift(s: State!, live: [Pull!]!): String! {
-  if (s.synced >= s.round.gate or s.mergedBefore != "") { return "" }
+# A merge may already have been observed on an earlier steer or edit.
+let withMerged(s: State!, live: [Pull!]!): [Pull!]! {
+  live + s.prs.filter { p => p.state == "MERGED" and !p.retired and !live.any { x => x.number == p.number } }
+}
+
+# GitHub retargets a PR to its parent's target when the parent merges and
+# its branch goes. That is the same stack, not a new destination.
+let followsMerge(from: String!, repo: String!, to: String!, known: [Pull!]!): Boolean! {
+  let parent = known.find { x => x.state == "MERGED" and x.branch == from and x.headRepo.toLower == repo.toLower }
+  if (parent == null) { return false }
+  parent.base == to or followsMerge(parent.base, repo, to, known.reject { x => x.number == parent.number })
+}
+
+# What changed about one PR, for the owner; "" if nothing that matters. A
+# closed one has a question of its own, and no current refs.
+let headChange(p: Pull!, head: String!): String! {
+  if (p.head == head or p.state == "CLOSED") { "" } else if (p.state == "MERGED") {
+    `${pullLabel(p)} merged at ${short(p.head)}, not ${short(head)}`
+  } else { `${pullLabel(p)} (${p.branch}) moved from ${short(head)} to ${short(p.head)}` }
+}
+
+let targetChange(p: Pull!, base: String!): String! {
+  if (p.state != "OPEN" or p.base == base) { "" } else { `${pullLabel(p)} now targets ${p.base}, not ${base}` }
+}
+
+# Why the recorded verdict can't be published as it stands, and what to do.
+type Drift {
+  why: String!
+  # "review": the work is known, so Gate can review it again unasked.
+  # "ask": the owner has to accept someone's change or a new target first.
+  # "fail": nothing here to review.
+  next: String!
+}
+
+# Null while the reviewed facts hold: each PR's identity, head and target,
+# and the PRs below it. Once published, ordinary merge polls must tolerate
+# owner changes.
+let publicationDrift(s: State!, live: [Pull!]!): Drift {
+  if (s.synced >= s.round.gate or s.mergedBefore != "") { return null }
   let g = s.lastGate
-  let snapshot = activeLayers(s)
-  if (s.publication != "No code changes") {
-    if (g == null or g.build == 0 or g.round != s.round.gate or g.snapshot.isEmpty or (g.verdict != "PASS" and !(g.verdict == "BLOCK" and ["Mark ready anyway", "Leave as draft"].contains(s.publication)))) {
-      return "No current review snapshot. Steer to review the live PRs."
+  # A handoff without new code has no verdict to publish. Only confirm the
+  # PRs are the ones handed off.
+  let verifying = s.publication == "No code changes"
+  if (!verifying and (g == null or g.build == 0 or g.round != s.round.gate or g.snapshot.isEmpty or (g.verdict != "PASS" and !(g.verdict == "BLOCK" and ["Mark ready anyway", "Leave as draft"].contains(s.publication))))) {
+    return Drift(next: "fail", why: "No current review snapshot. Steer to review the live PRs.")
+  }
+  let snapshot = if (verifying) { activeLayers(s) } else { g.snapshot ?? [] }
+  let known = withMerged(s, live)
+  let unknown = snapshot.find { l =>
+    let p = known.find { x => x.number == l.number }
+    p == null or p.repo.toLower != l.repo.toLower or p.headRepo.toLower != l.headRepo.toLower or p.branch != l.branch
+  }
+  if (unknown != null) {
+    return Drift(next: "fail", why: `PR identity changed: ${unknown.branch} is no longer the reviewed pull request. Verify the assignment, then steer.`)
+  }
+  let changes = live.filter { p => !snapshot.any { l => l.number == p.number } }.map { p => `${pullLabel(p)} (${p.branch}) was not part of the review` }
+  let follows: [String!]! = []
+  snapshot.each { l =>
+    let p = known.find { x => x.number == l.number }!
+    let target = targetChange(p, l.base)
+    changes += [headChange(p, l.head)]
+    if (target != "" and followsMerge(l.base, l.repo, p.base, known)) { follows += [target + " (the PR below it merged)"] } else {
+      changes += [target]
+      # Only a branch whose PR already merged can move under an open one.
+      if (p.state == "OPEN" and target == "" and l.layer > 1 and p.baseOid != l.baseOid and !live.any { x => x.state == "OPEN" and x.branch == l.base }) {
+        changes += [`${l.base}, below ${pullLabel(p)}, moved from ${short(l.baseOid)} to ${short(p.baseOid)}`]
+      }
     }
-    snapshot = g.snapshot
   }
-  let mismatch = snapshot.find { layer =>
-    let p = live.find { x => x.number == layer.number } ?? s.prs.find { x => x.number == layer.number and x.state == "MERGED" }
-    p == null or p.repo.toLower != layer.repo.toLower or p.headRepo.toLower != layer.headRepo.toLower or p.branch != layer.branch or p.head != layer.head or p.base != layer.base or (p.state == "OPEN" and (layer.baseOid == "" or p.baseOid != layer.baseOid))
+  changes = changes.filter { c => c != "" }
+  if (!changes.isEmpty) { return Drift(next: "ask", why: (changes + follows).join("; ")) }
+  if (verifying) { return null }
+  # An owner's decision on a BLOCK was about the snapshot they saw.
+  let again = if (s.publication == "") { "review" } else { "ask" }
+  if (!follows.isEmpty) { return Drift(next: again, why: follows.join("; ")) }
+  let view = withPulls(s, live)
+  let uncovered = activeLayers(view).find { l => lacksCoverage(view, l) }
+  if (uncovered == null) { return null }
+  # The last round had this very change in scope and found nothing in it.
+  # Another round would say the same.
+  if (g!.branches.contains(uncovered.branch) and g!.snapshot.any { old => sameRevision(old, uncovered) }) {
+    return Drift(next: "fail", why: `No review covers ${uncovered.branch} at ${short(uncovered.head)}: round ${g.round} found no change there to review. Steer to add one, or turn Deliver off to finish.`)
   }
-  if (mismatch != null or live.any { p => !snapshot.any { l => l.number == p.number } }) {
-    return "PR identity, head or base moved since Gate handoff. Steer to inspect the live PRs."
-  }
-  ""
+  Drift(next: again, why: `no review covers ${uncovered.branch} at ${short(uncovered.head)} yet`)
 }
 
 type GraphEdge {
@@ -249,9 +311,11 @@ let layerBaseChanged(s: State!, l: Layer!): Boolean! {
   p.priorBase != "" and p.priorBase != p.base
 }
 
+# The bottom PR's target is outside the stack and moves on its own. Above
+# it the base is the PR below, so its commit is part of the change.
 let sameRevision(old: Layer!, l: Layer!): Boolean! {
   old.number == l.number and old.repo == l.repo and old.branch == l.branch and old.headRepo == l.headRepo and
-    old.base == l.base and old.baseOid == l.baseOid and old.head == l.head
+    old.base == l.base and old.head == l.head and (old.baseOid == l.baseOid or (old.layer == 1 and l.layer == 1))
 }
 
 # A snapshot includes omitted PRs too; only a scoped layer was reviewed.
@@ -301,12 +365,11 @@ let gateScopeOf(s: State!): GateScope! {
     firstChanged = 0
   }
   ls.each { l, i =>
-    let movedBase = pending and g!.snapshot.any { old => old.number == l.number and old.baseOid != l.baseOid }
-    if (firstChanged == null and (layerCommitsChanged(s, l) or blockers.contains(l.branch) or movedBase)) { firstChanged = i }
+    if (firstChanged == null and (layerCommitsChanged(s, l) or blockers.contains(l.branch))) { firstChanged = i }
   }
 
-  # Only widen an actual review or an unfinished publication. Adoption
-  # alone and upstream movement after synchronization are not new work.
+  # Only widen an actual review or an unfinished publication. Neither
+  # adoption alone nor upstream movement is new work.
   if (!recheck and (firstChanged != null or pending)) {
     ls.each { l, i =>
       if ((firstChanged == null or i < firstChanged!) and lacksCoverage(s, l)) { firstChanged = i }
@@ -394,11 +457,11 @@ let effectiveBaseBranch(s: State!, scope: GateScope!): String! {
 }
 
 # Only a blocker recheck compares an unchanged tip against itself.
-# Changed stack boundaries or bases require the scoped review again.
+# Changed stack boundaries or targets require the scoped review again. The
+# reviewer resets the comparison itself if the merge base changed.
 let comparisonHead(s: State!, scope: GateScope!, g: LastGate): String! {
-  if (g == null or scope.mode == "skip" or scope.mode == "rebase" or (g.head == tipPull(s).head and g.verdict != "BLOCK")) { return "" }
-  let root = activeLayers(s)[0]
-  if (g.snapshot[0].base != root.base or g.snapshot[0].baseOid != root.baseOid) { return "" }
+  if (g == null or scope.historyMissing or scope.mode == "skip" or scope.mode == "rebase" or (g.head == tipPull(s).head and g.verdict != "BLOCK")) { return "" }
+  if (g.snapshot[0].base != activeLayers(s)[0].base) { return "" }
   if (g.boundaries != scopeBoundaries(s, scope) or g.branches != scope.layers.map { l => l.branch }) { return "" }
   g.head
 }
@@ -411,6 +474,9 @@ let scopeBoundaries(s: State!, scope: GateScope!): [String!]! {
 
 # Framing note supplied to reviewer finders and editor explaining the chosen scope.
 let gateScopeNote(s: State!, scope: GateScope!): String! {
+  if (scope.historyMissing) {
+    return "Scope: the whole current change. The commits an earlier review compared against are no longer available, so recheck its findings here."
+  }
   if (scope.mode == "delta") {
     let baseNote = `Scope: incremental commit addition on an existing pull request (${scope.baseLabel}..head). Your workspace holds the full PR tree for context; gate only the new commits added since ${short(scope.baseOverride)} without re-reviewing pre-existing unchanged code.`
     if (scope.omittedLayers.isEmpty) { return baseNote }

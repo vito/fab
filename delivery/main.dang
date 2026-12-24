@@ -40,7 +40,7 @@ type Delivery {
   let repository: String! = ""
   let pushRepo: String! = ""
   let origin: GitRepository = null
-  let plumbing = ["workstream", "agent", "reportTools", "observe", "linkStack", "confirmation", "recover", "publish"]
+  let plumbing = ["workstream", "agent", "reportTools", "observe", "linkStack", "confirmation", "recover", "refreshFooter", "markReady"]
 
   new(
     workstream: String!,
@@ -317,51 +317,65 @@ type Delivery {
     needsConfirmation(p, actor, kind)
   }
 
-  observe(target: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
-    let p: Remote! = JSON.decode(target)
-    JSON.encode(readPR(cli, p, false))
+  # The tracked PRs as GitHub has them now, in the order given.
+  observe(targets: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    JSON.encode(readChain(cli, JSON.decode(targets)))
   }
 
-  linkStack(snapshot: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
-    let prs: [Remote!]! = JSON.decode(snapshot)
+  # Linking touches every PR in the stack, so check every one. "" if this
+  # is no longer the chain that was reviewed.
+  linkStack(chain: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let prs: [Remote!]! = JSON.decode(chain)
     let c = cli
     let actor = currentActor(c)
     let urls = prs.map { p => p.url! }.join(" ")
     prs.each { p => authorize(p, actor, "link in stack", Random.string, urls) }
-    verifyOpen(c, prs)
+    let live = readChain(c, prs)
+    if (!prs.all { p => live.any { x => x.number == p.number and x.state == "OPEN" and x.head == p.head and x.base == p.base } }) { return "" }
     run(c.withEnvVariable("BASE", prs[0]!.base).withEnvVariable("URLS", urls), linkScript)
   }
 
-  # One idempotent delivery effect. Read back before acknowledging, and
-  # skip a completed effect if the step receipt was lost.
-  publish(snapshot: String!, number: Int!, footer: String = null, ready: Boolean! = false): String! @cache(policy: FunctionCachePolicy.NEVER) {
-    let prs: [Remote!]! = JSON.decode(snapshot)
-    let p = prs.find { pr => pr.number == number }!
-    let c = cli.withEnvVariable("NUM", toString(number))
-    let actor = currentActor(c)
-    let text = p.body
-    if (footer != null) {
-      let old = existingFooter(text)
-      let marked = startMarker + "\n" + footer! + "\n" + endMarker
-      text = if (old == "") { text + "\n\n" + marked } else { text.replace(old.trimSpace, marked) }
-    }
-    let writing = text != p.body or (ready and p.draft)
-    if (writing) {
-      let kind = if (ready) { "mark ready" } else { "refresh footer" }
-      authorize(p, actor, kind, Random.string, "after review")
-    }
-    let fresh = verifyOpen(c, prs).find { x => x.number == number }!
-    if (fresh.author != p.author or fresh.body != p.body or fresh.draft != p.draft) { raise "PR changed before publication" }
-    if (!writing) { return JSON.encode(fresh) }
-    if (ready) {
-      let result = run(c, "gh pr ready \"$NUM\" --repo \"$REPO\"")
-    } else {
-      let result = run(c.withNewFile("/body", text), "gh pr edit \"$NUM\" --repo \"$REPO\" --body-file /body")
-    }
-    let after = readPR(c, p)
-    if (ready and after.draft) { raise "GitHub did not confirm ready" }
-    if (footer != null and !after.body.contains(footer!)) { raise "GitHub did not confirm footer" }
-    JSON.encode(after)
+  # Publication effects on the last PR of a chain, given with the PRs below
+  # it. Each returns {pr}: the PR as it is afterwards, writing nothing if
+  # that is already so. No write and a null pr means it is no longer the
+  # reviewed PR; `unread` instead says why GitHub could not be read.
+  refreshFooter(chain: String!, footer: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let prs: [Remote!]! = JSON.decode(chain)
+    let p = prs.takeLast[0]!
+    let c = cli.withEnvVariable("NUM", toString(p.number!))
+    let actor = currentActor(c) rescue { err: Error! => return JSON.encode({{unread: err.message}}) }
+    let live = stillReviewed(c, prs) rescue { err: Error! => return JSON.encode({{unread: err.message}}) }
+    if (live == null) { return effect(null) }
+    if (withFooter(live, footer) == live.body) { return effect(live) }
+    let current = approved(c, prs, live, actor, "refresh footer")
+    if (current == null) { return effect(null) }
+    let result = settle(c.withNewFile("/body", withFooter(current, footer)), p, "gh pr edit \"$NUM\" --repo \"$REPO\" --body-file /body")
+    if (!result.live.body.contains(footer)) { raise (if (result.error == "") { "GitHub did not confirm the footer" } else { result.error }) }
+    effect(result.live)
+  }
+
+  markReady(chain: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let prs: [Remote!]! = JSON.decode(chain)
+    let p = prs.takeLast[0]!
+    let c = cli.withEnvVariable("NUM", toString(p.number!))
+    let actor = currentActor(c) rescue { err: Error! => return JSON.encode({{unread: err.message}}) }
+    let live = stillReviewed(c, prs) rescue { err: Error! => return JSON.encode({{unread: err.message}}) }
+    if (live == null) { return effect(null) }
+    if (!live.draft) { return effect(live) }
+    let current = approved(c, prs, live, actor, "mark ready")
+    if (current == null) { return effect(null) }
+    if (!current.draft) { return effect(current) }
+    let result = settle(c, p, "gh pr ready \"$NUM\" --repo \"$REPO\"")
+    if (result.live.draft) { raise (if (result.error == "") { "GitHub did not confirm ready" } else { result.error }) }
+    effect(result.live)
+  }
+
+  let effect(pr: Remote): String! { JSON.encode({{pr}}) }
+
+  # The PR to write to. Waiting for approval takes time in which someone
+  # may edit or push, so read it again after one.
+  let approved(c: Container!, chain: [Remote!]!, live: Remote!, actor: String!, kind: String!): Remote {
+    if (authorize(live, actor, kind, Random.string, "after review")) { stillReviewed(c, chain) } else { live }
   }
 
   let record(attempt: String!, r: Receipt!): String! {
@@ -450,13 +464,12 @@ type Delivery {
     }
     if (p.number != null) {
       let fresh = readPR(c, p)
-      if (fresh.author != p.author or fresh.draft != p.draft or fresh.body != p.body or fresh.title != p.title) {
+      # Only what this edit replaces, or what its approval depended on.
+      if (fresh.author != p.author or (kind == "close" and fresh.draft != p.draft) or (title != null and fresh.title != p.title) or (body != null and fresh.body != p.body)) {
         raise "PR changed during authorization; inspect and try again"
       }
-      if (fresh.baseOid != p.baseOid) { raise "Base changed during authorization" }
     } else if (opening) {
-      let fresh = resolveRefs(c, p)
-      if (fresh.head != p.head or fresh.baseOid != p.baseOid) { raise "Branches changed before opening draft" }
+      if (resolveRefs(c, p).head != p.head) { raise "The branch changed before opening the draft" }
     }
     let spec = if (p.headRepo.toLower == repository.toLower) { p.branch } else { p.headRepo.split("/")[0]! + ":" + p.branch }
     let started = record(inventory.attempt, r)

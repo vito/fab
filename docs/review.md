@@ -5,13 +5,14 @@
 The gate reviews the pushed change against the brief and scoped decisions.
 Look at the verdict for the current head, not just the number of findings.
 
-- **PASS** means no in-scope merge blocker was found. Deliver checks the
-  reviewed PR numbers, head repositories, branches, bases and SHAs before
-  updating managed footers and marking eligible drafts ready. This does not
-  wait for GitHub CI. If the base advances before publication, steer for
-  re-review without another push. Once delivery has completed, a later
-  base advance alone doesn't trigger review on a metadata-only handoff.
-  A replaced or reverted head needs inspection, not a readiness override.
+- **PASS** means no in-scope merge blocker was found. Deliver updates
+  managed footers and marks eligible drafts ready if the PRs are still the
+  reviewed ones: same repository, branch, head commit and target branch, and
+  the same commits in the PRs below. It doesn't wait for GitHub CI, and it
+  doesn't matter that the target branch moved on, even if that overlaps the
+  change or conflicts with it. PASS is about the submitted commits; GitHub
+  and you handle integration. The verdict keeps the base commit it was given
+  at.
 - **BLOCK** means at least one in-scope IMPORTANT defect: evidence is
   reproducible or near-certain and the impact warrants holding the merge.
   Fab sends the first two blocks back for repairs automatically. After
@@ -28,13 +29,26 @@ Look at the verdict for the current head, not just the number of findings.
   findings, even from stopped reviewers. A model change doesn't clear them.
   The gate checks the evidence and rules on it again alongside fresh findings;
   it doesn't reuse reviewer completion or spend a repair on an interruption.
-  A new assignment or changed snapshot leaves the older evidence in history.
+  The target branch advancing meanwhile changes nothing. A new assignment,
+  head or target leaves the older evidence in history.
+
+If the PRs change after review, Fab publishes nothing on the old verdict:
+
+- **The PR below merged and GitHub retargeted yours**, or you adopted a
+  draft nobody reviewed: Fab reviews what remains again, unasked.
+- **Someone pushed, or chose another target:** Needs you names every PR that
+  moved, from which commit to which. **Review the current change** accepts
+  what it shows into the work and reviews it. Only that option does, so to
+  refuse the change or have the builder look first, steer. A further change
+  asks again.
+- **You steered before a PASS was published, and nothing changed:** that
+  PASS is still the review of these PRs, and Deliver finishes with it.
 
 ## Operation-aware gate scoping
 
-Gate reviews code, not PR metadata. After an explicit handoff with no new
-code or outstanding Build blockers, Deliver verifies the live PRs without
-launching reviewers. This is not a PASS and does not mark drafts ready,
+Gate reviews code, not PR metadata. After a delivery, on an explicit handoff
+with no new code or outstanding Build blockers, Deliver verifies the live
+PRs without launching reviewers. This is not a PASS and does not mark drafts ready,
 even if you adopt a PR. An unresolved Build blocker still gets rechecked
 without new commits. A finding from before any build is not a Build blocker.
 
@@ -44,8 +58,8 @@ Gate reviews the actual PRs as one chain, not one run per PR:
 - **Incremental fix on an external PR:** reviews
   `pinnedHead..currentHead` with the full PR tree checked out in the reviewer
   workspace for context, so Fab gates the new fix without re-reviewing
-  pre-existing lines. Rechecking the same fix after the base advances
-  repeats that range, not the whole external PR.
+  pre-existing lines. Rechecking the same fix repeats that range, not the
+  whole external PR.
 - **Partial stack edit (e.g., layers 2–3 of 3):** reviews
   `unchangedBelowHead..top`, omitting untouched lower layers from the diff
   range and layer list unless needed to recheck a blocker or cover a draft
@@ -59,6 +73,10 @@ Gate reviews the actual PRs as one chain, not one run per PR:
 - **Gate alone:** reviews the full PR or stack diff (`pr.base..pr.head`), then
   is Done on PASS or BLOCK without a GitHub write. Steer it later to have a
   builder implement fixes; that review covers only the new commits.
+
+Older commits only narrow a review. If one can't be read any more, say after
+a rewrite, Gate reviews the whole current change and rechecks prior findings
+there.
 
 On follow-up rounds after a verdict, Fab rechecks prior findings and reviews
 the delta since the last verdict when stack boundaries and branches match. A
@@ -91,8 +109,11 @@ On managed PRs, Fab owns only the generated footer inside hidden
 `fab:footer:start` and `fab:footer:end` markers. When only findings or
 traces change after a gate round, Fab refreshes the footer without
 rewriting the PR title, description, or screenshots, so manual edits stay
-intact. External (`preserve`) PRs keep their title and
-description with no injected footer.
+intact. It starts from the description as it is at that moment, and editing
+the text doesn't hold up marking a reviewed draft ready. If the markers no
+longer form one pair, Fab writes nothing: fix them on GitHub, then Retry.
+External (`preserve`) PRs keep their title and description with no injected
+footer.
 
 Under **Results**, **Final report note** opens the private summary, evidence
 and revision history. **Show final report** expands the sandboxed viewer in

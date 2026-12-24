@@ -32,8 +32,9 @@ type RetryReview {
   key: String!
 }
 
-# Gate attempts and model choices can change without changing the review.
-# Include even the omitted layers, but not mutable PR titles.
+# Gate attempts and model choices can change without changing the review,
+# and so can the tip of the outside target. Include even the omitted
+# layers, but not mutable PR titles.
 let reviewKey(s: State!, scope: GateScope!): String! {
   let prior = rechecks(s, s.lastGate, scope)
   JSON.encode({{
@@ -42,7 +43,7 @@ let reviewKey(s: State!, scope: GateScope!): String! {
     mode: scope.mode, base: scope.baseOverride, omitted: scope.omittedLayers.length,
     oldHead: scope.rebaseOldHead, newHead: scope.rebaseNewHead,
     stack: activeLayers(s).map { l =>
-      {{repo: l.repo, number: l.number, headRepo: l.headRepo, branch: l.branch, head: l.head, base: l.base, baseOid: l.baseOid}}
+      {{repo: l.repo, number: l.number, headRepo: l.headRepo, branch: l.branch, head: l.head, base: l.base, baseOid: if (l.layer == 1) { "" } else { l.baseOid }}}
     },
   }})
 }

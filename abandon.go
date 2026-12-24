@@ -24,7 +24,7 @@ func abandons(q Question, answer string) bool {
 	first, _, _ := strings.Cut(strings.TrimSpace(answer), "\n")
 	a := strings.TrimSpace(first)
 	switch q.Kind {
-	case "dispatch-lost":
+	case "dispatch-lost", "changed":
 		// Require the explicit option, but allow a note on the next line.
 		return a == "Abandon"
 	case "failed":
