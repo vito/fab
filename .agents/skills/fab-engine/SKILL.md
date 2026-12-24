@@ -27,6 +27,17 @@ sessions must reach the same engine.
   engine holding one can message the agent.
 - **`messages` / `tokenUsage`** are cached by the conversation's digest;
   `transcript` / `lastReply` aren't.
+- **Compaction** (v1.0.1): before a request gets too large, Dagger replaces
+  older messages with a summary. `messages` then returns only the active
+  ones. Read `messages(includeCompacted: true)` instead: every original once,
+  in order, with a `SUMMARY` at each compaction whose `tokenUsage` is the
+  cost of writing it. In Go, use `queryMessages`, which falls back to plain
+  `messages` on v1.0.0. A summary Dagger paid for but discarded is only in
+  the agent's `tokenUsage`. Check with `fab-dev/probes`' `compaction` and
+  `no-compaction` cases.
+- **`engineVersion`** in a `dagger-module.toml` is a minimum: any later engine
+  loads it, dev builds included, and an older base version refuses it. It
+  also picks the API that module's own code sees.
 - **Gaps:** `Agent` has no trace or span field, and there's no `Query.agents`
   listing. An agent's loop span (`agent: <name>`, `gen_ai.agent.id = handle`)
   can only be found by streaming the whole trace. So fab links agents at

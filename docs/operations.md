@@ -90,6 +90,25 @@ use **Upgrade session** on quiet workstreams still using the old recorder.
 If a version mismatch left a review incomplete or failed, rerun the gate
 or retry the failed step **after** refreshing the session.
 
+### Upgrade Dagger
+
+Fab itself needs v1.0.0 or later. If yours already is, restarting serve is
+enough, and held sessions can stay open. Replacing the engine ends every held
+session, so finish on the old one first:
+
+1. Start nothing new. Let builders submit and reviews finish, and answer any
+   pending prompt. **If a builder can't finish, stop here**: ending its
+   session loses its unpushed work. Fab saved each agent's transcript and
+   usage when it last settled.
+2. Stop serve. End the remaining `fab hold` processes: verify each as
+   [below](#finish-a-parked-investigation-or-design) and send it SIGTERM.
+3. [Install Dagger](configuration.md#install-dagger) and start serve. The next
+   event opens a session on the new engine.
+
+An agent that already failed because its conversation outgrew the model isn't
+repaired. Once its work is pushed and its session has ended, use **Retry** to
+start a new builder.
+
 ### Upgrade to per-workstream stages and models
 
 This converts saved records once, when the new server first opens `fab.db`.
