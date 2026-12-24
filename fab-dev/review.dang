@@ -181,7 +181,14 @@ let checkCarry(f: Dagger.Factory!, blocked: String!): Void {
   assert { review.verification[0]!.status == "RESTATED" and review.verification[0]!.answer.commit == "abc1234" }
   let body = f.reviewFooter(state: state)
   assert(message: body) { body.contains("Status: reported fixed in abc1234; still open in round 2 as R2-F1") and body.contains("- **R2-F3 · PRE-EXISTING**") and !body.contains("#99") and !body.contains("F99") and !body.contains("private") }
-  let changed = nextState(stepOf(f, state, steerEv("again"), none))
+  # Before publication a no-edit handoff keeps that PASS. Afterwards it is
+  # a skip, which publishes nothing.
+  let early = nextState(stepOf(f, nextState(stepOf(f, state, steerEv("again"), none)), settledEv(builderH), submittedPR("No follow-up needed", "h2")))
+  assert { phaseOf(early) == "deliver" and f.reportTask(early).contains("Delivery gate round 2: PASS") }
+  let inventory: {{prs: Decoded!}}! = JSON.decode(state)
+  let synced = nextState(stepOf(f, state, ev("tick"), `{"pulls":${JSON.encode(inventory.prs)}}`))
+  assert { phaseOf(synced) == "deliver" }
+  let changed = nextState(stepOf(f, synced, steerEv("again"), none))
   let unchanged = stepOf(f, changed, settledEv(builderH), submittedPR("No follow-up needed", "h2"))
   assert { phaseOf(nextState(unchanged)) == "deliver" and parsed(unchanged).state.round.gate == 2 and parsed(unchanged).agents.isEmpty }
   assert { f.reportTask(nextState(unchanged)).contains("Code review was skipped") }
@@ -266,7 +273,10 @@ let checkInterrupted(source: Workspace!, svc: Service!, f: Dagger.Factory!, bloc
       state = nextState(stepOf(f, nextState(step), answerEv(r.questions[0]!.id, "Rerun the gate"), none))
       previous = g.run
       assert { carry(state) == g.run and carry(state.replace(`"head":"${sha}"`, `"head":"moved"`)) == "" }
-      assert { carry(state.replace(`"baseOid":"b0"`, `"baseOid":"b1"`)) == "" and carry(state.replace(`"assignment":0`, `"assignment":7`)) == "" }
+      # An advanced target is the same assignment; another target is not.
+      assert { carry(state.replace(`"base":"main"`, `"base":"release"`)) == "" and carry(state.replace(`"assignment":0`, `"assignment":7`)) == "" }
+      state = state.replace(`"baseOid":"b${round - 2}"`, `"baseOid":"b${round - 1}"`, count: 1)
+      assert(message: state) { state.contains(`"baseOid":"b${round - 1}"`) and state.contains(`"baseOid":"b0"`) and carry(state) == g.run }
       assert { carry(state.replace(`"number":42`, `"number":88`)) == "" }
     } else {
       let data: {{lastGate: {{review: {{findings: [{{claim: String!, finders: [String!]!, reproduction: String!}}!]!}}!}}!}}! = JSON.decode(nextState(step))

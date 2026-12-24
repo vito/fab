@@ -130,7 +130,8 @@ identity, e.g. `GET /findings?ref=atlas%2Fexport%401%3A2` for
    `expectedFindings` counts that finder's distinct new submissions before
    citation checks, or all numbered inputs covered by the editor (including
    dismissals and merges). Older journals lack this field.
-4. On a retry, `carryFrom` names the preceding journal. Its discoveries form
+4. On a retry of the same head, `carryFrom` names the preceding journal (its
+   `base` may be older: the target can advance in between). Its discoveries form
    a prefix of the retry journal: `origin.run`, `origin.round` and
    `origin.position` point to the **original** submission, even across several
    interruptions. `actor` and `at` are the original finder and timestamp.

@@ -183,7 +183,9 @@ func (s *server) startReview(w http.ResponseWriter, r *http.Request) {
 			storeError(w, err)
 			return
 		}
-		if old.Run == "" || old.Head != j.Head || old.Base != j.Base || old.Since != j.Since || old.PriorRound != j.PriorRound {
+		// The target's tip may have advanced since. Carried findings are
+		// evidence to recheck at the same head, not a verdict on a range.
+		if old.Run == "" || old.Head != j.Head || old.Since != j.Since || old.PriorRound != j.PriorRound {
 			httpError(w, 409, errors.New("missing or mismatched source review"))
 			return
 		}
