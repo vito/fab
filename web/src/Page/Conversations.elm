@@ -93,12 +93,22 @@ port questionChange : (String -> msg) -> Sub msg
 
 
 type alias Preview =
-    { base : Int, blocks : List Api.Block, tools : Int }
+    { base : Int, blocks : List Api.Block, tools : Int, compaction : Maybe Compaction }
+
+
+-- Only while it runs. The saved transcript has the divider.
+type alias Compaction =
+    { mode : String, before : Int, seconds : Int }
 
 
 previewDecoder : D.Decoder Preview
 previewDecoder =
-    D.map3 Preview (D.field "base" D.int) (D.field "blocks" (D.list Api.block)) (D.field "tools" D.int)
+    let
+        optional name decoder fallback =
+            D.map (Maybe.withDefault fallback) (D.maybe (D.field name decoder))
+    in
+    D.map4 Preview (D.field "base" D.int) (D.field "blocks" (D.list Api.block)) (D.field "tools" D.int)
+        (optional "compaction" (D.map Just (D.map3 Compaction (optional "mode" D.string "") (optional "before" D.int 0) (optional "seconds" D.int 0))) Nothing)
 
 
 type alias TitleEdit =
@@ -1213,11 +1223,27 @@ matchingPreview : ConversationDetail -> Maybe Preview -> Maybe Preview
 matchingPreview d preview =
     case preview of
         Just frame ->
-            if d.conversation.state == "running" && frame.base == committedLength d && (frame.tools > 0 || not (List.isEmpty frame.blocks)) then
+            if d.conversation.state == "running" && frame.base == committedLength d && (hasReply frame || frame.compaction /= Nothing) then
                 preview
 
             else
                 Nothing
+
+        Nothing ->
+            Nothing
+
+
+hasReply : Preview -> Bool
+hasReply frame =
+    frame.tools > 0 || not (List.isEmpty frame.blocks)
+
+
+-- A compaction alone is the turn's status, not a reply.
+replyPreview : ConversationDetail -> Model -> Maybe Preview
+replyPreview d m =
+    case visiblePreview d m of
+        Just frame ->
+            if hasReply frame then Just frame else Nothing
 
         Nothing ->
             Nothing
@@ -1720,11 +1746,11 @@ threadView target m =
                         ]
                     , Lazy.lazy3 related c.id d.related (not (Dict.isEmpty m.review.edits))
                     ]
-                , Lazy.lazy8 history d (visiblePreview d m) hit m.review
+                , Lazy.lazy8 history d (replyPreview d m) hit m.review
                     m.answers m.recorded m.cards (answerAvailability m)
                 , div [ class "chat-foot" ]
                     [ Ui.when (m.detailError /= "") (warning ("Showing last update. Refresh failed: " ++ m.detailError))
-                    , progress (Dict.member (url target) m.sending || Dict.member c.id m.choosing || m.detailError /= "") d
+                    , progress (Dict.member (url target) m.sending || Dict.member c.id m.choosing || m.detailError /= "") (Maybe.andThen .compaction m.preview) d
                     , Proposals.navigator JumpToDraft m.review d.proposals
                     , composer target m
                     ]
@@ -1736,12 +1762,26 @@ related name links editing =
     Related.view (url (Thread name)) (RelatedOpened name) editing links
 
 
-progress : Bool -> ConversationDetail -> Html Msg
-progress busy d =
+progress : Bool -> Maybe Compaction -> ConversationDetail -> Html Msg
+progress busy compaction d =
     div [ class "chat-progress", attribute "role" "status" ]
         [ case d.conversation.state of
             "running" ->
-                span [ class "row" ] [ Ui.spinner, text "Chief is working… Send a follow-up at any time." ]
+                span [ class "row" ]
+                    (Ui.spinner
+                        :: (case compaction of
+                                Just c ->
+                                    [ text (if c.mode == "auto" then "Auto-compacting context…" else "Compacting context…")
+                                    , Ui.when (c.before > 0) (span [ class "muted" ] [ text ("~" ++ Ui.tokenSize c.before ++ " tokens") ])
+
+                                    -- Don't announce every second.
+                                    , span [ class "muted", attribute "aria-hidden" "true" ] [ text (String.fromInt c.seconds ++ "s") ]
+                                    ]
+
+                                Nothing ->
+                                    [ text "Chief is working… Send a follow-up at any time." ]
+                           )
+                    )
 
             "waiting" ->
                 span [] [ text "Check ", a [ href "/#needs-you" ] [ text "Needs you" ], text " for pending prompts. Don’t send credentials here." ]
@@ -2414,12 +2454,44 @@ committed d messages hit review answers current cards availability =
                     ( turn, followup item located :: acc )
 
                 Reply blocks ->
-                    ( turn, article False "Chief" (reply atCall name editing paths blocks) :: acc )
+                    let
+                        ( before, rest ) =
+                            leadingSummaries blocks
+
+                        dividers =
+                            List.map (always compactedDivider) before
+                    in
+                    ( turn
+                    , if List.isEmpty rest then
+                        dividers ++ acc
+                      else
+                        article False "Chief" (reply atCall name editing paths rest) :: dividers ++ acc
+                    )
 
         ( last, reversed ) =
             List.foldl append ( 0, [] ) (List.foldr (collect hit) [] (List.indexedMap Tuple.pair messages))
     in
     div [] (List.reverse reversed ++ refs last)
+
+
+-- One before the chief has said anything isn't part of what it said.
+leadingSummaries : List Located -> ( List Located, List Located )
+leadingSummaries blocks =
+    case blocks of
+        b :: rest ->
+            if b.content.kind == "SUMMARY" then
+                Tuple.mapFirst ((::) b) (leadingSummaries rest)
+
+            else
+                ( [], blocks )
+
+        [] ->
+            ( [], [] )
+
+
+compactedDivider : Html msg
+compactedDivider =
+    div [ class "chat-divider" ] [ text "Context compacted" ]
 
 
 article : Bool -> String -> List (Html msg) -> Html msg
@@ -2486,6 +2558,9 @@ collect selected ( i, item ) rows =
     if role == "SYSTEM" then
         rows
 
+    else if role == "SUMMARY" then
+        add ( 0, Api.Block "SUMMARY" "" "" "" "" False Nothing Nothing ) rows
+
     else if List.isEmpty item.blocks then
         add ( 0, Api.Block "TEXT" item.text "" "" "" False Nothing Nothing ) rows
 
@@ -2542,6 +2617,9 @@ reply atCall name editing paths blocks =
         render ( i, b ) ( pending, rows ) =
             if b.content.kind == "TEXT" then
                 ( [], dialogue editing paths b :: flush pending rows )
+
+            else if b.content.kind == "SUMMARY" then
+                ( [], compactedDivider :: flush pending rows )
 
             else
                 let

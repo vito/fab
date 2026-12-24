@@ -684,13 +684,13 @@ func TestChiefFollowupProjection(t *testing.T) {
 		{Text: "same"}, {Text: "same", Ref: "#2"}, {Text: "same", Ref: "#3"},
 	}}
 	out, err := c.project(messages, x.Followups)
-	if err != nil || len(out) != 4 || out[0].Text != "checking" || out[1].Ref != "#2" || out[2].Ref != "#3" || out[3].Text != "done" {
+	if err != nil || len(out) != 5 || out[0].Text != "checking" || out[1].Role != summaryRole || out[2].Ref != "#2" || out[3].Ref != "#3" || out[4].Text != "done" {
 		t.Fatal(out, err)
 	}
 	x.Output = out
 	h := thread{x}
 	visible := h.detail().Messages
-	if len(visible) != 6 || visible[2].SendState != "uncertain" || visible[3].SendIndex != 2 || len(h.replay()) != 5 {
+	if len(visible) != 7 || visible[3].SendState != "uncertain" || visible[4].SendIndex != 2 || len(h.replay()) != 6 {
 		t.Fatal(visible, h.replay())
 	}
 }

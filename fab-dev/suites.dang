@@ -445,10 +445,11 @@ let runProbe(source: Workspace!, name: String!): Void {
         .withExec(["python3", "-u", "fab-dev/change-model.py"], disableDaggerInDagger: true)
         .stdout)
     }
-    # Dagger compacts a builder twice in one turn; fab keeps and counts all of
-    # it. dagger/dagger#15639 adds this: use the release image once it's in one.
+    # Dagger compacts a builder twice in one turn, then a chief; fab keeps and
+    # counts all of it, and the chief's next turn continues from what was left.
+    # dagger/dagger#15639 adds this: use the release image once it's in one.
     "compaction" => print(runCompactionProbe(source, "91cecea40af5057ec3f9d9dc3bde04cc0e5b1551", true))
-    # The same turn on an engine that can't compact, or return compacted messages.
+    # The same turns on an engine that can't compact, or return compacted messages.
     "no-compaction" => print(runCompactionProbe(source, null, false))
     # `fab index --once` lists this engine's archives and indexes them (not isolated).
     "live-index" => print(runLiveIndex(source))

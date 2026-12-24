@@ -90,14 +90,19 @@ func (s *server) liveReply(w http.ResponseWriter, r *http.Request) {
 		}
 		// Never show a previous loop's partial reply, even if the reset
 		// failed or this holder predates retry support.
+		// A compaction precedes its step, so only the loop has to match.
+		if f.Generation != c.generation {
+			f.Compaction = nil
+		}
 		if f.Generation != c.generation || f.Step != c.next {
-			f = displayFrame{Blocks: []displayBlock{}}
+			f.Blocks, f.Tools = []displayBlock{}, 0
 		}
 		data, _ := json.Marshal(struct {
-			Base   int            `json:"base"`
-			Blocks []displayBlock `json:"blocks"`
-			Tools  int            `json:"tools"`
-		}{c.base, f.Blocks, f.Tools})
+			Base       int                `json:"base"`
+			Blocks     []displayBlock     `json:"blocks"`
+			Tools      int                `json:"tools"`
+			Compaction *displayCompaction `json:"compaction,omitempty"`
+		}{c.base, f.Blocks, f.Tools, f.Compaction})
 		if string(data) != last || time.Since(sent) > 10*time.Second {
 			last, sent = string(data), time.Now()
 			if !write(last) {

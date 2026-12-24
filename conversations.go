@@ -156,9 +156,15 @@ func (t thread) project(paths formerPaths, objects map[string]discussionLink, ps
 	d.Conversation.modelChoice = t.latest().Current
 	live := map[string]*toolActivity{} // where each question can be answered
 	for _, x := range t {
-		// Only the replay copy needs signatures and private prompt payloads.
+		// Only the replay copy needs signatures, private prompt payloads
+		// and what a compaction left in context.
 		x.Output = slices.Clone(x.Output)
 		for i, msg := range x.Output {
+			if msg.Role == summaryRole {
+				x.Output[i] = AgentMessage{Role: summaryRole, Blocks: []MessageBlock{}}
+				continue
+			}
+			x.Output[i].Compacted = false
 			x.Output[i].Blocks = slices.Clone(msg.Blocks)
 			for j := range x.Output[i].Blocks {
 				x.Output[i].Blocks[j].Signature = ""

@@ -27,10 +27,16 @@ TURN = [
 compactions = int(os.environ['COMPACTIONS'])
 if not compactions:
     TURN = [t for t in TURN if t[0].startswith('step')]
+# Then the same turn from a chief, with its long text in the replies, and its
+# next turn, which must continue from the context this one ended with.
+CHIEF = [(f'{text} {filler.strip()}', 'notes', dict(scope='none'), usage) if tool else (text, tool, args, usage)
+         for text, tool, args, usage in TURN]
+NEXT = ('step 6', None, None, (1000, 28_000, 10))
+SCRIPT = TURN + CHIEF + [NEXT]
 
 
 class Provider(BaseHTTPRequestHandler):
-    calls = []  # whether each request offered tools
+    calls = []  # whether each request offered tools, and its messages
 
     def do_GET(self):
         self.send_response(200)
@@ -40,11 +46,13 @@ class Provider(BaseHTTPRequestHandler):
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         n = len(self.calls)
-        self.calls.append(bool(data.get('tools')))
-        if n >= len(TURN):
+        self.calls.append((bool(data.get('tools')), data['messages']))
+        if n >= len(SCRIPT):
             self.send_error(400, 'unexpected request')
             return
-        text, tool, args, (uncached, cached, output) = TURN[n]
+        text, tool, args, (uncached, cached, output) = SCRIPT[n]
+        if n >= len(TURN) and text.startswith('summary'):
+            time.sleep(5)  # long enough to see it running
         delta, finish = dict(content=text), 'stop'
         if tool:
             name = next(t['function']['name'] for t in data['tools']
@@ -131,6 +139,36 @@ def check(shown, usage, report):
     assert ('7 measured calls · 2 compactions\n' if compactions else '5 measured calls\n') in report, report
 
 
+def settled(url, frames):
+    """The conversation once its turn is over, collecting what it streamed meanwhile."""
+    for _ in range(180):
+        d = call(url)
+        if d['conversation']['state'] != 'running':
+            break
+        with urlopen(url + '/live', timeout=65) as r:
+            for line in r:
+                if line.startswith(b'data: {'):
+                    frames.append(json.loads(line[6:]))
+        time.sleep(1)
+    assert d['conversation']['state'] == 'idle', d
+    return d['messages']
+
+
+def offered(script):
+    calls = call('http://provider:8080/')
+    assert [tools for tools, _ in calls] == [t[0].startswith('step') for t in script], [tools for tools, _ in calls]
+    return calls
+
+
+def context(messages):
+    """A request's messages, without the system prompt or how their text is split up."""
+    def text(content):
+        return content if isinstance(content, str) else ''.join(part['text'] for part in content or [])
+    return [(m['role'], text(m.get('content')), [(c['id'], c['function']['name'], json.loads(c['function']['arguments']))
+                                                 for c in m.get('tool_calls') or []], m.get('tool_call_id'))
+            for m in messages if m['role'] not in ('system', 'developer')]
+
+
 server = serve()
 call(api + 'workstreams', dict(path='compact', title='Compact', brief='compaction-fixture-brief', repo='vito/fab',
                                models=dict(build=dict(model='gpt-4.1'))))
@@ -142,11 +180,27 @@ for _ in range(180):
 handle = d['agents'][0]['handle']
 assert d['agents'][0]['state'] == 'IDLE', d['agents']
 shown, usage, report, stored = read(handle)
-offered = call('http://provider:8080/')
-assert offered == [t[0].startswith('step') for t in TURN], (offered, d['workstream'], d['state'].get('failure'))
+offered(TURN)
 assert not stored and usage['live'] == 1
 check(shown, usage, report)
 print(f'{compactions} compactions in one turn: every message once, each summary in place, usage matches the engine')
+
+question, frames = 'compaction-fixture-question', []
+chat = api + 'conversations/' + call(api + 'conversations', dict(text=question, model='gpt-4.1'))['conversation']['id']
+said = settled(chat, frames)
+want = [('USER', question)]
+for text, tool, *_ in CHIEF:
+    want.append(('ASSISTANT', text) if text.startswith('step') else ('SUMMARY', ''))
+    if tool:
+        want.append(('USER', ''))
+assert [(m['role'], m['text']) for m in said] == want, [(m['role'], m['text'][:40]) for m in said]
+assert not any(b.get('errored') for m in said for b in m['blocks']), said
+assert 'summary' not in json.dumps(said)  # Dagger's note to the model
+# Each compaction shows while it runs, by the time what precedes it is saved.
+seen = {f['base']: f['compaction']['mode'] for f in frames if f.get('compaction')}
+assert bool(seen) == bool(compactions), seen
+assert all(seen.get(i) == 'auto' for i, (role, _) in enumerate(want) if role == 'SUMMARY'), (seen, frames[-5:])
+print(f'{compactions} compactions in a chief turn: finished with every step, and each compaction saved and shown live')
 
 preview = call(ws + '/abandon')
 call(ws + '/abandon', dict(token=preview['token'], closeDraftPRs=False))
@@ -162,3 +216,11 @@ assert stored and usage['live'] == 0 and call(ws)['agents'][0]['state'] == 'RELE
 assert kept == shown
 check(kept, usage, report)
 print('Released and restarted: same transcript, count and totals')
+
+assert call(chat)['messages'] == said
+call(chat + '/messages', dict(text='and then?'))
+assert [(m['role'], m['text']) for m in settled(chat, [])] == want + [('USER', 'and then?'), ('ASSISTANT', NEXT[0])]
+calls = offered(SCRIPT)
+before, after = context(calls[-2][1]), context(calls[-1][1])
+assert after == before + [('assistant', TURN[-1][0], [], None), ('user', 'and then?', [], None)], (before, after)
+print('The next chief turn continues from exactly the context the last one ended with')
