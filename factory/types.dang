@@ -461,6 +461,11 @@ type State {
   """
   synced: Int! = 0
   """
+  Deliver verified the whole chain and is publishing it, one effect a step.
+  Leaving Deliver, or a chain that changed meanwhile, verifies it again.
+  """
+  publishing: Boolean! = false
+  """
   How the stack's pull requests are linked: "linked" (gh stack link),
   "unsupported" (stacks are not enabled on the repository: each body above
   the bottom says "Depends on #N"), or "" (not linked yet, or one PR).
@@ -690,6 +695,8 @@ type Observed {
   The base branch's head commit.
   """
   baseHead: String = null
+  # A PR in `pulls` isn't what Gate was handed, so nothing ran.
+  changed: Boolean! = false
   more: Boolean! = false
   """
   The builder's answers to gate findings from the runner's snapshot.
@@ -797,4 +804,9 @@ type GateScope {
   rebaseBranch: String! = ""
   rebaseBaseBranch: String! = ""
   summary: String! = ""
+  """
+  An older commit this scope would compare against is gone, so it covers
+  the whole current change instead.
+  """
+  historyMissing: Boolean! = false
 }

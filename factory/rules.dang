@@ -17,6 +17,7 @@ let edges: [Edge!]! = [
   Edge(from: "gate", to: "failed"),
   Edge(from: "deliver", to: "done"),
   Edge(from: "deliver", to: "build"),
+  Edge(from: "deliver", to: "gate"),
   Edge(from: "deliver", to: "failed"),
   Edge(from: "done", to: "build"),
   Edge(from: "failed", to: "build"),
@@ -106,6 +107,7 @@ type Step {
       state.gateWork = null
     }
     state.workstream.phase = to
+    state.publishing = false
     state.questions = []
     waits = []
     if (from == "failed") {
@@ -181,6 +183,14 @@ type Step {
         ["Retry", "Abandon", absenceOption(state.uncertain)], "Retry", true)
     }
     d.ask("failed", `${where} failed: ${error}`, ["Retry", "Abandon"], "Retry", false)
+  }
+
+  # The PRs changed under a review in a way only the owner can accept: a
+  # commit fab didn't push, or another target. The state already holds what
+  # they were shown, so `action` goes on from there in Gate, and any later
+  # change asks again. An ordinary Retry would only meet the same facts.
+  let askChange(why: String!, action: String!): Step! {
+    stop("gate", why).ask("failed", `Changed since Gate: ${why}. “${action}” accepts this and continues. Steer to have the builder look first.`, [action, "Abandon"], action, true)
   }
 
   # Record the diagnostic before asking about retry.
@@ -636,11 +646,8 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = [], handoff: String
   r.state.answers = mergeAnswers(r.state.answers, o.answers)
   if (!waitingOn.isEmpty) { return r.park(waitingOn) }
   if (reply == "") { return r.fail("build", "Missing handoff: complete the assignment and call submit, even when no edit was needed.") }
-  let moved = changedPull(r.state, o.pulls, false)
-  if (moved != null and moved.state == "MERGED") {
-    let tip = r.state.prs.find { p => p.number == moved.number }!.pushedHead
-    return r.fail("build", `${pullLabel(moved)} merged at ${moved.head}, not the pushed head ${tip}. Inspect the missing change and steer for a new draft if needed.`)
-  }
+  let moved = changedPull(r.state, o.pulls)
+  if (moved != null and moved.state == "MERGED") { return r.fail("build", missedMerge(r.state, moved)) }
   if (moved != null) {
     return r.fail("build", `PR snapshot changed: ${moved.branch} is now ${moved.state} at ${moved.head} against ${moved.base}. Inspect before submitting again.`)
   }
@@ -683,9 +690,25 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = [], handoff: String
   return r.move("gate", `review ${pullLabel(top)} at ${short(top.head)}`).andTick
 }
 
-# Verify the live PRs in Deliver, without consuming a review round or
+let missedMerge(s: State!, p: Pull!): String! {
+  let tip = s.prs.find { x => x.number == p.number }.pushedHead ?? ""
+  `${pullLabel(p)} merged at ${p.head}, not the pushed head ${tip}. Inspect the missing change and steer for a new draft if needed.`
+}
+
+# A PASS which Deliver never finished publishing, and which still is the
+# review of these PRs.
+let unpublishedPass(s: State!): Boolean! {
+  runs(s, "deliver") and s.lastGate.verdict == "PASS" and s.publication == "" and s.mergedBefore == "" and
+    s.synced >= 0 and s.synced < s.round.gate and publicationDrift(s, activeOpenPulls(s)) == null
+}
+
+# No review is owed. Publish a PASS still waiting for that. Otherwise
+# verify the live PRs in Deliver, without consuming a review round or
 # letting a historical verdict authorize publication for this handoff.
 let skipReview(d: Step!): Step! {
+  if (unpublishedPass(d.state)) {
+    return enterDeliver(d, `nothing changed since gate round ${d.state.round.gate} passed; finishing its delivery`)
+  }
   d.state.publication = "No code changes"
   if (!runs(d.state, "deliver")) { return endRoute(d, "No new code or outstanding Build blockers; skipped code review") }
   d.state.synced = -1
@@ -697,6 +720,7 @@ let gating(d: Step!, o: Observed!): Step! {
   if (err != null) {
     return d.fail("gate", err)
   }
+  if (o.changed) { return changedInGate(d, o.pulls, "Review the current change") }
   # A Gate retry can discover the final merge, even at an owner-updated
   # head. Record it without inventing a review or advancing its baseline.
   if (completedStack(d.state)) {
@@ -773,6 +797,27 @@ let gating(d: Step!, o: Observed!): Step! {
   askIncomplete(r, g)
 }
 
+# The PRs aren't what was handed to Gate, found before a review or repair
+# started. Not a verdict, and nothing was launched.
+let changedInGate(d: Step!, live: [Pull!]!, action: String!): Step! {
+  let p = changedPull(d.state, live)!
+  let old = d.state.prs.find { x => x.number == p.number }!
+  if (p.state == "MERGED") { return d.fail("gate", missedMerge(d.state, p)) }
+  if (p.state != "OPEN") { return d.fail("gate", `${pullLabel(p)} (${p.branch}) closed without merging. Reopen it on GitHub before Retry, or steer.`) }
+  reviewable(d, live).askChange([headChange(p, old.head), targetChange(p, old.base)].filter { c => c != "" }.join("; "), action)
+}
+
+# Take the live PRs as what Gate reviews next, with no verdict or owner
+# decision carried over to them. Rounds, repairs and answers stay.
+let reviewable(d: Step!, live: [Pull!]!): Step! {
+  let before = orderedActivePulls(d.state).map { p => p.number }
+  d.state = withPulls(d.state, live)
+  if (orderedActivePulls(d.state).map { p => p.number } != before) { d.state.stack = "" }
+  if (d.state.synced < 0) { d.state.synced = d.state.round.gate }
+  d.state.publication = ""
+  d
+}
+
 let gateRecord(s: State!, n: Int!, head: String!, verdict: String!, report: String!, scope: GateScope!, review: Review): LastGate! {
   let reviewed = if (scope.layers.isEmpty) { activeLayers(s) } else { scope.layers }
   LastGate(build: s.round.build, round: n, head: head, verdict: verdict, report: report,
@@ -839,6 +884,7 @@ let kickBack(d: Step!, o: Observed!, reason: String!): Step! {
     }
     return d.fail("gate", err)
   }
+  if (o.changed) { return changedInGate(d, o.pulls, "Repair the current change") }
   let r = d
   let preempted = repairPreempted(r.state)
   r.state.pendingKickback = false
@@ -870,9 +916,12 @@ let delivering(d: Step!, o: Observed!, prov: Provenance! = Provenance()): Step! 
     return d.note(o.pollError!)
   }
   d.state.pollErrors = 0
-  let problem = drift(d.state, o.pulls)
-  if (problem != "") {
-    return d.fail("deliver", problem)
+  let drift = publicationDrift(d.state, o.pulls)
+  if (drift != null) {
+    if (drift.next == "fail") { return d.fail("deliver", drift.why) }
+    let r = reviewable(d, o.pulls)
+    if (drift.next == "ask") { return r.askChange(drift.why, "Review the current change") }
+    return r.move("gate", "review again: " + drift.why).andTick
   }
   let view = withPulls(d.state, o.pulls)
   if (view.prs.any { p => !p.retired and p.state == "CLOSED" and (isOwnedPull(p) or view.synced < view.round.gate) }) {
@@ -883,6 +932,7 @@ let delivering(d: Step!, o: Observed!, prov: Provenance! = Provenance()): Step! 
   }
   d.state = view
   if (o.stackLink != null) { d.state.stack = o.stackLink! }
+  d.state.publishing = o.more
   if (o.more) { return d.andTick }
   d.state.synced = d.state.round.gate
   if (!activeOpenPulls(d.state).any { p => isOwnedPull(p) }) {
@@ -1591,9 +1641,8 @@ let steerMessage(s: State!, text: String!): String! {
 # What the gate is told about the change: the brief, the operation-aware scope,
 # the stack's reviewed layers (each layer's own range, so findings can say which
 # layer they belong to), and the builder's report and answers to earlier findings.
-let gateBriefing(s: State!): String! {
+let gateBriefing(s: State!, scope: GateScope!): String! {
   let parts = [s.workstream.title, "", assignmentBrief(s)]
-  let scope = gateScopeOf(s)
   let ls = if (scope.layers.isEmpty) { activeLayers(s) } else { scope.layers }
   if (!mergedPrefix(s).isEmpty) {
     parts += ["", `Review only the remaining change from ${s.workstream.base} to ${branchOf(s)}. Lower PRs already merged; verify assigned fixes in the remaining change, not by reviewing merged code.`]
@@ -1923,7 +1972,9 @@ let reporterTask(s: State!, pulls: [Pull!]!): String! {
     } else if (s.mergedBefore != "") {
       `Your workspace is ${repoSlug(w.repo)} on ${w.base} after the stack merged. Inspect the merged changes and history. Distinguish the merged tip (${latestPull(s, branchOf(s)).head ?? "unknown"}) from the reviewed heads. Do not change or push anything.`
     } else {
-      `Your workspace is ${builderHeadRepo(s)} at the head of ${branchOf(s)} (detached). Read the code and commits (log against ${w.base}) to explain the change accurately. If the evidence contradicts a claim, say what it shows. Do not change or push anything.`
+      let g = if (!["No code changes", "Not reviewed"].contains(s.publication)) { gatesOf(s).find { x => x.round == s.round.gate } } else { null }
+      let at = if (g == null) { `at the head of ${branchOf(s)} (detached)` } else { `at ${g.head}, the commit of ${branchOf(s)} that gate round ${g.round} reviewed (detached; the branch may have moved since)` }
+      `Your workspace is ${builderHeadRepo(s)} ${at}. Read the code and commits (log against ${w.base}) to explain the change accurately. If the evidence contradicts a claim, say what it shows. Do not change or push anything.`
     },
     "",
     "The pull requests:",

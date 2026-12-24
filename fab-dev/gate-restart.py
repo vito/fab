@@ -42,13 +42,15 @@ patch('factory', 'let live = readPulls(s, gh) rescue', '''if (!s.workstream.wsid
     let live = readPulls(s, gh) rescue''')
 patch('factory', 'let d = decide(s, e, o, prov)', '''if (o.notes.contains("Delivered once")) { return JSON.encode(Step(state: s).note("Delivered once")) }
     let d = decide(s, e, o, prov)''')
-patch('factory', 'JSON.decode(github(s, gh).observe(JSON.encode(p))) :: Pull!', '''let live = p
+patch('factory', 'JSON.decode(github(s, gh).observe(JSON.encode(tracked)))', '''tracked.map { p =>
+      let live = p
       if (s.workstream.wsid.hasPrefix("drift") and s.round.gate > 0) { live.head = "new-head" }
       if (s.workstream.wsid.hasPrefix("deleted")) {
         if (s.workstream.wsid != "deleted-open") { live.state = "MERGED" }
         if (s.workstream.wsid != "deleted") { live.head = "different" }
       }
-      live''')
+      live
+    }''')
 # The reporter is the factory's own spawn. Refuse any but its setting.
 patch('factory', 'let handle = base.spawn(name: "reporter-"', '''if (base.model != "recording/WyBd" or base.reasoningEffort != "medium") { raise `reporter got ${base.model} ${base.reasoningEffort}` }
     let handle = base.spawn(name: "reporter-"''')

@@ -131,7 +131,7 @@ echo 'Unchanged handoff reached delivery with no reviewer launch or verdict'
 
 for id in drift drift-block; do
   create "$id"
-  waitfor '.workstream.phase=="failed" and (.state.failure.error|contains("moved since Gate"))'
+  waitfor '.workstream.phase=="failed" and (.state.failure.error|contains("moved from 322af2b"))'
   jq -e '(.state.gates|length)==1 and .state.round.kickbacks==0 and .state.lastGate.head!="new-head"' /tmp/detail || fail
 done
 echo "Head drift withheld delivery and repair"
@@ -139,7 +139,7 @@ create deleted
 waitfor '.workstream.phase=="done" and .state.prs[0].state=="MERGED"'
 for id in deleted-open deleted-other; do
   create "$id"
-  waitfor '.workstream.phase=="failed" and (.state.failure.error|contains("moved since Gate"))'
+  waitfor '.workstream.phase=="failed" and (.state.failure.error|contains("322af2b"))'
 done
 echo 'Missing single ref accepted only for confirmed merge at reviewed SHA'
 
