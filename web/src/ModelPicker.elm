@@ -210,7 +210,8 @@ view adjust config models search choice =
                     , disabled (config.busy || (List.isEmpty levels && (picked == Nothing || List.isEmpty savedLevel)))
                     , title "Default inherits the engine’s reasoning setting. None clears it, but the provider may still enable reasoning."
                     , onInput (\s -> adjust { choice | effort = s }) ]
-                    (List.map (\level -> Html.option [ value level, selected (choice.effort == level) ] [ text (effortLabel level) ]) ("" :: levels)
+                    -- Set the attribute even for "": otherwise the option can submit its label.
+                    (List.map (\level -> Html.option [ attribute "value" level, selected (choice.effort == level) ] [ text (effortLabel level) ]) ("" :: levels)
                         ++ savedLevel
                     )
                 ]

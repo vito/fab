@@ -436,7 +436,7 @@ workstream =
         |> andMap (str "error")
         |> andMap (time "createdAt")
         |> andMap (time "updatedAt")
-        |> andMap (D.field "models" models)
+        |> andMap (opt "models" models engineModels)
         |> andMap (bool "modelUncertain")
         |> andMap (strs "waitingOn")
         |> andMap (strs "stages")

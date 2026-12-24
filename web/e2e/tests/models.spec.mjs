@@ -10,6 +10,7 @@ async function pick(page, scope, setting, query, effort) {
   await row(scope, setting).locator('.model-trigger').click();
   await page.locator('#model-input').fill(query);
   await page.locator('model-options [role=option]').first().click();
+  await page.waitForTimeout(650); // boot.js swallows a second click this soon
   if (!effort) return;
   await row(scope, setting).locator('.model-trigger').click();
   await page.getByRole('combobox', { name: 'Effort' }).selectOption(effort);
@@ -21,7 +22,7 @@ async function shots(page, screens, name) {
     await page.emulateMedia({ colorScheme });
     await page.waitForSelector(`html[data-variant="${colorScheme}"]`);
     await page.evaluate(() => document.fonts.ready);
-    await page.screenshot({ path: `${screens}/${name}-${colorScheme}.png` });
+    await page.screenshot({ path: `${screens}/${name}-${colorScheme}.png`, animations: 'disabled' });
   }
 }
 
@@ -58,7 +59,7 @@ test('defaults in Settings, overrides at Start, and edits while the builder work
   await shots(page, screens, 'start-models');
   const gate = form.locator('.stage-choice', { hasText: 'Gate' }).locator('input');
   await gate.uncheck();
-  assert.equal(await row(form, 'gate').count(), 0);
+  await expect(row(form, 'gate')).toHaveCount(0);
   await gate.check();
   await form.locator('.stage-choice', { hasText: 'Deliver' }).locator('input').check();
   await page.locator('#composer-start').click();
@@ -92,7 +93,9 @@ test('defaults in Settings, overrides at Start, and edits while the builder work
   assert.equal((await later.json()).workstream.models.build.model, 'gpt-5');
   assert.deepEqual((await saved(ws)).build, defaults.build);
 
-  await page.setViewportSize({ width: 375, height: 800 });
-  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  for (const width of [320, 375]) {
+    await page.setViewportSize({ width, height: 800 });
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  }
   await shots(page, screens, 'phone-models');
 });

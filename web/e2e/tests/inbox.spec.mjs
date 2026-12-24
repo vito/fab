@@ -893,6 +893,7 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   await panel.getByRole('combobox', { name: 'Build model' }).fill('gpt-5');
   await panel.getByRole('option').filter({ has: settings.getByText('OpenAI', { exact: true }) })
     .filter({ hasText: /gpt-5 ·/ }).first().click();
+  await settings.waitForTimeout(650); // boot.js swallows a second click this soon
   await save({ model: 'gpt-5', effort: 'low' });
   await edit.click();
   await panel.getByText('Reset to engine defaults').click();

@@ -458,7 +458,7 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 
 @media (max-width: 580px) {
   .topbar { gap: 6px; padding: 0 8px; }
-  .nav-link { padding: 0 clamp(4px, 7vw - 18px, 8px); }
+  .nav-link { padding: 0 clamp(3px, 7vw - 20px, 8px); }
   .logo-word, .live-label { display: none; }
   #recent-activity { right: 8px; }
   .live { padding: 0 5px; gap: 4px; }
@@ -759,8 +759,9 @@ pre.code {
 .field { display: flex; flex-direction: column; gap: 4px; }
 .field-label { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 600; color: var(--fg-muted); }
 .default-models { display: grid; gap: 12px; max-width: 560px; }
+.default-models, .workstream-model { grid-template-columns: minmax(0, 1fr); }
 .model-rows { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
-.model-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 3px 3px 11px; }
+.model-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-width: 0; padding: 3px 3px 3px 11px; }
 .model-row + .model-row { border-top: 1px solid var(--border-soft); }
 .model-row .model-compact { min-width: 0; }
 .model-setting { display: inline-flex; align-items: center; gap: 7px; flex: none; font-size: 13px; font-weight: 550; color: var(--fg); }
