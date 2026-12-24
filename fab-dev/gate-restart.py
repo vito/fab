@@ -49,6 +49,9 @@ patch('factory', 'JSON.decode(github(s, gh).observe(JSON.encode(p))) :: Pull!', 
         if (s.workstream.wsid != "deleted") { live.head = "different" }
       }
       live''')
+# The reporter is the factory's own spawn. Refuse any but its setting.
+patch('factory', 'let handle = base.spawn(name: "reporter-"', '''if (base.model != "recording/WyBd" or base.reasoningEffort != "medium") { raise `reporter got ${base.model} ${base.reasoningEffort}` }
+    let handle = base.spawn(name: "reporter-"''')
 
 # Build a recording from each role's exact system prompts and task. Only
 # the test recorder has this tool. Keep the turn open after journalling.
@@ -58,7 +61,7 @@ patch('reviewer', 'let h = bound.spawn(name: name, expertise: exp).handle rescue
     let prefix = JSON.encode(Dagger.agent(handle: seed).wait.messages.{{role, origin.{{kind, agentName, ref, replyTo}}, content.{{kind, text}}}})
     Dagger.agent(handle: seed).stop
     let call = {{kind: "TOOL_CALL", callId: "fixture", toolName: "exercise", arguments: "{}"}}
-    let recording = prefix.trimSuffix("]") + "," + JSON.encode({{role: "ASSISTANT", content: [call]}}) + `,{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"fixture","text":"ok"}]},{"role":"ASSISTANT","content":[{"kind":"TEXT","text":"done"}]}]`
+    let recording = prefix.trimSuffix("]") + "," + JSON.encode({{role: "ASSISTANT", content: [call]}}) + `,{"role":"USER","content":[{"kind":"TOOL_RESULT","callId":"fixture","text":"ok"}]},{"role":"ASSISTANT","content":[{"kind":"TEXT","text":"done on ${bound.model} ${bound.reasoningEffort}"}]}]`
     let h = bound.withModel("recording/" + recording.toBase64).spawn(name: name, expertise: exp).handle rescue''')
 patch('reviewer/recorder', '# Coordinator only, never a tool.', '''
   exercise: String! @cache(policy: FunctionCachePolicy.NEVER) {
@@ -68,7 +71,7 @@ patch('reviewer/recorder', '# Coordinator only, never a tool.', '''
       let severity = if (path.contains("block/")) { Severity.IMPORTANT } else { Severity.NIT }
       classifyFinding(if (size == 4) { [1, 2, 3, 4] } else { [1, 2] }, 1, severity, true, "One issue")
     }
-    let delay = if (path.contains("block/") or path.contains("/drift/") or path.contains("/remove-deliver/")) { "1" } else if (path.contains("/controls/")) { "12" } else if (size > 0) { "25" } else { "38" }
+    let delay = if (path.contains("block/") or path.contains("/drift/") or path.contains("/report/") or path.contains("/remove-deliver/")) { "1" } else if (path.contains("/controls/")) { "12" } else if (size > 0) { "25" } else { "38" }
     let wait = container.from("alpine:3.22").withEnvVariable("RUN", Random.string).withExec(["sleep", delay]).stdout
     completeReview(if (size == 0) { 1 } else { size })
     "ok"
