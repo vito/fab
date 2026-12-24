@@ -2166,6 +2166,8 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     assert.equal(await field.inputValue(), 'Blue');
     const saveAnswer = color.getByText('Save answer', { exact: true });
     assert(await saveAnswer.isEnabled());
+    // As above: a one-shot route must not end interception mid-refresh.
+    await page.route('**/proposals/accept', keepInterception);
     const refusal = await holdRequest('**/proposals/accept');
     await saveAnswer.click();
     const refused = await refusal.held;
@@ -2234,6 +2236,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     assert.equal(result.note.text, 'Include');
     assert.deepEqual(messagesSent, []);
     assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/book%2Fintro%2Fcount/answer']);
+    await page.unroute('**/proposals/accept', keepInterception);
     console.log('✔ amendment and sibling review, refused acceptance, Save answer with exact parent and version, retry only the answer');
   }
 
