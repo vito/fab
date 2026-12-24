@@ -364,6 +364,8 @@ let workstreamText(body: String!, promptsBody: String!, events: Int!): String! {
     `WORKSTREAM ${str(w, "id")} — ${str(w, "title")}`,
     [`phase ${str(w, "phase")}`, `${str(w, "repo")}@${str(w, "base")}`]
       .join(" · ")
+      + ` · stages ${strs(w, "stages").join(" → ")}`
+      + (if (str(st, "publication") == "Not reviewed") { " · NOT REVIEWED" } else { "" })
       + (if (model != "") { ` · model ${model}` } else { "" })
       + (if (effort != "") { ` · effort ${effort}` } else { "" })
       + ` · session ${str(top, "session")}`
