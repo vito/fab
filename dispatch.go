@@ -97,7 +97,7 @@ END;`
 
 type dispatchKey struct{}
 
-var errDispatchChoice = errors.New("choose Retry or preview Abandon explicitly; text cannot authorize replay")
+var errExactChoice = errors.New("choose an offered option exactly, or preview Abandon; other text can't authorize this. Steer to instruct the builder")
 
 // Only the loss of the pinned session or a terminal receipt from that
 // session can retire a dispatch. Transport failures must keep joining it.

@@ -716,6 +716,7 @@ retires q answer =
     case q.kind of
         "failed" -> List.member option [ "b", "abandon" ]
         "dispatch-lost" -> option == "abandon"
+        "changed" -> option == "abandon"
         "pr-closed" -> List.member option [ "b", "abandon" ]
         "gate-cap" ->
             let
@@ -755,7 +756,8 @@ questionCard clock showWs model nd q =
             , holds nd
             , questionControls model q
                 (div [ class "need-actions" ]
-                    (if q.kind == "dispatch-lost" then
+                    -- These options authorize something. Words can't.
+                    (if List.member q.kind [ "dispatch-lost", "changed" ] then
                         [ optionButtons key q.options "" (AnswerQuestion q) busy ]
 
                      else

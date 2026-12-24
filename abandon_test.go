@@ -108,11 +108,16 @@ func TestAbandonStack(t *testing.T) {
 	}
 }
 
-func TestAbandonDispatchLost(t *testing.T) {
+// The options of these questions authorize something: repeating a write, or
+// taking on someone else's change. Nothing but the exact option does.
+func TestAbandonDispatchLost(t *testing.T) { testExactChoice(t, "dispatch-lost", "Retry") }
+func TestExactChoiceChanged(t *testing.T)  { testExactChoice(t, "changed", "Review the current change") }
+
+func testExactChoice(t *testing.T, kind, accept string) {
 	srv, r, gh := deliveredDrafts(t, true)
-	// Add the uncertainty question to a demo stack with real draft receipts.
+	// Add the question to a demo stack with real draft receipts.
 	res, err := r.Store.db.Exec(`INSERT INTO questions (ws, key, kind, text, options, recommended, design, asked_at)
-		VALUES (?, 'lost', 'dispatch-lost', 'Unknown', '["Retry","Abandon"]', '', 1, ?)`, abandonWS, now())
+		VALUES (?, 'lost', ?, 'Unknown', json_array(?, 'Abandon'), '', 1, ?)`, abandonWS, kind, accept, now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,12 +131,12 @@ func TestAbandonDispatchLost(t *testing.T) {
 	var p abandonPreview
 	call(t, srv, "GET", url, nil, 200, &p)
 	confirm := abandonOptions{DeleteOptions: DeleteOptions{Token: p.Token, CloseDraftPRs: true}, Question: "lost", Expected: &instance}
-	for _, bad := range []string{"try again", "Retry\nplease", "retry", "B", "Abandon now"} {
+	for _, bad := range []string{"No, have the builder revert it", accept + "\nplease", strings.ToLower(accept), "A", "B", "Abandon now"} {
 		call(t, srv, "POST", answer, map[string]any{"answer": bad, "expected": instance}, 400, nil)
 		confirm.Answer = bad
 		call(t, srv, "POST", url, confirm, 409, nil)
 	}
-	call(t, srv, "POST", answer, map[string]any{"answer": "Retry", "expected": stale}, 409, nil)
+	call(t, srv, "POST", answer, map[string]any{"answer": accept, "expected": stale}, 409, nil)
 	confirm.Answer = "Abandon\nStopping work"
 	call(t, srv, "POST", answer, map[string]any{"answer": confirm.Answer, "expected": instance}, 409, nil)
 	confirm.Expected = &stale

@@ -610,8 +610,31 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   await send.click();
   assert.deepEqual((await replay).postDataJSON(), {answer:'Retry', expected:lost.instance});
   console.log('✔ uncertain dispatch requires selection and Send with the exact instance and no guidance');
-  await page.unroute('**/v1/questions/*/answer');
+  // Taking on someone else's push is the same: options only, none chosen
+  // for you. It is a decision of its own, not one of the folded retries.
+  const accept = 'Review the current change';
+  const pushed = { ...first, kind:'changed', text:'Changed since Gate: #42 (topic) moved from aaa to bbb', recommended:'', design:true, options:[accept,'Abandon'] };
   await page.unroute('**/v1/needs');
+  // The workstream's page scopes its query.
+  await page.route('**/v1/needs*', route => route.fulfill({json:{needs:[{kind:'question',id:pushed.id,ws,question:pushed}]}}));
+  await page.reload();
+  await pane.getByRole('radio',{name:accept}).waitFor();
+  assert(await send.isDisabled());
+  assert.equal(await pane.locator('textarea, input[type=text]').count(), 0);
+  await pane.getByRole('radio',{name:accept}).check();
+  const consent = page.waitForRequest(r => r.url().endsWith('/answer'));
+  await send.click();
+  assert.deepEqual((await consent).postDataJSON(), {answer:accept, expected:pushed.instance});
+  await page.goto('/ws/' + ws);
+  const pushedCard = page.locator(`[data-q="${pushed.id}"]`);
+  await pushedCard.getByText(accept, {exact:true}).waitFor();
+  assert.equal(await pushedCard.locator('input, textarea').count(), 0);
+  await page.goto('/');
+  await page.locator(`[data-need="${pushed.id}"]`).getByText('#42 (topic) moved').waitFor();
+  assert.equal(await page.locator('[data-retries]').count(), 0);
+  console.log('✔ accepting a change is its own card, with exact options and no free text');
+  await page.unroute('**/v1/questions/*/answer');
+  await page.unroute('**/v1/needs*');
 
   const ago = days => new Date(Date.now() - days * 86400000).toISOString();
   const batch = (phase, n) => Array.from({length:n}, (_, i) => ({

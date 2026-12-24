@@ -125,7 +125,7 @@ type Wait struct {
 
 // QuestionSpec is a question a step asks. ID is the module's ("Q-1"),
 // unique within the workstream; kind says what answering it does
-// ("failed", "gate-cap", "gate-incomplete").
+// ("failed", "changed", "gate-cap", "gate-incomplete").
 type QuestionSpec struct {
 	ID          string   `json:"id"`
 	Kind        string   `json:"kind,omitempty"`

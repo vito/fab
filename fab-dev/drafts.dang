@@ -488,6 +488,13 @@ let checkSettlement(source: Workspace!, f: Dagger.Factory!): Void {
   let drift = stepOf(f, nextState(pass), ev("tick"), `{"pulls":[${theirs}]}`)
   let question = parsed(drift).questions[0]!
   assert(message: drift) { phaseOf(nextState(drift)) == "failed" and question.text.contains("#42 (topic) moved from fix to theirs") and question.options == ["Review the current change", "Abandon"] and question.design }
+  # Only that option is consent. A refusal, a near miss or a condition
+  # leaves it with the owner, under a question which can still be answered.
+  ["No, have the builder revert it.", "a", "review the current change", "Review the current change\nbut not theirs", ""].each { words =>
+    let refused = stepOf(f, nextState(drift), answerEv(question.id, words), none)
+    let still = parsed(refused)
+    assert(message: refused) { still.transitions.isEmpty and !still.again and still.sends.isEmpty and still.state.questions.length == 1 and still.questions[0]!.text == question.text and still.questions[0]!.kind == "changed" and still.questions[0]!.id != question.id }
+  }
   let accepted = nextState(stepOf(f, nextState(drift), answerEv(question.id, question.options[0]!), none))
   let scope = f.gateScope(accepted)
   assert(message: scope) { phaseOf(accepted) == "gate" and scope.contains(`"mode":"delta"`) and scope.contains(`"baseOverride":"fix"`) and scope.contains(`"baseOid":"advanced"`) and scope.contains(`"head":"theirs"`) }

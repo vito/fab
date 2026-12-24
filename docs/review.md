@@ -36,10 +36,11 @@ If the PRs change after review, Fab publishes nothing on the old verdict:
 
 - **The PR below merged and GitHub retargeted yours**, or you adopted a
   draft nobody reviewed: Fab reviews what remains again, unasked.
-- **Someone pushed, or chose another target:** Needs you says which PR moved
-  from which commit to which. **Review the current change** accepts what it
-  shows into the work and reviews it. Steer instead if the builder should
-  look first. A further change asks again.
+- **Someone pushed, or chose another target:** Needs you names every PR that
+  moved, from which commit to which. **Review the current change** accepts
+  what it shows into the work and reviews it. Only that option does, so to
+  refuse the change or have the builder look first, steer. A further change
+  asks again.
 - **You steered before a PASS was published, and nothing changed:** that
   PASS is still the review of these PRs, and Deliver finishes with it.
 

@@ -187,10 +187,11 @@ type Step {
 
   # The PRs changed under a review in a way only the owner can accept: a
   # commit fab didn't push, or another target. The state already holds what
-  # they were shown, so `action` goes on from there in Gate, and any later
-  # change asks again. An ordinary Retry would only meet the same facts.
+  # they were shown, all of which `why` must name, so `action` goes on from
+  # there in Gate and any later change asks again. A kind of its own: only
+  # that exact option is consent (see answered), never words around it.
   let askChange(why: String!, action: String!): Step! {
-    stop("gate", why).ask("failed", `Changed since Gate: ${why}. “${action}” accepts this and continues. Steer to have the builder look first.`, [action, "Abandon"], action, true)
+    stop("gate", why).ask("changed", `Changed since Gate: ${why}. “${action}” accepts this and continues. To refuse it or have the builder look first, steer.`, [action, "Abandon"], "", true)
   }
 
   # Record the diagnostic before asking about retry.
@@ -800,11 +801,16 @@ let gating(d: Step!, o: Observed!): Step! {
 # The PRs aren't what was handed to Gate, found before a review or repair
 # started. Not a verdict, and nothing was launched.
 let changedInGate(d: Step!, live: [Pull!]!, action: String!): Step! {
-  let p = changedPull(d.state, live)!
-  let old = d.state.prs.find { x => x.number == p.number }!
-  if (p.state == "MERGED") { return d.fail("gate", missedMerge(d.state, p)) }
-  if (p.state != "OPEN") { return d.fail("gate", `${pullLabel(p)} (${p.branch}) closed without merging. Reopen it on GitHub before Retry, or steer.`) }
-  reviewable(d, live).askChange([headChange(p, old.head), targetChange(p, old.base)].filter { c => c != "" }.join("; "), action)
+  let closed = live.find { p => p.state == "CLOSED" }
+  if (closed != null) { return d.fail("gate", `${pullLabel(closed)} (${closed.branch}) closed without merging. Reopen it on GitHub before Retry, or steer.`) }
+  let first = changedPull(d.state, live)!
+  if (first.state == "MERGED") { return d.fail("gate", missedMerge(d.state, first)) }
+  # Accepting takes on every PR as it is now, so name each change.
+  let changes = live.flatMap { p =>
+    let old = d.state.prs.find { x => x.number == p.number }!
+    [headChange(p, old.head), targetChange(p, old.base)]
+  }
+  reviewable(d, live).askChange(changes.filter { c => c != "" }.join("; "), action)
 }
 
 # Take the live PRs as what Gate reviews next, with no verdict or owner
@@ -909,6 +915,9 @@ let kickBack(d: Step!, o: Observed!, reason: String!): Step! {
 }
 
 let delivering(d: Step!, o: Observed!, prov: Provenance! = Provenance()): Step! {
+  # Only the next effect of an unbroken publication skips reading the chain.
+  # Anything else, a question or a failed read too, starts from GitHub.
+  d.state.publishing = false
   if (o.error != null) { return d.fail("deliver", o.error!) }
   if (o.pollError != null) {
     d.state.pollErrors += 1
@@ -917,18 +926,20 @@ let delivering(d: Step!, o: Observed!, prov: Provenance! = Provenance()): Step! 
   }
   d.state.pollErrors = 0
   let drift = publicationDrift(d.state, o.pulls)
-  if (drift != null) {
-    if (drift.next == "fail") { return d.fail("deliver", drift.why) }
-    let r = reviewable(d, o.pulls)
-    if (drift.next == "ask") { return r.askChange(drift.why, "Review the current change") }
-    return r.move("gate", "review again: " + drift.why).andTick
-  }
+  if (drift != null and drift.next == "fail") { return d.fail("deliver", drift.why) }
   let view = withPulls(d.state, o.pulls)
   if (view.prs.any { p => !p.retired and p.state == "CLOSED" and (isOwnedPull(p) or view.synced < view.round.gate) }) {
     # Until verification succeeds the skipped handoff's inventory is its
     # snapshot. A temporary close must not remove a layer from Retry.
     if (d.state.synced >= 0) { d.state = view }
     return d.ask("pr-closed", "A tracked PR closed without merging. Reopen on GitHub and retry, steer, or abandon.", ["Retry", "Abandon"], "Retry", true)
+  }
+  # After the closed question: reviewing without that PR is not what this
+  # one would say it accepts.
+  if (drift != null) {
+    let r = reviewable(d, o.pulls)
+    if (drift.next == "ask") { return r.askChange(drift.why, "Review the current change") }
+    return r.move("gate", "review again: " + drift.why).andTick
   }
   d.state = view
   if (o.stackLink != null) { d.state.stack = o.stackLink! }
@@ -1052,12 +1063,18 @@ let answered(d: Step!, e: Event!, o: Observed!, prov: Provenance! = Provenance()
     return d.note(`an answer to ${id}, which is not an open question: ignored`)
   }
   if (q.kind == "dispatch-lost" and e.answer != "Retry") { return d }
+  # Consent to someone else's change is the exact option, nothing like it.
+  # The runner refuses other answers; ask again if one gets here.
+  if (q.kind == "changed" and e.answer != q.options[0]) {
+    return d.closeQuestion(id).note(`${id} is still open: only “${q.options[0]!}” accepts the change. Steer to refuse it or instruct the builder.`)
+      .ask("changed", q.text, q.options, q.recommended, q.design)
+  }
   let answer = (e.answer ?? "").trimSpace
   let i = optionIndex(q, answer)
   let receipt = `${id} answered: ${answer}`
   let r = d.closeQuestion(id).note(receipt)
   let ignored = if (i == null and answer != "") { `the free text of ${id} has nothing to guide here: ignored` } else { "" }
-  if (q.kind == "failed" or q.kind == "dispatch-lost") {
+  if (q.kind == "failed" or q.kind == "dispatch-lost" or q.kind == "changed") {
     return retrying(r, o, i, guidanceOf(d.state, e))
   }
   if (q.kind == "gate-cap") {
