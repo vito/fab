@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"slices"
 	"sync"
+	"time"
 
 	common "go.opentelemetry.io/proto/otlp/common/v1"
 	logs "go.opentelemetry.io/proto/otlp/logs/v1"
@@ -19,6 +20,14 @@ type displayFrame struct {
 	Step       int            `json:"step"`
 	Blocks     []displayBlock `json:"blocks"`
 	Tools      int            `json:"tools"`
+	// Set while Dagger summarizes the context. Not part of any step.
+	Compaction *displayCompaction `json:"compaction,omitempty"`
+}
+
+type displayCompaction struct {
+	Mode    string `json:"mode,omitempty"`   // auto or manual
+	Before  int64  `json:"before,omitempty"` // estimated tokens in context
+	Seconds int64  `json:"seconds"`
 }
 
 type displayBlock struct {
@@ -65,6 +74,10 @@ type chiefDisplay struct {
 	// markdown briefly until we can join it to an allowed span.
 	pending      []displayChunk
 	pendingBytes int
+	// The latest compaction's start, 0 if none, and whether it's over.
+	compacting displayCompaction
+	compactAt  uint64
+	compacted  bool
 }
 
 func attr(attrs []*common.KeyValue, key string) *common.AnyValue {
@@ -127,6 +140,26 @@ func (d *chiefDisplay) retry(generation string, since uint64, next int) {
 	d.trace, d.loop, d.end = "", "", 0
 	d.phases, d.deltas, d.size = nil, nil, 0
 	d.pending, d.pendingBytes = nil, 0
+	d.compactAt = 0
+}
+
+// The marker and everything shown are set at the start. However it ends, it
+// is over: only the committed history says whether it replaced anything.
+// Batches can repeat a start after its end, or after a later compaction.
+func (d *chiefDisplay) compaction(s *trace.Span) {
+	if s.StartTimeUnixNano < d.compactAt || (d.trace != "" && d.trace != string(s.TraceId)) {
+		return
+	}
+	if s.StartTimeUnixNano > d.compactAt {
+		d.compactAt, d.compacted = s.StartTimeUnixNano, s.StartTimeUnixNano < d.phasesStart()
+		d.compacting = displayCompaction{
+			Mode:   attr(s.Attributes, "dagger.io/llm.compaction.mode").GetStringValue(),
+			Before: attr(s.Attributes, "dagger.io/llm.compaction.before").GetIntValue(),
+		}
+	}
+	if s.EndTimeUnixNano >= s.StartTimeUnixNano {
+		d.compacted = true
+	}
 }
 
 func (d *chiefDisplay) span(s *trace.Span) {
@@ -135,6 +168,10 @@ func (d *chiefDisplay) span(s *trace.Span) {
 	}
 	a := s.Attributes
 	if d.handle == "" || attr(a, "gen_ai.agent.id").GetStringValue() != d.handle || len(s.TraceId) != 16 || len(s.SpanId) != 8 || s.StartTimeUnixNano == 0 {
+		return
+	}
+	if attr(a, "dagger.io/llm.compaction").GetBoolValue() {
+		d.compaction(s)
 		return
 	}
 	if d.loop == "" && attr(a, "dagger.io/agent").GetBoolValue() && attr(a, "dagger.io/agent.id").GetStringValue() == d.handle {
@@ -177,6 +214,11 @@ func (d *chiefDisplay) span(s *trace.Span) {
 	}
 	if s.StartTimeUnixNano < d.phasesStart() {
 		return
+	}
+	// The next request only starts once a compaction is over, even if the
+	// end of its span was dropped.
+	if s.StartTimeUnixNano > d.compactAt {
+		d.compacted = true
 	}
 	// Abort records exceptions on failed display phases. A provider
 	// retry isn't a new assistant message. Don't guess at alignment.
@@ -268,6 +310,11 @@ func (d *chiefDisplay) snapshot() displayFrame {
 		if p.kind == "tool" {
 			f.Tools++
 		}
+	}
+	if d.compactAt != 0 && !d.compacted {
+		c := d.compacting
+		c.Seconds = max(0, int64(time.Since(time.Unix(0, int64(d.compactAt))).Seconds()))
+		f.Compaction = &c
 	}
 	var text []byte
 	for i, delta := range d.deltas {

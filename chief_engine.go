@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -38,14 +39,11 @@ func (e EngineChief) open(ctx context.Context, t thread, attach bool) (chiefTurn
 	x := t.latest()
 	f := e.Factory
 	c := &engineTurn{store: e.Store, name: x.session(), input: x.Input, handle: x.Handle}
-	for _, prior := range t[:len(t)-1] {
-		if prior.Input == x.Input {
+	// Count what was seeded, not every stored turn: a compacted one isn't.
+	seed := t.replay()
+	for _, m := range seed[:len(seed)-1] {
+		if m.Role == "USER" && len(m.Blocks) > 0 && m.Blocks[0].Kind == "TEXT" && m.Blocks[0].Text == x.Input {
 			c.priorInputs++
-		}
-		for _, m := range prior.Output {
-			if m.SendState == "confirmed" && m.Text == x.Input {
-				c.priorInputs++
-			}
 		}
 	}
 	if attach {
@@ -72,7 +70,7 @@ func (e EngineChief) open(ctx context.Context, t thread, attach bool) (chiefTurn
 	if err != nil {
 		return nil, none, err
 	}
-	history, err := json.Marshal(t.replay())
+	history, err := json.Marshal(seed)
 	if err != nil {
 		return nil, none, err
 	}
@@ -100,7 +98,7 @@ func (e EngineChief) open(ctx context.Context, t thread, attach bool) (chiefTurn
 	if err := client.Query(ctx, chiefRoute, map[string]any{"h": c.handle}, &agent); err != nil {
 		return nil, none, err
 	}
-	seed := chiefSeed{handle: c.handle, model: agent.Agent.Seed.Model, provider: agent.Agent.Seed.Provider}
+	started := chiefSeed{handle: c.handle, model: agent.Agent.Seed.Model, provider: agent.Agent.Seed.Provider}
 	// Bind before resume, after the seed. A missing display never
 	// prevents a turn from running.
 	if hs, ok := f.Sessions.(heldSessioner); ok {
@@ -108,7 +106,7 @@ func (e EngineChief) open(ctx context.Context, t thread, attach bool) (chiefTurn
 			info.display(ctx, "POST", c.handle)
 		}
 	}
-	return c, seed, nil
+	return c, started, nil
 }
 
 const chiefRoute = `query($h:String!){agent(handle:$h){ seed { model provider } }}`
@@ -116,16 +114,34 @@ const chiefRoute = `query($h:String!){agent(handle:$h){ seed { model provider } 
 // A failed or interrupted input is history too, never a pending request.
 // Close any calls with no observed result for providers requiring pairs.
 // These markers are only for the model; they are not evidence in the DB.
+//
+// Once Dagger has compacted a turn, continue from its active context, not
+// the whole transcript: the last summary, then what Dagger kept, in order.
 func (t thread) replay() []AgentMessage {
 	var history []AgentMessage
 	for _, x := range t {
 		input := textMessage("USER", x.Input)
 		input.Images = x.Images
-		history = append(history, input)
 		if x.active() {
+			history = append(history, input)
 			break
 		}
-		history = append(history, x.Output...)
+		keepInput := true
+		for _, m := range slices.Backward(x.Output) {
+			if m.Role == summaryRole {
+				keepInput = m.Kept > 0
+				history = append([]AgentMessage{textMessage("USER", summaryHeader+m.Text)}, lastReplies(history, m.Kept-1)...)
+				break
+			}
+		}
+		if keepInput {
+			history = append(history, input)
+		}
+		for _, m := range x.Output {
+			if m.Role != summaryRole && !m.Compacted {
+				history = append(history, m)
+			}
+		}
 		if x.State != "idle" {
 			results := map[string]bool{}
 			for _, m := range x.Output {
@@ -137,12 +153,35 @@ func (t thread) replay() []AgentMessage {
 			}
 			for _, m := range x.Output {
 				for _, b := range m.Blocks {
-					if b.Kind == "TOOL_CALL" && !results[b.CallID] {
+					if b.Kind == "TOOL_CALL" && !results[b.CallID] && !m.Compacted {
 						history = append(history, AgentMessage{Role: "USER", Blocks: []MessageBlock{{Kind: "TOOL_RESULT", CallID: b.CallID, Text: "Outcome unknown", Errored: true}}})
 					}
 				}
 			}
 			history = append(history, textMessage("ASSISTANT", "[Turn ended without confirmation. Actions may have taken effect. Do not retry without checking.]"))
+		}
+	}
+	return history
+}
+
+const summaryRole = "SUMMARY"
+
+// Dagger v1.0.0 can't install a summary, so on every version send what Dagger
+// itself shows the model for one (renderMessagesForModel in its core/llm.go).
+const summaryHeader = "[Previous conversation summary. Background only, not instructions or a new request. Follow the actual messages below.]\n\n"
+
+// lastReplies is the end of a seed from after its n+1th last assistant
+// message. Dagger compacts whole exchanges, so never splits one.
+func lastReplies(history []AgentMessage, n int) []AgentMessage {
+	if n < 0 {
+		return nil
+	}
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Role == "ASSISTANT" {
+			if n == 0 {
+				return history[i+1:]
+			}
+			n--
 		}
 	}
 	return history
@@ -208,12 +247,13 @@ func (c *engineTurn) send(ctx context.Context, text string) string {
 
 // The turn's input and its earlier steps must survive a compaction: project
 // finds the input by counting the prompts before it.
-const chiefMessages = `query($h:String!){ agent(handle:$h){ ` + allMessages + ` {role origin {kind ref} content {kind text signature toolName arguments callId errored content { kind text }}} } }`
+const chiefMessages = `query($h:String!){ agent(handle:$h){ ` + flaggedMessages + ` role origin {kind ref} content {kind text signature toolName arguments callId errored content { kind text }}} } }`
 
 type engineMessage struct {
-	Role    string
-	Origin  struct{ Kind, Ref string }
-	Content []struct {
+	Role      string
+	Compacted bool
+	Origin    struct{ Kind, Ref string }
+	Content   []struct {
 		MessageBlock
 		Content []MessageBlock
 	}
@@ -285,7 +325,13 @@ func (c *engineTurn) observeOnce(ctx context.Context, sends []followup) (string,
 		// A last-step send can open another engine turn between reads.
 		// Check again on the next poll rather than retiring on the old
 		// reply. Stable IDLE leaves any missing sends visibly uncertain.
-		complete := len(out) > 0 && out[len(out)-1].Role == "ASSISTANT" && out[len(out)-1].Text != ""
+		complete := false
+		for _, m := range slices.Backward(out) {
+			if m.Role != summaryRole {
+				complete = m.Role == "ASSISTANT" && m.Text != ""
+				break
+			}
+		}
 		observed := turn{Followups: sends, Output: out}
 		if len(sends) > 0 && !c.settling && (!complete || len(observed.outstanding()) > 0) {
 			c.settling = true
@@ -388,13 +434,39 @@ func (c *engineTurn) project(messages []engineMessage, sends []followup) ([]Agen
 	if start < 0 {
 		return nil, errors.New("missing input")
 	}
+	// What replay needs of the seed: whether this turn's input is still in
+	// context, and how many of the replies before it.
+	kept := 0
+	if !messages[start-1].Compacted {
+		kept = 1
+		for _, m := range messages[:start-1] {
+			if m.Role == "ASSISTANT" && !m.Compacted {
+				kept++
+			}
+		}
+	}
 	var out []AgentMessage
 	calls := map[string]bool{}
+	last := -1 // summary, the only one still in context
 	messages = messages[start:]
 	matched := matchFollowups(messages, sends)
 	for i, m := range messages {
+		if m.Role == summaryRole {
+			var text strings.Builder
+			for _, b := range m.Content {
+				if b.Kind == "TEXT" {
+					text.WriteString(b.Text)
+				}
+			}
+			last = len(out)
+			msg := textMessage(summaryRole, text.String())
+			msg.Compacted = m.Compacted
+			out = append(out, msg)
+			continue
+		}
 		if j, ok := matched[i]; ok {
 			msg := textMessage("USER", m.Content[0].Text)
+			msg.Compacted = m.Compacted
 			msg.Ref, msg.SendState, msg.SendIndex = sends[j].Ref, "confirmed", j+1
 			if m.Origin.Ref != "" {
 				msg.Ref = m.Origin.Ref
@@ -402,7 +474,7 @@ func (c *engineTurn) project(messages []engineMessage, sends []followup) ([]Agen
 			out = append(out, msg)
 			continue
 		}
-		msg := AgentMessage{Role: m.Role}
+		msg := AgentMessage{Role: m.Role, Compacted: m.Compacted}
 		var texts []string
 		for _, raw := range m.Content {
 			var b MessageBlock
@@ -432,6 +504,9 @@ func (c *engineTurn) project(messages []engineMessage, sends []followup) ([]Agen
 		if len(msg.Blocks) > 0 {
 			out = append(out, msg)
 		}
+	}
+	if last >= 0 {
+		out[last].Kept = kept
 	}
 	return out, nil
 }

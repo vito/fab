@@ -47,6 +47,11 @@ type AgentMessage struct {
 	Ref       string     `json:"ref,omitempty"`       // mailbox ref within that turn
 	SendState string     `json:"sendState,omitempty"` // pending, interrupted, uncertain or confirmed follow-up
 	SendIndex int        `json:"sendIndex,omitempty"` // 1-based within the turn, even without a ref
+	// Replay only. Compacted: a summary has replaced this in the context.
+	// Kept, on a turn's last SUMMARY: 0 if that includes the turn's input,
+	// else 1 plus how many replies of earlier turns are still in context.
+	Compacted bool `json:"compacted,omitempty"`
+	Kept      int  `json:"kept,omitempty"`
 	// Text is the message's TEXT blocks, joined.
 	Text       string         `json:"text"`
 	Blocks     []MessageBlock `json:"blocks"`
@@ -85,12 +90,18 @@ const tokenUsageFields = `{ inputTokens outputTokens cachedTokenReads cachedToke
 // Read it with queryMessages.
 const allMessages = `messages(includeCompacted: true)`
 
+// flaggedMessages also selects whether a summary has replaced each message.
+const flaggedMessages = allMessages + ` { compacted`
+
+// Dagger v1.0.0 refuses the argument and the field.
+var plainMessages = strings.NewReplacer(flaggedMessages, "messages {", allMessages, "messages")
+
 // queryMessages runs a query that selects allMessages. Dagger v1.0.0 refuses
-// the argument, but never compacts: its messages are already complete.
+// it, but never compacts: its messages are already complete.
 func (c *Client) queryMessages(ctx context.Context, query string, vars map[string]any, dest any) error {
 	err := c.Query(ctx, query, vars, dest)
 	if err != nil && strings.Contains(err.Error(), `Unknown argument "includeCompacted"`) {
-		return c.Query(ctx, strings.ReplaceAll(query, allMessages, "messages"), vars, dest)
+		return c.Query(ctx, plainMessages.Replace(query), vars, dest)
 	}
 	return err
 }

@@ -151,6 +151,16 @@ func TestLiveReply(t *testing.T) {
 	worker.publishCursor(3, x)
 	emit(chunk("reply001", " late", 9))
 	want(`{"base":4,"blocks":[],"tools":0}`)
+	// Compacting starts before the next step has a preview to match.
+	compacting := compactionSpan(x.Handle, uint64(time.Now().Add(time.Hour).UnixNano()))
+	spans := func(s *trace.Span) *trace.TracesData {
+		return &trace.TracesData{ResourceSpans: []*trace.ResourceSpans{{ScopeSpans: []*trace.ScopeSpans{{Scope: scope, Spans: []*trace.Span{s}}}}}}
+	}
+	post("TRACES", spans(compacting))
+	want(`{"base":4,"blocks":[],"tools":0,"compaction":{"mode":"auto","before":182000,"seconds":0}}`)
+	compacting.EndTimeUnixNano = compacting.StartTimeUnixNano + 1
+	post("TRACES", spans(compacting))
+	want(`{"base":4,"blocks":[],"tools":0}`)
 
 	// A new loop on the same handle needs the committed step offset,
 	// even when no exception has arrived to clear the previous preview.
