@@ -920,7 +920,7 @@ usageHref window ws =
 type alias UsageGroup =
     { uncached : Int, reads : Int, writes : Int, output : Int
     , calls : Int, missing : Int, agents : Int, covered : Int
-    , warm : Int, warmInput : Int
+    , warm : Int, warmInput : Int, compactions : Int
     }
 
 
@@ -928,9 +928,11 @@ type alias UsageCall =
     { uncached : Int, reads : Int, writes : Int, output : Int }
 
 
+-- compactions: the calls in series, from 0, that wrote a summary.
 type alias AgentUsage =
     { key : String, ws : String, created : String, role : String, round : String
     , total : UsageGroup, series : List (Maybe UsageCall), configured : Maybe UsageConfig
+    , compactions : List Int
     }
 
 
@@ -965,6 +967,7 @@ getUsage window ws =
                 |> andMap (D.field "covered" D.int)
                 |> andMap (D.field "warm" D.int)
                 |> andMap (D.field "warmInput" D.int)
+                |> andMap (int "compactions")
 
         call =
             D.map4 UsageCall (D.index 0 D.int) (D.index 1 D.int) (D.index 2 D.int) (D.index 3 D.int)
@@ -972,6 +975,7 @@ getUsage window ws =
         agentUsage =
             D.map8 AgentUsage (str "key") (str "ws") (str "created") (str "role") (str "round")
                 (D.field "total" group) (D.field "series" (D.list (D.nullable call))) configured
+                |> andMap (opt "compactions" (D.list D.int) [])
 
         configured =
             opt "configured" (D.map Just (D.map2 UsageConfig (str "provider") (str "model"))) Nothing

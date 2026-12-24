@@ -250,6 +250,50 @@ func TestTokenUsageArchivedPairs(t *testing.T) {
 	}
 }
 
+func TestTokenUsageCompactions(t *testing.T) {
+	st := openTestStore(t)
+	summary := func(input, reads, output int64) AgentMessage {
+		m := auditCall(input, reads, output)
+		m.Role = "SUMMARY"
+		return m
+	}
+	// The reads after the first summary look like a warm pair with the call
+	// before it, but its context was rewritten in between.
+	auditRow(t, st, "twice", "long", "builder", "", 1, AgentMessage{Role: "SYSTEM"}, AgentMessage{Role: "USER"},
+		auditCall(2000, 400_000, 10), AgentMessage{Role: "USER"}, summary(300_000, 0, 2800),
+		auditCall(1000, 401_990, 20), summary(290_000, 5000, 1500), auditCall(31_000, 0, 30))
+	auditRow(t, st, "never", "short", "builder", "", 1, auditCall(100, 0, 1), auditCall(30, 80, 1))
+	h := Handler(st, &Runner{})
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/token-usage/summary?window=all", nil))
+	var got struct {
+		Agents  []agentUsage
+		Streams map[string]streamUsage
+		Total   usageGroup
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got.Agents) != 2 {
+		t.Fatal(w.Body.String())
+	}
+	twice := got.Agents[0]
+	if want := (usageGroup{Uncached: 624_000, Reads: 806_990, Warm: 3, WarmInput: 293_000, Output: 4360, Calls: 5, Agents: 1, Covered: 1, Compactions: 2}); twice.Total != want ||
+		got.Streams["long"].Total != want || got.Total.Compactions != 2 || len(twice.Series) != 5 || fmt.Sprint(twice.Compactions) != "[1 3]" ||
+		*twice.Series[1] != (usageCall{300_000, 0, 0, 2800}) {
+		t.Fatal(w.Body.String())
+	}
+	report := auditReport(t, h, auditWindow)
+	for _, want := range []string{"7 measured calls · 2 compactions\n", "compactions: long 2/5/1:1 short 0/2/1:1\n", "1 pairs, sum 20", "Excluded 2 possible resets/compactions"} {
+		if !strings.Contains(report, want) {
+			t.Errorf("missing %q in %s", want, report)
+		}
+	}
+	// Nothing new without a compaction.
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/token-usage/summary?window=all&ws=short", nil))
+	if only := w.Body.String() + auditReport(t, h, auditWindow+"&ws=short"); strings.Contains(only, "compactions\"") || strings.Contains(only, "compactions:") || strings.Contains(only, "· 0") {
+		t.Fatal(only)
+	}
+}
+
 type auditSessions struct {
 	Sessions
 	client *Client
@@ -271,8 +315,15 @@ func TestTokenUsageLiveDoesNotAddOrOverwrite(t *testing.T) {
 			Query     string
 			Variables map[string]string
 		}
-		if json.NewDecoder(r.Body).Decode(&req) != nil || strings.Contains(req.Query, "content") || !strings.Contains(req.Query, "messages { role tokenUsage") {
+		if json.NewDecoder(r.Body).Decode(&req) != nil || strings.Contains(req.Query, "content") {
 			t.Error("expected counters-only query")
+		}
+		// One held session's engine predates compaction.
+		if old := req.Variables["h"] == "longer"; old && strings.Contains(req.Query, "includeCompacted") {
+			fmt.Fprint(w, `{"errors":[{"message":"Unknown argument \"includeCompacted\" on field \"Agent.messages\"."}]}`)
+			return
+		} else if want := map[bool]string{true: " messages", false: " " + allMessages}[old]; !strings.Contains(req.Query, want+" { role tokenUsage") {
+			t.Errorf("read %s with %s", req.Variables["h"], req.Query)
 		}
 		msgs := []AgentMessage{auditCall(100, 0, 1)}
 		switch req.Variables["h"] {

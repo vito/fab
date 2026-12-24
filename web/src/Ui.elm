@@ -36,6 +36,7 @@ module Ui exposing
     , spinner
     , textLines
     , timeAgo
+    , tokenSize
     , toneClass
     , toneOfPhase
     , tooltip
@@ -243,6 +244,22 @@ liveDot tone pulse =
 timeAgo : Clock -> Int -> Html msg
 timeAgo clock t =
     span [ class "time", title (When.local clock.zone t) ] [ text (When.ago clock.now t) ]
+
+
+-- To read at a glance: 640, 2.8k, 402k, 1.2M.
+tokenSize : Int -> String
+tokenSize n =
+    let
+        tenths x =
+            String.fromFloat (toFloat (round (x * 10)) / 10)
+
+        k =
+            toFloat n / 1000
+    in
+    if n >= 999500 then tenths (k / 1000) ++ "M"
+    else if n >= 10000 then String.fromInt (round k) ++ "k"
+    else if n >= 1000 then tenths k ++ "k"
+    else String.fromInt n
 
 
 onEnter : msg -> Attribute msg

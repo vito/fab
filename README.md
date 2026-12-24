@@ -9,7 +9,7 @@ and decide whether to merge. **Fab never merges.**
 ## Build from a checkout
 
 You'll need Git, Docker, Go (see [go.mod](go.mod)), `gh` with access to
-this repo and [Dagger v1.0.0-beta.33](docs/configuration.md#install-dagger).
+this repo and [Dagger v1.0.0 or later](docs/configuration.md#install-dagger).
 The web assets require a Linux amd64 engine.
 
 ```sh

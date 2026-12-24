@@ -49,6 +49,7 @@ type usageCounts struct {
 	calls, missing, warm            int
 	warmInput                       int64
 	series                          []*usageCall
+	compactions                     []int // which of series wrote a summary
 }
 
 // Decode only the fields used below, one archive at a time. Never use
@@ -79,10 +80,14 @@ type cacheGap struct {
 	low, high, sum        int64
 }
 
-// Count only adjacent assistant responses. These counters don't identify
-// compactions; separate cache/context regressions rather than interpreting
-// them as repeated instructions. Never filter on closeness to a target gap.
-func (g *cacheGap) observe(prev, next *TokenUsage) {
+// Count only adjacent assistant responses. Separate cache/context regressions
+// rather than interpreting them as repeated instructions. Never filter on
+// closeness to a target gap.
+func (g *cacheGap) observe(prev, next *TokenUsage, compacted bool) {
+	if compacted {
+		g.resets++
+		return
+	}
 	if prev == nil || next == nil || prev.CachedTokenWrites != 0 || next.CachedTokenWrites != 0 {
 		g.breaks++
 		return
@@ -102,11 +107,13 @@ func (g *cacheGap) observe(prev, next *TokenUsage) {
 	g.pairs++
 }
 
+// Each reply, and each summary a compaction wrote, was one API call.
 func measure(messages []usageMessage, gap *cacheGap) usageCounts {
 	var c usageCounts
 	var prev *TokenUsage
+	replied, compacted := false, false // since the last reply
 	for _, m := range messages {
-		if m.Role != "ASSISTANT" {
+		if m.Role != "ASSISTANT" && m.Role != "SUMMARY" {
 			continue
 		}
 		u := m.TokenUsage
@@ -114,10 +121,15 @@ func measure(messages []usageMessage, gap *cacheGap) usageCounts {
 			(u.InputTokens == 0 && u.CachedTokenReads == 0 && u.CachedTokenWrites == 0 && u.OutputTokens == 0) {
 			u = nil // engines can return an all-zero placeholder
 		}
-		if gap != nil && c.calls+c.missing > 0 {
-			gap.observe(prev, u)
+		if m.Role == "SUMMARY" {
+			c.compactions = append(c.compactions, len(c.series))
+			compacted = true
+		} else {
+			if gap != nil && replied {
+				gap.observe(prev, u, compacted)
+			}
+			prev, replied, compacted = u, true, false
 		}
-		prev = u
 		if u == nil {
 			c.missing++
 			c.series = append(c.series, nil)
@@ -247,8 +259,8 @@ func (audit *usageAudit) refresh(ctx context.Context, sessions Sessions) {
 		var d struct {
 			Agent struct{ Messages []usageMessage }
 		}
-		const query = `query($h: String!) { agent(handle: $h) { messages { role tokenUsage ` + tokenUsageFields + ` } } }`
-		if ctx.Err() != nil || client.Query(ctx, query, map[string]any{"h": a.handle}, &d) != nil {
+		const query = `query($h: String!) { agent(handle: $h) { ` + allMessages + ` { role tokenUsage ` + tokenUsageFields + ` } } }`
+		if ctx.Err() != nil || client.queryMessages(ctx, query, map[string]any{"h": a.handle}, &d) != nil {
 			audit.unavailable++
 			continue
 		}
@@ -273,6 +285,8 @@ type usageGroup struct {
 	Missing   int   `json:"missing"`
 	Agents    int   `json:"agents"`
 	Covered   int   `json:"covered"`
+
+	Compactions int `json:"compactions,omitempty"`
 }
 
 func (g *usageGroup) add(c usageCounts) {
@@ -288,6 +302,7 @@ func (g *usageGroup) add(c usageCounts) {
 	g.Warm += c.warm
 	g.WarmInput += c.warmInput
 	g.Output += c.output
+	g.Compactions += len(c.compactions)
 }
 
 type rankings map[string]usageGroup
@@ -310,9 +325,13 @@ func (r rankings) write(b *strings.Builder, name string, limit int) {
 		{"uncached", func(g usageGroup) int64 { return g.Uncached }},
 		{"reads", func(g usageGroup) int64 { return g.Reads }},
 		{"output", func(g usageGroup) int64 { return g.Output }},
+		{"compactions", func(g usageGroup) int64 { return int64(g.Compactions) }},
 	} {
 		keys := slices.Sorted(maps.Keys(r))
 		slices.SortStableFunc(keys, func(x, y string) int { return cmp.Compare(metric.value(r[y]), metric.value(r[x])) })
+		if metric.name == "compactions" && r[keys[0]].Compactions == 0 {
+			continue
+		}
 		fmt.Fprintf(b, "%s:", metric.name)
 		for _, k := range keys[:min(limit, len(keys))] {
 			g := r[k]
@@ -334,7 +353,11 @@ func (audit usageAudit) report(limit int, live bool) string {
 		}
 	}
 	g := all["all"]
-	fmt.Fprintf(&b, "Uncached input %d · cached reads %d · output %d · %d measured calls\n", g.Uncached, g.Reads, g.Output, g.Calls)
+	fmt.Fprintf(&b, "Uncached input %d · cached reads %d · output %d · %d measured calls", g.Uncached, g.Reads, g.Output, g.Calls)
+	if g.Compactions > 0 {
+		fmt.Fprintf(&b, " · %d compactions", g.Compactions)
+	}
+	b.WriteByte('\n')
 	fmt.Fprintf(&b, "Counters on %d/%d agents; %d assistant messages without counters. Archives %d usable, %d invalid, %d absent.", g.Covered, g.Agents, g.Missing, audit.archives, audit.invalid, g.Agents-audit.archives-audit.invalid)
 	if live {
 		fmt.Fprintf(&b, " Held live snapshots used %d, unavailable/shorter %d.", audit.live, audit.unavailable)
@@ -401,6 +424,8 @@ type agentUsage struct {
 	Round   string       `json:"round"`
 	Total   usageGroup   `json:"total"`
 	Series  []*usageCall `json:"series"`
+	// Compactions are the calls in Series, from 0, that wrote a summary.
+	Compactions []int `json:"compactions,omitempty"`
 
 	Configured *usageConfig `json:"configured"`
 }
@@ -437,7 +462,7 @@ func (s *server) tokenUsageSummary(w http.ResponseWriter, r *http.Request) {
 		key := sha256.Sum256([]byte(a.handle))
 		agent := agentUsage{
 			Key: fmt.Sprintf("%x", key[:12]), WS: a.ws, Created: a.created,
-			Role: a.role, Round: a.round, Series: a.counts.series, Configured: a.config,
+			Role: a.role, Round: a.round, Series: a.counts.series, Compactions: a.counts.compactions, Configured: a.config,
 		}
 		if agent.Series == nil {
 			agent.Series = []*usageCall{}

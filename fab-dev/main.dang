@@ -414,7 +414,7 @@ let goSource(source: Workspace!): Container! {
     .withWorkdir("/src")
 }
 
-let releaseEngine: Container! = container.from("registry.dagger.io/engine:v1.0.0-beta.33")
+let releaseEngine: Container! = container.from("registry.dagger.io/engine:v1.0.0")
 
 let buildEngine(engineRef: String!): Container! {
   let engineSrc = git("https://github.com/dagger/dagger").ref(engineRef).tree

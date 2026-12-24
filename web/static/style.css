@@ -964,6 +964,10 @@ model-options [aria-selected=true] { background: color-mix(in srgb, var(--accent
 .msg-call b { white-space: nowrap; }
 .msg-result { font-size: 11.5px; padding: 6px 9px; border-radius: 8px; background: var(--sunken); color: var(--fg-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg-result.errored { color: var(--red); background: color-mix(in srgb, var(--red) 8%, transparent); }
+.msg-compaction { font-size: 12px; color: var(--fg-muted); border-block: 1px dashed var(--border); padding: 6px 0; }
+.msg-compaction summary { display: flex; align-items: center; gap: 6px; font-weight: 550; }
+.msg-compaction[open] summary .icon { transform: rotate(90deg); }
+.msg-compaction .prose { padding: 8px 0 4px; font-size: 13px; }
 
 .timeline { padding: 6px 14px; }
 .event { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 10px; align-items: start; padding: 8px 0; position: relative; }
@@ -1181,6 +1185,8 @@ html:has(.reader[open]) { overflow: hidden; }
 }
 .usage-chart.previewing .usage-column:hover, .usage-column:focus-visible { background: var(--hover); }
 .usage-column[aria-pressed=true] .usage-stack { outline: 2px solid var(--fg); outline-offset: -2px; background: var(--hover); }
+.usage-column.compaction { position: relative; }
+.usage-column.compaction::before { content: ""; position: absolute; left: calc(50% - 1px); top: 0; height: var(--upper); border-left: 2px dashed var(--fg); z-index: 1; }
 .usage-stack { display: flex; flex-direction: column-reverse; align-items: center; box-shadow: inset 0 -1px var(--border); }
 .usage-stack > span { width: min(80%, 68px); }
 .usage-chart.previewing .usage-column:hover .usage-stack > span, .usage-column:focus-visible .usage-stack > span { width: min(96%, 74px); }

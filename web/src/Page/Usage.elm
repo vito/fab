@@ -302,7 +302,10 @@ dashboard m data =
                   else
                     Lazy.lazy3 plot s data.items (Maybe.withDefault -1 pinned)
                 , div [ class "usage-caption small muted" ]
-                    [ text "Providers may count new input as cache writes. Less uncached input alone doesn’t mean better reuse. Warm calls read from cache. Dashes mean unavailable." ]
+                    [ text "Providers may count new input as cache writes. Less uncached input alone doesn’t mean better reuse. Warm calls read from cache. Dashes mean unavailable."
+                    , Ui.when (s.agent /= "" && data.total.compactions > 0)
+                        (text " Dashed lines mark compactions: older messages replaced by a summary.")
+                    ]
                 ]
         , sources m.scope data.total data.snapshot
         , Lazy.lazy3 rankings s m.sort data.streams
@@ -328,6 +331,7 @@ coverage : UsageGroup -> String
 coverage g =
     number g.covered ++ "/" ++ Ui.plural g.agents "agent" ++ " with counters · " ++ Ui.plural g.calls "measured call"
         ++ (if g.missing == 0 then "" else " · " ++ Ui.plural g.missing "message" ++ " without counters")
+        ++ (if g.compactions == 0 then "" else " · " ++ Ui.plural g.compactions "compaction")
 
 
 metrics : List Metric
@@ -384,19 +388,53 @@ tokens metric group =
 
 
 type alias Point =
-    { name : String, tick : String, configured : String, group : UsageGroup, target : Maybe Selection }
+    { name : String, tick : String, configured : String, group : UsageGroup, target : Maybe Selection, compaction : Bool }
 
 
 empty : UsageGroup
 empty =
-    UsageGroup 0 0 0 0 0 0 0 0 0 0
+    UsageGroup 0 0 0 0 0 0 0 0 0 0 0
+
+
+callPoints : AgentUsage -> List Point
+callPoints item =
+    let
+        calls =
+            Array.fromList item.series
+
+        compaction i =
+            List.member i item.compactions
+
+        -- What the nearest reply on that side sent. A summary's own request
+        -- carries only the messages it replaces.
+        context step i =
+            if compaction i then
+                context step (i + step)
+
+            else
+                Array.get i calls |> Maybe.andThen identity |> Maybe.map (\c -> Ui.tokenSize (c.uncached + c.reads + c.writes))
+
+        name i call =
+            "Compacted"
+                ++ (context -1 i |> Maybe.map ((++) " ") |> Maybe.withDefault "")
+                ++ (context 1 i |> Maybe.map ((++) " → ") |> Maybe.withDefault "")
+                ++ (Maybe.map (\c -> " · " ++ Ui.tokenSize c.output ++ " summary") call |> Maybe.withDefault "")
+
+        point i call =
+            let
+                plain =
+                    callPoint (configLabel item.configured) call
+            in
+            if compaction i then { plain | name = name i call, compaction = True } else plain
+    in
+    List.indexedMap point item.series
 
 
 callPoint : String -> Maybe UsageCall -> Point
 callPoint configured call =
     case call of
         Nothing ->
-            Point "Counters unavailable" "" configured { empty | missing = 1 } Nothing
+            Point "Counters unavailable" "" configured { empty | missing = 1 } Nothing False
 
         Just c ->
             let
@@ -408,7 +446,7 @@ callPoint configured call =
                     , warm = if warm then 1 else 0, warmInput = if warm then c.uncached else 0
                     }
             in
-            Point (if warm then "Warm call" else "No cache reads") "" configured group Nothing
+            Point (if warm then "Warm call" else "No cache reads") "" configured group Nothing False
 
 
 agentName : AgentUsage -> String
@@ -466,7 +504,7 @@ add : UsageGroup -> UsageGroup -> UsageGroup
 add a b =
     UsageGroup (a.uncached + b.uncached) (a.reads + b.reads) (a.writes + b.writes) (a.output + b.output)
         (a.calls + b.calls) (a.missing + b.missing) (a.agents + b.agents) (a.covered + b.covered)
-        (a.warm + b.warm) (a.warmInput + b.warmInput)
+        (a.warm + b.warm) (a.warmInput + b.warmInput) (a.compactions + b.compactions)
 
 
 -- Filter whole workstreams before deriving any series or totals. The saved
@@ -502,6 +540,7 @@ chart s report =
                 (configLabel item.configured)
                 item.total
                 (Just { s | ws = item.ws, agent = item.key })
+                False
 
         total =
             if s.agent /= "" then
@@ -512,7 +551,7 @@ chart s report =
 
         points =
             if s.agent /= "" then
-                Maybe.map .series agent |> Maybe.withDefault [] |> List.map (callPoint (Maybe.andThen .configured agent |> configLabel))
+                Maybe.map callPoints agent |> Maybe.withDefault []
 
             else if s.streams && s.ws == "" then
                 let
@@ -522,7 +561,7 @@ chart s report =
                 in
                 streams
                     |> List.sortBy (\( id, _ ) -> Dict.get id first |> Maybe.withDefault 0)
-                    |> List.map (\( id, stream ) -> Point id id (routeLabel stream) stream.total (Just { s | ws = id }))
+                    |> List.map (\( id, stream ) -> Point id id (routeLabel stream) stream.total (Just { s | ws = id }) False)
 
             else
                 List.map agentPoint agents
@@ -765,7 +804,7 @@ column share scale warmScale count pinned index point =
             count <= 12 || modBy (if count >= 100 then 10 else 5) position == 0
     in
     button
-        [ class "usage-column", Html.Attributes.id (columnId index), attribute "aria-label" tip
+        [ class "usage-column", classList [ ( "compaction", point.compaction ) ], Html.Attributes.id (columnId index), attribute "aria-label" tip
         , attribute "aria-pressed" (if pinned == index then "true" else "false")
         , tabindex (if index == (if pinned < 0 then count - 1 else pinned) then 0 else -1)
         , on "mousemove" (D.map2 (Hover index) (D.field "clientX" D.float) (D.field "clientY" D.float))

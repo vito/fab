@@ -3,9 +3,12 @@
 ## Install Dagger
 
 Follow the [standard installation instructions](https://docs.dagger.io/getting-started/install/)
-for **Dagger v1.0.0-beta.33**, the release tested for both building and
-running Fab. Check `dagger version` and have Docker running. The CLI starts
-the matching engine. [Building the assets](../README.md#build-from-a-checkout)
+for **Dagger v1.0.0** or later, including development builds. v1.0.0 is the
+release tested for both building and running Fab. From v1.0.1, Dagger also
+summarizes an agent's older messages before they outgrow the model, and Fab
+shows when. Check `dagger version` and have Docker running. The CLI starts
+the matching engine; keep the two on the same version, or Fab can miss what
+was summarized. [Building the assets](../README.md#build-from-a-checkout)
 requires a Linux amd64 engine even for the demo. Once built, the demo runs
 without Dagger.
 

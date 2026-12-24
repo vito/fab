@@ -6,7 +6,7 @@ let probeModule(name: String!, typ: String!): Directory! {
       "dagger-module.toml",
       """
         name = "fixture"
-        engineVersion = "v1.0.0-beta.33"
+        engineVersion = "v1.0.0"
         [runtime]
         source = "dang"
       """.replace("fixture", name),

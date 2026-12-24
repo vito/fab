@@ -1856,6 +1856,31 @@ clip n s =
 
 message : Api.Transcript -> Html msg
 message m =
+    if m.role == "SUMMARY" then compaction m else said m
+
+
+{-| Where Dagger replaced the messages above with a summary, which nobody
+said: the agent goes on from it.
+-}
+compaction : Api.Transcript -> Html msg
+compaction m =
+    let
+        size =
+            case m.usage of
+                Just u ->
+                    if u.output > 0 then " · " ++ Ui.tokenSize u.output ++ " token summary" else " · summary"
+
+                Nothing ->
+                    " · summary"
+    in
+    details [ class "msg-compaction" ]
+        [ summary [ title "The agent continued from this summary instead of the messages above." ] [ Ui.icon Icon.chevronRight, text ("Compacted" ++ size) ]
+        , div [ class "prose" ] [ text m.text ]
+        ]
+
+
+said : Api.Transcript -> Html msg
+said m =
     let
         r =
             String.toLower m.role
