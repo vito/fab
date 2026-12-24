@@ -180,9 +180,11 @@ if passive:
     assert sorted(set(told(messages))) == [running, late, idle, paused] and len(told(messages)) == 4, told(messages)
 else:
     assert told(messages) == []
+# Withdrawn while its message still waited: the same step says so.
+assert (f'notification {late} no longer applies' in json.dumps(messages)) == passive
 reply(tool=True)
 messages = requests(5)
-assert (f'notification {late} no longer applies' in json.dumps(messages)) == passive
+assert json.dumps(messages).count('no longer applies') == (1 if passive else 0)
 assert len(told(messages)) == (4 if passive else 0)
 reply(tool=False)
 resting('IDLE', builder, 5)

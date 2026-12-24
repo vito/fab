@@ -890,6 +890,9 @@ func (s *Store) applyStep(ctx context.Context, tx *sql.Tx, ev Event, raw []byte,
 	if err := syncWorkstreamTask(ctx, tx, ev.WS, phase, res.State); err != nil {
 		return err
 	}
+	if err := endNotifications(ctx, tx, ev, State(prev), res.State); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO steps (ws, event_seq, result, at) VALUES (?, ?, ?, ?)`,
 		ev.WS, ev.Seq, string(raw), t); err != nil {
 		return err

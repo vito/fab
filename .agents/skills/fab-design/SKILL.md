@@ -114,10 +114,13 @@ How a phase reacts to an event:
   steers and last gate report), and reopens build unless abandoned.
 - **Notify** (`notify.go`) isn't a factory event: no step, transition, wait or
   kick-back sees it. The runner stores the owner's text per workstream until
-  withdrawn or replaced. `GET /v1/brief` leads with the active ones, so the
-  factory puts them in every opening task (builder, gate, reporter); a passive
-  send offers them to agents mid-turn. A delivery row means the text is in
-  that agent's context. Never wait on one, or wake an agent for it.
+  withdrawn, replaced or the work is done; reopened work starts without it.
+  `GET /v1/brief`'s `decisions` and `notifications` folds lead with the
+  active ones, so the factory puts them in every opening task (builder, gate,
+  reporter); a passive send offers them to agents mid-turn. Send a correction
+  at once, not after what it corrects is delivered: both join the same step.
+  A delivery row means the text is in that agent's context. Never wait on
+  one, or wake an agent for it.
 - **abandon** drops the TASK after owner confirmation. `retired` carries the
   verified outcomes of recorded delivery PRs. Nothing reopens this phase.
 - **Errors** in any effect → failed, with a question: Retry or Abandon.

@@ -644,6 +644,7 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 		"resultsSince":  resultsSince,
 		"steers":        steers,
 		"notifications": notifications,
+		"notifyRefused": s.r.notifyRefused(agents), // unreachable mid-turn
 		"task":          task,
 		"origin":        origins[id],
 		"parents":       parents,
@@ -1284,15 +1285,20 @@ func (s *server) answerNote(w http.ResponseWriter, r *http.Request) {
 // work waited on elsewhere, and one-hop direct child decisions of its
 // blockedBy and context links): empty if none. A workstream's own active
 // notifications come first, in full: builders and reviewers start with this
-// fold. ?fold=notifications is those alone, for a reporter.
+// fold. ?fold=notifications is those alone, for a reporter. The whole brief
+// has none: any agent may read any scope's, and they are for its own agents.
 func (s *server) brief(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	out, err := s.st.OpeningNotifications(r.Context(), q.Get("scope"))
-	if err != nil {
-		storeError(w, err)
-		return
+	fold := q.Get("fold")
+	var out string
+	if fold == "decisions" || fold == "notifications" {
+		var err error
+		if out, err = s.st.OpeningNotifications(r.Context(), q.Get("scope"), fold == "notifications"); err != nil {
+			storeError(w, err)
+			return
+		}
 	}
-	if fold := q.Get("fold"); fold != "notifications" {
+	if fold != "notifications" {
 		b, err := s.st.Brief(r.Context(), BriefQuery{Scope: q.Get("scope"), Label: q.Get("label"), Decisions: fold == "decisions"})
 		if err != nil {
 			storeError(w, err)

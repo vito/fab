@@ -19,8 +19,8 @@ import (
 // A notification is context from the owner for work already underway. A
 // note is remembered, a steer redirects work; a notification does neither:
 // no factory event, no new turn, nothing waits on it. It stays with its
-// workstream, later rounds and replacement agents included, until it is
-// withdrawn or replaced.
+// workstream, later rounds and replacement agents included, until the work
+// is done or it is withdrawn or replaced.
 //
 // An agent gets it one of two ways. fab's decisions fold carries the active
 // ones, so it is in the opening task of agents spawned later. An agent
@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS notifications (
 	text         TEXT NOT NULL,
 	created_at   TEXT NOT NULL,
 	withdrawn_at TEXT,
-	replaced_by  INTEGER
+	replaced_by  INTEGER,
+	finished     INTEGER NOT NULL DEFAULT 0 -- it ended with the work
 );
 CREATE INDEX IF NOT EXISTS notifications_ws ON notifications (ws, id);
 CREATE TABLE IF NOT EXISTS notification_deliveries (
@@ -61,6 +62,7 @@ type Notification struct {
 	CreatedAt   time.Time              `json:"createdAt"`
 	WithdrawnAt *time.Time             `json:"withdrawnAt,omitempty"`
 	ReplacedBy  int64                  `json:"replacedBy,omitempty"`
+	Finished    bool                   `json:"finished,omitempty"` // withdrawn because the work was done
 	Deliveries  []NotificationDelivery `json:"deliveries"`
 }
 
@@ -203,9 +205,26 @@ func withdrawNotification(ctx context.Context, tx *sql.Tx, ws string, id, by int
 	return nil
 }
 
+// endNotifications ends ws's active notifications when a step finishes the
+// work, so old advice can't reach what a later steer reopens. While a
+// reporter still writes they are kept for it, so a step that reopens the
+// work ends them too, except any given since that step was asked for.
+func endNotifications(ctx context.Context, tx *sql.Tx, ev Event, prev, state State) error {
+	phase, before := state.Phase(), now()
+	if finished(ev.WS, phase, state) == "" {
+		if prev.Phase() != "done" || phase == "done" {
+			return nil
+		}
+		before = ev.At.UTC().Format(timeFormat)
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE notifications SET withdrawn_at = ?, finished = 1
+		WHERE ws = ? AND withdrawn_at IS NULL AND created_at <= ?`, now(), ev.WS, before)
+	return err
+}
+
 // Notifications are ws's, newest first, with the agents that have them.
 func (s *Store) Notifications(ctx context.Context, ws string) ([]Notification, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT n.id, n.text, n.created_at, n.withdrawn_at, coalesce(n.replaced_by, 0),
+	rows, err := s.db.QueryContext(ctx, `SELECT n.id, n.text, n.created_at, n.withdrawn_at, coalesce(n.replaced_by, 0), n.finished,
 			d.handle, d.ref, d.delivered_at, coalesce(a.role, ''), coalesce(a.name, '')
 		FROM notifications n
 		LEFT JOIN notification_deliveries d ON d.notification = n.id AND d.withdrawal = 0 AND d.delivered_at IS NOT NULL
@@ -221,7 +240,7 @@ func (s *Store) Notifications(ctx context.Context, ws string) ([]Notification, e
 		var d NotificationDelivery
 		var created string
 		var withdrawn, handle, ref, at sql.NullString
-		if err := rows.Scan(&n.ID, &n.Text, &created, &withdrawn, &n.ReplacedBy, &handle, &ref, &at, &d.Role, &d.Name); err != nil {
+		if err := rows.Scan(&n.ID, &n.Text, &created, &withdrawn, &n.ReplacedBy, &n.Finished, &handle, &ref, &at, &d.Role, &d.Name); err != nil {
 			return nil, err
 		}
 		if len(out) == 0 || out[len(out)-1].ID != n.ID {
@@ -248,9 +267,17 @@ func notificationBlock(id int64, text string) string {
 var notificationMark = regexp.MustCompile(`<owner-notification id="(\d+)">`)
 
 // OpeningNotifications is what an agent spawned for ws now should start
-// with: its active notifications, "" for none.
-func (s *Store) OpeningNotifications(ctx context.Context, ws string) (string, error) {
-	all, err := s.Notifications(ctx, strings.Trim(ws, "/"))
+// with: its active notifications, "" for none. Once the work is done, that
+// is only a reporter: a builder spawned from there is for reopened work,
+// and the step spawning it ends them (endNotifications).
+func (s *Store) OpeningNotifications(ctx context.Context, ws string, reporter bool) (string, error) {
+	ws = strings.Trim(ws, "/")
+	if !reporter {
+		if done, err := s.count(ctx, `SELECT count(*) FROM workstreams WHERE id = ? AND phase = 'done'`, ws); err != nil || done > 0 {
+			return "", err
+		}
+	}
+	all, err := s.Notifications(ctx, ws)
 	if err != nil {
 		return "", err
 	}
@@ -288,11 +315,12 @@ func notificationMessage(owed []owedNotification) string {
 }
 
 // owedNotifications are what handle, an agent of ws, has yet to be told,
-// and the message still carrying some of it, if one is on its way.
-func (s *Store) owedNotifications(ctx context.Context, ws, handle string) (owed []owedNotification, ref string, err error) {
-	err = s.db.QueryRowContext(ctx, `SELECT ref FROM notification_deliveries WHERE handle = ? AND delivered_at IS NULL LIMIT 1`, handle).Scan(&ref)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, "", err
+// and the messages on their way to it. What one of those carries isn't
+// owed, but that it no longer applies is.
+func (s *Store) owedNotifications(ctx context.Context, ws, handle string) (owed []owedNotification, pending []string, err error) {
+	pending, err = s.strings(ctx, `SELECT DISTINCT ref FROM notification_deliveries WHERE handle = ? AND delivered_at IS NULL`, handle)
+	if err != nil {
+		return nil, nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, text, withdrawn_at IS NOT NULL FROM notifications n
 		WHERE ws = ?1 AND iif(withdrawn_at IS NULL,
@@ -301,17 +329,17 @@ func (s *Store) owedNotifications(ctx context.Context, ws, handle string) (owed 
 				AND NOT EXISTS (SELECT 1 FROM notification_deliveries d WHERE d.notification = n.id AND d.handle = ?2 AND d.withdrawal = 1))
 		ORDER BY id`, ws, handle)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var o owedNotification
 		if err := rows.Scan(&o.id, &o.text, &o.withdrawal); err != nil {
-			return nil, "", err
+			return nil, nil, err
 		}
 		owed = append(owed, o)
 	}
-	return owed, ref, rows.Err()
+	return owed, pending, rows.Err()
 }
 
 // notificationsSent records the message carrying owed to handle.
@@ -441,11 +469,14 @@ func (r *Runner) WithdrawNotification(ctx context.Context, id int64) error {
 }
 
 // notifyAgent is kept in memory only: losing it costs a second look at the
-// agent, never a delivery record.
+// agent, never a delivery record. notifyMu guards it, except read, which is
+// the look's own.
 type notifyAgent struct {
-	busy   bool
-	read   bool // its opening task was read for notifications
-	refuse bool // its engine has no passive send
+	looking bool            // one look at a time
+	again   bool            // something may have changed during it
+	waiting map[string]bool // messages whose outcome is awaited
+	refuse  bool            // its engine has no passive send
+	read    bool            // its opening task was read for notifications
 }
 
 // deliverNotifications has each agent that may be owed a notification
@@ -468,74 +499,119 @@ func (r *Runner) deliverNotifications() {
 	for _, a := range agents {
 		st := r.notifying[a.Handle]
 		if st == nil {
-			st = &notifyAgent{}
+			st = &notifyAgent{waiting: map[string]bool{}}
 			r.notifying[a.Handle] = st
 		}
-		if st.busy {
+		if st.looking {
+			st.again = true
 			continue
 		}
-		st.busy = true
+		st.looking = true
 		go func() {
-			err := r.notifyAgent(r.ctx, a, st)
-			if err != nil && r.ctx.Err() == nil {
-				log.Printf("notify %s %s: %v", a.WS, a.Handle, err)
+			for again := true; again; {
+				if err := r.notifyAgent(r.ctx, a, st); err != nil && r.ctx.Err() == nil {
+					log.Printf("notify %s %s: %v", a.WS, a.Handle, err)
+				}
+				r.notifyMu.Lock()
+				again, st.again = st.again && r.ctx.Err() == nil, false
+				st.looking = again
+				r.notifyMu.Unlock()
 			}
-			r.notifyMu.Lock()
-			st.busy = false
-			r.notifyMu.Unlock()
 		}()
 	}
 }
 
 // notifyAgent brings one agent up to date as far as it can without waking
-// it. Only its goroutine touches st meanwhile.
+// it. It doesn't wait for a message to be delivered: that can take a long
+// tool call, and a correction made meanwhile has to join the same model
+// step, which takes every message sent before it.
 func (r *Runner) notifyAgent(ctx context.Context, a AgentRow, st *notifyAgent) error {
-	for {
-		owed, ref, err := r.Store.owedNotifications(ctx, a.WS, a.Handle)
-		if err != nil {
+	if !st.read {
+		if read, err := r.readNotifications(ctx, a); err != nil || !read {
 			return err
 		}
-		if ref != "" {
-			// Its turn may be in a long tool call: hold no lock.
-			delivery, err := r.Agents.Delivery(ctx, a.Handle, ref)
-			var gone GraphQLErrors
-			if err != nil && !errors.As(err, &gone) {
-				return err // the message may still be there; ask again
-			}
-			delivered := delivery == "STEERED"
-			if err == nil && !delivered && delivery != "EXPIRED" {
-				return fmt.Errorf("message %s: unexpected delivery %q", ref, delivery)
-			}
-			if err := r.Store.notificationsSettled(ctx, a, ref, delivered); err != nil {
-				return err
-			}
-			r.publish()
-			if !delivered {
-				return nil // owed again; the next poll retries if it still runs
-			}
-			continue
-		}
-		if !st.read {
-			if read, err := r.readNotifications(ctx, a); err != nil || !read {
-				return err
-			}
-			st.read = true
-			continue
-		}
-		if len(owed) == 0 || st.refuse {
-			return nil
-		}
-		if sent, err := r.sendNotifications(ctx, a, owed); err != nil {
-			if errors.Is(err, errNoPassiveSend) {
-				st.refuse = true
-			} else {
-				st.read = false // it may have been accepted: look before repeating it
-			}
+		st.read = true
+	}
+	owed, pending, err := r.Store.owedNotifications(ctx, a.WS, a.Handle)
+	if err != nil {
+		return err
+	}
+	for _, ref := range pending {
+		r.awaitNotification(a, st, ref)
+	}
+	if len(owed) == 0 || len(r.notifyRefused([]AgentRow{a})) > 0 {
+		return nil
+	}
+	ref, err := r.sendNotifications(ctx, a, owed)
+	switch {
+	case errors.Is(err, errNoPassiveSend):
+		r.notifyMu.Lock()
+		st.refuse = true
+		r.notifyMu.Unlock()
+		// Nothing else tells an open page.
+		if err := r.Store.AddFeed(ctx, a.WS, "notification.refused", map[string]string{"handle": a.Handle, "role": a.Role, "name": a.Name}); err != nil {
 			return err
-		} else if !sent {
-			return nil
+		}
+		r.publish()
+		return errNoPassiveSend
+	case err != nil:
+		st.read = false // it may have been accepted: look before repeating it
+		return err
+	case ref != "":
+		r.awaitNotification(a, st, ref)
+	}
+	return nil
+}
+
+// notifyRefused are the agents whose engine is known to have no passive
+// send: nothing reaches them mid-turn.
+func (r *Runner) notifyRefused(agents []AgentRow) []string {
+	r.notifyMu.Lock()
+	defer r.notifyMu.Unlock()
+	out := []string{}
+	for _, a := range agents {
+		if st := r.notifying[a.Handle]; st != nil && st.refuse {
+			out = append(out, a.Handle)
 		}
 	}
+	return out
+}
+
+// awaitNotification has what becomes of the message ref recorded.
+func (r *Runner) awaitNotification(a AgentRow, st *notifyAgent, ref string) {
+	r.notifyMu.Lock()
+	defer r.notifyMu.Unlock()
+	if st.waiting[ref] {
+		return
+	}
+	st.waiting[ref] = true
+	go func() {
+		if err := r.settleNotification(r.ctx, a, ref); err != nil && r.ctx.Err() == nil {
+			log.Printf("notify %s %s: %v", a.WS, a.Handle, err)
+		}
+		r.notifyMu.Lock()
+		delete(st.waiting, ref)
+		r.notifyMu.Unlock()
+	}()
+}
+
+func (r *Runner) settleNotification(ctx context.Context, a AgentRow, ref string) error {
+	delivery, err := r.Agents.Delivery(ctx, a.Handle, ref)
+	var gone GraphQLErrors
+	if err != nil && !errors.As(err, &gone) {
+		return err // the message may still be there; the next poll asks again
+	}
+	delivered := delivery == "STEERED"
+	if err == nil && !delivered && delivery != "EXPIRED" {
+		return fmt.Errorf("message %s: unexpected delivery %q", ref, delivery)
+	}
+	// Once expired, its contents are owed again: the next poll retries if
+	// the agent still runs.
+	if err := r.Store.notificationsSettled(ctx, a, ref, delivered); err != nil {
+		return err
+	}
+	r.publish()
+	return nil
 }
 
 // readNotifications records those already in a's messages, as its opening
@@ -571,30 +647,31 @@ func (r *Runner) readNotifications(ctx context.Context, a AgentRow) (bool, error
 
 // sendNotifications offers owed to a, if it is mid-turn. The engine, not
 // the state read here, guarantees a turn that ends first isn't extended.
-func (r *Runner) sendNotifications(ctx context.Context, a AgentRow, owed []owedNotification) (bool, error) {
+// It returns the message's ref, "" if none was sent.
+func (r *Runner) sendNotifications(ctx context.Context, a AgentRow, owed []owedNotification) (string, error) {
 	use := r.sessionLock(a.WS)
 	if !use.TryRLock() {
-		return false, nil
+		return "", nil
 	}
 	defer use.RUnlock()
 	if r.canMessage(ctx, a.WS) != nil {
-		return false, nil
+		return "", nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	ctx, err := r.agentOperation(ctx, a.Handle)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	state, err := r.Agents.State(ctx, a.Handle)
 	if err != nil || state != "RUNNING" && state != "WAITING_INPUT" {
-		return false, err
+		return "", err
 	}
 	ref, err := r.Agents.SendPassive(ctx, a.Handle, notificationMessage(owed))
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	return true, r.Store.notificationsSent(ctx, a.Handle, ref, owed)
+	return ref, r.Store.notificationsSent(ctx, a.Handle, ref, owed)
 }
 
 // notify records a notification for the selected workstreams:

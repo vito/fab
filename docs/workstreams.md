@@ -121,11 +121,12 @@ TASK doesn't start automatically.
   changes no brief, phase or review, and wakes nobody. Running agents get it
   with their next model step; reviewers, reporters and replacement builders
   start with it. It lasts until the work is done, so withdraw or replace it
-  once it stops being true: agents that have it are told. The workstream
-  lists which agents have it. Nothing waits for that, so an agent on its
-  last step may finish without it. To tell several workstreams at once, use
-  **Notify…** on the factory floor. Reaching agents mid-turn needs a Dagger
-  build with passive sends; on v1.0.0, only agents started later get it.
+  once it stops being true: agents that have it are told. Reopening finished
+  work doesn't bring it back. The workstream lists which agents have it.
+  Nothing waits for that, so an agent on its last step may finish without
+  it. To tell several workstreams at once, use **Notify…** on the factory
+  floor. Reaching agents mid-turn needs a Dagger build with passive sends;
+  on v1.0.0, only agents started later get it.
 - **A note** is for later work. Agents already running aren't told.
 - **Message an agent** for a correction to that agent alone. Pausing doesn't
   undo actions. A paused agent can queue messages; resume it to continue.

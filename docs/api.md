@@ -29,8 +29,9 @@ curl -fsS "$api/brief?scope=fab&fold=decisions"
 - `GET /scopes` lists the tree with counts. `GET /notes?scope=fab` lists
   the subtree with blocking relationships and leverage. `GET /notes/{id}`
   reads one note. `GET /brief` returns plain text. Omit `fold=decisions`
-  for the full scoped brief. Either leads with the workstream's active
-  notifications; `fold=notifications` returns only those.
+  for the full scoped brief. The decisions lead with the workstream's active
+  notifications, for the agents it starts; `fold=notifications` returns only
+  those.
 - `POST /workstreams` creates work (201, `workstream`), e.g. the following
   body. `base` defaults to `main`. Pick an available path or the TASK to
   adopt. Optional `stages` lists those to run, by default
@@ -85,7 +86,9 @@ curl -fsS "$api/brief?scope=fab&fold=decisions"
   finished a 409, recording nothing. Add `"replaces":<id>` to supersede an
   active one of a single workstream, or `POST /notifications/{id}/withdraw`.
   `GET /workstreams/{ws}` returns `notifications` newest first; `deliveries`
-  are the agents that have it in their context.
+  are the agents that have it in their context. One that ended with the work
+  is `finished`. `notifyRefused` lists agents whose Dagger can't add to a
+  turn underway.
 - `POST /notes/{id}/answer` or `POST /questions/{id}/answer` with
   `{"answer":"…"}` answers a QUESTION note or factory question respectively.
   Use `GET /questions?open=1` for factory IDs. `GET /prompts` lists engine
