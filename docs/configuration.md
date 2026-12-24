@@ -43,10 +43,24 @@ paths to check, even if all three use the same `gh` login:
 ## Select models and repository tools
 
 Configure provider credentials in the service user's Dagger environment.
-The model catalogue isn't a list of authorized models. A workstream keeps
-its selection for all agents, including reviewers and the reporter. Without
-an override, Dagger supplies the default. A chief without an explicit model
-uses the current default on each new turn.
+The model catalogue isn't a list of authorized models.
+
+**Settings** holds the default model and effort for each kind of agent:
+
+| Setting | Agents |
+| --- | --- |
+| Build | The builder and any replacement, including a private report it writes |
+| Gate | Every finder and the editor |
+| Report | The reporter, also on routes without Deliver |
+
+Start shows what each stage will use, and you can override any of them. An
+override replaces the whole choice: model, provider and effort. Anything unset
+is Dagger's default. A workstream keeps what it started with; changing a
+default only affects new ones. Edit a workstream's models from its header. A
+change needs that stage's agents idle, so Gate can change while the builder works.
+
+A chief without an explicit model uses Dagger's current default on each new
+turn, not these settings.
 
 Fab creates `$FAB_HOME/fab.toml` (`--config` to override, `fab-demo.toml`
 in the demo). Its `[environments]` maps stages to optional environments in
