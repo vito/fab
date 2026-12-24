@@ -157,7 +157,7 @@
 ["","oci-sha",["mcr.microsoft.com/playwright:v1.59.1-noble"],"sha256:b0ab6f3cb99aa7803adbc14d9027ec1785fc6e433b97e134e0f8fe61683b6b53"]
 ["","oci-sha",["registry.dagger.io/engine:v1.0.0-beta.30"],"sha256:e221f7466d7effeb8b43d7e1b7a0f7882bfcf8395cdd41801e8888677599bf2a"]
 ["","oci-sha",["registry.dagger.io/engine:v1.0.0-beta.32"],"sha256:ac2122a679df84de06ab841a92a4255580e6b1262538a8b684b3087b4c483ee3"]
-["","oci-sha",["registry.dagger.io/engine:v1.0.0-beta.33"],"sha256:8a06c8ce9be6a1773ec97b0f6a29f512b76b72229a9800b10767c93d75c0fb65"]
+["","oci-sha",["registry.dagger.io/engine:v1.0.0"],"sha256:9d95178c4495e08fa68a55cab610ff35a855cca13a19c3a77f3628c2ceb96da9"]
 ["","vanity-url",["https://dagger.io/go"],"https://github.com/dagger/go"]
 ["","vanity-url",["https://dagger.io/js/playwright"],"https://github.com/dagger/playwright"]
 ["","vanity-url",["https://dagger.io/sdk/dang"],"https://github.com/dagger/dang-sdk"]
