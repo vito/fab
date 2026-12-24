@@ -30,7 +30,7 @@ func demoProviders() []catwalk.Provider {
 	levels := []string{"low", "medium", "high"}
 	return []catwalk.Provider{
 		provider(catwalk.InferenceProviderAnthropic, "Anthropic",
-			model("claude-opus-4-6", "Claude Opus 4.6", levels...),
+			model("claude-opus-4-6", "Claude Opus 4.6", "low", "medium", "high", "max"),
 			model("claude-sonnet-5", "Claude Sonnet 5", levels...)),
 		provider(catwalk.InferenceProviderOpenAI, "OpenAI",
 			model("gpt-5", "GPT-5", levels...),
