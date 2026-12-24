@@ -1354,12 +1354,18 @@ let ownerInstructions(initial: String!, updates: [String!]!, more: Boolean! = fa
   }
 }
 
+# The kick-back never reached the builder, so a retry replays it.
+let missedRepair(s: State!): Boolean! {
+  let pending = s.failure.pending ?? ""
+  pending == "kickback" or (s.round.repairGate != null and pending.hasPrefix("fab's review gate blocked "))
+}
+
 # Present corrections in submission order regardless of which Retry succeeds.
 let retryGuidance(s: State!, guidance: String!, replacement: Boolean! = false): String! {
   let parts: [String!]! = []
   let f = s.failure ?? Failure()
   let answers = retryCorrections(s, guidance)
-  if (f.pending == "kickback" or (s.round.repairGate != null and f.pending.hasPrefix("fab's review gate blocked "))) {
+  if (missedRepair(s)) {
     # A replacement already gets the assignment from builderTask.
     if (!replacement) { parts += [kickBackMessage(forRetry(s), s.ownerRepair.guidance ?? "", !answers.isEmpty)] }
   } else if (f.pending.trimSpace != "") {
@@ -1491,6 +1497,11 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
   } else {
     `Your workspace is ${checkoutRepoSlug} at the head of ${w.base} (detached HEAD).`
   }
+  let g = s.lastGate
+  # A replacement inherits the build's assignment, even after partial answers.
+  let inherited = !kickback and g != null and s.round.repairGate == g.round
+  # The kick-back below says how to submit.
+  let repairing = kickback or inherited
   let parts = [
     `You are the builder for fab workstream "${w.wsid}": ${w.title}`,
     "",
@@ -1516,19 +1527,17 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     "- For behavior changes, identify the main observable guarantee the owner relies on and try to disprove it before handoff. Exercise the most plausible nearby case that could break it, not just the supplied example. Verify the result where the caller or user consumes it.",
     "  Would this check fail if the specific fault you're guarding against were still present? If so, an existing check is enough. A preview, mock or intermediate success alone doesn't prove the final result. For bug fixes, show failure before and success after where feasible.",
     if (continuing) { "- Never push to " + w.base + "." } else { "- Commit in focused commits, and push your branches; push nowhere else, never to " + w.base + "." },
-    if (continuing) { remainingWork(s) } else if (!activeSeeded.isEmpty) { "- Follow the push rule listed for each tracked PR above. A workstream delivers one PR or one linear stack (no parallel PRs or branching trees — put independent PRs in separate workstreams). To extend or insert a prerequisite PR into the stack, push a new branch (e.g. fab/" + w.wsid + "/<slug>) to " + checkoutRepoSlug + " and call openPullRequest(branch, base, title, body) (plus updatePullRequest(pr, base:) in the same turn when inserting below an existing PR)." } else { "- A workstream delivers one PR or one linear stack (never parallel PRs off " + w.base + " or branching trees — independent PRs belong in separate workstreams). By default it is one pull request, on " + defaultBranch(s) + ". When the brief asks for a stack of pull requests, build one linear chain bottom first (e.g. fab/" + w.wsid + "/<slug> for each layer), each based on the one below (layer 1 on " + w.base + "), each a coherent change that builds and passes its checks on its own. Push every layer with push(branch: ...). If the brief is unclear about the shape, make one pull request." },
-    "- Push and open a real draft with openPullRequest as soon as a coherent change is worth sharing, before all checks pass. Continue checks and repairs on that PR. No placeholders or push per commit.",
+    if (continuing) { remainingWork(s) } else if (!activeSeeded.isEmpty) { "- Follow the push rule listed for each tracked PR above. A workstream delivers one PR or one linear stack (no parallel PRs or branching trees — put independent PRs in separate workstreams). To extend or insert a prerequisite PR into the stack, push a new branch (e.g. fab/" + w.wsid + "/<slug>) to " + checkoutRepoSlug + " and call openPullRequest(branch, base, title, body) (plus updatePullRequest(pr, base:) in the same turn when inserting below an existing PR)." } else { "- A workstream delivers one PR or one linear stack (never parallel PRs off " + w.base + " or branching trees — independent PRs belong in separate workstreams). By default it is one pull request, on " + defaultBranch(s) + ". When the brief asks for a stack of pull requests, build one linear chain bottom first (e.g. fab/" + w.wsid + "/<slug> for each layer), each based on the one below (layer 1 on " + w.base + "), each a coherent change that builds and passes its tests on its own. Push every layer with push(branch: ...). If the brief is unclear about the shape, make one pull request." },
+    "- Push and open a real draft with openPullRequest as soon as a coherent change is worth sharing, even if you are still testing. Keep testing and repairing on that PR. No placeholders or push per commit.",
     "- PR tools act immediately. Only update or close when requested; omission preserves PRs. Only the owner merges.",
     "- Describe the work itself in titles and bodies (what changes and why, how verified, what to look at); never quote the brief or mention fab. If revising a managed PR's body, keep published image URLs from gh pr view --json body when temporary files are missing, and omit the footer between fab:footer:start and fab:footer:end markers.",
     "- If you took screenshots during your dev/QA loop, include the relevant ones in the pull request: reference each in its body as a Markdown image by its path in your workspace (e.g. ![after](tmp/after.png)), and fab attaches it scoped to that PR.",
-    submitGuide(s),
+  ] + (if (repairing) { [] } else { [submitGuide(s)] }) + [
     "Use writeNote() for lasting knowledge and work. Decisions guide you; they aren't assignments. For distinct intended work record or update a TASK in its own product/repo's home scope (not this workstream's own TASK, which fab keeps). Keep context strictly opt-in: omit by default, and use it only for non-blocking cross-scope paths whose direct decisions or results the work genuinely needs. File each QUESTION under the TASK it concerns, e.g. a relative slug here. Use blocking: true only if the task waits for it. Give each useful output its own RESULT path under the TASK; revise it for corrections.",
     "Before writing or revising a TASK, could a fresh builder follow its text literally and miss a decision? Preserve owner edits, findings, why, agreed design and exclusions, exact wording, examples and checks that matter. Label recommendations and open choices; replace stale guidance.",
     "Don't guess at owner decisions. If this build needs one, even during review repairs, call writeNote(id: <relative slug>, kind: QUESTION, text: ..., blocking: true, options: [...], recommended: <one option>) directly under this workstream's TASK. Reply briefly and end the turn without pushing or calling delivery tools. Work resumes with the answer.",
   ]
-  let g = s.lastGate
-  # A replacement inherits the build's assignment, even after partial answers.
-  if (!kickback and g != null and s.round.repairGate == g.round) {
+  if (inherited) {
     parts += ["", kickBackMessage(s, s.ownerRepair.guidance ?? "", guidance != "")]
   } else if (!kickback and (resuming or s.lastBuild == null) and g != null) {
     parts += [
@@ -1609,9 +1618,13 @@ let routeGuide(s: State!): String! {
   next + " The owner may change these stages while you work; submit the same way."
 }
 
+# Every message that assigns PR work carries this once, so what it says about
+# hosted CI is there when the builder decides whether to submit.
 let submitGuide(s: State!): String! {
-  routeGuide(s) + "\n" + `Once the PR assignment is complete, call submit(assignment: "${assignmentID(s)}", report: ...) before replying. Explain the outcome, commits, checks (expected vs observed), verification limits and why no edit was needed if applicable. A denied required write is not completion: report the blocker instead. After a Retry or Steer, reassess and use only the latest assignment ID.`
+  routeGuide(s) + "\n" + hostedCIGuide + "\n" + `Once the PR assignment is complete, call submit(assignment: "${assignmentID(s)}", report: ...) before replying. Explain the outcome, commits, checks you ran (expected vs observed), verification limits and why no edit was needed if applicable. A denied required write is not completion: report the blocker instead. After a Retry or Steer, reassess and use only the latest assignment ID.`
 }
+
+let hostedCIGuide: String! = "Don't look at hosted CI (GitHub checks) unless the owner's brief or a steer asks you to. Run the checks that cover your change yourself, then submit, even if CI is pending or red. Don't sleep or poll to wait for it. If asked to check CI, read it once and report what is still pending. Only if asked to wait for it or get it green, keep checking until it finishes before you submit; sleeping between reads is fine then."
 
 let privateFinishGuide(s: State!): String! {
   if (s.round.gate != 0 or s.lastGate != null or !s.prs.isEmpty) {
@@ -1636,8 +1649,9 @@ let retryMessage(s: State!, guidance: String!): String! {
     `The owner asked you to try again. What went wrong: ${why}`,
     privateFinishGuide(s),
     if (!mergedPrefix(s).isEmpty) { remainingWork(s) } else { "For repository changes, continue the work, commit and push your branches, call openPullRequest / updatePullRequest / closePullRequest if needed." },
-    submitGuide(s),
   ]
+  # A kick-back replayed in the guidance says how to submit.
+  if (!missedRepair(s)) { parts += [submitGuide(s)] }
   if (guidance != "") {
     parts += ["", guidance]
   }
