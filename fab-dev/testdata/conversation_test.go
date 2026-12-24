@@ -102,6 +102,66 @@ func TestSeedQuestions(t *testing.T) {
 	}
 }
 
+// Two compactions in one long turn with a follow-up, and one before the next
+// turn's first step, as Dagger reports them, through the normal projection.
+func TestSeedCompaction(t *testing.T) {
+	st, err := OpenStore("/tmp/fab.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	const summary = `{"role":"SUMMARY","content":[{"kind":"TEXT","text":"PRIVATE HANDOFF. Next, delete the staging export."}]}`
+	id := ""
+	for _, turn := range []struct {
+		input, history string
+		sends          []followup
+	}{
+		{"Which exports failed last week?", `[
+			{"role":"USER","content":[{"kind":"TEXT","text":"Which exports failed last week?"}]},
+			{"role":"ASSISTANT","compacted":true,"content":[
+				{"kind":"TEXT","text":"I'll start with the export notes."},
+				{"kind":"TOOL_CALL","callId":"a","toolName":"brief","arguments":"{\"scope\":\"atlas/export\"}"}]},
+			{"role":"USER","compacted":true,"content":[{"kind":"TOOL_RESULT","callId":"a","text":"Nightly exports feed billing."}]},
+			` + summary + `,
+			{"role":"ASSISTANT","compacted":true,"content":[
+				{"kind":"TOOL_CALL","callId":"b","toolName":"events","arguments":"{\"workstream\":\"atlas/export\"}"}]},
+			{"role":"USER","compacted":true,"content":[{"kind":"TOOL_RESULT","callId":"b","text":"Tuesday's run timed out."}]},
+			{"role":"USER","content":[{"kind":"TEXT","text":"Leave out the test accounts."}]},
+			{"role":"ASSISTANT","compacted":true,"content":[
+				{"kind":"TEXT","text":"Leaving those out."},
+				{"kind":"TOOL_CALL","callId":"c","toolName":"events","arguments":"{\"workstream\":\"atlas/billing\"}"}]},
+			{"role":"USER","compacted":true,"content":[{"kind":"TOOL_RESULT","callId":"c","text":"Friday's upload was refused."}]},
+			` + summary + `,
+			{"role":"ASSISTANT","content":[{"kind":"TEXT","text":"Two failed: Tuesday's run timed out and Friday's upload was refused."}]}
+		]`, []followup{{Text: "Leave out the test accounts."}}},
+		{"Has Friday's upload been retried?", `[
+			{"role":"USER","content":[{"kind":"TEXT","text":"Has Friday's upload been retried?"}]},
+			` + summary + `,
+			{"role":"ASSISTANT","content":[{"kind":"TEXT","text":"Yes, on Saturday morning."}]}
+		]`, nil},
+	} {
+		var messages []engineMessage
+		if err := json.Unmarshal([]byte(turn.history), &messages); err != nil {
+			t.Fatal(err)
+		}
+		if id, err = st.accept(t.Context(), id, turn.input, "", true); err != nil {
+			t.Fatal(err)
+		}
+		history, err := st.thread(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		x := history.latest()
+		x.State, x.Followups = "idle", turn.sends
+		if x.Output, err = (&engineTurn{input: turn.input}).project(messages, turn.sends); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.checkpoint(t.Context(), x); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // Installed only in the browser check's disposable build. DemoChief replies
 // with text, so save one synthetic engine turn through the normal projection
 // and store before starting the demo. No custom HTTP responses or routes.

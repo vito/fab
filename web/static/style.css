@@ -385,6 +385,8 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .chat-table tbody tr + tr { border-top: 1px solid var(--border-soft); }
 .chat-action { font-size: 14px; padding: 2px 0; overflow-wrap: anywhere; }
 .chat-action > .icon { color: var(--green); margin-right: 6px; }
+.chat-divider { display: flex; align-items: center; gap: 12px; margin: 12px 0; font-size: 12px; color: var(--fg-muted); }
+.chat-divider::before, .chat-divider::after { content: ''; flex: 1; border-top: 1px solid var(--border); }
 .chat-activity { margin: 4px 0 12px; font-size: 14px; }
 .chat-activity > summary { padding: 5px 0; font-weight: 500; text-wrap: balance; }
 .chat-activity > summary .errored { white-space: nowrap; }
