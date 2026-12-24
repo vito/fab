@@ -56,6 +56,73 @@ function activity(sparse = false) {
 
 test.use({ demo: { settle: '200ms' } });
 
+test('compactions in Usage and the transcript', async ({ browser, fab, screens }) => {
+  const page = await browser.newPage({ baseURL: fab, viewport: { width: 1100, height: 1000 } });
+  page.setDefaultTimeout(7000);
+  const report = activity();
+  const [long, short] = report.agents;
+  // Context climbs to 402k twice. The last summary has no reply after it yet.
+  const replies = (from, n) => Array.from({ length: n }, (_, i) => [900 + i * 40, from + Math.round(i * (400_600 - from) / (n - 1)), 0, 300 + i * 20]);
+  const first = replies(31_000, 14), second = replies(28_000, 9);
+  long.series = [...first, [309_000, 0, 0, 2812], ...second, null, [310_500, 0, 0, 3400]];
+  long.compactions = [14, 25];
+  const stream = report.streams[long.ws];
+  for (const g of [long.total, stream.total, stream.parts.builder]) g.compactions = 2;
+  await page.route('**/v1/token-usage/summary?**', route => route.fulfill({ json: report }));
+
+  await page.goto('/usage?window=all&ws=' + encodeURIComponent(long.ws));
+  const columns = page.locator('.usage-column');
+  const readout = page.locator('.usage-context');
+  await readout.filter({ hasText: '· 2 compactions' }).waitFor();
+  assert.match(await page.locator('.usage-stream').innerText(), /· 2 compactions/);
+  assert.match(await columns.first().getAttribute('aria-label'), /· 2 compactions/);
+  await columns.nth(1).hover();
+  await readout.filter({ hasText: '#2 ·' }).waitFor();
+  assert.doesNotMatch(await readout.innerText(), /compaction/);
+  await columns.first().click();
+  await page.locator('.usage-controls h2').filter({ hasText: '26 API calls' }).waitFor();
+  const marked = page.locator('.usage-column.compaction');
+  assert.equal(await marked.count(), 2);
+  await marked.first().hover();
+  await readout.filter({ hasText: '#15 · Compacted 402k → 29k · 2.8k summary' }).waitFor();
+  assert.deepEqual(await page.locator('.usage-metrics strong').allTextContents(), ['309,000', '0', '0', '2,812', '—']);
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: screens + '/usage-light.png' });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: screens + '/usage-dark.png' });
+  // Neither neighbour can say: one has no counters, the other isn't there.
+  await marked.last().hover();
+  await readout.filter({ hasText: '#26 · Compacted · 3.4k summary' }).waitFor();
+  await page.goto(`/usage?window=all&ws=${encodeURIComponent(short.ws)}&agent=${short.key}`);
+  await columns.first().waitFor();
+  assert.equal(await marked.count(), 0);
+  assert.doesNotMatch(await page.locator('.usage-chart').innerText(), /ompact/);
+
+  // The transcript keeps both sides of a compaction, and folds its summary.
+  const res = await page.request.post('/v1/workstreams', { data: { path: 'atlas/compact', title: 'Compact', repo: 'sample/atlas' } });
+  assert.ok(res.ok(), await res.text());
+  const text = (role, text, output = 0) => ({ role, text, blocks: [{ kind: 'TEXT', text }], tokenUsage: { inputTokens: 0, outputTokens: output, cachedTokenReads: 0, totalTokens: output } });
+  await page.route('**/v1/agents/*', async route => {
+    const detail = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...detail, messages: [text('USER', 'Export orders as CSV.'), text('ASSISTANT', 'Reading the exporter.', 40),
+      text('SUMMARY', 'Goal: export orders as CSV.\nDone: the writer. Next: quote commas.', 2812), text('ASSISTANT', 'Quoting commas next.', 30)] } });
+  });
+  await page.goto('/ws/atlas/compact');
+  await page.locator('[data-transcript]').first().click();
+  const summary = page.locator('.messages > :nth-child(3)');
+  await summary.getByText('Compacted · 2.8k token summary').waitFor();
+  assert.equal(await page.locator('.messages .msg').count(), 3);
+  assert.equal(await page.getByText('Next: quote commas').isVisible(), false);
+  await summary.locator('summary').click();
+  await page.getByText('Next: quote commas').waitFor();
+  await page.locator('.messages').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: screens + '/transcript-dark.png' });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: screens + '/transcript-light.png' });
+});
+
 test('token rankings and individual gate rounds', async ({ browser, fab }) => {
   // Exercise both inputs on the same chart, independent of viewport size.
   const page = await browser.newPage({ baseURL: fab, hasTouch: true });
