@@ -39,9 +39,15 @@ test('Notify reaches the running builder and a later reviewer, and only that', a
   const notify = box.getByRole('button', { name: 'Notify' });
   await expect(notify).toBeDisabled();
   await box.locator('input').fill(heard);
-  await notify.click();
+  await page.route('**/v1/notifications', async route => {
+    await new Promise(done => setTimeout(done, 500));
+    await route.continue();
+  });
+  await notify.dblclick();
   await box.getByText('Notification recorded.').waitFor();
   await expect(box.locator('input')).toHaveValue('');
+  await page.unroute('**/v1/notifications');
+  assert.equal((await detail(page, ws)).notifications.length, 1, 'a double-click records one');
 
   const active = page.locator('.notices > div > [data-notification]');
   await expect(active).toHaveCount(1);
@@ -85,6 +91,40 @@ test('Notify reaches the running builder and a later reviewer, and only that', a
   await box.locator('input').fill('Another');
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await shots(page, screens, 'phone');
+});
+
+test('an open page follows what others record, and says who is out of reach', async ({ browser, fab }) => {
+  const page = await browser.newPage({ baseURL: fab });
+  page.setDefaultTimeout(15000);
+  const ws = 'atlas/export';
+  await start(page, ws);
+  await page.goto(`/ws/${ws}`);
+  await page.locator('.live.up').waitFor();
+  await page.locator('.agent-toggle').waitFor();
+  const active = page.locator('.notices > div > [data-notification]');
+
+  // Well before the page's own refresh, 30s after it loads.
+  const soon = { timeout: 10000 };
+  const sent = await page.request.post('/v1/notifications', { data: { workstreams: [ws], text: heard } });
+  assert.equal(sent.status(), 201);
+  await expect(active.locator('.hint')).toHaveText('In context: builder U1', soon);
+  const [{ id }] = (await sent.json()).notifications;
+  assert((await page.request.post(`/v1/notifications/${id}/withdraw`, { data: {} })).ok());
+  await page.locator('.notices summary', { hasText: '1 no longer active' }).waitFor(soon);
+
+  // As v1.0.0 answers, and as it is once the work is done.
+  await page.route(`**/v1/workstreams/${encodeURIComponent(ws)}`, async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    const [was] = json.notifications;
+    json.notifyRefused = json.agents.map(a => a.handle);
+    json.notifications = [{ ...was, id: 8, withdrawnAt: undefined, deliveries: [] }, { ...was, finished: true }];
+    await route.fulfill({ response, json });
+  });
+  await page.reload();
+  await expect(active.locator('.hint')).toHaveText('Can’t reach while running on this Dagger: builder U1');
+  await page.locator('.notices summary').click();
+  await expect(page.locator('.notices details .hint')).toHaveText('Ended with the work · In context: builder U1');
 });
 });
 

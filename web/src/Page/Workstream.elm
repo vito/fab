@@ -974,7 +974,7 @@ page shared model d =
                 [ Ui.when (d.ws.error /= "") (Ui.errorBanner d.ws.error)
                 , Ui.when (d.ws.phase /= "abandoned") (steerBox finished model)
                 , Html.map NotificationsMsg
-                    (Notifications.view { clock = shared.clock, agents = d.agents, finished = finished } d.notifications model.notifications)
+                    (Notifications.view { clock = shared.clock, agents = d.agents, refused = d.notifyRefused } d.notifications model.notifications)
                 , Html.map ResultMsg (Results.view model.results d st.report results)
                 , agentsSection shared model d
                 , activity shared model d
@@ -1615,10 +1615,11 @@ stepper w st =
         )
 
 
--- One draft, two verbs. Enter steers, as it always has.
+-- One draft, two verbs. Enter steers, as it always has. A draft on its way
+-- is sent once (a double-click); a new one needn't wait for it.
 sendInstruction : Model -> (String -> Int -> Cmd Msg) -> ( Model, Cmd Msg )
 sendInstruction model send =
-    if not (hasTarget model) || String.trim model.steer == "" then
+    if not (hasTarget model) || String.trim model.steer == "" || (model.steerStatus == Sending && not model.steerEditedSinceSend) then
         ( model, Cmd.none )
 
     else
@@ -2207,6 +2208,9 @@ story roles questions notices e =
 
         "notification.withdrawn" ->
             Just ( Icon.bell, "tone-muted", [ text "You withdrew a notification: ", notice "id" ] )
+
+        "notification.refused" ->
+            Just ( Icon.bell, "tone-muted", [ who (fieldStr "handle" d), text " can’t get notifications while it runs: its Dagger has no passive sends" ] )
 
         "agent.resumed" ->
             Just ( Icon.play, "tone-green", [ text "You resumed ", who (fieldStr "handle" d) ] )

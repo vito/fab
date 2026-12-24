@@ -85,8 +85,10 @@ isResult msg =
             False
 
 
-view : { clock : Clock, agents : List Api.Agent, finished : Bool } -> List Notification -> Model -> Html Msg
-view { clock, agents, finished } all model =
+{-| refused are the agents whose engine can't add to a turn underway.
+-}
+view : { clock : Clock, agents : List Api.Agent, refused : List String } -> List Notification -> Model -> Html Msg
+view { clock, agents, refused } all model =
     let
         ( active, past ) =
             List.partition (\n -> n.withdrawnAt == Nothing) all
@@ -105,25 +107,30 @@ view { clock, agents, finished } all model =
 
                 working =
                     List.filter (\ag -> List.member ag.state [ "RUNNING", "WAITING_INPUT" ] && not (List.member ag.handle got)) agents
+
+                ( unreachable, waiting ) =
+                    List.partition (\ag -> List.member ag.handle refused) working
             in
             [ if List.isEmpty got then
                 ""
 
               else
                 "In context: " ++ list (List.map (\d -> name d.handle (Api.role d)) n.deliveries)
-            , if List.isEmpty working || n.withdrawnAt /= Nothing then
+            , if List.isEmpty waiting || n.withdrawnAt /= Nothing then
                 ""
 
               else
-                "Waiting for a model step: " ++ list (List.map Api.role working)
-            , if not (List.isEmpty got && List.isEmpty working) then
+                "Waiting for a model step: " ++ list (List.map Api.role waiting)
+            , if List.isEmpty unreachable || n.withdrawnAt /= Nothing then
                 ""
 
-              else if n.withdrawnAt /= Nothing then
-                "No agent had it"
+              else
+                "Can’t reach while running on this Dagger: " ++ list (List.map Api.role unreachable)
+            , if n.withdrawnAt /= Nothing then
+                if List.isEmpty got then "No agent had it" else ""
 
-              else if finished then
-                "No agent ran again to get it"
+              else if not (List.isEmpty got && List.isEmpty working) then
+                ""
 
               else
                 "Agents get it when they next run"
@@ -137,6 +144,9 @@ view { clock, agents, finished } all model =
 
             else if n.replacedBy /= 0 then
                 "Replaced · "
+
+            else if n.finished then
+                "Ended with the work · "
 
             else
                 "Withdrawn · "
@@ -176,7 +186,7 @@ view { clock, agents, finished } all model =
 
         settled n =
             body n
-                [ Ui.when (not finished) (Ui.btn "ghost" [ class "btn-sm", onClick (Edit n.id n.text), disabled model.busy ] [ text "Replace" ])
+                [ Ui.btn "ghost" [ class "btn-sm", onClick (Edit n.id n.text), disabled model.busy ] [ text "Replace" ]
                 , Ui.btn "ghost" [ class "btn-sm", onClick (Withdraw n.id), disabled model.busy ] [ text "Withdraw" ]
                 ]
     in

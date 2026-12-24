@@ -1386,7 +1386,7 @@ viewNotify n =
             :: (case n.status of
                     Sent result ->
                         [ div [ class "composer", attribute "role" "status" ]
-                            [ div [] [ text ("Recorded for " ++ Ui.plural (List.length result.sent) "workstream" ++ ". Running agents get it with their next model step; each workstream shows who has it.") ]
+                            [ div [] [ text ("Recorded for " ++ Ui.plural (List.length result.sent) "workstream" ++ ". Each one’s page shows which agents have it.") ]
                             , Ui.when (not (List.isEmpty result.skipped))
                                 (div []
                                     (text "Skipped, already finished:"

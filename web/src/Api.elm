@@ -837,6 +837,7 @@ type alias WorkstreamDetail =
     , origin : String
     , steers : List String
     , notifications : List Notification
+    , notifyRefused : List String
     , resultsSince : Int
     , parents : List String
     , session : String
@@ -860,6 +861,7 @@ workstreamDetail =
         |> andMap (str "origin")
         |> andMap (strs "steers")
         |> andMap (opt "notifications" (D.list notification) [])
+        |> andMap (strs "notifyRefused")
         |> andMap (time "resultsSince")
         |> andMap (strs "parents")
         |> andMap (str "session")
@@ -885,7 +887,8 @@ steer id text =
 
 
 {-| Notification is context you gave a workstream, and the agents that have
-it. It is active until withdrawn or replaced (by another's id, else 0).
+it. It is active until withdrawn, replaced (by another's id, else 0) or
+finished with the work.
 -}
 type alias Notification =
     { id : Int
@@ -893,13 +896,14 @@ type alias Notification =
     , createdAt : Int
     , withdrawnAt : Maybe Int
     , replacedBy : Int
+    , finished : Bool
     , deliveries : List { handle : String, role : String, unit : String }
     }
 
 
 notification : Decoder Notification
 notification =
-    D.map6 Notification (int "id") (str "text") (time "createdAt") (maybeTime "withdrawnAt") (int "replacedBy")
+    D.map7 Notification (int "id") (str "text") (time "createdAt") (maybeTime "withdrawnAt") (int "replacedBy") (bool "finished")
         (opt "deliveries" (D.list (D.map3 (\handle r name -> { handle = handle, role = r, unit = name }) (str "handle") (str "role") (str "name"))) [])
 
 
