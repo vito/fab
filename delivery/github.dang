@@ -128,13 +128,17 @@ let existingFooter(body: String!): String! {
   "\n\n" + startMarker + rest[1]!.split(endMarker)[0]! + endMarker
 }
 
-# The live description with only fab's own section replaced or added.
+# The live description with only fab's own section replaced or added. That
+# section must be unmistakable: no markers, or one start before one end.
 let withFooter(p: Remote!, footer: String!): String! {
-  let old = existingFooter(p.body) rescue { err: Error! =>
+  let marked = startMarker + "\n" + footer + "\n" + endMarker
+  if (!p.body.contains(startMarker) and !p.body.contains(endMarker)) { return p.body + "\n\n" + marked }
+  let start = p.body.split(startMarker)
+  let end = p.body.split(endMarker)
+  if (start.length != 2 or end.length != 2 or !start[1]!.contains(endMarker)) {
     raise `Ambiguous footer markers on ${p.repo}#${p.number!}: leave one fab:footer:start and fab:footer:end pair, or none, then Retry.`
   }
-  let marked = startMarker + "\n" + footer + "\n" + endMarker
-  if (old == "") { p.body + "\n\n" + marked } else { p.body.replace(old.trimSpace, marked) }
+  start[0]! + marked + end[1]!
 }
 
 let run(c: Container!, script: String!): String! {

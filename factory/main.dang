@@ -271,8 +271,8 @@ type Factory {
     tip may move. Update managed footers without changing human text. Mark
     eligible drafts ready on PASS or explicit override. Wait only for owned
     merges. A retarget because the PR below merged, or an adopted PR without
-    a review -> gate. Another head or target -> "failed" question offering
-    to review what it shows; its first option goes to gate.
+    a review -> gate. Another head or target -> failed, with a "changed"
+    question. Only its first option, verbatim, accepts what it shows -> gate.
   - tick in intake: retries the builder's spawn (a `created` step that
     errored left the workstream in intake with none).
   - a kick-back (gate BLOCK, or the owner's "kick back once more") to a
@@ -992,19 +992,22 @@ type Factory {
     let next = if (s.publishing) { publishNext(s, activeOpenPulls(s), prov, gh) } else { null }
     if (next != null) { return next }
     let live = readPulls(s, gh) rescue { err: Error! => return Observed(pollError: plain(err.message)) }
-    publishNext(s, live, prov, gh) ?? Observed(pollError: "could not confirm the pull requests before publishing; nothing was written, and the next tick reads them again")
+    publishNext(s, live, prov, gh) ?? Observed(pollError: "the pull requests changed while fab was about to publish; nothing was written")
   }
 
   # The next publication effect on this inventory, or none left. Null if
-  # its PR, or one below it, could not be confirmed as the inventory has it.
+  # its PR, or one below it, is no longer as the inventory has it.
   let publishNext(s: State!, live: [Pull!]!, prov: Provenance!, gh: Container): Observed {
     if (publicationDrift(s, live) != null or live.any { p => p.state == "CLOSED" }) { return Observed(pulls: live) }
     let view = withPulls(s, live)
     let open = orderedActivePulls(view)
     let gate = s.lastGate
     let written(raw: String!, done: Boolean!): Observed {
-      if (raw == "") { return null }
-      let after: Pull! = JSON.decode(raw)
+      let effect: Effect! = JSON.decode(raw)
+      # GitHub couldn't be read, and nothing was written: look again.
+      if (effect.unread != "") { return Observed(pollError: plain(effect.unread)) }
+      let after = effect.pr
+      if (after == null) { return null }
       if (done) {
         after.lastSyncedRound = s.round.gate
         after.lastSyncedHead = after.head

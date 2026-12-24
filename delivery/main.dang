@@ -336,44 +336,41 @@ type Delivery {
   }
 
   # Publication effects on the last PR of a chain, given with the PRs below
-  # it. Each returns the PR as it is afterwards, and writes nothing if that
-  # is already so. "" means nothing was written because the PR could not be
-  # confirmed as reviewed: it changed, or GitHub could not be read.
+  # it. Each returns {pr}: the PR as it is afterwards, writing nothing if
+  # that is already so. No write and a null pr means it is no longer the
+  # reviewed PR; `unread` instead says why GitHub could not be read.
   refreshFooter(chain: String!, footer: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let prs: [Remote!]! = JSON.decode(chain)
     let p = prs.takeLast[0]!
     let c = cli.withEnvVariable("NUM", toString(p.number!))
-    let actor = currentActor(c) rescue { err: Error! => return unconfirmed(err.message) }
-    let live = stillReviewed(c, prs) rescue { err: Error! => return unconfirmed(err.message) }
-    if (live == null) { return "" }
-    if (withFooter(live, footer) == live.body) { return JSON.encode(live) }
+    let actor = currentActor(c) rescue { err: Error! => return JSON.encode({{unread: err.message}}) }
+    let live = stillReviewed(c, prs) rescue { err: Error! => return JSON.encode({{unread: err.message}}) }
+    if (live == null) { return effect(null) }
+    if (withFooter(live, footer) == live.body) { return effect(live) }
     let current = approved(c, prs, live, actor, "refresh footer")
-    if (current == null) { return "" }
+    if (current == null) { return effect(null) }
     let result = settle(c.withNewFile("/body", withFooter(current, footer)), p, "gh pr edit \"$NUM\" --repo \"$REPO\" --body-file /body")
     if (!result.live.body.contains(footer)) { raise (if (result.error == "") { "GitHub did not confirm the footer" } else { result.error }) }
-    JSON.encode(result.live)
+    effect(result.live)
   }
 
   markReady(chain: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let prs: [Remote!]! = JSON.decode(chain)
     let p = prs.takeLast[0]!
     let c = cli.withEnvVariable("NUM", toString(p.number!))
-    let actor = currentActor(c) rescue { err: Error! => return unconfirmed(err.message) }
-    let live = stillReviewed(c, prs) rescue { err: Error! => return unconfirmed(err.message) }
-    if (live == null) { return "" }
-    if (!live.draft) { return JSON.encode(live) }
+    let actor = currentActor(c) rescue { err: Error! => return JSON.encode({{unread: err.message}}) }
+    let live = stillReviewed(c, prs) rescue { err: Error! => return JSON.encode({{unread: err.message}}) }
+    if (live == null) { return effect(null) }
+    if (!live.draft) { return effect(live) }
     let current = approved(c, prs, live, actor, "mark ready")
-    if (current == null) { return "" }
-    if (!current.draft) { return JSON.encode(current) }
+    if (current == null) { return effect(null) }
+    if (!current.draft) { return effect(current) }
     let result = settle(c, p, "gh pr ready \"$NUM\" --repo \"$REPO\"")
     if (result.live.draft) { raise (if (result.error == "") { "GitHub did not confirm ready" } else { result.error }) }
-    JSON.encode(result.live)
+    effect(result.live)
   }
 
-  let unconfirmed(why: String!): String! {
-    print(why)
-    ""
-  }
+  let effect(pr: Remote): String! { JSON.encode({{pr}}) }
 
   # The PR to write to. Waiting for approval takes time in which someone
   # may edit or push, so read it again after one.

@@ -194,8 +194,9 @@ type Question {
   """
   qid: String! @JSON.field(name: "id")
   """
-  "failed", "dispatch-lost", "gate-cap", "gate-incomplete", "pr-closed": what answering it
-  does.
+  "failed", "dispatch-lost", "changed", "gate-cap", "gate-incomplete",
+  "pr-closed": what answering it does. "dispatch-lost" and "changed" take
+  only their options, verbatim.
   """
   kind: String!
   text: String!
@@ -320,6 +321,13 @@ type WriteReceipt {
 type BranchUpdate {
   ref: String!
   sha: String!
+}
+
+# What became of one publication write: the PR as it is now; or no write,
+# because it is no longer the reviewed PR (null) or couldn't be read (why).
+type Effect {
+  pr: Pull = null
+  unread: String! = ""
 }
 
 """

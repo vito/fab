@@ -209,6 +209,12 @@ let checkRaces(f: Dagger.Factory!): Void {
   third.sh(edit(`.body = "<!-- fab:footer:start -->a<!-- fab:footer:end --> <!-- fab:footer:start -->b<!-- fab:footer:end -->"`))
   let ambiguous = f.deliverWith(marked, third.gh)
   assert(message: ambiguous) { parsed(ambiguous).state.failure!.error.contains("Ambiguous footer markers on vito/fab#1") and third.writes.isEmpty }
+  # Half a pair, or one inside out, marks nothing either.
+  ["old text<!-- fab:footer:end -->", "<!-- fab:footer:start -->old text", "<!-- fab:footer:end -->old<!-- fab:footer:start -->"].each { broken =>
+    third.sh(edit(`.body = "${broken}"`))
+    let left = f.deliverWith(marked, third.gh)
+    assert(message: left) { parsed(left).state.failure!.error.contains("Ambiguous footer markers") and third.writes.isEmpty }
+  }
   third.sh(edit(`.body = "Cleaned up"`))
   let retried = publishChain(f, third, nextState(stepOf(f, nextState(ambiguous), answerEv("Q-1", "Retry"), none)))
   assert(message: retried.out) { parsed(retried.out).state.synced == 1 and third.writes == ["pr edit 1", "pr ready 1"] }
@@ -257,6 +263,18 @@ let checkLostResponses(f: Dagger.Factory!): Void {
   assert(message: skipped) { parsed(skipped).state.failure == null and phaseOf(nextState(skipped)) == "deliver" and away.writes.length <= 2 }
   let resumed = publishChain(f, away, nextState(skipped))
   assert(message: resumed.out) { parsed(resumed.out).state.synced == 1 and away.writes == ["pr edit 1", "pr ready 1"] }
+  assert(message: skipped) { parsed(skipped).notes.any { x => x.contains("GitHub unavailable") } }
+  # If it stays that way, every tick and the failure say what GitHub said.
+  let forbidden = chainOf(1)
+  let blocked = chainPass(f, forbidden, 1)
+  [1, 2, 3, 4, 5].each { i =>
+    forbidden.sh("echo 'echo HTTP 403: Resource not accessible >&2; exit 1' > on-user")
+    let out = f.deliverWith(blocked, forbidden.gh)
+    let said = if (i < 5) { parsed(out).notes.join(" ") } else { parsed(out).state.failure!.error }
+    assert(message: out) { said.contains("HTTP 403: Resource not accessible") }
+    blocked = nextState(out)
+  }
+  assert { phaseOf(blocked) == "failed" and forbidden.writes.isEmpty }
 }
 
 # The chain itself changes halfway: the PRs above it can't be published on
@@ -304,6 +322,31 @@ let checkChainChanges(f: Dagger.Factory!): Void {
   c.sh(`jq '.state="CLOSED"' prs/2 > next; mv next prs/2`)
   let closed = f.deliverWith(state, c.gh)
   assert(message: closed) { parsed(closed).questions[0]!.kind == "pr-closed" }
+  # Reopened as asked, one Retry carries on where publication stopped.
+  reset
+  let reopened = publishChain(f, c, nextState(stepOf(f, nextState(closed), answerEv(parsed(closed).questions[0]!.id, "Retry"), none)))
+  assert(message: reopened.out) { parsed(reopened.out).state.synced == 1 and parsed(reopened.out).state.failure == null }
+  # A push beside the close doesn't slip through with either answer.
+  reset
+  c.sh(`jq '.state="CLOSED"' prs/3 > next; mv next prs/3; printf theirs > refs/layer-2`)
+  let both = f.deliverWith(state, c.gh)
+  assert(message: both) { parsed(both).questions[0]!.kind == "pr-closed" }
+  c.sh("cp keep/prs/3 prs/3")
+  let second = f.deliverWith(nextState(stepOf(f, nextState(both), answerEv(parsed(both).questions[0]!.id, "Retry"), none)), c.gh)
+  assert(message: second) { parsed(second).questions[0]!.kind == "changed" and parsed(second).questions[0]!.text.contains("#2 (layer-2) moved from h2 to theirs") }
+
+  # Accepting takes on the chain as it is, so the question names every
+  # change in it, at a queued Gate as much as in Deliver.
+  let restack = chainOf(3)
+  let queued = chainGate(f, restack, 3)
+  let moved = restack.sh(`for n in 1 2 3; do printf x$n > refs/layer-$n; done; jq -sc 'map(.head = "x\(.number)" | .baseOid = (if .number == 1 then "b0" else "x\(.number - 1)" end))' prs/*`)
+  let atGate = stepOf(f, queued, ev("tick"), `{"changed":true,"pulls":${moved}}`)
+  let inDeliver = f.deliverWith(nextState(stepOf(f, queued, ev("tick"), gateSaid("h3", passReport))), restack.gh)
+  [atGate, inDeliver].each { asked =>
+    let text = parsed(asked).questions[0]!.text
+    assert(message: text) { parsed(asked).questions[0]!.kind == "changed" and [1, 2, 3].all { n => text.contains(`#${n} (layer-${n}) moved from h${n} to x${n}`) } }
+  }
+  assert { restack.writes.isEmpty }
 }
 
 # The commit an old verdict was made against is gone. Neither publishing
