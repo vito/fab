@@ -24,6 +24,7 @@ import ModelPicker
 import Needs
 import Prose
 import Shared exposing (Shared)
+import Stages
 import Task
 import Ui exposing (Tone(..))
 import When
@@ -50,6 +51,8 @@ type alias Composer =
     , pathEdited : Bool
     , start : String
     , repos : List String
+    , stages : List String
+    , prs : String
     , choice : Api.ModelChoice
     , modelSearch : ModelPicker.Search
     , status : ComposerStatus
@@ -65,7 +68,29 @@ type ComposerStatus
 
 emptyComposer : Composer
 emptyComposer =
-    { open = False, title = "", repo = "", base = "", path = "", brief = "", pathEdited = False, start = "", repos = [], choice = ModelPicker.default, modelSearch = Nothing, status = Idle }
+    { open = False, title = "", repo = "", base = "", path = "", brief = "", pathEdited = False, start = "", repos = [], stages = Stages.all, prs = "", choice = ModelPicker.default, modelSearch = Nothing, status = Idle }
+
+
+{-| existing are the pull requests typed so far, separated by spaces, commas
+or lines.
+-}
+existing : Composer -> List String
+existing c =
+    String.replace "," " " c.prs |> String.words |> List.filter ((/=) "")
+
+
+{-| missing says what Start still needs, if anything.
+-}
+missing : Composer -> Maybe String
+missing c =
+    if String.trim c.title == "" then
+        Just "Add a title"
+
+    else if not (List.member "build" c.stages) && existing c == [] then
+        Just "Name the PRs to review"
+
+    else
+        Nothing
 
 
 type Queue
@@ -126,6 +151,8 @@ type Msg
     | SetBase String
     | SetPath String
     | SetBrief String
+    | SetStages (List String)
+    | SetPrs String
     | SetModel Api.ModelChoice
     | ModelSearch ModelPicker.Search
     | Submit
@@ -500,6 +527,12 @@ step shared msg model =
         SetBrief s ->
             setComposer { composer | brief = s }
 
+        SetStages stages ->
+            setComposer { composer | stages = stages }
+
+        SetPrs s ->
+            setComposer { composer | prs = s }
+
         ModelSearch search ->
             setComposer { composer | modelSearch = search }
 
@@ -507,15 +540,26 @@ step shared msg model =
             setComposer { composer | choice = choice, modelSearch = Nothing }
 
         Submit ->
-            if String.trim composer.title == "" || composer.status == Starting then
+            if missing composer /= Nothing || composer.status == Starting then
                 ( model, Cmd.none )
 
             else
+                let
+                    prs =
+                        existing composer
+
+                    base =
+                        String.trim composer.base
+                in
                 ( { model | composer = { composer | status = Starting } }
                 , Api.createWorkstream
                     { title = String.trim composer.title
                     , repo = String.trim composer.repo
-                    , base = String.trim composer.base
+
+                    -- The suggested base gives way to the PRs' own.
+                    , base = if prs /= [] && base == "main" then "" else base
+                    , stages = composer.stages
+                    , prs = prs
                     , path = String.trim composer.path
                     , brief = String.trim composer.brief
                     , unique = not composer.pathEdited
@@ -737,7 +781,16 @@ floorCard shared w =
         [ Html.strong [ class "ellipsis" ] [ text (workTitle w) ]
         , span [ class "floor-line" ] [ span [ class "mono ellipsis grow" ] [ text w.ws.id ], Ui.timeAgo shared.clock w.ws.updatedAt ]
         , span [ class "floor-states" ] (cardStates w)
+        , route w
         ]
+
+
+{-| route shows the stages of a workstream that doesn't run them all.
+-}
+route : Summary -> Html msg
+route w =
+    Ui.when (w.ws.stages /= Stages.all && w.ws.stages /= [])
+        (span [ class "floor-route", title "Only these stages run" ] [ text (Stages.describe w.ws.stages) ])
 
 
 {-| cardStates say whether it waits on you or an agent is at work, the gate
@@ -1055,7 +1108,7 @@ letter shared model item =
                         if not (List.isEmpty w.ws.waitingOn) then "Waiting for you" else if w.blocked then "Blocked" else w.ws.repo
                     else
                         String.join ", " (List.map (\pr -> "#" ++ String.fromInt pr.number) pulls)
-                            ++ " · " ++ (deliveryVerdict w |> Maybe.withDefault "no verdict")
+                            ++ " · " ++ (if w.publication == "Not reviewed" then "not reviewed" else deliveryVerdict w |> Maybe.withDefault "no verdict")
             in
             row (Phase w.ws.phase) w.ws.id w.ws.updatedAt (workTitle w) [ span [ class "ellipsis" ] [ text info ] ]
 
@@ -1228,6 +1281,7 @@ viewComposer : List CatalogModel -> Composer -> Html Msg
 viewComposer models c =
     let
         busy = c.status == Starting
+        builds = List.member "build" c.stages
         control label name val msg attrs =
             Html.label [ class "field" ]
                 [ text label, input ([ class "input", value val, onInput msg, attribute "name" name, disabled busy ] ++ attrs) [] ]
@@ -1237,8 +1291,15 @@ viewComposer models c =
         , form [ class "composer", onSubmit Submit, attribute "autocomplete" "off" ]
             [ control "Title" "title" c.title SetTitle [ placeholder "What should the factory do?", Html.Attributes.autofocus (c.start == "") ]
             , Html.label [ class "field" ] [ text "Brief", textarea [ class "input", rows 3, value c.brief, onInput SetBrief, attribute "name" "brief", disabled busy ] [] ]
+            , div [ class "field" ]
+                [ span [] [ text "Stages" ]
+                , Stages.view { busy = busy, locked = always Nothing, choose = SetStages } c.stages
+                , div [ class "stages-effect", attribute "role" "status" ] [ text (Stages.outcome c.stages) ]
+                ]
+            , control (if builds then "Existing PRs (optional)" else "Existing PRs") "prs" c.prs SetPrs
+                [ placeholder "PR URLs or owner/repo#12, separated by spaces", Html.Attributes.required (not builds) ]
             , div [ class "composer-fields" ]
-                [ control "Repo" "repo" c.repo SetRepo [ id "composer-repo", placeholder "owner/repo", attribute "list" "composer-repos" ]
+                [ control "Repo" "repo" c.repo SetRepo [ id "composer-repo", placeholder (if existing c == [] then "owner/repo" else "From the PRs"), attribute "list" "composer-repos" ]
                 , control "Base" "base" c.base SetBase [ placeholder "main" ]
                 ]
             , Html.datalist [ id "composer-repos" ] (List.map (\r -> Html.option [ value r ] []) c.repos)
@@ -1260,7 +1321,7 @@ viewComposer models c =
             , div [ class "row" ]
                 [ span [ class "grow" ] []
                 , Ui.btn "" [ onClick Collapse, disabled busy ] [ text "Cancel" ]
-                , Ui.btn "primary" [ Html.Attributes.type_ "submit", id "composer-start", disabled (String.trim c.title == "" || busy) ]
+                , Ui.btn "primary" [ Html.Attributes.type_ "submit", id "composer-start", disabled (missing c /= Nothing || busy), title (Maybe.withDefault "" (missing c)) ]
                     [ if busy then Ui.spinner else Ui.icon Icon.play, text "Start" ]
                 ]
             ]
@@ -1304,6 +1365,7 @@ workDetail shared w =
         [ detailHead shared (phaseTag w) w.ws.id w.ws.updatedAt
         , Html.h2 [] [ Prose.heading w.ws.title w.ws.brief ]
         , span [ class "muted" ] [ text w.ws.repo ]
+        , route w
         , Ui.when (not (List.isEmpty w.prs)) (div [ class "chips" ] (List.map Ui.prChip w.prs))
         , let
             tags =
@@ -1342,10 +1404,16 @@ workDetail shared w =
         ]
 
 
+-- Done without Deliver: its PRs are open on purpose.
+leftOpen : Summary -> Bool
+leftOpen w =
+    w.ws.phase == "done" && not (List.member "deliver" w.ws.stages)
+
+
 -- A skipped handoff keeps the previous round for history only.
 deliveryVerdict : Summary -> Maybe String
 deliveryVerdict w =
-    if w.ws.phase == "deliver" && w.publication /= "No code changes" then
+    if (w.ws.phase == "deliver" || leftOpen w) && not (List.member w.publication [ "No code changes", "Not reviewed" ]) then
         Dict.get w.round.gate w.verdicts
 
     else
@@ -1354,7 +1422,11 @@ deliveryVerdict w =
 
 deliveryBadge : Summary -> Html Msg
 deliveryBadge w =
-    case deliveryVerdict w of
+    if w.publication == "Not reviewed" then
+        Ui.notReviewed
+
+    else
+      case deliveryVerdict w of
         Just "PASS" ->
             Ui.pill Cyan [ title "The gate found no in-scope merge blockers." ] [ Ui.icon Icon.shieldCheck, text "Gate: PASS" ]
 

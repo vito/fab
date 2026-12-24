@@ -309,7 +309,7 @@ route shared url coldNote =
                 String.dropLeft 4 path |> Url.percentDecode |> Maybe.withDefault (String.dropLeft 4 path)
 
             ( m, c ) =
-                Workstream.init shared id (if q "agent" == "" then Nothing else Just (q "agent"))
+                Workstream.init shared id (if q "agent" == "" then Nothing else Just (q "agent")) (q "stages" == "edit")
         in
         ( Workstream m, Cmd.map WorkstreamMsg c )
 
@@ -359,6 +359,10 @@ within page url =
             -- A native jump to a question must not recreate its form.
             if url.path == Api.wsHref m.id && String.startsWith "answer-" (Maybe.withDefault "" url.fragment) then
                 Just ( page, Cmd.none )
+
+            else if url.path == Api.wsHref m.id && query url "stages" == "edit" then
+                -- Likewise its Gate question's link to the stage editor.
+                Just (Workstream.editStages m |> Tuple.mapBoth Workstream (Cmd.map WorkstreamMsg))
 
             else
                 Nothing

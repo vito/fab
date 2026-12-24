@@ -122,6 +122,7 @@
 .floor-states { display: flex; gap: 6px; margin-top: 3px; overflow: hidden; }
 .floor-states .pill { flex: none; color: color-mix(in srgb, var(--tone) 50%, var(--fg)); font-weight: 560; }
 .floor-states .pill.tone-muted { color: var(--secondary); }
+.floor-route { font-size: 12px; font-weight: 440; letter-spacing: 0; color: var(--secondary); }
 
 .floor-outcomes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; margin-top: 14px; }
 .floor-outcome { display: flex; flex-direction: column; gap: 7px; min-width: 0; padding: 12px 15px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }

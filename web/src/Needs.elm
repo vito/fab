@@ -717,8 +717,24 @@ retires q answer =
         "failed" -> List.member option [ "b", "abandon" ]
         "dispatch-lost" -> option == "abandon"
         "pr-closed" -> List.member option [ "b", "abandon" ]
-        "gate-cap" -> List.member option [ "abandon", "stop", if List.length q.options == 4 then "d" else "b" ]
+        "gate-cap" ->
+            let
+                letters =
+                    List.indexedMap (\i o -> ( String.toLower o, String.fromChar (Char.fromCode (97 + i)) )) q.options
+                        |> List.filter (\( o, _ ) -> List.member o [ "abandon", "stop" ])
+                        |> List.map Tuple.second
+            in
+            List.member option ("abandon" :: "stop" :: letters)
         _ -> False
+
+
+{-| A parked review can also end by turning Gate off, which isn't an answer:
+link to the editor on the workstream's page.
+-}
+changeStages : Question -> Html msg
+changeStages q =
+    Ui.when (List.member q.kind [ "gate-cap", "gate-incomplete" ])
+        (a [ class "link-btn change-stages", href (Api.wsHref q.ws ++ "?stages=edit") ] [ text "Change stages…" ])
 
 
 questionCard : Clock -> Bool -> Model -> Need -> Question -> Html Msg
@@ -745,6 +761,7 @@ questionCard clock showWs model nd q =
                      else
                         [ optionButtons key q.options q.recommended (\o -> AnswerQuestion q (withNote o (draft key model))) busy
                         , freeText key "Or answer in your own words…" model (AnswerQuestion q)
+                        , changeStages q
                         ]
                     )
                 )
@@ -1001,7 +1018,7 @@ inboxCard clock phaseIcon phase nd model =
             promptCard clock True model nd links pr
 
         NeedQuestion q ->
-                card [ attribute "data-q" q.id ] q (text q.text) [ questionControls model q (controls q) ]
+                card [ attribute "data-q" q.id ] q (text q.text) [ questionControls model q (div [] [ controls q, changeStages q ]) ]
 
         NeedNote n ->
             questionShell True clock n (NoteRef.pair n.kind n.id)

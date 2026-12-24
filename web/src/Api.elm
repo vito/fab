@@ -123,6 +123,7 @@ module Api exposing
     , abandon
     , tick
     , changeModel
+    , changeStages
     , upgradeSession
     , wsHref
     , scopeHref
@@ -414,6 +415,7 @@ type alias Workstream =
     , choice : ModelChoice
     , modelUncertain : Bool
     , waitingOn : List String
+    , stages : List String
     }
 
 
@@ -432,6 +434,7 @@ workstream =
         |> andMap modelChoice
         |> andMap (bool "modelUncertain")
         |> andMap (strs "waitingOn")
+        |> andMap (strs "stages")
 
 
 type alias Agent =
@@ -588,7 +591,7 @@ getWorkstreamsIn inScope =
 
 
 createWorkstream :
-    { title : String, repo : String, base : String, path : String, brief : String, unique : Bool, choice : ModelChoice }
+    { title : String, repo : String, base : String, path : String, brief : String, unique : Bool, stages : List String, prs : List String, choice : ModelChoice }
     -> (Result Error Workstream -> msg)
     -> Cmd msg
 createWorkstream w =
@@ -600,6 +603,8 @@ createWorkstream w =
             , ( "path", E.string w.path )
             , ( "brief", E.string w.brief )
             , ( "unique", E.bool w.unique )
+            , ( "stages", E.list E.string w.stages )
+            , ( "prs", E.list E.string w.prs )
             ]
                 ++ modelFields w.choice
         )
@@ -839,6 +844,14 @@ changeModel id expected route =
     post ("/v1/workstreams/" ++ escape id ++ "/model")
         (E.object [ ( "expected", E.object (modelFields expected) ), ( "choice", E.object (modelFields route) ) ])
         modelChoice
+
+
+{-| changeStages queues the choice: the factory applies it to where the
+workstream is by then.
+-}
+changeStages : String -> List String -> (Result Error () -> msg) -> Cmd msg
+changeStages id stages =
+    post ("/v1/workstreams/" ++ escape id ++ "/stages") (E.object [ ( "stages", E.list E.string stages ) ]) (D.succeed ())
 
 
 previewUpgrade : String -> (Result Error String -> msg) -> Cmd msg

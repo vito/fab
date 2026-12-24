@@ -734,6 +734,24 @@ pre.code {
   border: 1px solid var(--border); background: var(--surface); border-radius: var(--radius);
 }
 .workstream-model .model-picker model-options { top: calc(100% + 5px); bottom: auto; }
+.workstream-stages {
+  display: grid; gap: 12px; width: min(100%, 510px); padding: 14px; outline: none;
+  border: 1px solid var(--border); background: var(--surface); border-radius: var(--radius);
+}
+.stages { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.stage-choice {
+  display: inline-flex; align-items: center; gap: 7px; min-height: 34px; padding: 5px 11px; cursor: pointer;
+  border: 1px solid var(--border); border-radius: 999px; color: var(--fg-muted); font-size: 13px; font-weight: 550;
+}
+.stage-choice.on { color: var(--fg); border-color: color-mix(in srgb, var(--tone) 55%, var(--border)); background: color-mix(in srgb, var(--tone) 12%, transparent); }
+.stage-choice.on .icon { color: var(--tone); }
+.stage-choice:not(.locked):hover { background: var(--hover); }
+.stage-choice.locked { cursor: default; opacity: .75; }
+.stage-choice:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.stage-choice input { margin: 0; accent-color: var(--accent); }
+.stage-arrow { display: inline-flex; color: var(--fg-faint); font-size: 13px; }
+.stages-effect { font-size: 13px; line-height: 1.5; color: var(--fg-muted); }
+.change-stages { justify-self: start; margin-top: 6px; font-size: 13px; }
 .model-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: end; }
 .model-actions > :first-child { margin-right: auto; }
 

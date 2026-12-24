@@ -676,6 +676,8 @@ composer m =
                     ]
                 , Ui.icon Icon.gitBranch, Ui.mono "main"
                 ]
+            , div [ class "small muted" ]
+                [ text "Runs Build → Gate → Deliver. Choose Build alone for mechanical work, or Gate alone to review existing PRs." ]
             , div [ class "row" ]
                 [ Ui.btn "ghost" [ onClick { m | scene = Unblock } ] [ text "Cancel" ]
                 , Ui.btn "primary" [ disabled (m.repo == ""), onClick { m | frames = [ Intake ], paused = False, inspecting = Nothing } ] [ Ui.icon Icon.play, text "Start" ]
@@ -718,19 +720,19 @@ type alias Edge =
 edges : List Edge
 edges =
     [ Edge "intake" "build" "M170 77 V115" "Launch builder (new PR, linear stack, or seeded PRs)"
-    , Edge "intake" "gate" "M215 58 H256 Q273 58 273 75 V193 Q273 210 256 210 H214" "Review-only run on existing PRs (skips build)"
+    , Edge "intake" "gate" "M215 58 H256 Q273 58 273 75 V193 Q273 210 256 210 H214" "Build is off: review existing PRs"
     , Edge "intake" "failed" "M125 58 H64 Q46 58 46 76 V272" "Launch fails"
     , Edge "build" "gate" "M170 153 V191" "Unblocked handoff of a real PR or one linear stack"
-    , Edge "build" "done" "M214 134 H303 Q320 134 320 151 V369 Q320 386 303 386 H214" "Agreed answer or design · builder finishes with cited results and a private report"
+    , Edge "build" "done" "M214 134 H303 Q320 134 320 151 V369 Q320 386 303 386 H214" "Gate is off: builder submits, PRs stay unreviewed · Or an agreed answer or design, with cited results and a private report"
     , Edge "build" "failed" "M126 134 H64 Q46 134 46 152 V272" "Build fails · missing handoff without a wait"
     , Edge "gate" "build" "M126 210 H45 Q28 210 28 193 V151 Q28 134 45 134 H126" "Automatic kick-back ×2 · Keep fixing · Steer"
     , Edge "gate" "deliver" "M170 229 V275" "PASS · No code to review · Mark ready anyway · Leave as draft"
-    , Edge "gate" "done" "M214 210 H272 Q289 210 289 227 V369 Q289 386 272 386 H214" "Review-only run finishes with private report · zero GitHub writes"
+    , Edge "gate" "done" "M214 210 H272 Q289 210 289 227 V369 Q289 386 272 386 H214" "Deliver is off: PASS · Finish with findings · Finish without a verdict · Or you turn off Gate. PRs stay as they are"
     , Edge "gate" "failed" "M126 210 H64 Q46 210 46 228 V272" "Review fails"
     , Edge "deliver" "failed" "M119 294 H93" "Delivery fails"
     , Edge "deliver" "build" "M221 294 H303 Q320 294 320 277 V151 Q320 134 303 134 H214" "Steer"
-    , Edge "deliver" "done" "M170 313 V367" "Every owned PR merged · or external-only updates verified"
-    , Edge "done" "build" "M214 386 H303 Q320 386 320 369 V151 Q320 134 303 134 H214" "Steer reopens task or implements fixes after a review-only run · even an answer routed here"
+    , Edge "deliver" "done" "M170 313 V367" "Every owned PR merged · External-only updates verified · Or you turn off Deliver"
+    , Edge "done" "build" "M214 386 H303 Q320 386 320 369 V151 Q320 134 303 134 H214" "Steer reopens the task, or adds a build to one that only reviewed · even an answer routed here"
     , Edge "failed" "build" "M22 272 V151 Q22 121 45 121 H126" "Retry launch or build · Steer with builder on record"
     , Edge "failed" "gate" "M46 272 V228 Q46 210 64 210 H126" "Retry review or hand off a saved BLOCK for repair"
     , Edge "build" "abandoned" "M126 134 H18 Q4 134 4 150 V340 Q4 353 20 353 H55 V365" "Abandon while waiting on a blocking question"
@@ -744,11 +746,11 @@ edges =
 stay : String -> String
 stay here =
     case here of
-        "intake" -> "Steer adds to the brief"
+        "intake" -> "Runs Build, Gate and Deliver unless you choose fewer. Change the remaining stages any time before Done, even while the builder works. Steer adds to the brief."
         "build" -> "Publish a real draft early and repair it in place. Hand off one PR or one linear stack. Blocking questions wait for answers. Saving a result alone doesn’t finish the task."
         "gate" -> "Review changed code and recheck open Build blockers. With neither, skip review without marking drafts ready. Third BLOCK: you decide. INCOMPLETE: rerun the gate."
         "deliver" -> "Verify the reviewed heads and bases. Mark eligible drafts ready without waiting for CI. Already-ready PRs stay ready. Only you merge."
-        "done" -> "After a merge or review-only pass the reporter may still be writing"
+        "done" -> "Without Deliver, open PRs are the intended outcome, and dependents unblock. If Gate was off, nothing was reviewed and fab says so. The reporter may still be writing."
         "abandoned" -> "TASK dropped · history stays · no Retry or Steer"
         _ -> "Awaiting Retry or Abandon · TASK still open"
 
