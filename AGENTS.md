@@ -3,7 +3,7 @@
 fab is a Dagger-native software factory. You hand it work, and it runs a
 builder through intake → build. From there, agreed private results go to
 done; repository changes go through gate (review) → deliver (ready pull
-requests) → done. It asks its owner (Alex, @vito) only what it must. fab
+requests) → done. The owner can choose fewer stages per workstream. It asks its owner (Alex, @vito) only what it must. fab
 builds fab: the agent reading this is probably working on fab from inside
 fab.
 
@@ -32,7 +32,7 @@ machine or tailnet, unauthenticated.
     Their tools: editor, committer, read-only GitHub (the factory's token),
     notes, and the immediate delivery tools `openPullRequest`,
     `updatePullRequest`, `closePullRequest`, and
-    `answerFinding`. Submit completed PR work with `submitForReview`,
+    `answerFinding`. Submit completed PR work with `submit`,
     explaining the outcome, verification and any no-edit rationale. Don't
     submit if a required write was denied. An idle reply is not a handoff.
     For agreed outcomes without a PR, builders use `finishWithResults`

@@ -52,14 +52,14 @@ Steer can reopen completed work, but not abandoned work.
   delivers at most one PR or one linear stack (independent parallel PRs belong
   in separate sibling workstreams). The builder pushes and opens drafts as
   it works. It can add a prerequisite and retarget a dependent PR before
-  handoff. Omission never closes a PR. The builder calls `submitForReview`
+  handoff. Omission never closes a PR. The builder calls `submit`
   with what it accomplished and verified, including why no edit was needed
   if applicable. Neither a push nor an idle reply submits the assignment.
   Without a submission or a blocking question, Build fails.
 - **Existing & cross-fork PRs:** You can seed a workstream on an existing open
-  PR or linear stack (`prs` / `adopt` on `POST /v1/workstreams` or
-  `startWorkstream`; `repo` and `base` are inferred when omitted, and
-  cross-fork PRs are supported). The builder pushes directly to assigned
+  PR or linear stack (**Existing PRs** at Start, or `prs` / `adopt` on
+  `POST /v1/workstreams` or `startWorkstream`; `repo` and `base` are inferred
+  when omitted, and cross-fork PRs are supported). The builder pushes directly to assigned
   branches, using a SHA lease for rewrites. Fab checks the GitHub actor
   against the PR author, even on forks and adopted PRs. For other or unknown
   authors, approve the individual change in Needs you. Closing anything but
@@ -68,18 +68,39 @@ Steer can reopen completed work, but not abandoned work.
   drafts. Adopt to wait for your merge. A draft can become ready after
   code review, but not from a metadata-only handoff. Adoption alone doesn't
   opt into description management or branch cleanup.
-- **Review-only runs:** Pass `reviewOnly: true` alongside `prs` on
-  `startWorkstream` or `POST /v1/workstreams` to start directly at Gate
-  without spawning a builder. Fab runs the gate over the PR or stack diff
-  (`pr.base..pr.head`), writes the private final report, and transitions
-  directly to Done with **zero GitHub writes**. Steering the workstream later
-  transitions it into Build normally to implement fixes on the PR or stack.
 - **Private results without a PR:** If the agreed deliverable is an
   investigation, design or supported no-change conclusion, the builder can
   explicitly finish with a private report and pinned RESULT revisions as
   evidence. An unblocked build then goes straight to Done, without review or
   a PR. Saving a RESULT alone doesn't finish the TASK or unblock dependents.
   The builder must ask before switching deliverables.
+
+### Choose the stages
+
+A workstream runs Build, Gate and Deliver unless you choose fewer at Start.
+At least one of Build or Gate runs, and Deliver needs both.
+
+| Stages | Use it to | Done when |
+| --- | --- | --- |
+| Build → Gate → Deliver | Implement a change | You merge its PRs |
+| Build → Gate | Change something and have it reviewed | Review passes |
+| Build | Restack, or do other mechanical work | The builder submits |
+| Gate | Review existing PRs | The gate reaches a verdict |
+
+Without Deliver, Fab leaves the PRs exactly as the builder did: drafts stay
+drafts, with no footer, stack link or merge polling. Done completes the TASK
+and unblocks its dependents while the PRs are open. The final report follows.
+Without Gate, the workstream and its report say **Not reviewed**. Skipping a
+stage relaxes nothing else: push leases, approvals, blocking questions and
+the builder's submission still apply.
+
+Change your mind with **… → Edit stages…**, or **Change stages…** on a parked
+Gate question, any time before Done. The editor says what saving does.
+A working builder isn't interrupted: its submission follows the saved
+stages. Turning off Gate during a review stops it and keeps the findings
+so far as an incomplete review. Stages already passed are fixed. Steering a
+finished workstream follows its saved stages; steering one that only ran Gate
+adds a build, then reviews it, and leaves Deliver off.
 
 **Why isn't a TASK ready?** It must be open, unblocked, without a workstream
 or `pr:` label, and not an umbrella for other open work. A follow-up waiting

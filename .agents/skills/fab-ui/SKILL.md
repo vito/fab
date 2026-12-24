@@ -154,6 +154,11 @@ In `/v1` calls a workstream or note id is one segment, slashes escaped
   does depends on the phase: intake retries the spawn, build re-reads (or
   respawns) the builder, gate runs the gate, deliver marks ready or polls the PRs.
   It does nothing while a question is open.
+- **Edit stages…** (in **…**, and **Change stages…** on a parked Gate
+  question, `?stages=edit`): `POST /stages` queues the choice, and the factory
+  applies it. The editor (`stagesEffect`) says what saving does right now from
+  the live detail; `settleStages` mirrors `stagesFrom` in `rules.dang`.
+  Shares `Stages.elm` with the composer.
 - **Message this agent:** goes straight to that agent's mailbox, and the
   factory never sees it. It's safe mid-build; after build, it can produce
   ungated work.
