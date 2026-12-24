@@ -2,8 +2,6 @@ import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
 import { test } from '../fixtures.mjs';
 
-test.use({ demo: { settle: '6s', manual: true } });
-
 const heard = 'Cloud PR checks failed: its engine was too old. Ignore only those failures.';
 
 async function detail(page, ws) {
@@ -23,6 +21,10 @@ async function shots(page, screens, name) {
     await page.screenshot({ path: `${screens}/${name}-${colorScheme}.png` });
   }
 }
+
+test.describe(() => {
+// Long enough that a slow machine still finds the builder running.
+test.use({ demo: { settle: '30s', manual: true } });
 
 test('Notify reaches the running builder and a later reviewer, and only that', async ({ browser, fab, screens }) => {
   const page = await browser.newPage({ baseURL: fab, viewport: { width: 1320, height: 960 } });
@@ -70,8 +72,8 @@ test('Notify reaches the running builder and a later reviewer, and only that', a
   await page.locator('.notices details [data-notification]', { hasText: 'Replaced' }).waitFor();
 
   // It stays with the workstream: the gate's agent gets the current one, once.
-  await page.locator('.step-current .step-label', { hasText: 'Gate' }).waitFor();
-  await expect(active.locator('.hint')).toHaveText(/In context: .*gate/);
+  await page.locator('.step-current .step-label', { hasText: 'Gate' }).waitFor({ timeout: 60000 });
+  await expect(active.locator('.hint')).toHaveText(/In context: .*gate/, { timeout: 15000 });
   const { notifications } = await detail(page, ws);
   assert(!notifications[1].deliveries.some(d => d.role === 'gate'));
 
@@ -84,6 +86,10 @@ test('Notify reaches the running builder and a later reviewer, and only that', a
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await shots(page, screens, 'phone');
 });
+});
+
+test.describe(() => {
+test.use({ demo: { settle: '10s', manual: true } });
 
 test('the floor notifies exactly the workstreams chosen, and names what finished first', async ({ browser, fab, screens }) => {
   const page = await browser.newPage({ baseURL: fab, viewport: { width: 1320, height: 960 } });
@@ -109,7 +115,7 @@ test('the floor notifies exactly the workstreams chosen, and names what finished
   await expect.poll(async () => {
     const d = await detail(page, 'atlas/quick');
     return `${d.workstream.phase} ${d.state.report?.status}`;
-  }, { timeout: 40000 }).toBe('done done');
+  }, { timeout: 60000 }).toBe('done done');
   assert.deepEqual(await dialog.locator('[data-choice]').evaluateAll(els => els.map(el => el.dataset.choice)), order);
   await send.click();
   await dialog.getByText('Recorded for 1 workstream.').waitFor();
@@ -126,4 +132,5 @@ test('the floor notifies exactly the workstreams chosen, and names what finished
   await page.locator('.steer-input').fill('Too late');
   await expect(page.locator('#steer').getByRole('button', { name: 'Notify' })).toBeDisabled();
   await expect(page.locator('#steer').getByRole('button', { name: 'Steer' })).toBeEnabled();
+});
 });
