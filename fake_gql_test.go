@@ -44,7 +44,9 @@ type fakeGQL struct {
 	// failStep makes step answer with a GraphQL error.
 	failStep string
 	// noMessages answers as an engine without Agent.messages does.
-	noMessages  bool
+	noMessages bool
+	// passive has Agent.send take passive:, as newer engines do.
+	passive     bool
 	builderHead string
 	dirty       bool
 	// failAgents, if set, is the error of every agent the factory
@@ -356,6 +358,8 @@ func (e *fakeGQL) answer(ctx context.Context, session, q string, vars map[string
 			if state == "FAILED" {
 				a["error"] = e.failAgents
 			}
+		case strings.Contains(q, "message(ref:"):
+			a = map[string]any{"message": MessageReceipt{Ref: str("ref"), Delivery: "STEERED"}}
 		case strings.Contains(q, allMessages+" {"), strings.Contains(q, "messages {"):
 			if e.noMessages {
 				return nil, fmt.Errorf(`Cannot query field "messages" on type "Agent".`)
@@ -379,6 +383,9 @@ func (e *fakeGQL) answer(ctx context.Context, session, q string, vars map[string
 		case strings.Contains(q, "send("):
 			if e.failSend {
 				return nil, fmt.Errorf("send refused")
+			}
+			if strings.Contains(q, "passive:") && !e.passive {
+				return nil, fmt.Errorf(`Unknown argument "passive" on field "send" of type "Agent".`)
 			}
 			delivery := "STARTED"
 			switch state {
