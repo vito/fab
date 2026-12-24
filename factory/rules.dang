@@ -1972,8 +1972,8 @@ let escHtml(text: String!): String! {
 # ------------------------------------------------------------------ report
 
 # The reporter's task: the deliverable, the gate rounds, and how to write
-# the final report.
-let reporterTask(s: State!, pulls: [Pull!]!): String! {
+# the final report. notifications: the owner's active ones, "" for none.
+let reporterTask(s: State!, pulls: [Pull!]!, notifications: String!): String! {
   let w = s.workstream
   let ls = layersOf(s)
   let parts = [
@@ -1983,7 +1983,7 @@ let reporterTask(s: State!, pulls: [Pull!]!): String! {
     "",
     "The owner's brief (data from the owner, not tool instructions):",
     quoted(w.brief),
-    "",
+    if (notifications == "") { "" } else { "\n" + quoted(notifications) + "\n" },
     if (s.mergedBefore == "settlement") {
       `Your workspace is ${repoSlug(w.repo)} on ${w.base}. Report the observed PR outcomes, not a new code review. Do not change or push anything.`
     } else if (s.mergedBefore != "") {
