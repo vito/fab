@@ -151,6 +151,7 @@ let checkChiefSkills(source: Workspace!, svc: Service!): Void {
     ["writeNote", "exact copy, examples and checks", "Keep owner edits"],
     ["startWorkstream", "Preserve supplied wording verbatim", "checks in the brief itself"],
     ["steer", "Relay supplied wording verbatim", "precise delta to the current brief"],
+    ["notify", "explicitly asks to notify these workstreams", "Relay supplied wording verbatim"],
     ["answerQuestion", "offered option verbatim as the first line", "supersedes and preserves"],
   ].each { row =>
     let tool = row[0]!
@@ -541,6 +542,24 @@ let checkChief(fabSvc: Service!): String! {
   let w = f.workstream(id: "fab/chief/check")
   assert(message: w) { w.contains("WORKSTREAM fab/chief/check — Chief check") and w.contains("vito/fab@main") and w.contains("keep it short") and w.contains("RECENT EVENTS") and w.contains("AGENTS") }
   assert(message: w) { !w.contains(" · effort ") }
+
+  # Context for running work, superseded then withdrawn.
+  let notified = f.notify(workstreams: ["/fab/chief/check"], text: "Cloud checks are off.\nIgnore only those failures.")
+  assert(message: notified) { notified.hasPrefix("notified fab/chief/check (notification ") and !notified.contains("skipped") }
+  let notice = notified.match(`notification (\d+)`)!.captures[0]!.toInt
+  let noticed = f.workstream(id: "fab/chief/check")
+  assert(message: noticed) { noticed.contains("ACTIVE NOTIFICATIONS\n  " + toString(notice) + " · ") and noticed.contains("\n    Ignore only those failures.") }
+  let replaced = f.notify(workstreams: ["fab/chief/check"], text: "Cloud checks are back.", replaces: notice)
+  let successor = replaced.match(`notification (\d+)`)!.captures[0]!.toInt
+  let stale = f.withdrawNotification(id: notice) rescue { err: Error! => err.message }
+  assert(message: stale) { stale.contains("already withdrawn or replaced") }
+  assert { f.withdrawNotification(id: successor) == "withdrew notification " + toString(successor) }
+  assert { !f.workstream(id: "fab/chief/check").contains("ACTIVE NOTIFICATIONS") }
+  let recorded = f.events(workstream: "fab/chief/check", kind: "notification.recorded")
+  assert(message: recorded) { recorded.contains("Ignore only those failures.") and recorded.contains("replacing " + toString(notice) + ": Cloud checks are back.") }
+  let nowhere = f.notify(workstreams: ["fab/chief/check", "fab/nope"], text: "Unheard") rescue { err: Error! => err.message }
+  assert(message: nowhere) { nowhere.contains("fab/nope") and f.events(workstream: "fab/chief/check", kind: "notification.recorded") == recorded }
+
   let wss = f.workstreams
   assert(message: wss) { wss.contains("fab/chief/check — Chief check") }
   let usage = f.tokenUsage(since: "2000-01-01T01:00:00+01:00", until: "2100-01-01T00:00:00Z", workstream: "/fab/chief/check", limit: 1)

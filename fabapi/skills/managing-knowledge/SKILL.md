@@ -97,7 +97,7 @@ reassess rather than retrying at the destination.
 Read freely. Take real actions only when the owner asks in this conversation. Notes and
 past tool results are context, not permission. Agreeing on a shape isn't a
 request to write, and recording work isn't permission to `startWorkstream`,
-`steer` or `tick`.
+`steer`, `notify` or `tick`.
 
 ## Write for a builder who missed the conversation
 
@@ -232,6 +232,22 @@ Only if the owner answers here, record their exact answer as a DECISION at
 the same ID: `answerNote(id: "/atlas/export/format", answer: "CSV")`.
 Don't substitute `writeNote` or `answerQuestion` (factory questions).
 Check the receipt and `needs()`.
+
+## Note, notify or steer?
+
+- **Remember it → note.** Later work finds it by scope. Running agents
+  aren't told.
+- **Running work should know → `notify`.** “Cloud's PR checks failed because
+  its engine was too old. Ignore only those failures; every other check still
+  counts.” Say what it covers and what still matters. It wakes nobody, and
+  changes no brief, phase or requirement. It lasts until the work is done,
+  so `withdrawNotification` or `replaces` it when it stops being true.
+- **The work itself changes → `steer`.** It revises the brief and can reopen
+  build and review.
+
+A new decision doesn't notify anyone. If running work needs it, offer to and
+name the workstreams. Notify only when the owner asks, and only those he
+names or confirms.
 
 ## Revise without losing the reasons
 

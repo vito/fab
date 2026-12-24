@@ -414,7 +414,10 @@ func (b MessageBlock) reference(receipt string) toolActivity {
 	if json.Unmarshal(args, &quoted) == nil {
 		args = []byte(quoted)
 	}
-	var a struct{ ID, Workstream, Scope, Under, Prompt string }
+	var a struct {
+		ID, Workstream, Scope, Under, Prompt string
+		Workstreams                          []string
+	}
 	_ = json.Unmarshal(args, &a)
 	clean := func(s string) string { return strings.Trim(strings.TrimSpace(s), "/") }
 	switch b.ToolName {
@@ -448,6 +451,10 @@ func (b MessageBlock) reference(receipt string) toolActivity {
 		}
 	case "steer":
 		return toolActivity{Verb: "Steered workstream", Path: clean(a.Workstream), Target: "workstream"}
+	case "notify":
+		if len(a.Workstreams) == 1 { // one call links to one place
+			return toolActivity{Verb: "Notified workstream", Path: clean(a.Workstreams[0]), Target: "workstream"}
+		}
 	case "tick":
 		return toolActivity{Verb: "Ticked workstream", Path: clean(a.Workstream), Target: "workstream"}
 	case "readNote", "note":
