@@ -201,13 +201,93 @@ type Step {
   }
 }
 
+# ------------------------------------------------------------------- stages
+
+let runs(s: State!, stage: String!): Boolean! { s.workstream.stages.contains(stage) }
+
+# The phase a workstream is in, or a failed one's Retry returns to.
+let position(s: State!): String! {
+  if (s.workstream.phase == "failed") { s.failure.phase ?? "build" } else { s.workstream.phase }
+}
+
+# The owner's choice, applied to where the workstream is now. What it has
+# passed is fixed: only Steer adds a build. Gate can go until Deliver.
+let stagesFrom(s: State!, wanted: [String!]!): [String!]! {
+  let at = position(s)
+  let build = if (at == "intake") { wanted.contains("build") or activeOpenPulls(s).isEmpty } else { runs(s, "build") }
+  let gate = !build or at == "deliver" or wanted.contains("gate")
+  ["build", "gate", "deliver"].filter { stage =>
+    if (stage == "build") { build } else if (stage == "gate") { gate } else { build and gate and wanted.contains("deliver") }
+  }
+}
+
+let stageLabels(stages: [String!]!): String! {
+  stages.map { stage => stage.truncate(1).toUpper + stage.split("").dropFirst.join("") }.join(" → ")
+}
+
+# The owner changed the stages. One not reached yet changes only the route:
+# no message, no new assignment, and live waits stay. Turning off the stage
+# it is in ends the workstream here, without starting a GitHub write.
+let restaged(d: Step!, e: Event!): Step! {
+  if (d.state.workstream.phase == "done") { return d.note("already done: the stages stay as they were") }
+  let work = d.state.gateWork
+  if (work != null) { d.waits = work.agents.filter { a => a.waiting }.map { a => Wait(agent: a.handle) } }
+  let next = stagesFrom(d.state, e.stages)
+  if (next == d.state.workstream.stages) { return d }
+  d.state.workstream.stages = next
+  let r = d.note("the owner set the stages to " + stageLabels(next))
+  let phase = r.state.workstream.phase
+  if (phase == "deliver" and !runs(r.state, "deliver")) { return endRoute(r, "the owner turned off Deliver") }
+  if (phase != "gate") { return r }
+  if (!runs(r.state, "gate")) { return endRoute(stopReview(r, e.journal), "the owner turned off Gate") }
+  # An open question's choices depend on whether Deliver follows.
+  let q = r.state.questions.find { x => x.kind == "gate-cap" or x.kind == "gate-incomplete" }
+  if (q == null) { return r }
+  let open = r.closeQuestion(q.qid)
+  if (q.kind == "gate-cap") { askCap(open, open.state.lastGate!) } else { askIncomplete(open, open.state.incomplete.takeLast[0] ?? LastGate(round: open.state.round.gate)) }
+}
+
+# Keep what a stopped review recorded as an incomplete round, never a
+# verdict. The step retires the reviewers once gateWork clears.
+let stopReview(d: Step!, journal: ReviewJournal): Step! {
+  let work = d.state.gateWork
+  if (work == null or work.run == "") { return d }
+  let n = d.state.round.gate + 1
+  let scope = work.scope ?? gateScopeOf(d.state)
+  let review = verify(d.state, n, stoppedReview(work, journal ?? ReviewJournal()), scope)
+  d.state.incomplete += [gateRecord(d.state, n, tipPull(d.state).head ?? "", "INCOMPLETE", "INCOMPLETE · " + review.note, scope, review)]
+  d.state.round.gate = n
+  d
+}
+
+# The route ends here because a later stage is off. This writes nothing to
+# GitHub, and Done doesn't wait for the report: the next tick starts it.
+let endRoute(d: Step!, reason: String!): Step! {
+  if (d.state.publication == "" and !attempted(d.state)) { d.state.publication = "Not reviewed" }
+  d.state.pendingKickback = false
+  d.state.ownerRepair = null
+  let r = d.move("done", reason)
+  if (!needsReport(r.state)) { return keepReporter(r) }
+  r.state.report = ReportRun(round: r.state.round.gate, status: "due")
+  r.andTick
+}
+
+# Did a gate round, finished or not, look at the current build?
+let attempted(s: State!): Boolean! {
+  (gatesOf(s) + s.incomplete).any { g => g.round == s.round.gate and g.build == s.round.build }
+}
+
+let reportDue(s: State!): Boolean! {
+  s.workstream.phase == "done" and s.report.status == "due"
+}
+
 # ------------------------------------------------------------------ routing
 
 # What `step` must observe before deciding, by (phase, event): "builder"
 # (spawn one, or read the live one, its receipts and PRs), "gate" (run
 # the gate), "deliver" (verify and publish the reviewed PRs),
-# "reporter" (read the reporter and its report),
-# "kickback", "liveness", or "" (nothing).
+# "reporter" (read the reporter and its report), "report" (spawn one after
+# Done), "kickback", "liveness", or "" (nothing).
 let workFor(s: State!, e: Event!): String! {
   let phase = s.workstream.phase
   if (phase == "abandoned" or e.kind == "abandon") { return "" }
@@ -217,7 +297,7 @@ let workFor(s: State!, e: Event!): String! {
     return ""
   }
   if (e.kind == "created") {
-    return if (phase == "intake" and !s.workstream.reviewOnly) { "builder" } else { "" }
+    return if (phase == "intake" and runs(s, "build")) { "builder" } else { "" }
   }
   if (e.kind == "agent-settled") {
     let h = e.handle ?? ""
@@ -233,8 +313,9 @@ let workFor(s: State!, e: Event!): String! {
     let work = s.gateWork
     if (work != null and !work.again) { return "" }
     if (phase == "gate" and s.pendingKickback) { return "kickback" }
+    if (reportDue(s)) { return "report" }
     # A tick in intake retries the spawn a failed `created` step never made.
-    return if (phase == "intake") { if (s.workstream.reviewOnly) { "" } else { "builder" } } else if (phase == "build") { "builder" } else if (phase == "gate") { "gate" } else if (phase == "deliver") { "deliver" } else { "" }
+    return if (phase == "intake") { if (runs(s, "build")) { "builder" } else { "" } } else if (phase == "build") { "builder" } else if (phase == "gate") { "gate" } else if (phase == "deliver") { "deliver" } else { "" }
   }
   if (e.kind == "answered") {
     if (kicksBack(s, e)) {
@@ -244,11 +325,23 @@ let workFor(s: State!, e: Event!): String! {
   }
   if (e.kind == "steer") {
     # Check the builder is live before sending; with none, the steer only
-    # joins the brief unless steering a review-only workstream into build.
+    # joins the brief unless it starts the first build of a workstream
+    # that began at Gate.
     let text = (e.text ?? "").trimSpace
-    return if (text != "" and (builderOf(s) != null or (s.workstream.reviewOnly and phase != "intake"))) { "liveness" } else { "" }
+    return if (text != "" and (builderOf(s) != null or startsBuild(s))) { "liveness" } else { "" }
   }
   ""
+}
+
+# Would a steer start this workstream's first build?
+let startsBuild(s: State!): Boolean! {
+  builderOf(s) == null and !runs(s, "build") and s.workstream.phase != "intake"
+}
+
+# Steer turns Build on. Gate was on without it, and Deliver stays off.
+let withBuild(s: State!): State! {
+  if (!runs(s, "build")) { s.workstream.stages = ["build"] + s.workstream.stages }
+  s
 }
 
 let isBuilder(s: State!, handle: String!): Boolean! {
@@ -356,6 +449,8 @@ let decide(s: State!, e: Event!, o: Observed!, prov: Provenance! = Provenance())
     }
     return res
   }
+  # Likewise the stages, in any phase before Done.
+  if (e.kind == "stages") { return restaged(d, e) }
   if (work != null and e.kind != "steer" and (e.kind != "tick" or !work.again)) {
     return advanceReviewer(s, work, e)
   }
@@ -441,13 +536,12 @@ let created(d: Step!, o: Observed!): Step! {
       q
     } else { p }
   }
-  if (r.state.workstream.reviewOnly) {
+  if (!runs(r.state, "build")) {
     let active = activeOpenPulls(r.state)
     if (active.isEmpty) {
-      return r.fail("gate", "review-only workstream requires at least one open pull request")
+      return r.fail("gate", "without Build, the workstream needs an open pull request to review")
     }
-    let labels = active.map { p => pullLabel(p) }.join(", ")
-    return r.move("gate", `review-only workstream for ${labels}: entering gate without a builder`).andTick
+    return r.move("gate", "review " + active.map { p => pullLabel(p) }.join(", ") + " without a build").andTick
   }
   building(r, o)
 }
@@ -468,6 +562,8 @@ let settled(d: Step!, e: Event!, o: Observed!): Step! {
 
 let ticked(d: Step!, e: Event!, o: Observed!, prov: Provenance! = Provenance()): Step! {
   let w = workFor(d.state, e)
+  if (d.state.workstream.phase == "intake" and !runs(d.state, "build")) { return created(d, o) }
+  if (w == "report") { return keepReporter(withReporter(d, o)) }
   if (w == "builder") {
     return building(d, o, e.waitingOn, e.delivery.handoff ?? "")
   }
@@ -539,7 +635,7 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = [], handoff: String
   let r = d
   r.state.answers = mergeAnswers(r.state.answers, o.answers)
   if (!waitingOn.isEmpty) { return r.park(waitingOn) }
-  if (reply == "") { return r.fail("build", "Missing handoff: complete the assignment and call submitForReview, even when no edit was needed.") }
+  if (reply == "") { return r.fail("build", "Missing handoff: complete the assignment and call submit, even when no edit was needed.") }
   let moved = changedPull(r.state, o.pulls, false)
   if (moved != null and moved.state == "MERGED") {
     let tip = r.state.prs.find { p => p.number == moved.number }!.pushedHead
@@ -551,17 +647,17 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = [], handoff: String
   r.state = withPulls(r.state, o.pulls)
   let open = activeOpenPulls(r.state)
   if (open.isEmpty) {
-    if (r.state.ownerRepair != null) {
+    if (r.state.ownerRepair != null and runs(r.state, "gate")) {
       return r.fail("build", "The assigned repair still needs review. Open a replacement draft for the repair before submitting.")
     }
     let finished = !r.state.prs.isEmpty and r.state.prs.all { p => p.retired or p.state == "MERGED" }
     if (finished) {
-      # Build → Done is reserved for a validated private finish. There is
-      # no code left to review; use the normal PR report checkpoint.
+      # There is no code left to review; use the normal PR report checkpoint.
       r.state.lastBuild = LastBuild(round: n, reply: reply)
       r.state.report = null
       r.state.mergedBefore = "settlement"
       r.state.round.repairGate = null
+      if (!runs(r.state, "deliver")) { return endRoute(r, "all PRs merged or explicitly closed") }
       return r.move("gate", "verified PR outcomes").move("deliver", "all PRs merged or explicitly closed").andTick
     }
     return r.fail("build", "Missing handoff: push a coherent change and open a real draft with openPullRequest. It said: " + `"${excerpt(reply, 300)}"`)
@@ -581,6 +677,8 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = [], handoff: String
   r.state.round.repairGate = null
   let top = tipPull(r.state)!
   r.state.lastBuild = LastBuild(round: n, reply: reply, head: top.head)
+  # The saved stages decide what follows, not those the builder was told.
+  if (!runs(r.state, "gate")) { return endRoute(r, `the builder submitted ${pullLabel(top)} at ${short(top.head)}; Gate is off, so nothing was reviewed`) }
   if (gateScopeOf(r.state).mode == "skip") { return skipReview(r.move("gate", "PR handoff")) }
   return r.move("gate", `review ${pullLabel(top)} at ${short(top.head)}`).andTick
 }
@@ -589,6 +687,7 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = [], handoff: String
 # letting a historical verdict authorize publication for this handoff.
 let skipReview(d: Step!): Step! {
   d.state.publication = "No code changes"
+  if (!runs(d.state, "deliver")) { return endRoute(d, "No new code or outstanding Build blockers; skipped code review") }
   d.state.synced = -1
   enterDeliver(d, "No new code or outstanding Build blockers; skipped code review")
 }
@@ -605,6 +704,7 @@ let gating(d: Step!, o: Observed!): Step! {
       return d.fail("gate", "The stack merged before the assigned repair was reviewed. Steer to continue on a new draft.")
     }
     d.state.mergedBefore = "review"
+    if (!runs(d.state, "deliver")) { return endRoute(d, "the entire stack merged before review") }
     return d.move("deliver", "the entire stack merged before review").andTick
   }
   let work = o.progress
@@ -623,11 +723,7 @@ let gating(d: Step!, o: Observed!): Step! {
   let report = if (review != null) { verdict + " · " + review.body } else { o.gate ?? "" }
   let r = d
   let reviewedLayers = if (scope.layers.isEmpty) { activeLayers(r.state) } else { scope.layers }
-  let g = LastGate(round: n, head: head, verdict: verdict, report: report, reviewOnly: r.state.workstream.reviewOnly, boundaries: scopeBoundaries(r.state, scope),
-    snapshot: activeLayers(r.state),
-    deltaBase: if (scope.mode == "delta") { scope.baseOverride } else { "" },
-    branches: reviewedLayers.map { l => l.branch },
-    review: if (review != null) { verify(d.state, n, review, scope) } else { null })
+  let g = gateRecord(r.state, n, head, verdict, report, scope, if (review != null) { verify(d.state, n, review, scope) } else { null })
   r.agents = r.agents + o.gateAgents.map { a => StepAgent(handle: a.handle, name: `r${toString(n)}/${a.name}`, role: "gate", unit: a.unit) }
   r.state.round.gate = n
   if (verdict == "PASS" or verdict == "BLOCK") {
@@ -654,11 +750,10 @@ let gating(d: Step!, o: Observed!): Step! {
     r.state.incomplete = r.state.incomplete + [g]
     if (verdict == "FAILED") { return r.fail("gate", "No finder completed the review." + incompleteDetails(g)) }
   }
-  # Review-only workstream: finish directly in done with the private final
-  # reporter and zero GitHub writes (on either PASS or BLOCK).
-  if (r.state.workstream.reviewOnly and (verdict == "PASS" or verdict == "BLOCK")) {
-    let reason = `review-only gate round ${toString(n)}: ${verdict} at ${short(head)} (no GitHub changes)`
-    return keepReporter(withReporter(r.move("done", reason), o))
+  # The verdict can end the route: a PASS with nothing to deliver, or a
+  # BLOCK with no build to repair it.
+  if ((verdict == "PASS" and !runs(r.state, "deliver")) or (verdict == "BLOCK" and !runs(r.state, "build"))) {
+    return endRoute(r, `gate round ${toString(n)}: ${verdict} at ${short(head)}; PRs left as they are`)
   }
   if (verdict == "PASS") {
     return enterDeliver(r, `gate round ${toString(n)} passed ${short(head)}`)
@@ -673,35 +768,51 @@ let gating(d: Step!, o: Observed!): Step! {
       }
       return kickBack(r, o, `gate round ${toString(n)} blocked ${short(head)}: kicked back to the builder`)
     }
-    let checked = g.review
-    let blockers = if (checked != null) { reviewAttention(r.state, checked, false) } else { g.report }
-    let eligible = activeOpenPulls(r.state).any { p => publicationTarget(p) and p.draft }
-    let options = if (eligible) { ["Mark ready anyway", "Leave as draft"] } else { [] }
-    return r.ask(
-      "gate-cap",
-      `Gate round ${n}: BLOCK at ${short(head)}. Automatic repairs stopped. The verdict and evidence will be retained.` + "\n\n" + blockers,
-      ["Keep fixing"] + options + ["Abandon"],
-      "Keep fixing",
-      true,
-    )
+    return askCap(r, g)
   }
-  if (r.state.workstream.reviewOnly) {
-    return r.ask(
-      "gate-incomplete",
-      `Review-only gate round ${toString(n)} on ${branchOf(r.state)} reached no verdict ("${verdict}"): the review did not finish. Rerun it, or finish without a verdict?` + incompleteDetails(g),
-      ["Rerun the gate", "Finish without a verdict"],
-      "Rerun the gate",
-      false,
-    )
-  }
+  askIncomplete(r, g)
+}
+
+let gateRecord(s: State!, n: Int!, head: String!, verdict: String!, report: String!, scope: GateScope!, review: Review): LastGate! {
+  let reviewed = if (scope.layers.isEmpty) { activeLayers(s) } else { scope.layers }
+  LastGate(build: s.round.build, round: n, head: head, verdict: verdict, report: report,
+    boundaries: scopeBoundaries(s, scope),
+    snapshot: activeLayers(s),
+    deltaBase: if (scope.mode == "delta") { scope.baseOverride } else { "" },
+    branches: reviewed.map { l => l.branch },
+    review: review)
+}
+
+# Automatic repairs are spent. Without Deliver there is no draft to decide
+# on: the owner can take the findings as they are.
+let askCap(r: Step!, g: LastGate!): Step! {
+  let checked = g.review
+  let blockers = if (checked != null) { reviewAttention(r.state, checked, false) } else { g.report }
+  let eligible = activeOpenPulls(r.state).any { p => publicationTarget(p) and p.draft }
+  let options = if (!runs(r.state, "deliver")) { [finishBlocked] } else if (eligible) { ["Mark ready anyway", "Leave as draft"] } else { [] }
+  r.ask(
+    "gate-cap",
+    `Gate round ${g.round}: BLOCK at ${short(g.head)}. Automatic repairs stopped. The verdict and evidence will be retained.` + "\n\n" + blockers,
+    ["Keep fixing"] + options + ["Abandon"],
+    "Keep fixing",
+    true,
+  )
+}
+
+let askIncomplete(r: Step!, g: LastGate!): Step! {
+  let delivers = runs(r.state, "deliver")
+  let next = if (delivers) { "Retry review before publication." } else { "Rerun it, or finish without a verdict?" }
   r.ask(
     "gate-incomplete",
-    `Gate round ${n} reached no verdict. Retry review before publication.` + incompleteDetails(g),
-    ["Rerun the gate"],
+    `Gate round ${g.round} reached no verdict. ${next}` + incompleteDetails(g),
+    ["Rerun the gate"] + (if (delivers) { [] } else { [finishIncomplete] }),
     "Rerun the gate",
     false,
   )
 }
+
+let finishBlocked: String! = "Finish with findings"
+let finishIncomplete: String! = "Finish without a verdict"
 
 let enterDeliver(r: Step!, reason: String!): Step! {
   r.move("deliver", reason).andTick
@@ -733,6 +844,7 @@ let kickBack(d: Step!, o: Observed!, reason: String!): Step! {
   r.state.pendingKickback = false
   if (preempted) {
     r.state.mergedBefore = "repair"
+    if (!runs(r.state, "deliver")) { return endRoute(r, "the entire stack merged before repair (BLOCK)") }
     return r.move("deliver", "the entire stack merged before repair (BLOCK); no branches left to repair").andTick
   }
   r.state.round.build += 1
@@ -857,14 +969,6 @@ let isOwnedPull(p: Pull!): Boolean! {
 }
 
 let migrateState(s: State!): State! {
-  # Before Steer clears reviewOnly, preserve the origin of older private
-  # verdicts that predate the per-round field.
-  let prior = s.lastGate
-  if (s.workstream.reviewOnly and prior != null and !prior.reviewOnly) {
-    prior.reviewOnly = true
-    s.lastGate = prior
-    s.gates = s.gates.map { g => g.reviewOnly = true; g }
-  }
   s.prs = s.prs.filter { p => p.number != null }.map { p =>
     if (p.repo == "") { p.repo = repoSlug(s.workstream.repo) }
     if (p.headRepo == "") { p.headRepo = p.repo }
@@ -909,6 +1013,7 @@ let answered(d: Step!, e: Event!, o: Observed!, prov: Provenance! = Provenance()
   if (q.kind == "gate-cap") {
     let choice = q.options[i ?? 0] ?? "Keep fixing"
     if (choice == "Abandon" or choice == "Stop") { return d }
+    if (choice == finishBlocked) { return endRoute(r, `the owner accepted gate round ${r.state.round.gate}'s findings (BLOCK)`) }
     if (choice == "Mark ready anyway" or choice == "Leave as draft") {
       r.state.publication = choice
       return enterDeliver(r, choice + " despite BLOCK")
@@ -919,9 +1024,7 @@ let answered(d: Step!, e: Event!, o: Observed!, prov: Provenance! = Provenance()
   }
   if (q.kind == "pr-closed") { return r.andTick }
   if (q.kind == "gate-incomplete") {
-    if (i == 1 and r.state.workstream.reviewOnly) {
-      return r.move("done", "the owner chose to finish review-only workstream without a gate verdict")
-    }
+    if (i != null and q.options[i!] == finishIncomplete) { return endRoute(r, "the owner finished without a gate verdict") }
     let rerun = if (ignored == "") { r } else { r.note(ignored) }
     return rerun.andTick
   }
@@ -934,6 +1037,10 @@ let retrying(d: Step!, o: Observed!, i: Int, guidance: String!): Step! {
     return abandon(d)
   }
   let where = if (f != null) { f.phase } else { "build" }
+  # The stage it failed in was turned off meanwhile.
+  if ((where == "gate" or where == "deliver") and !runs(d.state, where)) {
+    return endRoute(d.move(where, "the owner asked to retry"), `the owner turned off ${stageLabels([where])}`)
+  }
   if (d.state.pendingKickback and d.state.ownerRepair != null) {
     d.state = rememberCorrections(d.state, guidance)
     return d.move(where, "the owner asked to retry the repair handoff").andTick
@@ -1055,12 +1162,10 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
     r.state.pendingGroups = []
   }
   let b = builderOf(r.state)
-  let startingFromReviewOnly = b == null and r.state.workstream.reviewOnly and r.state.workstream.phase != "intake"
-  if (b == null and !startingFromReviewOnly) {
+  if (b == null and !startsBuild(r.state)) {
     return r.note("no builder yet: the steer was added to the brief")
   }
-  r.state.workstream.reviewOnly = false
-  r.state = forSteer(r.state)
+  r.state = forSteer(withBuild(r.state))
   # The last published revision stays readable, not current. Stop
   # accepting a superseded writer even before the next gate runs.
   r.state.report = null
@@ -1087,7 +1192,7 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
   }
   let spawned = o.spawned
   if (spawned != null) {
-    # The old builder is gone (or this was a review-only workstream): a new one
+    # The old builder is gone (or there was none before this): a new one
     # started on the branch head with the steer in its task, so nothing is sent.
     r = r.withBuilder(spawned)
     if (phase != "build") {
@@ -1346,10 +1451,10 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     if (continuing) { "- Never push to " + w.base + "." } else { "- Commit in focused commits, and push your branches; push nowhere else, never to " + w.base + "." },
     if (continuing) { remainingWork(s) } else if (!activeSeeded.isEmpty) { "- Follow the push rule listed for each tracked PR above. A workstream delivers one PR or one linear stack (no parallel PRs or branching trees — put independent PRs in separate workstreams). To extend or insert a prerequisite PR into the stack, push a new branch (e.g. fab/" + w.wsid + "/<slug>) to " + checkoutRepoSlug + " and call openPullRequest(branch, base, title, body) (plus updatePullRequest(pr, base:) in the same turn when inserting below an existing PR)." } else { "- A workstream delivers one PR or one linear stack (never parallel PRs off " + w.base + " or branching trees — independent PRs belong in separate workstreams). By default it is one pull request, on " + defaultBranch(s) + ". When the brief asks for a stack of pull requests, build one linear chain bottom first (e.g. fab/" + w.wsid + "/<slug> for each layer), each based on the one below (layer 1 on " + w.base + "), each a coherent change that builds and passes its checks on its own. Push every layer with push(branch: ...). If the brief is unclear about the shape, make one pull request." },
     "- Push and open a real draft with openPullRequest as soon as a coherent change is worth sharing, before all checks pass. Continue checks and repairs on that PR. No placeholders or push per commit.",
-    "- PR tools act immediately. Only update or close when requested; omission preserves PRs. Gate reviews actual heads, Deliver marks eligible drafts ready; only the owner merges.",
+    "- PR tools act immediately. Only update or close when requested; omission preserves PRs. Only the owner merges.",
     "- Describe the work itself in titles and bodies (what changes and why, how verified, what to look at); never quote the brief or mention fab. If revising a managed PR's body, keep published image URLs from gh pr view --json body when temporary files are missing, and omit the footer between fab:footer:start and fab:footer:end markers.",
     "- If you took screenshots during your dev/QA loop, include the relevant ones in the pull request: reference each in its body as a Markdown image by its path in your workspace (e.g. ![after](tmp/after.png)), and fab attaches it scoped to that PR.",
-    reviewGuide(s),
+    submitGuide(s),
     "Use writeNote() for lasting knowledge and work. Decisions guide you; they aren't assignments. For distinct intended work record or update a TASK in its own product/repo's home scope (not this workstream's own TASK, which fab keeps). Keep context strictly opt-in: omit by default, and use it only for non-blocking cross-scope paths whose direct decisions or results the work genuinely needs. File each QUESTION under the TASK it concerns, e.g. a relative slug here. Use blocking: true only if the task waits for it. Give each useful output its own RESULT path under the TASK; revise it for corrections.",
     "Before writing or revising a TASK, could a fresh builder follow its text literally and miss a decision? Preserve owner edits, findings, why, agreed design and exclusions, exact wording, examples and checks that matter. Label recommendations and open choices; replace stale guidance.",
     "Don't guess at owner decisions. If this build needs one, even during review repairs, call writeNote(id: <relative slug>, kind: QUESTION, text: ..., blocking: true, options: [...], recommended: <one option>) directly under this workstream's TASK. Reply briefly and end the turn without pushing or calling delivery tools. Work resumes with the answer.",
@@ -1404,7 +1509,7 @@ let kickBackMessage(s: State!, guidance: String!, more: Boolean! = false): Strin
   if (activeLayers(s).length > 1) {
     parts += ["A fix belongs in the layer that owns the code: commit it there, rebase the layers above onto it, and push every layer you changed."]
   }
-  parts += ["Call updatePullRequest / openPullRequest / closePullRequest only if PR metadata or shape should change (for commit-only fixes to an existing owned draft, push directly).", reviewGuide(s)]
+  parts += ["Call updatePullRequest / openPullRequest / closePullRequest only if PR metadata or shape should change (for commit-only fixes to an existing owned draft, push directly).", submitGuide(s)]
   let prior = s.answers.filter { a => a.status.toUpper == "DEFERRED" }
   if (!prior.isEmpty) {
     parts += ["", "Earlier deferrals (context only):"] + prior.map { a => quoted(`Round ${a.round} #${a.finding}: ${answerText(a)}`) }
@@ -1424,8 +1529,21 @@ let assignmentID(s: State!): String! {
   id
 }
 
-let reviewGuide(s: State!): String! {
-  `Once the PR assignment is complete, call submitForReview(assignment: "${assignmentID(s)}", report: ...) before replying. Explain the outcome, commits, checks (expected vs observed), verification limits and why no edit was needed if applicable. A denied required write is not completion: report the blocker instead. After a Retry or Steer, reassess and use only the latest assignment ID.`
+# What follows the build, so the builder doesn't count on a review that
+# won't happen. The owner can change it meanwhile without a message.
+let routeGuide(s: State!): String! {
+  let next = if (runs(s, "deliver")) {
+    "Next: Gate reviews the actual heads, then Deliver marks eligible drafts ready."
+  } else if (runs(s, "gate")) {
+    "Next: Gate reviews the actual heads. After it passes the workstream is done; fab leaves the PRs as you left them, drafts included."
+  } else {
+    "Next: nothing. No review follows, so verify the work yourself. Submitting finishes the workstream; fab leaves the PRs as you left them, drafts included."
+  }
+  next + " The owner may change these stages while you work; submit the same way."
+}
+
+let submitGuide(s: State!): String! {
+  routeGuide(s) + "\n" + `Once the PR assignment is complete, call submit(assignment: "${assignmentID(s)}", report: ...) before replying. Explain the outcome, commits, checks (expected vs observed), verification limits and why no edit was needed if applicable. A denied required write is not completion: report the blocker instead. After a Retry or Steer, reassess and use only the latest assignment ID.`
 }
 
 let privateFinishGuide(s: State!): String! {
@@ -1451,7 +1569,7 @@ let retryMessage(s: State!, guidance: String!): String! {
     `The owner asked you to try again. What went wrong: ${why}`,
     privateFinishGuide(s),
     if (!mergedPrefix(s).isEmpty) { remainingWork(s) } else { "For repository changes, continue the work, commit and push your branches, call openPullRequest / updatePullRequest / closePullRequest if needed." },
-    reviewGuide(s),
+    submitGuide(s),
   ]
   if (guidance != "") {
     parts += ["", guidance]
@@ -1466,7 +1584,7 @@ let steerMessage(s: State!, text: String!): String! {
     "",
     privateFinishGuide(s),
     if (!mergedPrefix(s).isEmpty) { remainingWork(s) } else { "For repository changes, adjust the change accordingly, commit and push your branches, call openPullRequest / updatePullRequest / closePullRequest only for PRs whose shape or metadata should change." },
-    reviewGuide(s),
+    submitGuide(s),
   ] + trackedPRsSummary(s)).join("\n")
 }
 
@@ -1828,8 +1946,11 @@ let reporterTask(s: State!, pulls: [Pull!]!): String! {
   }
   # lastGate can be an older verdict after an incomplete review.
   let current = gatesOf(s).find { g => g.round == s.round.gate }
-  let isReviewOnly = s.workstream.reviewOnly and s.round.build == 0
-  let outcome = if (isReviewOnly) { `Review-only gate round ${s.round.gate}: ` } else { `Delivery gate round ${s.round.gate}: ` }
+  let delivers = runs(s, "deliver")
+  let outcome = if (delivers) { `Delivery gate round ${s.round.gate}: ` } else { `Gate round ${s.round.gate}: ` }
+  if (!delivers) {
+    parts += ["", `The owner chose the stages ${stageLabels(s.workstream.stages)}, without Deliver. fab left the pull requests as they were: no promotion, footer or merge tracking. Open PRs and drafts are the intended outcome.`]
+  }
   if (s.mergedBefore == "settlement") {
     parts += ["No open code change left to review. Previous verdicts are historical."] + s.prs.map { p =>
       `- ${pullLabel(p)} ${p.url ?? ""} ${p.state} at ${short(p.head)}`
@@ -1845,6 +1966,9 @@ let reporterTask(s: State!, pulls: [Pull!]!): String! {
     parts += ["", `The stack merged before repair. Gate round ${s.round.gate} recorded BLOCK at ${short(s.lastGate!.head)}. The BLOCK stands; no draft delivery decision was made.`]
     let attention = current.review.attention ?? ""
     if (attention != "") { parts += ["", attention] }
+  } else if (s.publication == "Not reviewed") {
+    parts += ["", "This work was not reviewed. Say so prominently, and don't imply a verdict. Start from the builder's report and the saved RESULT notes; check their claims against the code."]
+    if (!gatesOf(s).isEmpty or !s.incomplete.isEmpty) { parts += ["Earlier reviews are historical. An earlier BLOCK stands on record, not as a judgment of this build."] }
   } else if (s.publication == "No code changes" or s.round.gate == 0) {
     parts += ["", "No code changes. Code review was skipped; no new verdict or automatic promotion. Earlier verdicts are historical."]
   } else if (current == null) {
@@ -1853,12 +1977,10 @@ let reporterTask(s: State!, pulls: [Pull!]!): String! {
     if (attempt != null) { parts += [incompleteDetails(attempt)] }
   } else {
     parts += ["", outcome + current.verdict]
-    if (isReviewOnly) {
-      if (current.verdict == "BLOCK") {
-        parts += ["Review-only run (zero GitHub changes made). The gate verdict is BLOCK; steer this workstream to have a builder implement fixes."]
-      } else {
-        parts += ["Review-only run (zero GitHub changes made)."]
-      }
+    if (!runs(s, "build")) {
+      parts += ["No builder ran: this is a review of existing pull requests." + (if (current.verdict == "BLOCK") { " Steering the workstream has a builder implement fixes." } else { "" })]
+    } else if (current.verdict == "BLOCK" and !delivers) {
+      parts += ["The owner chose to finish with these findings. The BLOCK stands."]
     } else if (current.verdict == "BLOCK") {
       parts += [if (s.publication == "Mark ready anyway") { "The owner accepted the risk and chose Mark ready anyway. The BLOCK stands." } else { "The owner chose Leave as draft. The BLOCK stands." }]
     }

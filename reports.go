@@ -29,9 +29,9 @@ func selectedReport(ctx context.Context, tx *sql.Tx, ev Event, before, after del
 	var event struct{ Handle string }
 	settled := ev.Kind == "agent-settled" && json.Unmarshal(ev.Body, &event) == nil && before.allows(event.Handle, "report", nil) && before.Workstream.Phase == after.Workstream.Phase
 	if spec.Submission == "demo" {
-		// DemoFactory may also simulate an immediate report on delivery or review-only gate completion.
+		// DemoFactory may also simulate an immediate report on delivery, or after Done without it.
 		instant := (ev.Kind == "tick" && before.Workstream.Phase == "deliver" && (before.Report == nil || before.Report.Round < before.Round.Gate)) ||
-			(ev.Kind == "agent-settled" && before.Workstream.Phase == "gate" && after.Workstream.Phase == "done" && (before.Report == nil || before.Report.Round < after.Round.Gate))
+			(ev.Kind == "tick" && before.Workstream.Phase == "done" && before.Report != nil && before.Report.Status == "due")
 		if (!settled && !instant) || len(before.Agents) == 0 || !strings.HasPrefix(before.Agents[0].Handle, "DEMO-") {
 			return doc, stale
 		}

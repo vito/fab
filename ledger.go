@@ -182,12 +182,14 @@ type Workstream struct {
 	// WaitingOn projects state.waitingOn: the builder has stopped for
 	// these notes, distinct from a TASK being blocked while work runs.
 	WaitingOn []string `json:"waitingOn,omitempty"`
-	// PRs, Adopt and ReviewOnly are creation-only inputs for seeding a workstream
+	// Stages are those it runs, in order; given none at creation, all.
+	// Kept in the factory's state, which the owner's changes update.
+	Stages []string `json:"stages"`
+	// PRs and Adopt are creation-only inputs for seeding a workstream
 	// from existing GitHub pull requests (PR URLs or owner/repo#N).
-	PRs        []string      `json:"-"`
-	Adopt      bool          `json:"-"`
-	ReviewOnly bool          `json:"-"`
-	seedPulls  []trackedPull // resolved at creation
+	PRs       []string      `json:"-"`
+	Adopt     bool          `json:"-"`
+	seedPulls []trackedPull // resolved at creation
 	original  string        // before a move; files stay there
 
 	acceptedVersion string // creation only: adopt this exact accepted proposal
@@ -405,6 +407,9 @@ func (s *Store) CreateWorkstream(ctx context.Context, w Workstream) (Workstream,
 		}
 	}
 	w.Images = task.Images
+	if w.Stages, err = checkStages(w.Stages); err != nil {
+		return w, Event{}, ErrInvalidWorkstream{err.Error()}
+	}
 	state, err := json.Marshal(InitialState(w))
 	if err != nil {
 		return w, Event{}, err
@@ -705,17 +710,18 @@ func (s *Store) strings(ctx context.Context, q string, args ...any) ([]string, e
 
 const wsCols = `id, title, brief, repo, base, phase, error, created_at, updated_at, model, provider, effort, model_uncertain,
 	coalesce((SELECT old FROM former_paths WHERE id = workstreams.id AND files), ''),
-	CASE WHEN phase = 'build' THEN json_extract(state, '$.waitingOn') END, coalesce(json_extract(state,'$.workstream.images'),'null')`
+	CASE WHEN phase = 'build' THEN json_extract(state, '$.waitingOn') END, coalesce(json_extract(state,'$.workstream.images'),'null'),
+	coalesce(json_extract(state,'$.workstream.stages'),'[]')`
 
 func scanWS(sc interface{ Scan(...any) error }, extra ...any) (Workstream, error) {
 	var w Workstream
 	var c, u string
-	var images string
+	var images, stages string
 	var waiting sql.NullString
-	cols := []any{&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u, &w.Model, &w.Provider, &w.Effort, &w.ModelUncertain, &w.original, &waiting, &images}
+	cols := []any{&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u, &w.Model, &w.Provider, &w.Effort, &w.ModelUncertain, &w.original, &waiting, &images, &stages}
 	err := sc.Scan(append(cols, extra...)...)
 	if err == nil {
-		err = json.Unmarshal([]byte(images), &w.Images)
+		err = errors.Join(json.Unmarshal([]byte(images), &w.Images), json.Unmarshal([]byte(stages), &w.Stages))
 	}
 	if err == nil && waiting.Valid {
 		err = json.Unmarshal([]byte(waiting.String), &w.WaitingOn)
@@ -880,7 +886,9 @@ func (s *Store) applyStep(ctx context.Context, tx *sql.Tx, ev Event, raw []byte,
 	}
 	// A direct finish publishes the builder's report in this transaction.
 	// Check it before closing the TASK (blockers derive from open tasks).
-	direct := phase == "done" && State(prev).Phase() == "build"
+	// A build whose later stages are off is no direct finish: its report
+	// is still owed.
+	direct := phase == "done" && State(prev).Phase() == "build" && !reportDue(res.State)
 	if direct || len(res.Reports) > 0 {
 		if err := s.publishReport(ctx, tx, ev, prev, res); err != nil {
 			return err

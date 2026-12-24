@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"slices"
 	"strings"
 	"time"
 )
@@ -47,7 +48,7 @@ func (NoSessions) Session(context.Context, string) (*Client, error) {
 func (NoSessions) Release(string) {}
 
 // demoMachine is factory.machine's table.
-var demoMachine = Machine{DraftFirst: true,
+var demoMachine = Machine{DraftFirst: true, StateVersion: stateVersion,
 	Phases: Phases,
 	Next: map[string][]string{
 		"intake":  {"build", "gate", "failed"},
@@ -88,10 +89,10 @@ type demoState struct {
 		Phase  string     `json:"phase"`
 		Images []ImageRef `json:"images,omitempty"`
 		// The model its agents get, kept as the factory keeps it.
-		Model      string `json:"model"`
-		Provider   string `json:"provider"`
-		Effort     string `json:"effort"`
-		ReviewOnly bool   `json:"reviewOnly,omitempty"`
+		Model    string   `json:"model"`
+		Provider string   `json:"provider"`
+		Effort   string   `json:"effort"`
+		Stages   []string `json:"stages"`
 	} `json:"workstream"`
 	Agents    []StateAgent     `json:"agents"`
 	PRs       []map[string]any `json:"prs"`
@@ -101,12 +102,18 @@ type demoState struct {
 		Gate      int `json:"gate"`
 		Kickbacks int `json:"kickbacks"`
 	} `json:"round"`
-	Asked   int              `json:"asked"`
-	Gates   []demoGate       `json:"gates"`
+	Asked int        `json:"asked"`
+	Gates []demoGate `json:"gates"`
+	// Seeded attempts without a verdict, passed through.
+	Incomplete json.RawMessage `json:"incomplete,omitempty"`
+
 	Answers []map[string]any `json:"answers"`
 	Synced  int              `json:"synced"`
-	Stack   string           `json:"stack"`
-	Report  *struct {
+	// Publication says why a finished workstream has no verdict, among
+	// other things, as factory/ records it.
+	Publication string `json:"publication,omitempty"`
+	Stack       string `json:"stack"`
+	Report      *struct {
 		Handle string `json:"handle"`
 		Round  int    `json:"round"`
 		Status string `json:"status"`
@@ -155,6 +162,7 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 		Retired                                     []DeletePull
 		WaitingOn                                   []string
 		Images                                      []ImageRef
+		Stages                                      []string
 	}
 	if err := json.Unmarshal(event, &ev); err != nil {
 		return nil, err
@@ -255,7 +263,41 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 		res.Reports = append(res.Reports, ReportSpec{Name: finalName, Submission: "demo"})
 		note(fmt.Sprintf("the final report for gate round %d is written (report.html)", s.Round.Gate))
 	}
-	gateOpts := []string{"Rerun the gate"}
+	runs := func(stage string) bool { return slices.Contains(s.Workstream.Stages, stage) }
+	startReport := func(status string) {
+		s.Report = &struct {
+			Handle string `json:"handle"`
+			Round  int    `json:"round"`
+			Status string `json:"status"`
+		}{"", s.Round.Gate, status}
+		if status == "writing" {
+			spawn("report", "")
+			s.Report.Handle = s.Waiting
+			note(fmt.Sprintf("reporter %s is writing the final report for gate round %d", s.Waiting, s.Round.Gate))
+		}
+	}
+	// finish ends a route without Deliver: the PRs stay as they are, and
+	// the report follows in its own tick.
+	finish := func(attempted bool, why string) {
+		s.Waiting = ""
+		if s.Publication = ""; !attempted {
+			s.Publication = "Not reviewed"
+		}
+		move("done", why)
+		if s.Report == nil || s.Report.Round < s.Round.Gate {
+			startReport("due")
+			res.Again = true
+		} else if s.Report.Status == "writing" {
+			s.Waiting = s.Report.Handle
+		}
+	}
+	askIncomplete := func() {
+		opts := []string{"Rerun the gate"}
+		if !runs("deliver") {
+			opts = append(opts, "Finish without a verdict")
+		}
+		ask("gate-incomplete", "The gate reached no verdict. Retry review.", opts...)
+	}
 	if ev.Kind == "tick" && s.Workstream.Phase == "intake" && len(s.Questions) == 0 {
 		ev.Kind = "created" // a tick in intake retries the spawn
 	}
@@ -277,8 +319,8 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 		}
 		move("abandoned", "abandoned by the owner")
 	case "created":
-		if s.Workstream.ReviewOnly {
-			move("gate", "review-only workstream: entering gate without a builder")
+		if !runs("build") {
+			move("gate", "review the existing pull requests without a build")
 			res.Again = true
 			break
 		}
@@ -313,30 +355,23 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 			if n := len(layers()); n > 1 {
 				what = fmt.Sprintf("a stack of %d", n)
 			}
+			if !runs("gate") {
+				finish(false, "the builder submitted "+what+"; Gate is off, so nothing was reviewed")
+				break
+			}
 			move("gate", fmt.Sprintf("build round %d pushed %s", s.Round.Build, what))
 			res.Again = true // the gate runs in its own tick
 		case "gate":
-			incomplete := !f.NoToken && !s.Workstream.ReviewOnly && s.Round.Gate == 1 && len(s.Gates) == 0
+			incomplete := !f.NoToken && runs("build") && s.Round.Gate == 1 && len(s.Gates) == 0
 			if incomplete {
-				ask("gate-incomplete", "The gate reached no verdict. Retry review.", gateOpts...)
+				askIncomplete()
 				break
 			}
 			stack := len(layers()) > 1
 			report := demoGateReport(s.Round.Gate, len(s.Gates) == 0, stack)
 			s.Gates = append(s.Gates, demoGate{Stack: stack, Round: s.Round.Gate, Head: layers()[len(layers())-1].Head, Verdict: "PASS", Report: report})
-			if s.Workstream.ReviewOnly {
-				move("done", fmt.Sprintf("review-only gate round %d: PASS (no GitHub changes)", s.Round.Gate))
-				if f.Reporter {
-					spawn("report", "")
-					s.Report = &struct {
-						Handle string `json:"handle"`
-						Round  int    `json:"round"`
-						Status string `json:"status"`
-					}{s.Waiting, s.Round.Gate, "writing"}
-					note(fmt.Sprintf("reporter %s is writing the final report for gate round %d", s.Waiting, s.Round.Gate))
-				} else {
-					keepReport()
-				}
+			if !runs("deliver") {
+				finish(true, fmt.Sprintf("gate round %d: PASS; PRs left as they are", s.Round.Gate))
 				break
 			}
 			move("deliver", fmt.Sprintf("gate round %d PASS", s.Round.Gate))
@@ -351,6 +386,15 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 			break // nothing to do while a question is open
 		}
 		switch s.Workstream.Phase {
+		case "done":
+			if s.Report == nil || s.Report.Status != "due" {
+				break
+			}
+			if f.Reporter {
+				startReport("writing")
+			} else {
+				keepReport()
+			}
 		case "gate":
 			if s.Waiting == "" {
 				s.Round.Gate++
@@ -399,13 +443,7 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 			// round's, or a later round's refresh).
 			if s.Report == nil || s.Report.Round < s.Round.Gate {
 				if f.Reporter {
-					spawn("report", "")
-					s.Report = &struct {
-						Handle string `json:"handle"`
-						Round  int    `json:"round"`
-						Status string `json:"status"`
-					}{s.Waiting, s.Round.Gate, "writing"}
-					note(fmt.Sprintf("reporter %s is writing the final report for gate round %d", s.Waiting, s.Round.Gate))
+					startReport("writing")
 				} else {
 					keepReport()
 				}
@@ -425,6 +463,10 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 	case "answered":
 		switch questionKind(ev.Question) {
 		case "gate-incomplete":
+			if !runs("deliver") && picked(1, "Rerun the gate", "Finish without a verdict") {
+				finish(true, "the owner finished without a gate verdict")
+				break
+			}
 			s.Questions = nil
 			s.Round.Gate++
 			spawn("gate", "")
@@ -444,6 +486,40 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 				}
 				res.Again = true
 			}
+		}
+	case "stages":
+		// As restaged in factory/rules.dang: what it passed is fixed.
+		at := s.Workstream.Phase
+		if at == "failed" && s.Failure != nil {
+			at = s.Failure.Phase
+		}
+		if at == "done" {
+			break
+		}
+		build := runs("build")
+		gate := !build || at == "deliver" || slices.Contains(ev.Stages, "gate")
+		next := []string{}
+		for _, stage := range allStages {
+			if stage == "build" && build || stage == "gate" && gate || stage == "deliver" && build && gate && slices.Contains(ev.Stages, "deliver") {
+				next = append(next, stage)
+			}
+		}
+		if slices.Equal(next, s.Workstream.Stages) {
+			break
+		}
+		s.Workstream.Stages = next
+		note("the owner set the stages to " + strings.Join(next, " → "))
+		switch {
+		case s.Workstream.Phase == "gate" && !gate:
+			if f.Agents != nil && s.Waiting != "" {
+				f.Agents.Stop(ctx, s.Waiting)
+			}
+			finish(s.Waiting != "" || len(s.Questions) > 0, "the owner turned off Gate")
+		case s.Workstream.Phase == "deliver" && !runs("deliver"):
+			finish(true, "the owner turned off Deliver")
+		case s.Workstream.Phase == "gate" && len(s.Questions) > 0:
+			s.Questions = nil
+			askIncomplete()
 		}
 	case "steer":
 		ev.Text = strings.TrimSpace(ev.Text)
@@ -475,7 +551,10 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 		}
 		// Anywhere else, the steer reopens build with a fresh builder on the
 		// branch head (the last one may be gone with its session).
-		s.Workstream.ReviewOnly = false
+		s.Publication = ""
+		if !runs("build") {
+			s.Workstream.Stages = append([]string{"build"}, s.Workstream.Stages...)
+		}
 		if p := s.Workstream.Phase; p == "deliver" || p == "done" {
 			s.Round.Kickbacks = 0
 			s.Report = nil

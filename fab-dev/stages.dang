@@ -1,0 +1,243 @@
+# Which stages a workstream runs, chosen at Start or changed later, driven
+# through the factory's own rules to Done. `step` with canned observations
+# never writes to GitHub, so these assert that a route without Deliver never
+# enters the one phase that does; drafts.dang counts the writes themselves.
+
+let stagesEv(stages: [String!]!): String! { JSON.encode({{kind: "stages", stages}}) }
+
+let stagesOf(state: String!): [String!]! {
+  let s: {{workstream: {{stages: [String!]!}}!}}! = JSON.decode(state)
+  s.workstream.stages
+}
+
+type StageAttempt {
+  build: Int!
+  round: Int!
+  verdict: String!
+  review: StageReview
+}
+
+type StageReview {
+  complete: Boolean!
+  missing: [String!]! = []
+  findings: [StageFinding!]! = []
+}
+
+type StageFinding {
+  claim: String!
+  path: String!
+  section: String!
+  finders: [String!]!
+}
+
+let incompleteOf(state: String!): [StageAttempt!]! {
+  let s: {{incomplete: [StageAttempt!]!}}! = JSON.decode(state)
+  s.incomplete
+}
+
+let withStages(state: String!, stages: [String!]!): String! {
+  let s: Map[Decoded!]! = JSON.decode(state)
+  let w: Map[Decoded!]! = JSON.decode(JSON.encode(s["workstream"]))
+  JSON.encode(s.with("workstream", JSON.decode(JSON.encode(w.with("stages", JSON.decode(JSON.encode(stages)))))))
+}
+
+# An owner's existing stack: eleven external PRs with failing CI.
+let externalStack(moved: Boolean!): [Map[Decoded!]!]! {
+  JSON.decode(JSON.encode([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map { n, i =>
+    {{repo: "vito/fab", headRepo: "vito/fab", number: n, state: "OPEN", url: `https://github.com/vito/fab/pull/${n}`,
+      draft: i % 2 == 0, ci: "failing", assigned: true, ownership: "external", descriptionPolicy: "preserve",
+      branch: `layer-${n}`, base: if (i == 0) { "main" } else { `layer-${i}` },
+      pinnedHead: `old${n}`, head: (if (moved) { "h" } else { "old" }) + toString(n), baseOid: if (i == 0) { "h0" } else { (if (moved) { "h" } else { "old" }) + toString(i) }}}
+  }))
+}
+
+let stackStart(stages: [String!]!, moved: Boolean! = false): String! {
+  let s: Map[Decoded!]! = JSON.decode(withStages(ws0, stages))
+  JSON.encode(s.with("prs", JSON.decode(JSON.encode(externalStack(moved)))))
+}
+
+# The builder pushed the whole restack, then submitted it.
+let restacked: String! {
+  JSON.encode({{kind: "agent-settled", handle: builderH, delivery: {{receiptSeq: 11, handoff: "Restacked all 11 on main.",
+    receipts: externalStack(true).map { p => {{key: "push-" + toString(p["number"] :: Int!), kind: "push", actor: "owner", sha: p["head"] :: String!, target: p, observed: p}} }}}}})
+}
+
+let interruptedReview: String! = """
+  {"head":"h11","review":{"run":"cut-short","answered":1,"complete":false,"missing":["behavior"],"findings":[
+    {"layer":1,"path":"a.go","line":1,"claim":"loses the last row","evidence":"x","worth":"data loss","fix":"keep it","fixKind":"change","reproduction":"","severity":"IMPORTANT","anchored":true,"causedByChange":true,"finders":["general"],"sources":[1]}
+  ]}}
+"""
+
+# Done, by a route which left GitHub alone: every PR as it was, one report
+# started on the next tick, and nothing after it.
+let checkLeftAlone(f: Dagger.Factory!, before: String!, out: String!): String! {
+  let r = parsed(out)
+  assert(message: out) { r.state.workstream.phase == "done" and !r.transitions.any { t => t.to == "deliver" } }
+  assert(message: out) { r.sends.isEmpty and r.agents.isEmpty and r.waits.isEmpty and r.state.questions.isEmpty }
+  let inventory(state: String!): {{prs: [{{number: Int!, head: String!, base: String!, state: String!, draft: Boolean!}}!]!}}! { JSON.decode(state) }
+  assert(message: out) { inventory(nextState(out)).prs == inventory(before).prs }
+  assert(message: out) { r.again and r.state.report!.status == "due" and r.state.report!.round == r.state.round.gate }
+  let reporting = stepOf(f, nextState(out), ev("tick"), JSON.encode({{reporter: reporterH}}))
+  assert(message: reporting) { parsed(reporting).state.report!.status == "writing" and parsed(reporting).waits.map { w => w.agent } == [reporterH] and !parsed(reporting).again }
+  # A restart or a late tick finds nothing to do, and spawns nothing twice.
+  let late = stepOf(f, nextState(reporting), ev("tick"), JSON.encode({{reporter: "second"}}))
+  assert(message: late) { nextState(late) == nextState(reporting) and parsed(late).transitions.isEmpty }
+  let written = stepOf(f, nextState(late), settledEv(reporterH), `{"reporterState":"IDLE","reportSubmission":"final"}`)
+  assert(message: written) { parsed(written).reports.length == 1 and phaseOf(nextState(written)) == "done" }
+  let quiet = stepOf(f, nextState(written), ev("tick"), JSON.encode({{reporter: "third"}}))
+  assert(message: quiet) { nextState(quiet) == nextState(written) and parsed(quiet).waits.isEmpty }
+  f.reportTask(nextState(out))
+}
+
+let checkFactoryStages(f: Dagger.Factory!): String! {
+  let all = ["build", "gate", "deliver"]
+  let built(stages: [String!]!): String! { nextState(stepOf(f, stackStart(stages), ev("created"), JSON.encode({{spawned: builderH}}))) }
+
+  # Build only: the builder's submission is the end, however red the CI.
+  let restack = built(["build"])
+  let task = f.replacementTask(restack, kickback: false, resuming: false)
+  assert(message: task) { task.contains("No review follows, so verify the work yourself") and task.contains("The owner may change these stages") and !task.contains("Deliver marks eligible") }
+  let submitted = stepOf(f, restack, restacked, `{"builderState":"IDLE"}`)
+  let unreviewed = checkLeftAlone(f, stackStart(["build"], moved: true), submitted)
+  assert(message: unreviewed) { unreviewed.contains("This work was not reviewed") and unreviewed.contains("Restacked all 11") and !unreviewed.contains("PASS at") }
+  assert { parsed(submitted).state.gates.isEmpty and parsed(submitted).state.round.gate == 0 }
+  # Skipping the review skips nothing the builder owes.
+  let silent = stepOf(f, restack, settledEv(builderH), `{"builderState":"IDLE"}`)
+  assert { parsed(silent).state.failure!.error.contains("Missing handoff") }
+  let asking = nextState(stepOf(f, restack, `{"kind":"agent-settled","handle":"${builderH}","waitingOn":["typo/scope"]}`, `{"builderState":"IDLE","handoff":"early"}`))
+  assert { phaseOf(asking) == "build" and parsed(stepOf(f, asking, ev("tick"), none)).state.waitingOn == ["typo/scope"] }
+  # Later rounds follow the saved stages.
+  let again = nextState(stepOf(f, nextState(submitted), steerEv("Restack once more"), none))
+  assert { phaseOf(again) == "build" and phaseOf(nextState(stepOf(f, again, settledEv(builderH), submittedPR("done", "h11")))) == "done" }
+
+  # Build and Gate: repair as usual, then stop at PASS with the draft a draft.
+  let start = nextState(stepOf(f, withStages(ws0, ["build", "gate"]), ev("created"), JSON.encode({{spawned: builderH}})))
+  let gate = nextState(stepOf(f, start, settledEv(builderH), idle("done", "h1")))
+  let blocked = stepOf(f, gate, ev("tick"), gateSaid("h1", blockReport))
+  assert { phaseOf(nextState(blocked)) == "build" and parsed(blocked).sends[0]!.message.contains("After it passes the workstream is done") }
+  let repaired = nextState(stepOf(f, nextState(blocked), pushedEvent(nextState(blocked), "h2"), submittedPR("fixed", "h2")))
+  let passed = stepOf(f, repaired, ev("tick"), gateSaid("h2", passReport))
+  let report = checkLeftAlone(f, repaired, passed)
+  assert(message: report) { report.contains("Gate round 2: PASS") and report.contains("without Deliver") and !report.contains("not reviewed") and nextState(passed).contains(`"draft":true`) }
+
+  # The cap offers no delivery choice there.
+  let capped = stepOf(f, repaired.replace(`"kickbacks":1`, `"kickbacks":2`), ev("tick"), gateSaid("h2", blockReport))
+  let cap = parsed(capped).questions[0]!
+  assert(message: capped) { cap.options == ["Keep fixing", "Finish with findings", "Abandon"] }
+  assert { phaseOf(nextState(stepOf(f, nextState(capped), answerEv(cap.id, "Keep fixing"), none))) == "build" }
+  let accepted = checkLeftAlone(f, nextState(capped), stepOf(f, nextState(capped), answerEv(cap.id, "Finish with findings"), none))
+  assert(message: accepted) { accepted.contains("Gate round 2: BLOCK") and accepted.contains("chose to finish with these findings") and accepted.contains("the second fabb") }
+
+  # Gate only: either verdict ends it, and Steer adds a build but not Deliver.
+  let review = nextState(stepOf(f, stackStart(["gate"]), ev("created"), none))
+  assert { phaseOf(review) == "gate" and !review.contains(builderH) }
+  # A tick recovers a start whose first step was refused.
+  assert { phaseOf(nextState(stepOf(f, stackStart(["gate"]), ev("tick"), none))) == "gate" }
+  [passReport, blockReport].each { said =>
+    let verdict = stepOf(f, review, ev("tick"), gateSaid("old11", said))
+    let text = f.reportTask(nextState(verdict))
+    assert(message: verdict) { phaseOf(nextState(verdict)) == "done" and parsed(verdict).state.report!.status == "due" and text.contains("No builder ran") }
+    let steered = nextState(stepOf(f, nextState(verdict), steerEv("Fix it"), JSON.encode({{spawned: builderH}})))
+    assert(message: steered) { phaseOf(steered) == "build" and stagesOf(steered) == ["build", "gate"] and !steered.contains(`"repairGate":1`) }
+  }
+  let unfinished = stepOf(f, review, ev("tick"), interruptedReview)
+  assert { parsed(unfinished).questions[0]!.options == ["Rerun the gate", "Finish without a verdict"] }
+  assert { phaseOf(nextState(stepOf(f, nextState(unfinished), answerEv("Q-1", "Rerun the gate"), none))) == "gate" }
+  let without = f.reportTask(nextState(stepOf(f, nextState(unfinished), answerEv("Q-1", "Finish without a verdict"), none)))
+  assert(message: without) { without.contains("Gate round 1: Review incomplete") and without.contains("loses the last row") }
+  # There is always something to run: no choice empties a Gate-only route.
+  assert { stagesOf(nextState(stepOf(f, review, stagesEv(["build"]), none))) == ["gate"] and stagesOf(nextState(stepOf(f, review, stagesEv(all), none))) == ["gate"] }
+
+  # Mid-build, the main case: nothing reaches the builder, whose original
+  # assignment then finishes the workstream.
+  let full = built(all)
+  let turned = stepOf(f, full, stagesEv(["build"]), none)
+  let t = parsed(turned)
+  assert(message: turned) { t.sends.isEmpty and t.transitions.isEmpty and !t.again and t.agents.isEmpty and t.waits.map { w => w.agent } == [builderH] }
+  # Only the route differs: same assignment, rounds and PRs.
+  assert { nextState(turned).replace(`["build"]`, JSON.encode(all)) == full }
+  assert { phaseOf(nextState(stepOf(f, nextState(turned), restacked, `{"builderState":"IDLE"}`))) == "done" }
+  # Back on before submission: the saved stages decide, not the first ones.
+  let restored = nextState(stepOf(f, nextState(turned), stagesEv(all), none))
+  assert { restored == full and phaseOf(nextState(stepOf(f, restored, restacked, `{"builderState":"IDLE"}`))) == "gate" }
+  # The same while the builder waits on an answer.
+  let parked = nextState(stepOf(f, full, `{"kind":"agent-settled","handle":"${builderH}","waitingOn":["typo/scope"]}`, `{"builderState":"IDLE"}`))
+  let changed = stepOf(f, parked, stagesEv(["build"]), none)
+  assert(message: changed) { parsed(changed).state.waitingOn == ["typo/scope"] and parsed(changed).sends.isEmpty and parsed(changed).waits.isEmpty }
+  let answered = nextState(stepOf(f, nextState(changed), steerEv("All of them"), none))
+  assert { phaseOf(nextState(stepOf(f, answered, restacked, `{"builderState":"IDLE"}`))) == "done" }
+
+  # Saved just as the builder submits: either order ends in Done.
+  let first = nextState(stepOf(f, full, restacked, `{"builderState":"IDLE"}`))
+  assert { phaseOf(first) == "gate" }
+  let overtaken = stepOf(f, first, stagesEv(["build"]), none)
+  assert(message: overtaken) { checkLeftAlone(f, first, overtaken).contains("This work was not reviewed") }
+
+  # Old incomplete question, whose only option was to rerun: turning Gate
+  # off answers it by ending the wait, and keeps what was found.
+  let question = nextState(stepOf(f, first, ev("tick"), interruptedReview))
+  assert { question.contains(`"options":["Rerun the gate"]`) }
+  let off = stepOf(f, question, stagesEv(["build"]), none)
+  let kept = checkLeftAlone(f, question, off)
+  assert(message: kept) { kept.contains("Gate round 1: Review incomplete") and kept.contains("loses the last row") }
+  assert { incompleteOf(nextState(off)).length == 1 and parsed(off).state.gates.isEmpty }
+  # Only Deliver off: the same question now offers the way out.
+  let widened = parsed(stepOf(f, question, stagesEv(["build", "gate"]), none))
+  assert { widened.state.questions.length == 1 and widened.questions[0]!.id == "Q-2" and widened.questions[0]!.options == ["Rerun the gate", "Finish without a verdict"] }
+  # At the cap, likewise, and a finished BLOCK stays on record.
+  let limit = nextState(stepOf(f, first.replace(`"kickbacks":0`, `"kickbacks":2`), ev("tick"), gateSaid("h11", blockReport)))
+  let fewer = parsed(stepOf(f, limit, stagesEv(["build", "gate"]), none))
+  assert { fewer.questions[0]!.options == ["Keep fixing", "Finish with findings", "Abandon"] }
+  let ended = parsed(stepOf(f, limit, stagesEv(["build"]), none))
+  assert { ended.state.workstream.phase == "done" and ended.state.lastGate!.verdict == "BLOCK" and ended.state.questions.isEmpty }
+  # During the repair it finishes once that repair is submitted.
+  let fixing = nextState(stepOf(f, limit, answerEv("Q-1", "Keep fixing"), none))
+  let last = nextState(stepOf(f, fixing, stagesEv(["build"]), none))
+  let repair = stepOf(f, last, settledEv(builderH), submittedPR("fixed", "h11"))
+  assert(message: repair) { phaseOf(nextState(repair)) == "done" and f.reportTask(nextState(repair)).contains("An earlier BLOCK stands on record") }
+
+  # A running review: keep what the finders recorded, and no verdict.
+  let running = nextState(stepOf(f, first, ev("tick"), `{"progress":{"run":"live","base":"h0","scope":${f.gateScope(first)},"decisions":"","briefing":"","environments":{},"agents":[{"name":"finder-general","handle":"g","waiting":true},{"name":"finder-behavior","handle":"b","waiting":true}]}}`))
+  let journal = """
+    {"labels":["general","behavior"],"entries":[
+      {"actor":"general","kind":"finding","finding":{"layer":2,"claim":"drops the tail","worth":"data loss","severity":"IMPORTANT","fix":"keep it","fixKind":"change","reproduction":"ran it","causedByChange":true,"previous":0,"regression":"","locations":[{"path":"b.go","line":4,"evidence":"x[:n]"}]}},
+      {"actor":"behavior","kind":"complete"}]}
+  """
+  let kept2 = stepOf(f, running, `{"kind":"stages","stages":["build"],"journal":${journal}}`, none)
+  let stopped = nextState(kept2)
+  let partial = incompleteOf(stopped)[0]!
+  assert(message: kept2) { partial.round == 1 and partial.build == 1 and partial.verdict == "INCOMPLETE" and !partial.review!.complete and partial.review!.missing == ["general"] }
+  assert(message: kept2) { partial.review!.findings.map { p => [p.claim, p.path, p.section] } == [["drops the tail", "b.go", "IMPORTANT"]] }
+  assert(message: kept2) { phaseOf(stopped) == "done" and stopped.contains(`"gateWork":null`) and parsed(kept2).state.lastGate == null and parsed(kept2).waits.isEmpty }
+  let task2 = f.reportTask(stopped)
+  assert(message: task2) { task2.contains("Review incomplete") and task2.contains("drops the tail") and task2.contains("The owner stopped this review") }
+  let straggler = stepOf(f, stopped, JSON.encode({{kind: "agent-settled", handle: "g", state: "STOPPED"}}), none)
+  assert { nextState(straggler) == stopped and parsed(straggler).transitions.isEmpty }
+  # Only Deliver off: the review carries on.
+  let carries = parsed(stepOf(f, running, stagesEv(["build", "gate"]), none))
+  assert { carries.waits.map { w => w.agent } == ["g", "b"] and carries.state.workstream.phase == "gate" and carries.transitions.isEmpty }
+
+  # Waiting on the merge: only Deliver can go, whatever the editor sent.
+  let mine = nextState(stepOf(f, inGate(f), ev("tick"), gateSaid("h1", passReport)))
+  let delivered = nextState(stepOf(f, mine, ev("tick"), prWithReporter(42, "OPEN")))
+  let left = stepOf(f, delivered, stagesEv(["build"]), none)
+  assert(message: left) { phaseOf(nextState(left)) == "done" and stagesOf(nextState(left)) == ["build", "gate"] and !parsed(left).again }
+  assert { parsed(left).waits.map { w => w.agent } == [reporterH] and parsed(left).state.report!.status == "writing" }
+  # Done stays done.
+  let after = stepOf(f, nextState(left), stagesEv(all), none)
+  assert { phaseOf(nextState(after)) == "done" and stagesOf(nextState(after)) == ["build", "gate"] }
+
+  # A failed one keeps the choice for Retry.
+  let failedBuild = nextState(stepOf(f, full, settledEv(builderH), `{"builderState":"FAILED","builderError":"quota"}`))
+  let choice = stepOf(f, failedBuild, stagesEv(["build"]), none)
+  assert { parsed(choice).state.questions.length == 1 and phaseOf(nextState(choice)) == "failed" }
+  let resumed = nextState(stepOf(f, nextState(choice), answerEv("Q-1", "Retry"), none))
+  assert { phaseOf(resumed) == "build" and phaseOf(nextState(stepOf(f, resumed, restacked, `{"builderState":"IDLE"}`))) == "done" }
+  let failedGate = nextState(stepOf(f, first, ev("tick"), `{"error":"no engine"}`))
+  let retried = stepOf(f, nextState(stepOf(f, failedGate, stagesEv(["build"]), none)), answerEv("Q-1", "Retry"), none)
+  assert(message: retried) { parsed(retried).transitions.map { x => x.to } == ["gate", "done"] and parsed(retried).sends.isEmpty }
+  # A lost dispatch of the choice applies it instead of asking.
+  let lost = stepOf(f, first, JSON.encode({{kind: "dispatch-lost", original: stagesEv(["build"]), error: "unknown"}}), none)
+  assert { phaseOf(nextState(lost)) == "done" and parsed(lost).questions.isEmpty }
+  "stages: every route to Done, changed mid-build, mid-review, parked, delivering and failed"
+}

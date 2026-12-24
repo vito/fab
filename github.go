@@ -211,7 +211,7 @@ func (g GHPulls) PullDetails(ctx context.Context, repo string, number int) (Pull
 	if headRepo == "" {
 		return PullDetails{}, fmt.Errorf("PR %s#%d: head repository is unavailable (deleted fork?)", repo, number)
 	}
-	// Pin the same ref that the builder or review-only Gate will check
+	// Pin the same ref that the builder, or a Gate without one, will check
 	// out. The PR's cached head can lag even before the first assignment.
 	head := pr.HeadRefOid
 	if strings.EqualFold(pr.State, "OPEN") {

@@ -2,6 +2,8 @@
 # must become pending Build input, never an instruction to publish the old
 # plan. Reuse the ordinary failure paths without performing their effects.
 let dispatchLost(s: State!, original: Event!, error: String!): Step! {
+  # The owner's stage choice has no effect to lose or repeat: apply it.
+  if (original.kind == "stages") { return decide(s, original, Observed()) }
   if (original.kind == "steer" and s.questions.any { q => q.kind == "dispatch-lost" }) { s.failure = null }
   let d = Step(state: s)
   let failure = Observed(error: error)
@@ -35,7 +37,7 @@ type RetryReview {
 let reviewKey(s: State!, scope: GateScope!): String! {
   let prior = rechecks(s, s.lastGate, scope)
   JSON.encode({{
-    build: s.round.build, assignment: s.round.assignment, private: s.workstream.reviewOnly,
+    build: s.round.build, assignment: s.round.assignment,
     baseline: s.lastGate.round ?? 0, since: comparisonHead(s, scope, prior),
     mode: scope.mode, base: scope.baseOverride, omitted: scope.omittedLayers.length,
     oldHead: scope.rebaseOldHead, newHead: scope.rebaseNewHead,

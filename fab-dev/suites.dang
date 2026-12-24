@@ -21,6 +21,7 @@ let ruleNames: [String!]! = [
   "failures",
   "footer",
   "handoff",
+  "stages",
   "results",
   "waiting",
   "steer",
@@ -86,6 +87,8 @@ let runRule(source: Workspace!, name: String!): Void {
       checkSettlement(source, f)
       checkFactoryRespawns(f)
     }
+    # Every selection of stages to Done, and changing it along the way.
+    "stages" => print(checkFactoryStages(f))
     "results" => print(checkFactoryResults(f))
     "waiting" => print(checkFactoryWaiting(f))
     # Steers: into the brief, to the builder, reopening a finished workstream.

@@ -64,7 +64,7 @@ let drift(s: State!, live: [Pull!]!): String! {
   let g = s.lastGate
   let snapshot = activeLayers(s)
   if (s.publication != "No code changes") {
-    if (g == null or g.reviewOnly or g.round != s.round.gate or g.snapshot.isEmpty or (g.verdict != "PASS" and !(g.verdict == "BLOCK" and ["Mark ready anyway", "Leave as draft"].contains(s.publication)))) {
+    if (g == null or g.build == 0 or g.round != s.round.gate or g.snapshot.isEmpty or (g.verdict != "PASS" and !(g.verdict == "BLOCK" and ["Mark ready anyway", "Leave as draft"].contains(s.publication)))) {
       return "No current review snapshot. Steer to review the live PRs."
     }
     snapshot = g.snapshot
@@ -256,7 +256,7 @@ let sameRevision(old: Layer!, l: Layer!): Boolean! {
 
 # A snapshot includes omitted PRs too; only a scoped layer was reviewed.
 let coveredBy(g: LastGate!, l: Layer!): Boolean! {
-  if (g.reviewOnly or g.review.emptyRange == true or g.deltaBase == g.head) { return false }
+  if (g.build == 0 or g.review.emptyRange == true or g.deltaBase == g.head) { return false }
   g.branches.contains(l.branch) and g.snapshot.any { old => sameRevision(old, l) }
 }
 
@@ -276,16 +276,8 @@ let layerCommitsChanged(s: State!, l: Layer!): Boolean! {
 
 let gateScopeOf(s: State!): GateScope! {
   let ls = activeLayers(s)
-  if (s.workstream.reviewOnly and s.round.build == 0) {
-    let tip = ls.takeLast[0]
-    let range = if (tip != null) { `${s.workstream.base}..${tip!.branch}` } else { s.workstream.base }
-    return GateScope(
-      mode: "full",
-      layers: ls,
-      summary: `Review-only pass over ${range}.`,
-    )
-  }
-  if (ls.isEmpty) {
+  # Without Build there is no earlier review or change to narrow this to.
+  if (!runs(s, "build") or ls.isEmpty) {
     return GateScope(mode: "full", layers: ls)
   }
 
@@ -297,7 +289,7 @@ let gateScopeOf(s: State!): GateScope! {
   let branches = ls.map { l => l.branch }
   let unchanged = g != null and g.snapshot.length == ls.length and ls.all { l => sameRevision(g!.snapshot[l.layer - 1]!, l) }
   let recheck = blocked and unchanged
-  let pending = g != null and g.verdict == "PASS" and s.synced < g.round and s.synced >= 0
+  let pending = runs(s, "deliver") and g != null and g.verdict == "PASS" and s.synced < g.round and s.synced >= 0
 
   # First decide whether review is owed. A retained blocker without a
   # destination (including a merged parent) follows the surviving stack.
@@ -441,8 +433,8 @@ let gateScopeNote(s: State!, scope: GateScope!): String! {
     let skipped = scope.omittedLayers.map { l => l.branch }.join(", ")
     return baseNote + ` Untouched lower layer(s) omitted from this diff: ${skipped}.`
   }
-  if (s.workstream.reviewOnly and s.round.build == 0) {
-    return "Scope: review-only pass over existing pull request(s). No GitHub edits or pushes will be made by this run."
+  if (!runs(s, "build")) {
+    return "Scope: existing pull request(s), reviewed as they are. This run makes no GitHub edits or pushes."
   }
   ""
 }

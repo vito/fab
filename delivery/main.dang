@@ -1,6 +1,6 @@
 # delivery: the tools fab gives its agents to hand it their work. A builder
 # gets openPullRequest, updatePullRequest, closePullRequest,
-# answerFinding, submitForReview and finishWithResults; a reporter gets submitReport. Success
+# answerFinding, submit and finishWithResults; a reporter gets submitReport. Success
 # means the runner committed the submission, not just that a tool ran.
 #
 # A module of its own, like notes/, and on purpose: an agent's tools are
@@ -83,20 +83,21 @@ type Delivery {
   }
 
   """
-  Submit this assignment for Gate review, after all writes, checks and
-  finding answers. Only submit if the objective is met. If a required
-  write was denied or remains uncertain, stop and report the blocker
-  instead. After a successful receipt, reply briefly and end your turn.
+  Submit the completed PR assignment, after all writes, checks and finding
+  answers. The same call whatever stage follows. Only submit if the
+  objective is met. If a required write was denied or remains uncertain,
+  stop and report the blocker instead. After a successful receipt, reply
+  briefly and end your turn.
   """
-  submitForReview(
+  submit(
     """Copy the assignment ID from the latest builder instructions."""
     assignment: String!,
     """What you accomplished and verified, limits, and why no edit was needed if applicable (8 KiB)."""
     report: String!,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
-    if (report.trimSpace == "") { raise "submitForReview: explain the outcome and verification" }
-    let receipt = submit(fabSvc, workstream, JSON.encode({{token: writer, attempt: assignment, nonce: Random.string, handoff: report}}))
-    `Submitted ${workstream} for review. End your turn now.`
+    if (report.trimSpace == "") { raise "submit: explain the outcome and verification" }
+    let receipt = postSubmission(fabSvc, workstream, JSON.encode({{token: writer, attempt: assignment, nonce: Random.string, handoff: report}}))
+    `Submitted ${workstream}. End your turn now.`
   }
 
   """
@@ -365,7 +366,7 @@ type Delivery {
 
   let record(attempt: String!, r: Receipt!): String! {
     let nonce = if (r.pending) { r.key } else { Random.string }
-    submit(fabSvc, workstream, JSON.encode({{token: writer, attempt: attempt, nonce: nonce, receipt: r}}))
+    postSubmission(fabSvc, workstream, JSON.encode({{token: writer, attempt: attempt, nonce: nonce, receipt: r}}))
   }
 
   let currentActor(c: Container!): String! {
@@ -514,7 +515,7 @@ type Delivery {
     }
     let attempt = pin(fabSvc, workstream, writer)
     let answer = {{round: round, finding: finding, status: toString(status), commit: c, note: note}}
-    let receipt = submit(fabSvc, workstream, JSON.encode({{token: writer, attempt: attempt, nonce: Random.string, answer: answer}}))
+    let receipt = postSubmission(fabSvc, workstream, JSON.encode({{token: writer, attempt: attempt, nonce: Random.string, answer: answer}}))
     `noted: round ${toString(round)} #${toString(finding)} ${toString(status)}` + (if (c == "") { "" } else { " in " + c })
   }
 }
@@ -565,7 +566,7 @@ let sendReport(fab: Service, ws: String!, writer: String!, html: String!, descri
   # A builder may be reused while this callback is in flight. Only the
   # single-purpose reporter may discover its attempt at submission time.
   let attempt = assignment ?? pin(fab, ws, writer)
-  let receipt = submit(fab, ws, JSON.encode({{token: writer, attempt: attempt, nonce: Random.string, html: html, description: description, evidence: evidence, finish: finish}}))
+  let receipt = postSubmission(fab, ws, JSON.encode({{token: writer, attempt: attempt, nonce: Random.string, html: html, description: description, evidence: evidence, finish: finish}}))
   if (finish) { `Finish submitted for ${ws}. End your turn now.` } else { `fab keeps this report for ${ws} (${toString(html.length)} characters).` }
 }
 
@@ -615,7 +616,7 @@ let deliveryGuide: String! = """
 
   On a kick-back, use answerFinding for each finding in the assigned round.
   Historical reports are context, not assignments. Finish PR work with
-  submitForReview, even when no edit was needed. These tools submit directly
+  submit, even when no edit was needed. These tools submit directly
   to fab. Wait for a successful receipt; neither a transcript nor your final
   reply is a submission.
 
@@ -700,7 +701,7 @@ let pin(fab: Service, ws: String!, token: String!): String! {
   post(fab, ws, "attempt", JSON.encode({{token: token}}))
 }
 
-let submit(fab: Service, ws: String!, body: String!): String! {
+let postSubmission(fab: Service, ws: String!, body: String!): String! {
   let result = post(fab, ws, "submit", body)
   if (result != "accepted") { raise "missing delivery acknowledgement" }
   result

@@ -67,6 +67,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("POST /v1/workstreams/{ws}/reviews/{run}", s.callback(s.recordReview))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/reviews", s.needRunner(s.reviews))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/model", s.needRunner(s.changeModel))
+	mux.HandleFunc("POST /v1/workstreams/{ws}/stages", s.needRunner(s.changeStages))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/steer", s.needRunner(s.steer))
 	// A distinct path so a chief calling an older server cannot silently
 	// send just the text (the original endpoint ignores extra JSON fields).
@@ -447,11 +448,13 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 }
 
 // createWorkstream starts a workstream: {title, brief, repo, base, path,
-// unique, blockedBy, context, model, provider, effort}. path is where its TASK note goes and
+// unique, blockedBy, context, prs, adopt, stages, model, provider, effort}. path is where its TASK note goes and
 // its id (e.g. "fab/notes/dogfood"); without one, a slug of the title. With
 // unique (a path suggested, not typed), a taken path gets a -2, -3...
 // suffix, as a slug does. blockedBy are notes in other scopes it waits on;
 // context are non-blocking cross-scope paths whose direct decisions or results it needs.
+// stages are those it runs (checkStages), by default all; without build, prs
+// names the pull requests to review.
 // model (and its provider) is what its agents converse with, as Dagger's
 // llm(model:, provider:) takes them (GET /v1/models lists a catalogue);
 // none: the engine's default. 400: a bad path, blockedBy, context or provider; 409:
@@ -465,7 +468,7 @@ func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 		Context                        []string
 		PRs                            []string
 		Adopt                          bool
-		ReviewOnly                     bool
+		Stages                         []string
 		modelChoice
 	}
 	if !readBody(w, r, &in) {
@@ -473,16 +476,12 @@ func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 	}
 	in.Title = strings.TrimSpace(in.Title)
 	if in.AcceptedVersion != "" {
-		if in.Path == "" || in.Unique || in.BlockedBy != nil || in.Context != nil || in.Title != "" || in.Brief != "" || in.Repo != "" || len(in.PRs) > 0 || in.Adopt || in.ReviewOnly {
+		if in.Path == "" || in.Unique || in.BlockedBy != nil || in.Context != nil || in.Title != "" || in.Brief != "" || in.Repo != "" || len(in.PRs) > 0 || in.Adopt || len(in.Stages) > 0 {
 			httpError(w, http.StatusBadRequest, errors.New("acceptedVersion requires an exact path and no TASK overrides"))
 			return
 		}
 	} else if in.Title == "" {
 		httpError(w, http.StatusBadRequest, errors.New("title is required"))
-		return
-	}
-	if in.ReviewOnly && len(in.PRs) == 0 {
-		httpError(w, http.StatusBadRequest, errors.New("reviewOnly requires at least one pull request in prs"))
 		return
 	}
 	if in.Base == "" && len(in.PRs) == 0 {
@@ -493,7 +492,7 @@ func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w0 := Workstream{ID: in.Path, Title: in.Title, Brief: in.Brief, Repo: in.Repo, Base: in.Base, BlockedBy: in.BlockedBy, Context: in.Context,
-		PRs: in.PRs, Adopt: in.Adopt, ReviewOnly: in.ReviewOnly, Model: in.Model, Provider: in.Provider, Effort: in.Effort, acceptedVersion: in.AcceptedVersion}
+		PRs: in.PRs, Adopt: in.Adopt, Stages: in.Stages, Model: in.Model, Provider: in.Provider, Effort: in.Effort, acceptedVersion: in.AcceptedVersion}
 	if len(w0.PRs) > 0 {
 		if err := s.r.resolveSeedPRs(r.Context(), &w0); err != nil {
 			var bad ErrInvalidWorkstream

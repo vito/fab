@@ -797,7 +797,7 @@ let checkFactoryFindingScope(f: Dagger.Factory!): String! {
   let missedBack = f.missedKickBack(step: again)
   let replay = f.replacementTask(state: missedBack, kickback: false)
   let retried = parsed(stepOf(f, missedBack, answerEv("Q-1", "Retry"), none)).sends[0]!.message
-  assert(message: retried) { retried.contains(`submitForReview(assignment: "3:2:1"`) and !retried.contains(`assignment: "3:2"`) }
+  assert(message: retried) { retried.contains(`submit(assignment: "3:2:1"`) and !retried.contains(`assignment: "3:2"`) }
   assert { replay.contains(live) and replay.split("answerFinding(round: 2,").length == 2 }
   [live, fresh, guided, resumed, replay].each { repair =>
     assert(message: repair) { repair.split("Fix the rule, not just the example").length == 2 }
@@ -836,7 +836,7 @@ let checkFactoryKickBacks(f: Dagger.Factory!, guide: String!): [{{action: String
     assert { r.state.round.build == want }
     assert { r.sends.length == 1 and r.sends[0]!.agent == builderH and r.sends[0]!.resume }
     assert { r.sends[0]!.message.contains("the second fabb") and r.sends[0]!.message.contains("answerFinding") }
-    assert { r.sends[0]!.message.contains(`submitForReview(assignment: "${want}:${round}"`) }
+    assert { r.sends[0]!.message.contains(`submit(assignment: "${want}:${round}"`) }
     assert { r.waits.map { w => w.agent } == [builderH] }
     assert { r.state.lastGate!.verdict == "BLOCK" }
     round += 1

@@ -3,6 +3,7 @@ package fab
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"slices"
 	"testing"
@@ -82,7 +83,7 @@ func TestPRSettlement(t *testing.T) {
 				}
 			}
 			pending, err := st.PendingEvents(ctx, ws)
-			if !slices.Contains([]string{"closed", "merged", "noop", "metadata", "denied", "reverted"}, name) {
+			if !slices.Contains([]string{"closed", "merged", "noop", "metadata", "unreviewed", "denied", "reverted"}, name) {
 				w, _, _ := st.Workstream(ctx, ws)
 				if err != nil || w.Phase != "gate" || len(pending) != 1 || pending[0].Kind != "tick" {
 					t.Fatalf("expected review after %s, got %s %v %v", name, w.Phase, pending, err)
@@ -132,6 +133,40 @@ func TestSeedDelivery(t *testing.T) {
 		if _, err := st.SetAgentState(t.Context(), a.Handle, "RUNNING", ""); err != nil {
 			t.Fatal(err)
 		}
+	}
+
+	// An owner's existing stack, restacked by its builder and parked on an
+	// incomplete review nobody wanted. As saved before stages existed: the
+	// next OpenStore migrates it.
+	_, restack, err := st.CreateWorkstream(t.Context(), Workstream{ID: "dang/restack", Title: "Restack the parser PRs", Repo: "sample/dang"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prs, findings []map[string]any
+	base := "main"
+	for n := 1; n <= 11; n++ {
+		branch := fmt.Sprintf("parser-%d", n)
+		prs = append(prs, map[string]any{"repo": "sample/dang", "headRepo": "sample/dang", "number": 100 + n, "url": fmt.Sprintf("https://github.com/sample/dang/pull/%d", 100+n),
+			"branch": branch, "base": base, "layer": n, "head": fmt.Sprintf("h%d", n), "state": "OPEN", "draft": n > 9, "ownership": "external", "assigned": true, "title": fmt.Sprintf("Parser step %d", n)})
+		base = branch
+	}
+	for n := 1; n <= 6; n++ {
+		section := "IMPORTANT"
+		if n > 4 {
+			section = "NIT"
+		}
+		findings = append(findings, map[string]any{"number": n, "path": "parse.go", "line": n, "claim": fmt.Sprintf("Parser finding %d", n), "section": section, "severity": section, "identities": []string{fmt.Sprintf("1:%d", n)}})
+	}
+	question := QuestionSpec{ID: "Q-1", Kind: "gate-incomplete", Text: "Gate round 1 reached no verdict. Retry review before publication.", Options: []string{"Rerun the gate"}, Recommended: "Rerun the gate"}
+	parked, _ := json.Marshal(map[string]any{
+		"schema": 1, "workstream": map[string]any{"id": "dang/restack", "phase": "gate", "title": "Restack the parser PRs", "repo": "sample/dang", "base": "main"},
+		"agents": []StateAgent{{Handle: "DEMO-dang/restack-builder-1", Role: "builder"}}, "prs": prs, "asked": 1, "questions": []QuestionSpec{question},
+		"round": map[string]int{"build": 1, "gate": 1},
+		"incomplete": []map[string]any{{"round": 1, "head": "h11", "verdict": "INCOMPLETE", "report": "INCOMPLETE · 4 important, 2 nits",
+			"review": map[string]any{"run": "cut-short", "complete": false, "missing": []string{"behavior"}, "findings": findings}}},
+	})
+	if err := st.ApplyStep(t.Context(), restack, []byte(`{}`), StepResult{State: State(parked), Questions: []QuestionSpec{question}}, nil); err != nil {
+		t.Fatal(err)
 	}
 
 	for _, id := range []string{"shots", "typo", "sample", "orders", "partial"} {

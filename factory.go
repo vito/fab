@@ -78,11 +78,20 @@ func (s State) QuestionIDs() []string {
 	return ids
 }
 
+// reportDue says a finished workstream's next tick starts its reporter.
+func reportDue(s State) bool {
+	var f struct {
+		Workstream struct{ Phase string }
+		Report     *struct{ Status string }
+	}
+	return json.Unmarshal(s, &f) == nil && f.Workstream.Phase == "done" && f.Report != nil && f.Report.Status == "due"
+}
+
 // InitialState is the state of a new workstream, before its first step.
 func InitialState(w Workstream) map[string]any {
 	ws := map[string]any{
 		"id": w.ID, "title": w.Title, "brief": w.Brief,
-		"repo": w.Repo, "base": w.Base, "phase": w.Phase,
+		"repo": w.Repo, "base": w.Base, "phase": w.Phase, "stages": w.Stages,
 	}
 	if len(w.Images) > 0 {
 		ws["images"] = w.Images
@@ -96,9 +105,6 @@ func InitialState(w Workstream) map[string]any {
 	}
 	if w.Effort != "" {
 		ws["effort"] = w.Effort
-	}
-	if w.ReviewOnly {
-		ws["reviewOnly"] = true
 	}
 	prs := any([]any{})
 	if len(w.seedPulls) > 0 {
@@ -228,7 +234,13 @@ type Machine struct {
 	Next        map[string][]string `json:"next"`
 	DraftFirst  bool                `json:"draftFirst,omitempty"`
 	SteerImages bool                `json:"steerImages,omitempty"`
+	// StateVersion is the newest state the factory keeps whole. A session
+	// held from before a field would drop it from the state it returns.
+	StateVersion int `json:"stateVersion,omitempty"`
 }
+
+// stateVersion is the state this runner stores. 1 added stages.
+const stateVersion = 1
 
 // Allows reports whether from → to is in the table.
 func (m Machine) Allows(from, to string) bool {
@@ -275,6 +287,8 @@ func ParseMachine(raw []byte) (Machine, error) {
 	if o, ok := v.(map[string]any); ok {
 		m.DraftFirst, _ = o["draftFirst"].(bool)
 		m.SteerImages, _ = o["steerImages"].(bool)
+		version, _ := o["stateVersion"].(float64)
+		m.StateVersion = int(version)
 		if ps, ok := o["phases"].([]any); ok {
 			for _, p := range ps {
 				if s, ok := p.(string); ok {

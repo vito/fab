@@ -547,19 +547,19 @@ func TestExistingPRPinsLiveForkHead(t *testing.T) {
 		  'api repos/fork/project/git/ref/heads/fix/topic --jq .object.sha') echo live ;;
 		  *) echo "unexpected: $*" >&2; exit 1 ;;
 		esac`, "gh"}}
-	for _, reviewOnly := range []bool{false, true} {
-		w := Workstream{PRs: []string{"upstream/project#7"}, Adopt: !reviewOnly, ReviewOnly: reviewOnly}
+	for _, stages := range [][]string{nil, {"build"}, {"gate"}} {
+		w := Workstream{PRs: []string{"upstream/project#7"}, Adopt: stages == nil, Stages: stages}
 		r := Runner{GitHub: gh}
 		if err := r.resolveSeedPRs(t.Context(), &w); err != nil {
 			t.Fatal(err)
 		}
 		p := w.seedPulls[0]
 		baseline := "live"
-		if reviewOnly {
-			baseline = ""
+		if slices.Equal(stages, []string{"gate"}) {
+			baseline = "" // nothing narrows the review to what a build changes
 		}
 		if p.Head != "live" || p.PinnedHead != "live" || p.LastSyncedHead != "live" || p.LastReviewedHead != baseline {
-			t.Fatalf("reviewOnly=%t: wrong assignment baseline: %+v", reviewOnly, p)
+			t.Fatalf("stages=%v: wrong assignment baseline: %+v", stages, p)
 		}
 	}
 	gh.Command[2] = strings.Replace(gh.Command[2], "echo live", "echo missing >&2; exit 1", 1)
@@ -711,7 +711,7 @@ func TestCreateWorkstreamFromExistingPRs(t *testing.T) {
 	}
 }
 
-func TestCreateWorkstreamReviewOnly(t *testing.T) {
+func TestGateOnlyWorkstream(t *testing.T) {
 	e := newFakeGQL(t, DemoFactory{Reporter: true})
 	r, ctx := newTestRunner(t, e)
 	if err := r.Start(ctx); err != nil {
@@ -735,33 +735,33 @@ func TestCreateWorkstreamReviewOnly(t *testing.T) {
 	}
 	r.GitHub = gh
 
-	// 1. reviewOnly without prs is refused with 400.
+	// 1. Without a build there must be something to review.
 	var missingErr struct{ Error string }
 	call(t, srv, "POST", "/v1/workstreams", map[string]any{
-		"path":       "dagger/no-prs",
-		"title":      "Review without PRs",
-		"repo":       "dagger/dagger",
-		"reviewOnly": true,
+		"path":   "dagger/no-prs",
+		"title":  "Review without PRs",
+		"repo":   "dagger/dagger",
+		"stages": []string{"gate"},
 	}, 400, &missingErr)
-	if !strings.Contains(missingErr.Error, "reviewOnly requires") {
-		t.Fatalf("expected reviewOnly requires error, got %q", missingErr.Error)
+	if !strings.Contains(missingErr.Error, "existing pull request") {
+		t.Fatalf("expected a missing PR error, got %q", missingErr.Error)
 	}
 
-	// 2. reviewOnly with a 2-PR stack enters gate directly without spawning a
+	// 2. Gate only with a 2-PR stack enters gate directly without spawning a
 	// builder, produces report.html, and finishes in done with zero GitHub writes.
 	var created struct{ Workstream Workstream }
 	call(t, srv, "POST", "/v1/workstreams", map[string]any{
-		"path":       "dagger/review-stack",
-		"title":      "Review receiver PR stack",
-		"brief":      "Check correctness and edge cases.",
-		"prs":        []string{"dagger/dagger#15510", "https://github.com/dagger/dagger/pull/15509"},
-		"reviewOnly": true,
+		"path":   "dagger/review-stack",
+		"title":  "Review receiver PR stack",
+		"brief":  "Check correctness and edge cases.",
+		"prs":    []string{"dagger/dagger#15510", "https://github.com/dagger/dagger/pull/15509"},
+		"stages": []string{"gate"},
 	}, 201, &created)
 	if created.Workstream.Repo != "dagger/dagger" || created.Workstream.Base != "main" {
 		t.Fatalf("inferred repo/base = %q/%q, want dagger/dagger/main", created.Workstream.Repo, created.Workstream.Base)
 	}
 
-	eventually(t, "review-only finishes in done with report", func() bool {
+	eventually(t, "a Gate-only workstream finishes in done with a report", func() bool {
 		w, _, err := r.Store.Workstream(t.Context(), "dagger/review-stack")
 		if err != nil || w.Phase != "done" {
 			return false
@@ -777,7 +777,7 @@ func TestCreateWorkstreamReviewOnly(t *testing.T) {
 	}
 	for _, a := range agents {
 		if a.Role == "builder" {
-			t.Fatalf("review-only workstream unexpectedly spawned builder: %+v", a)
+			t.Fatalf("Gate only unexpectedly spawned a builder: %+v", a)
 		}
 	}
 	_, rawState, err := r.Store.Workstream(t.Context(), "dagger/review-stack")
@@ -785,19 +785,17 @@ func TestCreateWorkstreamReviewOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	var st struct {
-		Workstream struct {
-			ReviewOnly bool `json:"reviewOnly"`
-		} `json:"workstream"`
-		PRs []trackedPull `json:"prs"`
+		Workstream struct{ Stages []string }
+		PRs        []trackedPull `json:"prs"`
 	}
 	if err := json.Unmarshal(rawState, &st); err != nil {
 		t.Fatal(err)
 	}
-	if !st.Workstream.ReviewOnly {
-		t.Fatalf("expected reviewOnly=true in state before steer")
+	if !slices.Equal(st.Workstream.Stages, []string{"gate"}) {
+		t.Fatalf("stages before the steer: %v", st.Workstream.Stages)
 	}
 	if len(st.PRs) != 2 || st.PRs[0].LastReviewedHead != "" {
-		t.Fatalf("unexpected seeded review-only PRs: %+v", st.PRs)
+		t.Fatalf("unexpected seeded PRs: %+v", st.PRs)
 	}
 	task, _, err := r.Store.Note(t.Context(), "dagger/review-stack")
 	if err != nil {
@@ -807,12 +805,12 @@ func TestCreateWorkstreamReviewOnly(t *testing.T) {
 		t.Fatalf("expected DONE task with 2 PR URLs, got status=%s evidence=%v", task.Status, task.Evidence)
 	}
 
-	// 3. Steering the review-only workstream later transitions it into build
-	// normally, clears reviewOnly, spawns a builder, and reopens the TASK.
+	// 3. A later steer turns Build on, spawns a builder and reopens the
+	// TASK, but leaves Deliver off.
 	call(t, srv, "POST", wsURL("dagger/review-stack")+"/steer", map[string]any{
 		"text": "Implement fixes for the review findings.",
 	}, 202, nil)
-	eventually(t, "steered review-only enters build with builder", func() bool {
+	eventually(t, "the steer starts a builder", func() bool {
 		as, err := r.Store.Agents(t.Context(), "dagger/review-stack")
 		if err != nil {
 			return false
@@ -829,15 +827,13 @@ func TestCreateWorkstreamReviewOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	var afterSt struct {
-		Workstream struct {
-			ReviewOnly bool `json:"reviewOnly"`
-		} `json:"workstream"`
+		Workstream struct{ Stages []string }
 	}
 	if err := json.Unmarshal(afterRaw, &afterSt); err != nil {
 		t.Fatal(err)
 	}
-	if afterSt.Workstream.ReviewOnly {
-		t.Fatalf("expected reviewOnly=false after steering into build")
+	if !slices.Equal(afterSt.Workstream.Stages, []string{"build", "gate"}) {
+		t.Fatalf("stages after the steer: %v", afterSt.Workstream.Stages)
 	}
 }
 

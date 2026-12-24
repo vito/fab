@@ -116,6 +116,13 @@ func (r *Runner) uncertainStep(ctx context.Context, ev Event, state State) (json
 }
 
 func (r *Runner) startStep(ctx context.Context, ev *Event, state State, body json.RawMessage) (context.Context, json.RawMessage, error) {
+	if ev.Kind == "stages" {
+		// A pure change of route, repeated safely after a restart. Never
+		// mark it started: that would end an interrupted step's session,
+		// and with it a builder this must not disturb.
+		input, err := r.Store.withReviewJournal(ctx, ev.WS, state, body)
+		return ctx, input, err
+	}
 	h, ok := r.Sessions.(heldSessioner)
 	_, engine := r.Factory.(*EngineFactory)
 	legacy := func() (context.Context, json.RawMessage, error) {

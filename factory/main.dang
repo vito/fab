@@ -8,10 +8,10 @@
 # (Query.agent) and reads their replies for context.
 #
 # Contract v0 is the trivial lane: intake -> build -> gate -> deliver ->
-# done, build -> done with finishWithResults (the builder supplies
-# the private final report and evidence), or intake -> gate -> done for
-# review-only workstreams (existing PRs reviewed with zero GitHub writes),
-# with "failed" and terminal "abandoned" beside it. `machine` publishes the
+# done. A workstream runs only its `stages`, so it can start at gate, or
+# end after build or gate without a GitHub write. finishWithResults also
+# goes build -> done (the builder supplies the private final report and
+# evidence). "failed" and terminal "abandoned" sit beside it. `machine` publishes the
 # phases and every transition a step may emit; the runner refuses a step
 # whose transitions are not all listed. The exact shapes are the types in
 # types.dang and the docs on `step`.
@@ -163,6 +163,7 @@ type Factory {
 
       {"schema": 1,
        "workstream": {"id", "title", "brief", "repo": "owner/name", "base": "main", "phase": "intake",
+                      "stages": ["build", "gate", "deliver"],
                       "model": "", "provider": "", "effort": ""},    # "": engine defaults
        "privateRepo": null,                   # requires authenticated Git reads, once known
        "agents": [{"handle", "role": "builder" | "report", "unit": "U1"}],
@@ -174,7 +175,7 @@ type Factory {
        "asked": 0,                             # numbers questions Q-<n>
        "lastBuild": {"round", "reply", "head"}?,
        "lastGate": LastGate?,
-       "gates": [{"round", "head", "verdict", "report", "review"?, "boundaries", "branches"}],   # every verdict
+       "gates": [{"build", "round", "head", "verdict", "report", "review"?, "boundaries", "branches"}],   # every verdict
        "incomplete": [LastGate...],  # no verdict, never a comparison head
        "synced": 0, "stack": "" | "linked" | "unsupported",
        "report": {"handle", "round", "status"}?,
@@ -194,6 +195,7 @@ type Factory {
       {"kind": "answered", "question": "Q-1", "answer": "Retry"}
       {"kind": "abandon", "retired": [{"repo": "org/project", "branch": "fab/example/1-fix", "number": 7, "state": "CLOSED", "draft": true}]}
       {"kind": "steer", "text": "...", "images": [{"id": "...", "caption": "...", "type": "image/png"}]}
+      {"kind": "stages", "stages": ["build"]}
       {"kind": "tick"}
 
   During Gate, state.gateWork pins the run, inputs and active seats. The
@@ -239,9 +241,10 @@ type Factory {
   - agent-settled or tick in build with an accepted finishWithResults:
     wait for the builder; idle or lost with no blockers -> done, publishing
     its final report. No branch lookup, gate, reporter or PR.
-  - settled Build: park on blockers, otherwise require submitForReview
+  - settled Build: park on blockers, otherwise require submit
     for this assignment and real PRs. Check the linear chain and snapshot
-    the observed heads and bases. Missing handoffs fail. Without new code
+    the observed heads and bases. Missing handoffs fail. With Gate off
+    -> done, unreviewed. Without new code
     or Build blockers, verify the PRs in Deliver without a review or promotion.
   - tick in gate: if the entire stack has merged, skip review and go
     to deliver for completion. Otherwise run the reviewer gate (2 finders) on the top of the
@@ -253,7 +256,14 @@ type Factory {
     automatic kick-backs; then ask the owner ("gate-cap"). Persist BLOCK
     first: the next tick refreshes any tracked stack merges and
     assigns the repair. Retry of that tick does not repeat review. Missing reviews
-    -> "gate-incomplete"; no completed finder -> failed.
+    -> "gate-incomplete"; no completed finder -> failed. With Deliver off,
+    PASS -> done; with Build off, BLOCK does too.
+  - tick in done: spawns the reporter owed to a route without Deliver.
+  - stages (the owner's, any phase before done): applies the choice to the
+    stages not passed yet. During build it only changes the route: same
+    waits, messages and assignment. Turning off the current stage -> done,
+    stopping a review and keeping its findings as an incomplete round. A
+    failed workstream's Retry follows the new route.
   - tick in deliver: verify the whole reviewed chain before each write.
     Update managed footers without changing human text. Mark eligible drafts
     ready on PASS or explicit override. Wait only for owned merges.
@@ -276,7 +286,9 @@ type Factory {
   - answered: "failed" Retry returns to the failed phase (resuming the
     builder, or respawning it if it is gone or stopped); Abandon retires it.
     At the cap: Keep fixing, Mark ready anyway, Leave as draft, or Abandon
-    with preview. Incomplete reviews can be retried, never promoted.
+    with preview (Finish with findings in place of the two delivery choices
+    without Deliver). Incomplete reviews can be retried, never promoted;
+    without Deliver the owner can also finish without a verdict.
   - abandon: owner-confirmed retirement in deliver, parked build, failed
     or gate-cap. The runner verifies recorded PRs before committing it.
     Abandoned is terminal: even steers have no effect.
@@ -319,7 +331,7 @@ type Factory {
       }
       return JSON.encode(decide(s, e, fake, prov))
     }
-    if (e.delivery == null and (workFor(s, e) == "builder" or workFor(s, e) == "reporter")) {
+    if (e.delivery == null and ["builder", "reporter", "report"].contains(workFor(s, e))) {
       raise "runner did not supply a delivery snapshot"
     }
     # A periodic tick is a liveness check until the builder settles. Do
@@ -327,7 +339,9 @@ type Factory {
     let busy = busyBuilder(s, e)
     if (busy != null) { return JSON.encode(decide(s, e, busy, prov)) }
     self.environments = e.environments
-    let o = {
+    # The owner's stages need no observation. Leave a builder's receipts
+    # for its own settlement to reconcile.
+    let o = if (e.kind == "stages") { Observed() } else {
       # Discover once on intake, or on resuming a pre-existing workstream.
       # Don't make a PR poll or an idle tick depend on a new Git request.
       let w = workFor(s, e)
@@ -596,36 +610,13 @@ type Factory {
         return Observed(progress: work)
       }
       let review: Review! = JSON.decode(run.review)
-      let obs = Observed(head: head, review: review, checkpointed: true)
-      # Review-only workstream: spawn the private final reporter directly once
-      # the gate reaches a verdict (PASS or BLOCK), with zero GitHub writes.
-      if (snapshot.workstream.reviewOnly) {
-        let verdict = reviewVerdict(rechecks(snapshot, snapshot.lastGate, scope), review)
-        if (verdict == "PASS" or verdict == "BLOCK") {
-          let n = snapshot.round.gate + 1
-          let reviewedLayers = if (scope.layers.isEmpty) { active } else { scope.layers }
-          let g = LastGate(
-            reviewOnly: true, round: n,
-            head: head,
-            verdict: verdict,
-            report: verdict + " · " + review.body,
-            boundaries: scopeBoundaries(snapshot, scope),
-            branches: reviewedLayers.map { l => l.branch },
-            review: verify(snapshot, n, review, scope),
-          )
-          let after = snapshot
-          after.round.gate = n
-          after.gates = gatesOf(snapshot).reject { x => x.round == n } + [g]
-          after.lastGate = g
-          let repH = spawnReporter(after, after.prs, head) rescue { err: Error! => "FAILED: " + plain(err.message) }
-          if (repH.hasPrefix("FAILED: ")) {
-            obs.reporterError = repH.trimPrefix("FAILED: ")
-          } else {
-            obs.reporter = repH
-          }
-        }
-      }
-      return obs
+      return Observed(head: head, review: review, checkpointed: true)
+    }
+    if (w == "report") {
+      # Done without Deliver. Report on the heads as they were left.
+      let left = tipPull(s).head ?? ""
+      let h = spawnReporter(s, s.prs, left) rescue { err: Error! => return Observed(reporterError: plain(err.message)) }
+      return Observed(reporter: h)
     }
     if (w == "kickback") {
       if (repairPreempted(s)) { return Observed() }
@@ -651,18 +642,17 @@ type Factory {
   let observeLiveness(s: State!, e: Event!): Observed! {
     let b = builderOf(s)
     if (b == null) {
-      if (s.workstream.reviewOnly and s.workstream.phase != "intake") {
+      if (startsBuild(s)) {
         s.workstream = withSteerImages(s.workstream, e)
         let guidance = steerGuidance(e.text ?? "")
         if (s.failure != null) {
           guidance = steerGuidance(batchText(steerBatch(s, e)))
           s = beforeBatch(s)
         }
-        s.workstream.reviewOnly = false
-        s = forSteer(s)
+        s = forSteer(withBuild(s))
         return Observed(
           spawned: spawnBuilder(s, guidance),
-          notes: [`steered review-only workstream: spawned builder on ${branchOf(s)}`],
+          notes: [`the steer turned Build on: spawned a builder on ${branchOf(s)}`],
         )
       }
       return Observed()
@@ -952,7 +942,7 @@ type Factory {
   let refreshPulls(s: State!, work: String!, gh: Container = null): State! {
     let latest = readPulls(s, gh)
     if (s.workstream.phase == "intake" or work == "gate" or work == "kickback") {
-      let moved = changedPull(s, latest, work == "gate" and !s.workstream.reviewOnly)
+      let moved = changedPull(s, latest, work == "gate" and runs(s, "build"))
       if (moved != null) {
         let since = if (s.workstream.phase == "intake") { "intake" } else { "Gate handoff" }
         raise `${moved.branch} moved since ${since}. Steer to inspect the new head.`
