@@ -139,11 +139,12 @@ func (g *notifyRig) stop(r *Runner, srv *httptest.Server, cancel context.CancelF
 	r.Store.Close()
 }
 
+// busyNotifying is true while a message's outcome is awaited, too.
 func busyNotifying(r *Runner) bool {
 	r.notifyMu.Lock()
 	defer r.notifyMu.Unlock()
 	for _, st := range r.notifying {
-		if st.busy {
+		if st.looking || len(st.waiting) > 0 {
 			return true
 		}
 	}
@@ -323,6 +324,10 @@ func TestNotifyLaterAgents(t *testing.T) {
 	if other := fold("b", "decisions") + fold("a/child", "decisions"); other != "" {
 		t.Fatalf("leaked to other work: %s", other)
 	}
+	// Any agent can read this one: it would take it as its own.
+	if whole := fold("a", ""); strings.Contains(whole, "owner-notification") || !strings.HasPrefix(whole, "BRIEF") {
+		t.Fatalf("leaked to other work's agents: %s", whole)
+	}
 	g.agent("a", "R", "RUNNING", "> "+strings.ReplaceAll(opening, "\n", "\n> "))
 	g.agent("a", "E", "RUNNING", "an earlier briefing")
 	g.r.deliverNotifications()
@@ -345,8 +350,8 @@ func TestNotifyAcrossRestart(t *testing.T) {
 	n := g.notify(201, 0, "Context.", "a")[0]
 	g.waitSent("B", 1)
 	eventually(t, "its ref recorded", func() bool {
-		_, ref, _ := g.r.Store.owedNotifications(t.Context(), "a", "B")
-		return ref == "B#1"
+		_, pending, _ := g.r.Store.owedNotifications(t.Context(), "a", "B")
+		return slices.Equal(pending, []string{"B#1"})
 	})
 	g.serve()
 	g.r.deliverNotifications()
@@ -375,7 +380,7 @@ func TestNotifyWithdrawAndReplace(t *testing.T) {
 	g.settle("HAS", 2, "STEERED")
 	g.f.set("NOT", "RUNNING")
 	eventually(t, "HAS up to date", func() bool { return g.has("a", second.ID) == "HAS" })
-	g.poll()
+	g.r.deliverNotifications()
 	if msg := g.waitSent("NOT", 1); strings.Contains(msg, "no longer applies") {
 		t.Fatal("told of a notification it never had: " + msg)
 	}
@@ -398,6 +403,124 @@ func TestNotifyWithdrawAndReplace(t *testing.T) {
 	g.notify(409, first.ID, "again", "a")
 	if all, _ := g.r.Store.Notifications(t.Context(), "a"); len(all) != 2 || all[1].ReplacedBy != second.ID {
 		t.Fatalf("a refused replacement was kept: %+v", all)
+	}
+}
+
+// A correction doesn't wait for what it corrects: a long tool call holds
+// both, and the agent's next step may be its last.
+func TestNotifyCorrectWhilePending(t *testing.T) {
+	g := newNotifyRig(t, "a")
+	g.agent("a", "B", "RUNNING", "task")
+	first := g.notify(201, 0, "Ignore check X.", "a")[0]
+	g.waitSent("B", 1)
+	second := g.notify(201, first.ID, "Ignore check Y.", "a")[0]
+	gone := func(id int64) string { return fmt.Sprintf("notification %d no longer applies", id) }
+	if msg := g.waitSent("B", 2); !strings.Contains(msg, gone(first.ID)) || !strings.Contains(msg, notificationBlock(second.ID, "Ignore check Y.")) || strings.Contains(msg, "check X") {
+		t.Fatal(msg)
+	}
+	call(t, g.srv, "POST", fmt.Sprintf("/v1/notifications/%d/withdraw", second.ID), map[string]any{}, 200, nil)
+	if msg := g.waitSent("B", 3); !strings.Contains(msg, gone(second.ID)) || strings.Contains(msg, gone(first.ID)) {
+		t.Fatal(msg)
+	}
+	if got := g.has("a", first.ID) + g.has("a", second.ID); got != "" {
+		t.Fatalf("delivered to %q before a model step", got)
+	}
+
+	// The turn ends first, across a restart: nothing it carried was heard, so
+	// the next turn needs none of it, only what is active by then.
+	g.serve()
+	g.r.deliverNotifications()
+	g.f.set("B", "IDLE")
+	for n := range 3 {
+		g.settle("B", n+1, "EXPIRED")
+	}
+	g.quiet()
+	third := g.notify(201, 0, "Ignore check Z.", "a")[0]
+	g.f.set("B", "RUNNING")
+	g.r.deliverNotifications()
+	if msg := g.waitSent("B", 4); strings.Contains(msg, "no longer applies") || !strings.Contains(msg, notificationBlock(third.ID, "Ignore check Z.")) {
+		t.Fatal(msg)
+	}
+	fourth := g.notify(201, third.ID, "Ignore nothing.", "a")[0]
+	g.waitSent("B", 5)
+	g.settle("B", 4, "STEERED")
+	g.settle("B", 5, "STEERED")
+	eventually(t, "both delivered", func() bool { return g.has("a", third.ID)+g.has("a", fourth.ID) == "BB" })
+	g.quiet()
+	if n := len(g.f.texts("B")); n != 5 {
+		t.Fatalf("sent %d times", n)
+	}
+}
+
+// It ends with the work, its report included: what a later steer reopens
+// doesn't inherit it.
+func TestNotifyEndsWithWork(t *testing.T) {
+	g := newNotifyRig(t, "a", "b")
+	event := func(ws, kind string) Event {
+		t.Helper()
+		ev, err := g.r.Store.AppendEvent(t.Context(), ws, map[string]any{"kind": kind, "text": "more"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ev
+	}
+	step := func(ev Event, phase, report string) {
+		t.Helper()
+		state := State(fmt.Sprintf(`{"workstream":{"id":%q,"phase":%q},"report":{"status":%q}}`, ev.WS, phase, report))
+		if err := g.r.Store.ApplyStep(t.Context(), ev, state, StepResult{State: state}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opens := func(ws, fold string, id int64) bool {
+		t.Helper()
+		return strings.Contains(getText(t, g.srv, "/v1/brief?fold="+fold+"&scope="+ws), fmt.Sprintf(`<owner-notification id="%d">`, id))
+	}
+	g.agent("a", "HAS", "RUNNING", "task")
+	old := g.notify(201, 0, "Ignore the Cloud check.", "a")[0]
+	g.waitSent("HAS", 1)
+	g.settle("HAS", 1, "STEERED")
+	eventually(t, "delivered", func() bool { return g.has("a", old.ID) == "HAS" })
+	g.f.set("HAS", "IDLE")
+	for _, phase := range []string{"gate", "deliver", "build", "deliver"} {
+		step(event("a", "tick"), phase, "")
+		if !opens("a", "decisions", old.ID) {
+			t.Fatal("ended before the work, in " + phase)
+		}
+	}
+	step(event("a", "tick"), "done", "due")
+	if !opens("a", "notifications", old.ID) {
+		t.Fatal("its reporter doesn't start with it")
+	}
+	step(event("a", "tick"), "done", "done")
+	if all, _ := g.r.Store.Notifications(t.Context(), "a"); !all[0].Finished || all[0].WithdrawnAt == nil || opens("a", "notifications", old.ID) {
+		t.Fatalf("still active once done: %+v", all)
+	}
+	step(event("a", "steer"), "build", "done")
+	g.f.set("HAS", "RUNNING")
+	g.agent("a", "NEW", "RUNNING", "task")
+	g.poll()
+	if msg := g.waitSent("HAS", 2); !strings.Contains(msg, "no longer applies") || strings.Contains(msg, "Cloud") {
+		t.Fatal(msg)
+	}
+	g.settle("HAS", 2, "STEERED")
+	g.quiet()
+	if opens("a", "decisions", old.ID) || len(g.f.texts("NEW")) != 0 {
+		t.Fatal("reopened work got it")
+	}
+
+	// Reopened while the report is still being written. The step spawns the
+	// builder before it is recorded, and you may add something meanwhile.
+	step(event("b", "tick"), "deliver", "")
+	kept := g.notify(201, 0, "For the report.", "b")[0]
+	step(event("b", "tick"), "done", "writing")
+	steer := event("b", "steer")
+	later := g.notify(201, 0, "For what I just asked.", "b")[0]
+	if opens("b", "decisions", kept.ID) || !opens("b", "notifications", kept.ID) {
+		t.Fatal("wrong opening while its reporter writes")
+	}
+	step(steer, "build", "")
+	if opens("b", "decisions", kept.ID) || !opens("b", "decisions", later.ID) {
+		t.Fatal("reopened work starts with the wrong ones")
 	}
 }
 
@@ -489,6 +612,14 @@ func TestNotifyOldEngine(t *testing.T) {
 	g.quiet()
 	if g.f.refused != 1 || g.has("a", n.ID) != "" {
 		t.Fatal(g.f.refused, g.has("a", n.ID))
+	}
+	var d struct {
+		NotifyRefused []string
+		Log           []FeedEntry
+	}
+	call(t, g.srv, "GET", "/v1/workstreams/a", nil, 200, &d)
+	if !slices.Equal(d.NotifyRefused, []string{"B"}) || d.Log[0].Type != "notification.refused" {
+		t.Fatalf("not said: %v, %+v", d.NotifyRefused, d.Log)
 	}
 
 	e := newFakeGQL(t, DemoFactory{})

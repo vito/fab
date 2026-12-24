@@ -497,6 +497,8 @@ let eventText(e: Map[Decoded!]!, summary: Boolean! = true): String! {
       + (if (flag(d, "opening")) { " in its opening task" } else { "" })
   } else if (t == "notification.withdrawn") {
     toString(num(d, "id"))
+  } else if (t == "notification.refused") {
+    `${str(d, "role")} ${str(d, "handle")} can't get notifications mid-turn: its Dagger has no passive sends`
   } else if (t.hasPrefix("question.")) {
     [str(d, "key"), str(d, "text"), str(d, "answer")].filter { s => s != "" }.join(": ")
   } else {
