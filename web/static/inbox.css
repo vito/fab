@@ -184,6 +184,13 @@ html:has(.inbox-dialog[open]) { overflow: hidden; }
 .composer { display: flex; flex-direction: column; gap: 14px; }
 .composer-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 12px; }
 .composer .field { font-size: 13px; color: var(--secondary); min-width: 0; }
+.notify-choices { max-height: 34dvh; overflow: auto; border: 1px solid var(--line); border-radius: 9px; }
+.notify-choice { display: flex; align-items: center; gap: 12px; padding: 9px 13px; cursor: pointer; color: var(--fg); font-weight: 520; }
+.notify-choice + .notify-choice { border-top: 1px solid var(--line); }
+.notify-choice:hover { background: var(--hover); }
+.notify-choice input { flex: none; margin: 0; accent-color: var(--accent); }
+.notify-choice .grow { min-width: 0; }
+.notify-choice .mono { display: block; }
 .composer-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; overflow-wrap: anywhere; }
 @media (max-width: 1000px) {
   .floor-grid { grid-template-columns: minmax(0, 1fr); }

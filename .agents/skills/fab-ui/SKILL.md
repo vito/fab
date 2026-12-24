@@ -1,6 +1,6 @@
 ---
 name: fab-ui
-description: fab's web UI — pages, the live SSE feed, the workstream controls (Tick, Message, Steer) and what each does, Needs-you cards, themes, and how to check UI changes with the demo and the browser tools. Read before changing anything under web/ or the /v1 endpoints the pages use.
+description: fab's web UI — pages, the live SSE feed, the workstream controls (Tick, Message, Notify, Steer) and what each does, Needs-you cards, themes, and how to check UI changes with the demo and the browser tools. Read before changing anything under web/ or the /v1 endpoints the pages use.
 ---
 
 # fab's web UI
@@ -86,8 +86,9 @@ page and its assets at `/static/`, from `web/dist`, embedded.
     of;
   - the phase stepper with rounds, the Dagger Cloud trace link, and a
     menu with Tick, its scope, its notes and Delete;
-  - Steer, Results as they arrive, agents (transcript, message box, pause,
-    resume and stop, confirmed in place) and Activity (linked entries or raw).
+  - Steer and Notify, Notifications if any, Results as they arrive, agents
+    (transcript, message box, pause, resume and stop, confirmed in place)
+    and Activity (linked entries or raw).
     The side panel holds Needs you (its scope's, by leverage, plus questions
     elsewhere that hold it up), **Blocked by**, TASK evidence in citation
     order, remaining pull requests, gate rounds with their `r<N>/` agents
@@ -167,6 +168,11 @@ In `/v1` calls a workstream or note id is one segment, slashes escaped
   ungated work.
 - **Steer this workstream:** goes through the factory. It's added to the
   brief, sent to the builder (or a respawned one), and reopens build.
+- **Notify** (beside Steer, and **Notify…** on Home for several at once):
+  `POST /v1/notifications` records context for unfinished workstreams. No
+  factory event, brief change or new turn. `Notifications.elm` lists them
+  with who has each, **Replace** and **Withdraw**. Home's choices stay as
+  they were when the dialog opened, and the server skips any that finished.
 - **Pause / Resume / Stop** (on each agent's row, by its recorded state):
   `POST /v1/agents/<handle>/pause`, `/resume` and `/stop`. Resume checks
   for live PAUSED and adds no message. **Send & resume** (`/send` with
