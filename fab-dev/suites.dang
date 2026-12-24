@@ -447,7 +447,7 @@ let runProbe(source: Workspace!, name: String!): Void {
     }
     # Dagger compacts a builder twice in one turn; fab keeps and counts all of
     # it. dagger/dagger#15639 adds this: use the release image once it's in one.
-    "compaction" => print(runCompactionProbe(source, "2a0cf70fdc42d6ec8aacc1313d4a8c79d882b202", true))
+    "compaction" => print(runCompactionProbe(source, "91cecea40af5057ec3f9d9dc3bde04cc0e5b1551", true))
     # The same turn on an engine that can't compact, or return compacted messages.
     "no-compaction" => print(runCompactionProbe(source, null, false))
     # `fab index --once` lists this engine's archives and indexes them (not isolated).

@@ -37,7 +37,11 @@ sessions must reach the same engine.
   `no-compaction` cases.
 - **`engineVersion`** in a `dagger-module.toml` is a minimum: any later engine
   loads it, dev builds included, and an older base version refuses it. It
-  also picks the API that module's own code sees.
+  also picks the API that module's own code sees, and its defaults: a
+  conversation compacts by default only if the module that called `llm` is at
+  v1.0.1 or later. So `factory/` and `reviewer/`, which create fab's agents,
+  say `"latest"`, the running engine's own version. Keep that, and use it in
+  any other module that calls `llm`.
 - **Gaps:** `Agent` has no trace or span field, and there's no `Query.agents`
   listing. An agent's loop span (`agent: <name>`, `gen_ai.agent.id = handle`)
   can only be found by streaming the whole trace. So fab links agents at

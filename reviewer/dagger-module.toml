@@ -1,5 +1,6 @@
 name = "reviewer"
-engineVersion = "v1.0.0"
+# As in ../factory: compact reviewers' conversations where the engine can.
+engineVersion = "latest"
 
 [runtime]
   source = "dang"

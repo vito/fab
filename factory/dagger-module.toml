@@ -1,5 +1,7 @@
 name = "factory"
-engineVersion = "v1.0.0"
+# The running engine's own version. Dagger compacts a conversation by default
+# only if a module at v1.0.1 or later created it, but v1.0.0 must load this too.
+engineVersion = "latest"
 
 [runtime]
   source = "dang"
