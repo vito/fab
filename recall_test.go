@@ -197,7 +197,7 @@ func TestRecallConfirmedFollowup(t *testing.T) {
 	if hits := search("q=Check"); len(hits) != 2 || hits[0].Followup != 2 || detail.Messages[hits[0].Message].Text != guide.Text {
 		t.Fatal(hits)
 	}
-	for _, q := range []string{"path=atlas/private", "recall=true&path=atlas/private", "recall=true&q=private"} {
+	for _, q := range []string{"path=atlas/private", "recall=true&path=atlas/private", "recall=true&q=private", "path=atlas/exp", "recall=true&path=atlas/exp"} {
 		if hits := search(q); len(hits) != 0 {
 			t.Fatal(q, hits)
 		}

@@ -5,14 +5,14 @@ import { defineConfig } from '@playwright/test';
 
 export default defineConfig({
   testDir: 'tests',
-  // A spec is one long walk through the UI against its own demo ledger.
+  // Generous: a few tests walk through a whole lifecycle, on a busy runner.
   timeout: 15 * 60_000,
   // Each worker runs one spec, and its own fab, at a time.
   workers: 4,
   forbidOnly: true,
   use: {
     // Full Chromium in its new headless mode, not the headless shell: the
-    // conversations spec relies on the back/forward cache.
+    // conversation specs rely on the back/forward cache (see chat.mjs).
     browserName: 'chromium',
     channel: 'chromium',
   },

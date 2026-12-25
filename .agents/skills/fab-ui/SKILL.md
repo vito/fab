@@ -194,7 +194,9 @@ On top of [the rules for every test](../../../AGENTS.md#tests-that-fail-only-whe
   before `goto` in a spec that counts or holds requests.
 - Wait for a menu or dialog to close before clicking what it covered.
 - Make each test independent, with its own ledger. Files run in parallel and
-  tests within one run in order, so split by file to save time.
+  tests within one run in order, so split by file to save time. Conversations
+  specs share `web/e2e/chat.mjs`: seeded or mocked threads, their locators and
+  `probe`, which opens a thread with the proposals you give it.
 - Use Go for what the server decides. Keep the browser for what only it can
   show: focus, layout, history, typing against live updates.
 
