@@ -695,7 +695,10 @@ let checkChief(fabSvc: Service!): String! {
   let fq = f.answerQuestion(id: qid, answer: "Rerun the gate")
   assert(message: fq) { fq.contains("answered " + qid + ": Rerun the gate") }
   let after = f.workstream(id: "fab/chief/later")
-  assert(message: after) { after.contains("QUESTIONS · 0 open") and after.contains("question.answered: Q-1: Rerun the gate") and !after.contains("{\"") }
+  assert(message: after) { after.contains("QUESTIONS · 0 open") and after.contains("→ Rerun the gate") and !after.contains("{\"") }
+  # The rerun goes on, and soon fills the workstream's recent events.
+  let answers = f.events(workstream: "fab/chief/later", kind: "question.answered")
+  assert(message: answers) { answers.contains("question.answered: Q-1: Rerun the gate") }
 
   assert(message: after) { after.contains(" · models: build gpt-5.3-codex (effort high), gate claude-opus-4-6, report engine default · ") }
 
