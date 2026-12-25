@@ -50,6 +50,7 @@ func moveDraft(ctx context.Context, tx *sql.Tx, id, from string, req proposalReq
 	if err != nil {
 		return moved, err
 	}
+	ps = noteDrafts(ps) // as listed
 	setMoveVersions(ps)
 	if req.Version == "" || !slices.ContainsFunc(ps, func(p proposal) bool {
 		return p.Note.ID == from && p.MoveVersion == req.Version

@@ -54,9 +54,18 @@ func (s *server) proposalReadiness(w http.ResponseWriter, r *http.Request, id st
 		storeError(w, err)
 		return
 	}
+	paths, err := s.st.formerPaths(ctx)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
 	// Project drafts independently, replacing any existing TASK's blockedBy.
 	reasons := map[string]string{}
+	targets := map[string]steerReadiness{}
 	for _, p := range ps {
+		if p.Steer != nil && p.State == "pending" {
+			targets[p.Version] = p.Steer.readiness(paths, wss)
+		}
 		if !p.startCandidate() {
 			continue
 		}
@@ -76,7 +85,7 @@ func (s *server) proposalReadiness(w http.ResponseWriter, r *http.Request, id st
 			reasons[p.Version] = ""
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"cursor": cursor, "reasons": reasons})
+	writeJSON(w, http.StatusOK, map[string]any{"cursor": cursor, "reasons": reasons, "targets": targets})
 }
 
 func dependenciesExist(x *NoteIndex, n Note) bool {

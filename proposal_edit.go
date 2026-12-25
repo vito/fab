@@ -3,7 +3,6 @@ package fab
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -91,27 +90,14 @@ func (s *server) proposalSource(w http.ResponseWriter, r *http.Request, id strin
 		storeError(w, err)
 		return
 	}
-	// Recorded chief results can be clipped at 2000. Account for JSON
-	// escaping and multibyte characters, but keep offsets in runes.
-	text := []rune(page.Text)
-	offset = min(offset, len(text))
-	end := min(offset+1800, len(text))
-	for {
-		page.Text = string(text[offset:end])
-		if end < len(text) {
-			page.NextOffset = end
-		}
-		encoded, _ := json.Marshal(page)
-		if len(encoded) < 2000 {
-			writeJSON(w, 200, page)
-			return
-		}
-		if end-offset <= 1 {
-			httpError(w, 400, errors.New("note id too long for a scoped read"))
-			return
-		}
-		end = offset + (end-offset)/2
+	if !fitText(page.Text, offset, func(part string, next int) any {
+		page.Text, page.NextOffset = part, next
+		return page
+	}) {
+		httpError(w, 400, errors.New("note id too long for a scoped read"))
+		return
 	}
+	writeJSON(w, 200, page)
 }
 
 func (s *Store) proposalSource(ctx context.Context, id, target string) (proposalPage, error) {
