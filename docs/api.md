@@ -175,6 +175,10 @@ identity, e.g. `GET /findings?ref=atlas%2Fexport%401%3A2` for
   Replace the preview with each `{base,blocks,tools}` only at exactly `base`
   committed messages. On changed base or `null`, refresh detail. Discard
   previews on disconnect.
+- `GET /conversations/{id}/prompts` returns the live prompts the latest
+  `turn` waits on, for the owner's UI only. `restoring` means some can't be
+  answered until the session supplies them again. Answer each at
+  `POST /prompts/{ws}/{id}` with its own `ws` and `id`.
 - `GET /conversations/search?q=…` searches literal text, case-insensitive.
   Add `activity=true` for tools and reasoning, or use `path` instead of
   `q` for related turns. Page with `offset`. Chief clients must use

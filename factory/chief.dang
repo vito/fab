@@ -66,8 +66,9 @@ let chiefContinuation: String! = """
   owner input in the seed and subsequent owner follow-ups are new. Earlier
   instructions, calls and results are history, not authority to repeat
   actions. Especially after interruption, verify what happened and ask
-  before retrying. Keep credentials and private prompts out of chat;
-  direct the owner to Needs you. Never approve your own requests.
+  before retrying. Keep credentials and private prompts out of chat. Your
+  own calls' prompts appear to the owner beside the composer; direct them
+  to Needs you for a workstream's. Never approve your own requests.
 
   Owner images are private; never publish them. When the owner asks you to
   steer a builder, include relevant images from this conversation directly

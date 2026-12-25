@@ -114,6 +114,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /v1/conversations/excerpt", s.conversationExcerpt)
 	mux.HandleFunc("GET /v1/conversations/{id}", s.conversation)
 	mux.HandleFunc("GET /v1/conversations/{id}/live", s.needRunner(s.liveReply))
+	mux.HandleFunc("GET /v1/conversations/{id}/prompts", s.needRunner(s.conversationPrompts))
 	mux.HandleFunc("POST /v1/conversations", s.needRunner(s.sendConversation))
 	mux.HandleFunc("POST /v1/conversations/{id}/messages", s.needRunner(s.sendConversation))
 	mux.HandleFunc("POST /v1/conversations/{id}/rename", s.needRunner(s.renameConversation))
