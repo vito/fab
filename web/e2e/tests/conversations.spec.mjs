@@ -2588,6 +2588,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     const reply = (json, status = 200) => route.fulfill({ status, json });
     if (request.method() === 'GET') {
       if (action === 'live') return route.fulfill({ status: 204 });
+      if (action === 'prompts') return reply({ error: 'queue unavailable' }, 503);
       reads.push(id);
       if (offline) return route.abort();
       if (!id) return reply({ conversations: threads.map(d => d.conversation) });
@@ -3208,7 +3209,8 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     return el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
   });
   await visit('/conversations/c');
-  await page.locator('.chat-progress a').waitFor();
+  const fallback = page.locator('.chat-prompts').getByRole('link', { name: 'Needs you' });
+  await fallback.waitFor();
   await page.locator('.live.up').waitFor();
   await link('c').waitFor();
   reads.length = 0;
@@ -3227,7 +3229,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     await route.fulfill({ json: { workstreams: Array.from({ length: 16 }, (_, i) =>
       ({ ...workstreams[0], id: `board-${i}`, phase: 'build' })) } });
   });
-  await page.locator('.chat-progress a').click();
+  await fallback.click();
   await page.waitForURL('/#needs-you');
   await page.locator('[data-queue="Build"]').getByText('16').waitFor();
   await page.locator('[data-tab="Needs you"][aria-pressed=true]').waitFor();

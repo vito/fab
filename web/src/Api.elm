@@ -60,6 +60,8 @@ module Api exposing
     , NoteHistory
     , Prompt
     , PromptAnswer(..)
+    , ChiefPrompts
+    , getChiefPrompts
     , Pull
     , Question
     , Queue
@@ -1547,6 +1549,22 @@ prompt =
         |> andMap (str "answeredBy")
         |> andMap (str "answer")
         |> andMap (str "why")
+
+
+{-| The live prompts a conversation's latest turn waits on. Restoring ones
+aren't among them until the session supplies them again.
+-}
+type alias ChiefPrompts =
+    { turn : Int
+    , restoring : Bool
+    , prompts : List Prompt
+    }
+
+
+getChiefPrompts : String -> (Result Error ChiefPrompts -> msg) -> Cmd msg
+getChiefPrompts id =
+    conversationRequest ("/" ++ escape id ++ "/prompts") Nothing
+        (D.map3 ChiefPrompts (D.field "turn" D.int) (bool "restoring") (D.field "prompts" (D.list prompt)))
 
 
 type PromptAnswer

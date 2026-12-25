@@ -745,12 +745,23 @@ update msg model =
                 _ ->
                     ( model, Cmd.none )
 
-        Feed _ ->
+        Feed kind ->
+            let
+                -- Conversations skip the page reload below.
+                ( next, cmd ) =
+                    if List.member kind [ "prompt.added", "prompt.removed" ] then
+                        update (ChatMsg Chats.PromptsChanged) model
+
+                    else
+                        ( model, Cmd.none )
+            in
             -- A fixed Notes window still fires if the events never stop.
             if isNotes model.page && model.feedScheduled then
-                ( model, Cmd.none )
+                ( next, cmd )
             else
-                ( { model | gen = model.gen + 1, feedScheduled = True }, Process.sleep 150 |> Task.perform (\_ -> Debounced (model.gen + 1)) )
+                ( { next | gen = model.gen + 1, feedScheduled = True }
+                , Cmd.batch [ cmd, Process.sleep 150 |> Task.perform (\_ -> Debounced (model.gen + 1)) ]
+                )
 
         Debounced gen ->
             if gen == model.gen then

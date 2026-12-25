@@ -1,7 +1,11 @@
 package fab
 
 import (
+	"encoding/json"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -96,6 +100,178 @@ func TestAPIGrants(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if !recordOf(t, st, ws, id).Pending() {
 		t.Error("a forgotten grant answered")
+	}
+}
+
+// A conversation shows the live prompts of its own latest session, and
+// only to the owner's UI. IDs can repeat across sessions. Nothing asked or
+// answered is stored.
+func TestConversationPrompts(t *testing.T) {
+	e := promptEngine(t)
+	st := openTestStore(t)
+	r, ctx, _, ws := startPromptRunner(t, e, st, "unrelated")
+	srv := httptest.NewServer(Handler(st, r))
+	t.Cleanup(srv.Close)
+	const private = "SENTINEL"
+
+	start := func(id string) turn {
+		t.Helper()
+		id, err := st.accept(ctx, id, "Export the orders", "", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := st.thread(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Sessions.Session(ctx, h.latest().session()); err != nil {
+			t.Fatal(err)
+		}
+		return h.latest()
+	}
+	ask := func(session string, p Prompt) {
+		t.Helper()
+		e.ask(session, p)
+		waitRecorded(t, st, session, p.ID)
+	}
+	cards := func(x turn) chiefCards {
+		t.Helper()
+		var out chiefCards
+		call(t, srv, "GET", chats+"/"+x.ID+"/prompts", nil, 200, &out)
+		return out
+	}
+	answer := func(session, id string, body any, status int) {
+		t.Helper()
+		call(t, srv, "POST", "/v1/prompts/"+url.PathEscape(session)+"/"+id, body, status, nil)
+	}
+
+	a, b := start(""), start("")
+	if got := cards(a); got.Turn != 1 || got.Restoring || got.Prompts == nil || len(got.Prompts) != 0 {
+		t.Fatalf("before a prompt: %+v", got)
+	}
+	approval := pushApproval(private+" subject", private+" key")
+	approval.ID = "same"
+	other := boolPrompt("another conversation")
+	other.ID = "same"
+	ask(a.session(), approval)
+	ask(b.session(), other)
+	ask(ws, other)
+	got := cards(a)
+	if len(got.Prompts) != 1 {
+		t.Fatalf("cards: %+v", got)
+	}
+	card := got.Prompts[0]
+	if card.WS != a.session() || card.Approval.Subject != approval.Approval.Subject || card.Requester.Module != "committer" || strings.Join(card.Approval.Decisions, " ") != "deny once session" {
+		t.Errorf("card: %+v", card)
+	}
+	if card.TraceID != "" || card.SpanID != "" || card.PersistentKey != "" {
+		t.Errorf("card links out or can be remembered: %+v", card)
+	}
+	for header, value := range map[string]string{"X-Fab-Client": "chief", "X-Fab-Persistent": "1"} {
+		req, _ := http.NewRequest("GET", srv.URL+chats+"/"+a.ID+"/prompts", nil)
+		req.Header.Set(header, value)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 404 {
+			t.Errorf("%s read its own prompts: %s", header, resp.Status)
+		}
+	}
+	call(t, srv, "GET", chats+"/missing/prompts", nil, 404, nil)
+	call(t, srv, "GET", chats+"/demo-other/prompts", nil, 404, nil)
+
+	// A bad answer leaves it pending. One answer reaches one session.
+	answer(a.session(), "same", map[string]any{"approval": "forever"}, 400)
+	answer(a.session(), "same", map[string]any{"boolean": true}, 400)
+	if len(cards(a).Prompts) != 1 {
+		t.Fatal("a bad answer resolved it")
+	}
+	answer(a.session(), "same", map[string]any{"approval": "deny"}, 200)
+	answer(a.session(), "same", map[string]any{"approval": "once"}, 409)
+	if got, ok := e.answerOf(a.session(), "same"); !ok || *got.Approval != "deny" {
+		t.Errorf("a got %+v", got)
+	}
+	for _, session := range []string{b.session(), ws} {
+		if _, ok := e.answerOf(session, "same"); ok {
+			t.Errorf("%s got the answer too", session)
+		}
+	}
+	if len(cards(a).Prompts) != 0 || len(cards(b).Prompts) != 1 {
+		t.Errorf("after the answer: %+v, %+v", cards(a), cards(b))
+	}
+	e.cancelPrompt(b.session(), "same")
+	eventually(t, "canceled card gone", func() bool { return len(cards(b).Prompts) == 0 })
+
+	// Oldest first. After a restart one is only a tombstone at first.
+	secret := Prompt{ID: "secret", Type: "secret", Message: private + " question", Secret: &PromptSecret{}, CreatedAt: time.Now().Add(-time.Minute)}
+	choice := Prompt{ID: "choice", Type: "choice", Message: private + " question", Choice: &PromptChoice{AllowOther: true, AllowNotes: true}}
+	text := Prompt{ID: "text", Type: "string", Message: private + " question", String: &PromptString{}}
+	ask(a.session(), choice)
+	ask(a.session(), secret)
+	if got := cards(a); len(got.Prompts) != 2 || got.Prompts[0].ID != "secret" || got.Prompts[1].ID != "choice" {
+		t.Fatalf("two cards: %+v", got)
+	}
+	st.chiefPrompts.Delete(promptKey(a.session(), "secret"))
+	if got := cards(a); !got.Restoring || len(got.Prompts) != 1 || got.Prompts[0].ID != "choice" {
+		t.Fatalf("offered a tombstone: %+v", got)
+	}
+	answer(a.session(), "secret", map[string]any{"secret": private}, 502)
+	r.promptAdded(ctx, a.session(), secret)
+	if got := cards(a); got.Restoring || len(got.Prompts) != 2 {
+		t.Fatalf("not restored: %+v", got)
+	}
+	ask(a.session(), text)
+	answer(a.session(), "secret", map[string]any{"secret": private}, 200)
+	answer(a.session(), "choice", map[string]any{"choice": map[string]string{"other": private, "notes": private}}, 200)
+	answer(a.session(), "text", map[string]any{"string": private}, 200)
+	if got, _ := e.answerOf(a.session(), "secret"); got.Secret == nil || *got.Secret != private {
+		t.Error("the session did not get the secret")
+	}
+
+	// An earlier turn's leftovers belong to no card, nor does a turn that
+	// ended wait on anything.
+	ask(a.session(), Prompt{ID: "late", Type: "string", Message: private, String: &PromptString{}})
+	a.State = "idle"
+	a.Output = []AgentMessage{textMessage("ASSISTANT", "Exported.")}
+	if err := st.checkpoint(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if got := cards(a); len(got.Prompts) != 0 {
+		t.Errorf("a finished turn waits: %+v", got)
+	}
+	next := start(a.ID)
+	if got := cards(next); got.Turn != 2 || got.Restoring || len(got.Prompts) != 0 {
+		t.Errorf("an earlier turn's prompt: %+v", got)
+	}
+
+	// Not in what the chief replays, nor anywhere in the ledger.
+	h, err := st.thread(ctx, a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := json.Marshal(h.replay()); strings.Contains(string(raw), private) {
+		t.Errorf("replay: %s", raw)
+	}
+	tables, err := st.strings(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND sql NOT LIKE 'CREATE VIRTUAL%'`)
+	if err != nil || len(tables) < 5 {
+		t.Fatal(tables, err)
+	}
+	for _, table := range tables {
+		columns, err := st.strings(ctx, `SELECT name FROM pragma_table_info(?)`, table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, column := range columns {
+			var n int
+			if err := st.db.QueryRow(fmt.Sprintf(`SELECT count(*) FROM %q WHERE instr(CAST(%q AS TEXT), ?)`, table, column), private).Scan(&n); err != nil {
+				t.Fatal(table, column, err)
+			}
+			if n > 0 {
+				t.Errorf("%s.%s stores a private prompt or answer", table, column)
+			}
+		}
 	}
 }
 

@@ -224,6 +224,41 @@ func (s *Store) Prompts(ctx context.Context, q PromptQuery) ([]PromptRecord, err
 	return out, rows.Err()
 }
 
+// chiefCards are the prompts a conversation's latest turn waits on, oldest
+// first. Restoring says that some are only a tombstone, until the queue
+// supplies the card again after a restart.
+type chiefCards struct {
+	Turn      int            `json:"turn"`
+	Restoring bool           `json:"restoring"`
+	Prompts   []PromptRecord `json:"prompts"`
+}
+
+func (s *Store) chiefCards(ctx context.Context, id string) (chiefCards, error) {
+	out := chiefCards{Prompts: []PromptRecord{}}
+	x := turn{threadSummary: threadSummary{ID: id}}
+	err := s.db.QueryRowContext(ctx, `SELECT turn,state FROM conversation_turns WHERE id=? ORDER BY turn DESC LIMIT 1`, id).Scan(&x.Number, &x.State)
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, ErrNotFound
+	} else if err != nil {
+		return out, err
+	}
+	out.Turn = x.Number
+	if !x.active() {
+		return out, nil
+	}
+	ps, err := s.Prompts(ctx, PromptQuery{WS: x.session(), Pending: true})
+	for _, p := range ps {
+		live, ok := s.chiefPrompts.Load(promptKey(p.WS, p.ID))
+		if !ok {
+			out.Restoring = true
+			continue
+		}
+		p.Prompt = live.(Prompt)
+		out.Prompts = append(out.Prompts, p)
+	}
+	return out, err
+}
+
 // PromptByID is one recorded prompt.
 func (s *Store) PromptByID(ctx context.Context, ws, id string) (PromptRecord, error) {
 	p, err := s.scanPrompt(s.db.QueryRowContext(ctx, `SELECT `+promptCols+` FROM prompts WHERE ws = ? AND id = ?`, ws, id))

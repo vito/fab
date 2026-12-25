@@ -62,6 +62,26 @@ func (s *server) conversation(w http.ResponseWriter, r *http.Request) {
 	s.writeThread(w, r, http.StatusOK, t)
 }
 
+// conversationPrompts serves the owner's UI the live prompts of the latest
+// turn. They stay out of the thread's detail, which the chief can read.
+func (s *server) conversationPrompts(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	id := r.PathValue("id")
+	if r.Header.Get("X-Fab-Persistent") != "" || r.Header.Get("X-Fab-Client") == "chief" || !s.r.ownsThread(id) {
+		storeError(w, ErrNotFound)
+		return
+	}
+	cards, err := s.st.chiefCards(r.Context(), id)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	for i := range cards.Prompts {
+		conversationPrompt(r, &cards.Prompts[i])
+	}
+	writeJSON(w, http.StatusOK, cards)
+}
+
 func (s *server) writeThread(w http.ResponseWriter, r *http.Request, status int, t thread) {
 	ps, err := s.st.proposals(r.Context(), t.latest().ID)
 	if err != nil {
