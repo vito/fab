@@ -315,26 +315,30 @@ func SeedDemoScopes(ctx context.Context, r *Runner) error {
 // then runs for Settle again; a stopped one is STOPPED.
 type DemoAgents struct {
 	Settle time.Duration
+	Clock  *DemoClock // its own if nil
 
 	mu      sync.Mutex
-	since   map[string]time.Time
 	sent    map[string][]SendSpec // consumed, visible in Conversation
 	queued  map[string][]SendSpec // waiting for Resume
 	paused  map[string]bool
 	stopped map[string]bool
 }
 
-// settleAt is called with d.mu held.
-func (d *DemoAgents) settleAt(h string) time.Time {
-	if d.since == nil {
-		d.since = map[string]time.Time{}
+// clock is called with d.mu held, as is left.
+func (d *DemoAgents) clock() *DemoClock {
+	if d.Clock == nil {
+		d.Clock = &DemoClock{}
 	}
-	t, ok := d.since[h]
-	if !ok {
-		t = time.Now()
-		d.since[h] = t
+	return d.Clock
+}
+
+// left is how long h still runs, from its first mention.
+func (d *DemoAgents) left(h string) time.Duration {
+	if _, known := d.clock().left(h); !known {
+		d.clock().start(h, d.Settle)
 	}
-	return t.Add(d.Settle)
+	left, _ := d.clock().left(h)
+	return left
 }
 
 // Wait returns once the agent settles: IDLE once it ran for Settle
@@ -348,7 +352,7 @@ func (d *DemoAgents) Wait(ctx context.Context, h string) (string, error) {
 		wait := 100 * time.Millisecond
 		if st == "RUNNING" {
 			d.mu.Lock()
-			wait = min(wait, time.Until(d.settleAt(h)))
+			wait = min(wait, max(d.left(h), time.Millisecond))
 			d.mu.Unlock()
 		}
 		select {
@@ -367,7 +371,7 @@ func (d *DemoAgents) State(_ context.Context, h string) (string, error) {
 		return "STOPPED", nil
 	case d.paused[h]:
 		return "PAUSED", nil
-	case time.Until(d.settleAt(h)) > 0:
+	case d.left(h) > 0:
 		return "RUNNING", nil
 	}
 	return "IDLE", nil
@@ -393,14 +397,11 @@ func (d *DemoAgents) send(m SendSpec) (MessageReceipt, error) {
 		d.queued[h] = append(d.queued[h], m)
 		receipt.Delivery = "QUEUED"
 	} else {
-		if time.Now().Before(d.since[h].Add(d.Settle)) {
+		if left, _ := d.clock().left(h); left > 0 {
 			receipt.Delivery = "STEERED"
 		} else {
 			receipt.Delivery = "STARTED"
-			if d.since == nil {
-				d.since = map[string]time.Time{}
-			}
-			d.since[h] = time.Now()
+			d.clock().start(h, d.Settle)
 		}
 		d.sent[h] = append(d.sent[h], m)
 	}
@@ -420,7 +421,7 @@ func (d *DemoAgents) Resume(_ context.Context, h string) error {
 			d.sent[h] = append(d.sent[h], d.queued[h]...)
 			delete(d.queued, h)
 		}
-		d.since[h] = time.Now()
+		d.clock().start(h, d.Settle)
 	}
 	return nil
 }
@@ -428,7 +429,7 @@ func (d *DemoAgents) Resume(_ context.Context, h string) error {
 func (d *DemoAgents) Pause(_ context.Context, h string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.settleAt(h)
+	d.left(h) // starts it
 	if d.stopped[h] {
 		return fmt.Errorf("agent %s is stopped", h)
 	}

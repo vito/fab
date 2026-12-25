@@ -37,7 +37,7 @@ func TestCheckStages(t *testing.T) {
 func demoRunner(t *testing.T) (r *Runner, srv *httptest.Server, settle func()) {
 	t.Helper()
 	r, ctx := newTestRunner(t, newFakeGQL(t, DemoFactory{}))
-	agents := &DemoAgents{Settle: time.Hour}
+	agents := &DemoAgents{Settle: time.Hour, Clock: &DemoClock{}}
 	r.Factory, r.Agents, r.Sessions = DemoFactory{Agents: agents}, agents, NoSessions{}
 	if err := r.Start(ctx); err != nil {
 		t.Fatal(err)
@@ -46,8 +46,12 @@ func demoRunner(t *testing.T) (r *Runner, srv *httptest.Server, settle func()) {
 	t.Cleanup(srv.Close)
 	return r, srv, func() {
 		agents.mu.Lock()
-		agents.Settle = 0
+		agents.Settle = 0 // the reviewer, too
 		agents.mu.Unlock()
+		rows, _ := r.Store.WaitingAgents(ctx)
+		for _, a := range rows {
+			agents.Clock.Settle(a.Handle)
+		}
 	}
 }
 

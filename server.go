@@ -150,6 +150,10 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("DELETE /v1/workstreams/{ws}", s.needRunner(s.deleter(deleteKindWorkstream, "ws")))
 	mux.HandleFunc("DELETE /v1/scopes/{path}", s.needRunner(s.deleter(deleteKindScope, "path")))
 
+	if r != nil && r.Demo != nil {
+		mux.HandleFunc("POST /v1/demo", s.demo)
+	}
+
 	webHandlers(mux, webDist)
 	return sameOrigin(mux)
 }

@@ -60,6 +60,8 @@ type Runner struct {
 	// <ws>.log (Holder.StateDir): a workstream's deletion removes them.
 	SessionsDir string
 	Broker      *Broker
+	// Demo is the demo's clock, which its tests control (democlock.go).
+	Demo *DemoClock
 
 	// RetryDelay is the first wait after a step fails to run (engine or
 	// session trouble), doubling up to a minute. Default 2s.

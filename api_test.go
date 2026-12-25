@@ -314,7 +314,7 @@ func TestAPISessionHeld(t *testing.T) {
 // Each must consume the guidance once and settle the original wait.
 func TestAPIResumeAwaitedAgents(t *testing.T) {
 	// Don't race a timer: advance the turn to completion after resuming.
-	d := &DemoAgents{Settle: time.Hour}
+	d := &DemoAgents{Settle: time.Hour, Clock: &DemoClock{}}
 	e := newFakeGQL(t, DemoFactory{Agents: d, Reporter: true})
 	r, ctx := newTestRunner(t, e)
 	r.Agents = d
@@ -364,9 +364,7 @@ func TestAPIResumeAwaitedAgents(t *testing.T) {
 			t.Fatalf("not running in %s on the same wait: %+v", phase, a)
 		}
 		call(t, srv, "POST", path+"/resume", nil, 409, nil)
-		d.mu.Lock()
-		d.since[handle] = time.Time{}
-		d.mu.Unlock()
+		d.Clock.Settle(handle)
 		eventually(t, handle+" settled", func() bool { a, _ := r.Store.Agent(ctx, handle); return !a.Waiting })
 		if n := consumed(); n != 1 {
 			t.Fatalf("%s consumed guidance %d times", handle, n)
