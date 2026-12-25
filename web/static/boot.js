@@ -681,13 +681,17 @@ document.addEventListener('keydown', e => {
 
       // Keep the requested scope even when navigating in a hidden tab.
       var source = null, stream = null, catchUp = false;
+      // How far the feed had got when the page was served, then as heard.
+      // The server says "resume" if it has moved on: a change made between
+      // a page's first reads and its stream is not missed.
+      var seen = document.querySelector('meta[name="fab-cursor"]').content;
       app.ports.listen.subscribe(listen);
       function listen(ws) {
         if (source && stream === ws) return;
         stream = ws;
         if (document.hidden) return suspend();
         if (source) source.close();
-        const current = source = new EventSource("/v1/events" + (ws ? "?ws=" + encodeURIComponent(ws) : ""));
+        const current = source = new EventSource("/v1/events?" + (ws ? "ws=" + encodeURIComponent(ws) + "&" : "") + "seen=" + seen);
         current.onopen = function () {
           if (source !== current) return;
           // Live catches up the chat index. The new stream has no cursor,
@@ -704,6 +708,8 @@ document.addEventListener('keydown', e => {
         };
         var kick = function (e) {
           if (source !== current) return;
+          seen = Math.max(seen, e.lastEventId);
+          if (e.type === 'cursor') return;
           if (['note', 'note.recorded', 'note.answered'].includes(e.type)) {
             // Only the path is needed for targeted inline question reads.
             let path;
@@ -721,7 +727,7 @@ document.addEventListener('keydown', e => {
           needsTimer = setTimeout(() => kick(e), 150);
         });
         current.onmessage = kick;
-        FEED.forEach(function (t) { current.addEventListener(t, kick); });
+        ["cursor", "resume"].concat(FEED).forEach(function (t) { current.addEventListener(t, kick); });
       }
 
       // Leave HTTP/1.1 connection slots for reads and controls across tabs.

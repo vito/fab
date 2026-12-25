@@ -1,6 +1,8 @@
 package fab
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"embed"
 	"encoding/json"
@@ -45,6 +47,9 @@ const webUnbuilt = `<!doctype html>
 <pre>dagger call fab-dev web-assets export --path web/dist
 go build -o ~/bin/fab ./cmd/fab</pre>
 <p>The API is up meanwhile, at <a href="/v1/workstreams">/v1</a>.</p>`
+
+// webCursor is where index.html takes the feed's cursor.
+const webCursor = `<meta name="fab-cursor" content="">`
 
 // Handler serves fab's public /v1 API, its reports at /r/, and the web UI,
 // a static client of the same API. Without a runner the UI, session index,
@@ -154,13 +159,15 @@ func Handler(st *Store, r *Runner) http.Handler {
 		mux.HandleFunc("POST /v1/demo", s.demo)
 	}
 
-	webHandlers(mux, webDist)
+	webHandlers(mux, webDist, st.LastFeedSeq)
 	return sameOrigin(mux)
 }
 
 // webHandlers serves the UI from web: one Elm application, so every page
 // is index.html, which routes in the browser; its assets are /static/.
-func webHandlers(mux *http.ServeMux, web fs.FS) {
+// The page says how far the feed had got before it read anything, so that
+// its stream can tell what it missed until it was listening (see events).
+func webHandlers(mux *http.ServeMux, web fs.FS, cursor func(context.Context) (int64, error)) {
 	page := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
@@ -169,6 +176,9 @@ func webHandlers(mux *http.ServeMux, web fs.FS) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			io.WriteString(w, webUnbuilt)
 			return
+		}
+		if n, err := cursor(r.Context()); err == nil {
+			b = bytes.Replace(b, []byte(webCursor), fmt.Appendf(nil, `<meta name="fab-cursor" content="%d">`, n), 1)
 		}
 		w.Write(b)
 	}
@@ -1414,6 +1424,10 @@ func (s *server) workstreamEvents(w http.ResponseWriter, r *http.Request) {
 // ?since=N (or Last-Event-ID) resumes after N; ?since=0 replays everything;
 // without one, only new entries are sent. ?ws= follows one workstream
 // including changes to notes in its subtree (see Store.Feed).
+//
+// A page wants to know that it is out of date, not what it missed. With
+// ?seen=N, the cursor it was served with, the stream starts from now with one
+// event: "resume" if anything followed N (or Last-Event-ID), else "cursor".
 func (s *server) events(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	fl, ok := w.(http.Flusher)
@@ -1421,19 +1435,11 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, errors.New("streaming unsupported"))
 		return
 	}
-	since := r.URL.Query().Get("since")
-	if id := r.Header.Get("Last-Event-ID"); id != "" {
-		since = id
-	}
+	q := r.URL.Query()
+	ws, seen := q.Get("ws"), q.Get("seen")
+	since := cmp.Or(r.Header.Get("Last-Event-ID"), seen, q.Get("since"))
 	var cursor int64
-	if since == "" {
-		n, err := s.st.LastFeedSeq(ctx)
-		if err != nil {
-			storeError(w, err)
-			return
-		}
-		cursor = n
-	} else {
+	if since != "" {
 		n, err := strconv.ParseInt(since, 10, 64)
 		if err != nil {
 			httpError(w, http.StatusBadRequest, fmt.Errorf("since: %w", err))
@@ -1441,11 +1447,29 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 		}
 		cursor = n
 	}
-	ws := r.URL.Query().Get("ws")
+	var missed []FeedEntry
+	if since == "" || seen != "" {
+		n, err := s.st.LastFeedSeq(ctx)
+		if err == nil && seen != "" {
+			missed, err = s.st.feed(ctx, ws, cursor, 1, ws != "")
+		}
+		if err != nil {
+			storeError(w, err)
+			return
+		}
+		cursor = n
+	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
 	fmt.Fprintf(w, "retry: 2000\n: cursor %d\n\n", cursor)
+	if seen != "" {
+		event := "cursor"
+		if len(missed) > 0 {
+			event = "resume"
+		}
+		fmt.Fprintf(w, "id: %d\nevent: %s\ndata: {}\n\n", cursor, event)
+	}
 	fl.Flush()
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
