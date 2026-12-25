@@ -275,7 +275,8 @@ func (w *chiefWorker) run(r *Runner, t thread, mode chiefAction) {
 			}
 		}
 		resumeErr = nil // only relevant if the first observation is still FAILED
-		changed := state != x.State || !reflect.DeepEqual(out, x.Output)
+		// No output yet can be nil or empty: that is no change to save.
+		changed := state != x.State || len(out)+len(x.Output) > 0 && !reflect.DeepEqual(out, x.Output)
 		x.State, x.Output = state, out
 		// Dagger clears the mailbox synchronously, even if the step is
 		// still unwinding. Reconcile against the *post*-interrupt messages
