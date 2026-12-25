@@ -15,6 +15,11 @@ draft and reason stay in the chat; nothing changes in Notes. You can
 also dismiss a stale proposal and ask for a new one, or explicitly ask
 the chief to write or start directly.
 
+To change work already under way, ask the chief to propose a steer. Review
+or edit the complete message in the conversation, then **Send steer**. Fab
+records exactly that text and its images; the chief doesn't rewrite it, and
+nothing reaches the workstream before you send.
+
 Treat conversations, including tool inputs and results, as durable. Don't
 paste secrets. Attach images at the start of a turn, not as follow-ups.
 Review which images a proposal carries: an adopted TASK passes them to the
@@ -46,7 +51,8 @@ and digits joined by `-`, `_` or `.` within segments. Avoid segments like
 Start directly with a repo, base and brief, or start from a ready TASK to
 adopt it at the same path. Check the repo and model before starting. The
 workstream owns that TASK until completion. Abandoning marks it DROPPED.
-Steer can reopen completed work, but not abandoned work.
+Steer can reopen completed work, but not abandoned work. A proposed steer
+asks you to **Reopen and steer** if the work is done by the time you send it.
 
 - **New PR or linear stack:** Each workstream targets one repository and
   delivers at most one PR or one linear stack (independent parallel PRs belong

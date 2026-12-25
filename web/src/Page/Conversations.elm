@@ -2497,7 +2497,7 @@ committed d messages hit review answers current cards availability =
                 Nothing
             else if List.maximum p.turns /= Just turn then
                 Just (Ui.btn "ghost" [ class "draft-jump", onClick (JumpToDraft p.slot) ]
-                    [ text ("Earlier draft · see later version at /" ++ p.note.id ++ " ↓") ])
+                    [ text ("Earlier draft · see later version at /" ++ Api.proposalPath p ++ " ↓") ])
             else if List.member p.version anchored then
                 Nothing
             else
