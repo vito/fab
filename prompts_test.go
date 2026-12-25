@@ -87,6 +87,16 @@ func startPromptRunner(t *testing.T, e *fakeGQL, st *Store, title string, config
 	return r, ctx, cancel, ws
 }
 
+// waitFollowed waits until r follows ws's queue. A prompt can be recorded
+// before that: connecting lists what is pending first.
+func waitFollowed(t *testing.T, r *Runner, ws string) {
+	t.Helper()
+	eventually(t, ws+"'s queue followed", func() bool {
+		qs := r.PromptQueues()
+		return len(qs) == 1 && qs[0].WS == ws && qs[0].State == "queued"
+	})
+}
+
 func pushApproval(subject, key string) Prompt {
 	decisions := []string{"deny", "once", "session"}
 	if key != "" {
@@ -142,10 +152,7 @@ func TestPromptQueueFollowed(t *testing.T) {
 	// Asked before fab subscribes, and after.
 	p1 := e.ask(ws, pushApproval("https://github.com/vito/fab @ refs/heads/main", ""))
 	waitRecorded(t, st, ws, p1)
-	eventually(t, "queue followed", func() bool {
-		qs := r.PromptQueues()
-		return len(qs) == 1 && qs[0].WS == ws && qs[0].State == "queued"
-	})
+	waitFollowed(t, r, ws)
 	p2 := e.ask(ws, boolPrompt("Proceed?"))
 	waitRecorded(t, st, ws, p2)
 	if rec := recordOf(t, st, ws, p1); rec.Agent() != "B1" || rec.Approval == nil || rec.TraceID == "" || !rec.Pending() {

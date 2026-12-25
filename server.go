@@ -759,7 +759,9 @@ func (s *server) preflight(w http.ResponseWriter, r *http.Request) {
 	raw, err := pf.Preflight(ctx, id, State(state))
 	// Preflight opens the workstream's session if it was released; have the
 	// workstream's worker release it again if it needs none. Not here: a
-	// step may be using the session right now.
+	// step may be using the session right now. (Used again: a release that
+	// was under way as this began doesn't count.)
+	s.r.sessionUsed(id)
 	s.r.Kick(id)
 	if err != nil {
 		httpError(w, http.StatusBadGateway, err)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -65,6 +66,25 @@ func eventuallyWithin(t *testing.T, limit time.Duration, what string, cond func(
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// waitReleased waits until ws is in phase with nothing left to step and its
+// session's release finished: conversations kept, the session's end
+// recorded. The engine having released it (e.released) comes before that,
+// and a count of releases can pass between two looks.
+func waitReleased(t *testing.T, r *Runner, ws, phase string) {
+	t.Helper()
+	eventually(t, ws+" in "+phase+", its session released", func() bool {
+		if phaseOf(t, r, ws) != phase {
+			return false
+		}
+		if evs, err := r.Store.PendingEvents(context.Background(), ws); err != nil || len(evs) > 0 {
+			return false
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.released[ws]
+	})
 }
 
 func phaseOf(t *testing.T, r *Runner, ws string) string {
@@ -358,12 +378,7 @@ func TestReleaseKeepsTranscriptsAndPreflightReleases(t *testing.T) {
 	}
 	merge(t, r, w.ID)
 	// Released (in deliver waiting on the merge, and after the merge).
-	eventually(t, "done and released", func() bool {
-		e.mu.Lock()
-		held := e.open[w.ID]
-		e.mu.Unlock()
-		return phaseOf(t, r, w.ID) == "done" && e.count(&e.released, w.ID) >= 1 && !held
-	})
+	waitReleased(t, r, w.ID, "done")
 	before := e.count(&e.released, w.ID)
 	agents, _ := r.Store.Agents(ctx, w.ID)
 	if len(agents) == 0 || agents[0].State != "RELEASED" {
@@ -405,11 +420,7 @@ func TestPreflightDoesNotReleaseUnderAStep(t *testing.T) {
 	eventually(t, "a question", func() bool { qs, _ := r.Store.Questions(ctx, w.ID, true); return len(qs) == 1 })
 	r.Answer(ctx, w.ID+":Q-1", "B")
 	merge(t, r, w.ID)
-	eventually(t, "done and released", func() bool {
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		return !e.open[w.ID]
-	})
+	waitReleased(t, r, w.ID, "done")
 	before := e.count(&e.released, w.ID)
 
 	gate := make(chan struct{})
@@ -433,6 +444,58 @@ func TestPreflightDoesNotReleaseUnderAStep(t *testing.T) {
 	eventually(t, "the steer stepped", func() bool {
 		agents, _ := r.Store.Agents(ctx, w.ID)
 		return len(agents) > 2
+	})
+}
+
+// latePreflight opens its session only once open says so.
+type latePreflight struct {
+	*EngineFactory
+	begun chan struct{}
+	open  func() bool
+}
+
+func (f latePreflight) Preflight(ctx context.Context, ws string, state State) (json.RawMessage, error) {
+	close(f.begun)
+	for !f.open() && ctx.Err() == nil {
+		time.Sleep(time.Millisecond)
+	}
+	return f.EngineFactory.Preflight(ctx, ws, state)
+}
+
+// A preflight that begins while a release is under way reopens the session
+// after it: that one is released too, not held for good.
+func TestPreflightOverlappingRelease(t *testing.T) {
+	e := newFakeGQL(t, DemoFactory{MergeAfter: time.Hour})
+	r, ctx := newTestRunner(t, e)
+	begun := make(chan struct{})
+	r.Agents = slowTranscripts{r.Agents, func() bool {
+		if w, _, err := r.Store.Workstream(ctx, "x"); err != nil || w.Phase != "deliver" {
+			return true
+		}
+		select {
+		case <-begun:
+			return true
+		default:
+			return false
+		}
+	}}
+	r.Factory = latePreflight{r.Factory.(*EngineFactory), begun, func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.released["x"]
+	}}
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(Handler(r.Store, r))
+	t.Cleanup(srv.Close)
+	w, _ := r.Create(ctx, Workstream{Title: "x", Repo: "o/r"})
+	eventually(t, "a question", func() bool { qs, _ := r.Store.Questions(ctx, w.ID, true); return len(qs) == 1 })
+	r.Answer(ctx, w.ID+":Q-1", "B")
+	eventually(t, "delivered", func() bool { return phaseOf(t, r, w.ID) == "deliver" })
+	call(t, srv, "GET", "/v1/workstreams/"+w.ID+"/preflight", nil, 200, nil)
+	eventually(t, "preflight's session released", func() bool {
+		return e.count(&e.released, w.ID) == 2 && !e.Held(w.ID)
 	})
 }
 
@@ -575,7 +638,7 @@ func TestFailedAnswerReopens(t *testing.T) {
 // the step and releases it again; a steer in deliver respawns the builder;
 // and the merge, when it comes, is done.
 func TestDeliverReleasesWhileWaitingOnMerge(t *testing.T) {
-	e := newFakeGQL(t, DemoFactory{MergeAfter: 3 * time.Second})
+	e := newFakeGQL(t, DemoFactory{MergeAfter: time.Hour})
 	r, ctx := newTestRunner(t, e)
 	if err := r.Start(ctx); err != nil {
 		t.Fatal(err)
@@ -583,12 +646,12 @@ func TestDeliverReleasesWhileWaitingOnMerge(t *testing.T) {
 	w, _ := r.Create(ctx, Workstream{Title: "x", Repo: "o/r"})
 	eventually(t, "a question", func() bool { qs, _ := r.Store.Questions(ctx, w.ID, true); return len(qs) == 1 })
 	r.Answer(ctx, w.ID+":Q-1", "B")
-	held := func() bool { e.mu.Lock(); defer e.mu.Unlock(); return e.open[w.ID] }
 
 	// Delivered: released, the agents RELEASED with their transcripts.
-	eventually(t, "released in deliver", func() bool {
-		return phaseOf(t, r, w.ID) == "deliver" && e.count(&e.released, w.ID) == 1 && !held()
-	})
+	waitReleased(t, r, w.ID, "deliver")
+	if n := e.count(&e.released, w.ID); n != 1 || e.Held(w.ID) {
+		t.Fatalf("released %d times, held: %v; want once, not held", n, e.Held(w.ID))
+	}
 	agents, _ := r.Store.Agents(ctx, w.ID)
 	for _, a := range agents {
 		conv, _, _ := r.Store.StoredConversation(ctx, a.Handle)
@@ -600,11 +663,9 @@ func TestDeliverReleasesWhileWaitingOnMerge(t *testing.T) {
 	// A merge poll: the tick's step reopens the session, and it is released
 	// again once the step is done; the PR is still open.
 	r.Tick(ctx, w.ID)
-	eventually(t, "polled and released again", func() bool {
-		return e.count(&e.opened, w.ID) == 2 && e.count(&e.released, w.ID) == 2 && !held()
-	})
-	if p := phaseOf(t, r, w.ID); p != "deliver" {
-		t.Fatalf("phase %q after a poll of an open PR", p)
+	waitReleased(t, r, w.ID, "deliver")
+	if o, n := e.count(&e.opened, w.ID), e.count(&e.released, w.ID); o != 2 || n != 2 || e.Held(w.ID) {
+		t.Fatalf("opened %d times, released %d, held: %v; want twice each, not held", o, n, e.Held(w.ID))
 	}
 
 	// A steer in deliver: a fresh builder, a new build round; the session
@@ -622,11 +683,14 @@ func TestDeliverReleasesWhileWaitingOnMerge(t *testing.T) {
 	})
 	// Round 2 goes through the gate and delivers a second PR; then the
 	// owner merges it (MergeAfter later) and a tick sees it.
-	eventually(t, "delivered again", func() bool {
-		_, st, _ := r.Store.Workstream(ctx, w.ID)
-		return phaseOf(t, r, w.ID) == "deliver" && strings.Count(string(st), `"state":"OPEN"`) >= 1 && strings.Count(string(st), `"number"`) == 1 && !held()
-	})
-	time.Sleep(3100 * time.Millisecond)
+	waitReleased(t, r, w.ID, "deliver")
+	_, st, _ := r.Store.Workstream(ctx, w.ID)
+	if strings.Count(string(st), `"state":"OPEN"`) < 1 || strings.Count(string(st), `"number"`) != 1 {
+		t.Fatalf("delivered again: %s", st)
+	}
+	if _, err := r.Store.db.Exec(`UPDATE workstreams SET state = json_set(state, '$.prs[0].openedAt', '2020-01-01T00:00:00Z') WHERE id = ?`, w.ID); err != nil {
+		t.Fatal(err)
+	}
 	r.Tick(ctx, w.ID)
 	eventually(t, "merged: done", func() bool { return phaseOf(t, r, w.ID) == "done" })
 }
@@ -706,9 +770,7 @@ func TestQuietTicksLeaveNoFeed(t *testing.T) {
 	w, _ := r.Create(ctx, Workstream{Title: "x", Repo: "o/r"})
 	eventually(t, "a question", func() bool { qs, _ := r.Store.Questions(ctx, w.ID, true); return len(qs) == 1 })
 	r.Answer(ctx, w.ID+":Q-1", "B")
-	eventually(t, "delivered and released", func() bool {
-		return phaseOf(t, r, w.ID) == "deliver" && e.count(&e.released, w.ID) == 1
-	})
+	waitReleased(t, r, w.ID, "deliver")
 	feedLen := func() int { f, _ := r.Store.Feed(ctx, w.ID, 0, 10000); return len(f) }
 	steps := func() int {
 		var n int

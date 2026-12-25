@@ -17,6 +17,7 @@ import { copyFile, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { watchRunner } from './runner.mjs';
 
 export const test = base.extend({
   demo: [{ settle: '8s' }, { option: true }],
@@ -36,10 +37,12 @@ export const test = base.extend({
     server.stdout.on('data', chunk => log.push(chunk));
     server.stderr.on('data', chunk => log.push(chunk));
     const exited = new Promise(resolve => server.once('exit', resolve));
+    const starved = await watchRunner();
     try {
       await up(url, server);
       await use(url);
     } finally {
+      console.log(`[runner] ${testInfo.titlePath[0]}: ${await starved()}`);
       // The spec's pages, before their server goes.
       await Promise.all(browser.contexts().map(context => context.close()));
       server.kill('SIGTERM');

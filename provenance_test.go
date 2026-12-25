@@ -94,9 +94,7 @@ func TestProvenance(t *testing.T) {
 	w, _ := r.Create(ctx, Workstream{Title: "x", Repo: "o/r"})
 	eventually(t, "a question", func() bool { qs, _ := r.Store.Questions(ctx, w.ID, true); return len(qs) == 1 })
 	r.Answer(ctx, w.ID+":Q-1", "B")
-	eventually(t, "delivered and released", func() bool {
-		return phaseOf(t, r, w.ID) == "deliver" && e.count(&e.released, w.ID) == 1 && !e.Held(w.ID)
-	})
+	waitReleased(t, r, w.ID, "deliver")
 	first := fakeTraceID(w.ID, -1)
 	sessions, _ := r.Store.WSSessions(ctx, w.ID)
 	if len(sessions) != 1 || sessions[0].TraceID != first || sessions[0].EndedAt == nil {
@@ -111,9 +109,7 @@ func TestProvenance(t *testing.T) {
 
 	// A steer reopens the session: a second trace, kept beside the first.
 	r.Steer(ctx, w.ID, "more")
-	eventually(t, "delivered again", func() bool {
-		return e.stepsIn(w.ID, "steer") == 1 && phaseOf(t, r, w.ID) == "deliver" && !e.Held(w.ID)
-	})
+	waitReleased(t, r, w.ID, "deliver")
 	sessions, _ = r.Store.WSSessions(ctx, w.ID)
 	if len(sessions) != 2 || sessions[1].TraceID == first || sessions[1].TraceID == "" {
 		t.Fatalf("sessions %+v; want a second trace", sessions)

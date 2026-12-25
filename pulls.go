@@ -94,20 +94,24 @@ func (t trackedPull) isCreatedBranch(ws string) bool {
 }
 
 // mergePollUnchanged reports whether a merge-poll tick of ws (in deliver,
-// its session released) would only find what the state already says: every
+// needing no session) would only find what the state already says: every
 // pull request it tracks still open on GitHub, as read by r.Pulls. Then the
 // tick is skipped, and no session opens for it. Anything else (a merge, a
 // close, a pull request not opened yet, gh failing) ticks as before: the
 // factory decides what follows.
-func (r *Runner) mergePollUnchanged(ctx context.Context, w Workstream) bool {
-	if r.Pulls == nil || w.Phase != "deliver" {
+//
+// Whether the session is still held doesn't matter: its worker may be
+// releasing it right now, and a tick queued meanwhile would open another.
+func (r *Runner) mergePollUnchanged(ctx context.Context, ws string) bool {
+	if r.Pulls == nil {
 		return false
 	}
-	if hs, ok := r.Sessions.(heldSessions); !ok || hs.Held(w.ID) {
-		return false // a held session's tick costs nothing new
+	if _, ok := r.Sessions.(heldSessions); !ok {
+		return false
 	}
-	_, raw, err := r.Store.Workstream(ctx, w.ID)
-	if err != nil || !idlePhase(w.Phase, State(raw)) {
+	// Read it again: the ticker's list can predate its delivery.
+	w, raw, err := r.Store.Workstream(ctx, ws)
+	if err != nil || w.Phase != "deliver" || !idlePhase(w.Phase, State(raw)) || r.waitsOn(ctx, ws) {
 		return false
 	}
 	var st struct {

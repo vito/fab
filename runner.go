@@ -546,12 +546,17 @@ func (r *Runner) releaseIfIdle(ctx context.Context, ws string) {
 		r.Store.SetAgentState(ctx, a.Handle, "RELEASED", a.Error) // keep why a FAILED one failed
 	}
 	log.Printf("%s: %s, nothing to wait on: releasing its session", ws, w.Phase)
-	r.release(ctx, ws)
 	r.mu.Lock()
 	if r.released == nil {
 		r.released = map[string]bool{}
 	}
-	r.released[ws] = true
+	r.released[ws] = false // releasing
+	r.mu.Unlock()
+	r.release(ctx, ws)
+	r.mu.Lock()
+	if _, unused := r.released[ws]; unused {
+		r.released[ws] = true // else sessionUsed: it may be open again
+	}
 	r.mu.Unlock()
 	r.publish()
 }
@@ -870,7 +875,10 @@ func (r *Runner) ticker() {
 				continue
 			}
 			last[w.ID] = now
-			if r.mergePollUnchanged(r.ctx, w) {
+			if r.mergePollUnchanged(r.ctx, w.ID) {
+				if r.SessionHeld(r.ctx, w.ID) {
+					r.Kick(w.ID) // its worker releases it, if it isn't already
+				}
 				continue // still open: no step, no session
 			}
 			r.Tick(r.ctx, w.ID)

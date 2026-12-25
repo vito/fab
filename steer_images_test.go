@@ -38,7 +38,7 @@ func TestSteerImagesFromReleasedSession(t *testing.T) {
 	if _, err := r.Answer(ctx, w.ID+":Q-1", "B"); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "released after delivery", func() bool { return phaseOf(t, r, w.ID) == "deliver" && !e.Held(w.ID) })
+	waitReleased(t, r, w.ID, "deliver")
 	if _, err := r.steer(ctx, w.ID, "compare", id, 1, refs); err != nil {
 		t.Fatal(err)
 	}
