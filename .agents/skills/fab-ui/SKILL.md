@@ -21,7 +21,7 @@ page and its assets at `/static/`, from `web/dist`, embedded.
   module runs (one check per spec) in `fab-dev/browserBase`: fab with its
   UI, the seeded ledgers in `/fixtures`, and the factory's machine for the
   lifecycle spec. `fixtures.mjs` gives each spec its own `fab serve --demo`
-  (`test.use({ demo: { settle, seed, manual } })`) and attaches its
+  (`test.use({ demo: { settle, seed, manual, held } })`) and attaches its
   screenshots (`screens`) to the report. Add a spec under `web/e2e/tests`.
   Screenshots and fab's logs: `dagger api call playwright project
   --path=web/e2e report export --path=tmp/playwright-report`.
@@ -179,6 +179,24 @@ In `/v1` calls a workstream or note id is one segment, slashes escaped
   the factory fails the workstream with Retry (a new builder) / Abandon.
 - **Delete…:** for a workstream that should never have existed (see
   above); Abandon is the way to retire real work.
+
+## Browser specs
+
+On top of [the rules for every test](../../../AGENTS.md#tests-that-fail-only-when-something-broke):
+
+- Assert with `await expect(locator)…`, which retries. `assert` on a
+  one-time `count()`, `innerText()` or `inputValue()` races the page's update,
+  unless an earlier wait already settled it.
+- To see an agent or the chief at work, or finish its turn, use
+  `demo: { held: true }` and `clock.settle(id)`. A finished workstream's
+  reporter is a turn of its own.
+- The page reads everything again every 30 seconds. Call `quiet(page)`
+  before `goto` in a spec that counts or holds requests.
+- Wait for a menu or dialog to close before clicking what it covered.
+- Make each test independent, with its own ledger. Files run in parallel and
+  tests within one run in order, so split by file to save time.
+- Use Go for what the server decides. Keep the browser for what only it can
+  show: focus, layout, history, typing against live updates.
 
 ## Lifecycle walkthrough
 

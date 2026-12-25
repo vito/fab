@@ -5,6 +5,9 @@ test -f /tmp/gate-fixture && test "$FAB_HOME" = /tmp/probe && test ! -e "$FAB_HO
 api=http://127.0.0.1:7070/v1/workstreams
 ws=$api/restart
 info=$FAB_HOME/sessions/restart.json
+# Seconds to wait for what must happen: a gate's launch has taken over a minute
+# on a busy runner. A workstream that failed doesn't wait (see waitfor).
+patience=300
 fail() {
   tail -15 /tmp/serve.log | cut -c1-300
   tail -8 "$FAB_HOME/sessions/restart.log" | cut -c1-300
@@ -14,11 +17,11 @@ fail() {
 serve() {
   dagger api with-session sh -c 'echo $$ > /tmp/serve.pid; exec fab serve --listen 127.0.0.1:7070 --tick 0 --tick-deliver 0 --grace 0' >>/tmp/serve.log 2>&1 &
   pid=$!
-  for i in $(seq 90); do curl -sf "$api" >/dev/null && return; sleep 1; done
+  for i in $(seq $patience); do curl -sf "$api" >/dev/null && return; sleep 1; done
   fail
 }
 waitfor() {
-  for i in $(seq 100); do
+  for i in $(seq $patience); do
     curl -sf "$ws" >/tmp/detail
     jq -e "$1" /tmp/detail >/dev/null && return
     if [ "${2:-}" != retry ]; then
@@ -36,7 +39,7 @@ create() {
   curl -sf --json "{\"title\":\"Restart\",\"path\":\"$1\",\"repo\":\"vito/agents\",\"stages\":$stages,\"models\":$models}" "$api" >/dev/null || fail
 }
 interrupt() {
-  for i in $(seq 80); do test ! -s /tmp/$1 || break; sleep 1; done
+  for i in $(seq $patience); do test ! -s /tmp/$1 || break; sleep 1; done
   test -s /tmp/$1 || fail
   cp "$info" /tmp/before
   curl -sf "$ws" >/tmp/pre-$1
@@ -65,7 +68,7 @@ for role in finder editor; do
   count=2
   [ "$role" = finder ] || count=3
   waitfor "[.agents[] | select(.waiting and .state==\"RUNNING\" and (.name|startswith(\"r1/$role\")))] | length == $((4-count))"
-  for i in $(seq 25); do
+  for i in $(seq $patience); do
     curl -sf "$ws/reviews" >/tmp/r
     jq -e "[.[0].entries[] | select(.kind!=\"complete\")] | length==$count" /tmp/r >/dev/null && break
     sleep 1
@@ -159,7 +162,7 @@ echo 'Lost receipt required explicit Retry'
 
 create controls
 waitfor '[.agents[]|select(.waiting and .state=="RUNNING")] | length==2'
-for i in $(seq 10); do
+for i in $(seq $patience); do
   curl -sf "$ws/reviews" | jq -e '[.[0].entries[] | select(.kind=="finding")] | length==2' >/dev/null && break
   sleep 1
 done
@@ -208,7 +211,7 @@ for phase in gate deliver; do
   rm -f /tmp/$key
   touch /tmp/block-$key
   create remove-$phase
-  for i in $(seq 90); do test ! -s /tmp/$key || break; sleep 1; done
+  for i in $(seq $patience); do test ! -s /tmp/$key || break; sleep 1; done
   test -s /tmp/$key || fail
   seq=$(grep -Ff /tmp/$key /tmp/calls | cut -d' ' -f1)
   test -n "$seq" || fail

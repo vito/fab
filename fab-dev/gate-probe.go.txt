@@ -38,7 +38,7 @@ func probe(seq int64, raw, side string) {
 		return
 	}
 	os.WriteFile("/tmp/"+key, []byte(raw), 0600)
-	for i := 0; i < 900; i++ {
+	for i := 0; i < 6000; i++ { // twice the script's patience
 		if _, err := os.Stat("/tmp/block-" + key); err != nil {
 			break
 		}

@@ -163,6 +163,28 @@ dagger check playwright/projects/tests/test --playwright-test-file=tests/inbox.s
   arm in its run function), or a spec under `web/e2e/tests`; never a new
   top-level `@check`.
 
+### Tests that fail only when something broke
+
+CI runs every suite at once on 8 CPUs, so any step can take many times
+longer than on your machine. A red check must still mean a bug:
+
+- Wait for a fact that stays true once it is: `>= 1`, not `== 1`; the stored
+  end time, not the call that leads to it. Then assert everything else.
+- Don't race a timer. Hold what it drives: `--demo-hold` and `POST /v1/demo`
+  for the demo's agents and chief, a barrier or an injected clock in Go. A
+  fixed `sleep` is right only to show that nothing happens.
+- Start a service a check calls more than once, and stop it at the end
+  (`demoServer(...).start`). Otherwise it can shut down between calls and
+  come back with an empty ledger.
+- Never retry a red test into a green one, or raise a timeout without having
+  measured that the wait is slow. Reproduce the failure under load (busy loops
+  beside the test, pinned to 8 CPUs) or with an injected delay, and find out
+  why. It may be a bug in fab.
+- Prefer several short tests to one long walk: a failure hides what follows.
+
+Browser specs have a few more, in the
+[fab-ui skill](.agents/skills/fab-ui/SKILL.md#browser-specs).
+
 ### Documentation
 
 Keep the README a concise introduction and getting-started guide. Update

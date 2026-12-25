@@ -155,7 +155,7 @@ let checkNotes(source: Workspace!): String! {
   assert { builder.writeNote(ws: directory.asWorkspace, id: "/other/fix", kind: NotesKind.TASK, text: "x").contains("noted other/fix") }
 
   # With fab: writeNote() posts, brief() reads the fold back.
-  let api = notesFab(source)
+  let api = notesFab(source).start
   # Locally valid writes must carry the grant on both transports. The demo
   # has no such grant and would accept either write without one.
   let unknown = Dagger.notes(fab: api, scope: "t/work", writer: "unknown")
@@ -270,6 +270,7 @@ let checkNotes(source: Workspace!): String! {
   assert(message: full) { current.id == "t/ui/format" and current.rev == 2 and current.text == text and current.scope == "t/ui" }
   assert(message: full) { current.kind == "DECISION" and current.by == "USER" and current.status == "OPEN" and current.evidence.contains("check 123") }
   checkDirectNoteImages(api)
+  api.stop
   `notes: rules hold offline; through fab: ${q}` + "\n" + b
 }
 
