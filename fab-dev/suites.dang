@@ -232,6 +232,7 @@ let chiefCaseNames: [String!]! = [
   "browser",
   "move-and-revise",
   "present-question",
+  "stages-and-models",
   "recorded",
 ]
 
@@ -280,6 +281,8 @@ let runChiefCase(source: Workspace!, name: String!): Void {
     "move-and-revise" => checkChiefMove(source)
     # presentQuestion through a recorded web chief: open questions only, no writes.
     "present-question" => checkChiefPresent(source)
+    # setStages and setModels on existing workstreams: what each saves, and refusals.
+    "stages-and-models" => checkChiefSettings(source)
     # List and read skills through recorded web and CLI chief turns.
     "skills" => checkChiefSkills(source, inertService)
     # gh through a recorded web chief turn without a GitHub login or API call.

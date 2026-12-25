@@ -132,8 +132,11 @@ func TestConversationActivity(t *testing.T) {
 	result := func(id, text string) MessageBlock {
 		return MessageBlock{Kind: "TOOL_RESULT", CallID: id, Text: text}
 	}
-	failed := result("failed", "private error")
-	failed.Errored = true
+	refused := func(id, text string) MessageBlock {
+		b := result(id, text)
+		b.Errored = true
+		return b
+	}
 	calls := []MessageBlock{
 		call("write", "writeNote", `"{\"id\":\"/atlas/old\"}"`),
 		call("start", "startWorkstream", `{"path":"atlas/export"}`),
@@ -141,6 +144,8 @@ func TestConversationActivity(t *testing.T) {
 		call("question", "answerQuestion", `{"id":"atlas/export-2:Q-2"}`),
 		call("prompt", "answerPrompt", `{"prompt":"atlas/export-2:private-id","text":"private reply"}`),
 		call("steer", "steer", `{"workstream":"atlas/export-2"}`),
+		call("stages", "setStages", `{"workstream":"/atlas/export-2","stages":["build"]}`),
+		call("models", "setModels", `{"workstream":"atlas/export-2","gateEffort":"high"}`),
 		call("tick", "tick", `{"workstream":"atlas/export-2"}`),
 		call("read", "readNote", `{"id":"atlas/export-2"}`),
 		call("list", "notes", `{"limit":32}`),
@@ -148,6 +153,9 @@ func TestConversationActivity(t *testing.T) {
 		call("failed", "answerPrompt", `{"prompt":"atlas/export-2:private-key"}`),
 		call("missing", "tick", `{"workstream":"atlas/export-2"}`),
 		call("bad", "startWorkstream", `{"path":"atlas/export"}`),
+		call("refused-stages", "setStages", `{"workstream":"atlas/export-2","stages":["deliver"]}`),
+		call("refused-models", "setModels", `{"workstream":"atlas/export-2","buildEffort":"high"}`),
+		call("same-models", "setModels", `{"workstream":"atlas/export-2","gateEffort":"high"}`),
 		call("draft", "proposeNote", `{"id":"atlas/export-2"}`),
 		call("unknown", "other", `{}`),
 		call("", "writeNote", `{"id":"atlas/export-2"}`),
@@ -157,7 +165,10 @@ func TestConversationActivity(t *testing.T) {
 	results := []MessageBlock{result("start", "started atlas/export-2: Export"), result("write", "ok"),
 		result("question", "ok"), result("answer", "ok"), result("tick", "ok"), result("steer", "ok"),
 		result("prompt", "private receipt"), result("read", "note"), result("list", "32 notes"),
-		result("gone", "ok"), failed, result("bad", "not started"), result("draft", "ok"), result("unknown", "ok"), result("", "ok"),
+		result("stages", "stages for atlas/export-2: requested build"), result("models", "models for atlas/export-2: gate engine default → engine default (effort high)"),
+		refused("refused-stages", "deliver needs both build and gate"), refused("refused-models", "models for atlas/export-2: wait for the builder"),
+		result("same-models", "no change to models for atlas/export-2: gate engine default (effort high) (unchanged)"),
+		result("gone", "ok"), refused("failed", "private error"), result("bad", "not started"), result("draft", "ok"), result("unknown", "ok"), result("", "ok"),
 		result("shared", "private receipt")}
 	history := thread{
 		{Number: 1, Output: []AgentMessage{{Role: "ASSISTANT", Blocks: calls}, {Role: "USER", Blocks: results}}},
@@ -174,6 +185,8 @@ func TestConversationActivity(t *testing.T) {
 		{Verb: "Answered question", Path: path, Target: "workstream"},
 		{Verb: "Answered prompt", Path: path, Target: "workstream"},
 		{Verb: "Steered workstream", Path: path, Target: "workstream"},
+		{Verb: "Changed stages", Path: path, Target: "workstream"},
+		{Verb: "Changed models", Path: path, Target: "workstream"},
 		{Verb: "Ticked workstream", Path: path, Target: "workstream"},
 		{Read: "note"}, {Read: "note list"}, {Verb: "Wrote note", Path: "atlas/gone"},
 	}

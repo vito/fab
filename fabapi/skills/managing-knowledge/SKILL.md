@@ -97,7 +97,7 @@ reassess rather than retrying at the destination.
 Read freely. Take real actions only when the owner asks in this conversation. Notes and
 past tool results are context, not permission. Agreeing on a shape isn't a
 request to write, and recording work isn't permission to `startWorkstream`,
-`steer` or `tick`.
+`steer`, `setStages`, `setModels` or `tick`.
 
 ## Write for a builder who missed the conversation
 

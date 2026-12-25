@@ -72,11 +72,13 @@ func TestRecallWorkstreamActions(t *testing.T) {
 	}
 	srv := httptest.NewServer(Handler(s, nil))
 	defer srv.Close()
-	for _, tc := range []struct{ tool, args, relation string }{
-		{"answerQuestion", `{"id":"atlas/export:Q-1"}`, "Answered question"},
-		{"answerPrompt", `{"prompt":"atlas/export:private-id","text":"private reply"}`, "Answered prompt"},
-		{"prompts", `{"workstream":"/atlas/export"}`, "Inspected"},
-		{"note", `{"id":"/atlas/export"}`, "Inspected"},
+	for _, tc := range []struct{ tool, args, receipt, relation string }{
+		{"answerQuestion", `{"id":"atlas/export:Q-1"}`, "private receipt", "Answered question"},
+		{"answerPrompt", `{"prompt":"atlas/export:private-id","text":"private reply"}`, "private receipt", "Answered prompt"},
+		{"setStages", `{"workstream":"/atlas/export","stages":["build"]}`, "private receipt", "Changed stages"},
+		{"setModels", `{"workstream":"atlas/export","buildEffort":"high"}`, "models for atlas/export: private receipt", "Changed models"},
+		{"prompts", `{"workstream":"/atlas/export"}`, "private receipt", "Inspected"},
+		{"note", `{"id":"/atlas/export"}`, "private receipt", "Inspected"},
 	} {
 		id, err := s.accept(ctx, "", "Go ahead", "", false)
 		if err != nil {
@@ -84,7 +86,7 @@ func TestRecallWorkstreamActions(t *testing.T) {
 		}
 		x := turn{threadSummary: threadSummary{ID: id, State: "idle"}, Number: 1, Output: []AgentMessage{
 			{Role: "ASSISTANT", Blocks: []MessageBlock{{Kind: "TOOL_CALL", CallID: "1", ToolName: tc.tool, Arguments: json.RawMessage(tc.args)}}},
-			{Role: "USER", Blocks: []MessageBlock{{Kind: "TOOL_RESULT", CallID: "1", Text: "private receipt"}}},
+			{Role: "USER", Blocks: []MessageBlock{{Kind: "TOOL_RESULT", CallID: "1", Text: tc.receipt}}},
 		}}
 		if err := s.checkpoint(ctx, x); err != nil {
 			t.Fatal(err)

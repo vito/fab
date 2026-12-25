@@ -95,7 +95,9 @@ stage relaxes nothing else: push leases, approvals, blocking questions and
 the builder's submission still apply.
 
 Change your mind with **… → Edit stages…**, or **Change stages…** on a parked
-Gate question, any time before Done. The editor says what saving does.
+Gate question, any time before Done. The editor says what saving does. You
+can also ask a chief to change a workstream's stages or its
+[models](configuration.md#select-models-and-repository-tools).
 A working builder isn't interrupted: its submission follows the saved
 stages. Turning off Gate during a review stops it and keeps the findings
 so far as an incomplete review. Stages already passed are fixed. Steering a

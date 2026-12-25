@@ -47,7 +47,7 @@ baseCtr = "dag://#FabDev.browserBase"
 # The owner's chief-of-staff tools (fabapi/): `dagger agent --env chief` in
 # this checkout, with fab serving on the owner's machine. Only in this env:
 # fab's builders work in vito/fab checkouts too, on the owner's machine,
-# where this would reach his fab.
+# where this would reach the owner's fab.
 [env.chief.modules.fab]
 source = "fabapi"
 
