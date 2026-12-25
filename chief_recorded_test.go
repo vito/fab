@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -612,30 +613,29 @@ func verifyImageBuilder(t *testing.T, st *Store, f *EngineFactory, client *Clien
 	if err := json.Unmarshal(raw, &result); err != nil || len(result.State.Agents()) == 0 {
 		t.Fatalf("builder not started: %s", raw)
 	}
+	type message struct {
+		Role    string
+		Content []struct{ Kind, Text, Data string }
+	}
 	var d struct {
-		Agent struct {
-			Messages []struct {
-				Role    string
-				Content []struct{ Kind, Text, Data string }
-			}
-		}
+		Agent struct{ Messages []message }
 	}
-	err = client.Query(ctx, `query($h:String!){agent(handle:$h){messages{role content{kind text data}}}}`, map[string]any{"h": result.State.Agents()[0].Handle}, &d)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, msg := range d.Agent.Messages {
-		if msg.Role != "USER" {
-			continue
+	// The step returns once the task is in the builder's mailbox. Its turn
+	// may start after that.
+	opening := -1
+	eventuallyWithin(t, time.Minute, "builder's opening task", func() bool {
+		if err := client.Query(ctx, `query($h:String!){agent(handle:$h){messages{role content{kind text data}}}}`, map[string]any{"h": result.State.Agents()[0].Handle}, &d); err != nil {
+			t.Fatal(err)
 		}
-		var text string
-		for _, block := range msg.Content {
-			text += block.Text
-			if block.Kind == "IMAGE" && block.Data == data && strings.Contains(text, "Source screenshot") && strings.Contains(text, "atlas/export") {
-				return
-			}
+		opening = slices.IndexFunc(d.Agent.Messages, func(m message) bool { return m.Role == "USER" })
+		return opening >= 0
+	})
+	var text string
+	for _, block := range d.Agent.Messages[opening].Content {
+		text += block.Text
+		if block.Kind == "IMAGE" && block.Data == data && strings.Contains(text, "Source screenshot") && strings.Contains(text, "atlas/export") {
+			return
 		}
-		break
 	}
 	t.Fatal("missing image in builder's opening task")
 }

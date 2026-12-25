@@ -20,7 +20,7 @@ let scopesScript: String! = """
   [ "$(echo "$S" | jq -r '.scopes[] | select(.path == "fab/ui") | .kind // "namespace"')" = namespace ] || fail "fab/ui is a namespace"
   echo "✔ the scopes tree: roots dagger and fab, triage-box a blocked workstream, fab/ui a namespace"
 
-  for i in $(seq 15); do
+  for i in $(seq 60); do
     W=$(curl -sf "$API/v1/workstreams/$(esc fab/intake/triage-box)") || fail "GET triage-box"
     echo "$W" | jq -e '.workstream.waitingOn == ["fab/intake/triage-box/shape"]' >/dev/null && break
     sleep 1

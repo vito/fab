@@ -38,7 +38,8 @@ let deleteScript: String! = """
   expect "$(post -d "$BODY" $API/v1/workstreams)" 201 "a workstream with a scrollback for a brief"
   expect "$(post -d '{"id":"fab/oops/stray","kind":"DECISION","text":"stray"}' $API/v1/notes)" 201 "a note in it"
   expect "$(post -d '{"id":"fab/waits","kind":"TASK","text":"waits on it","blockedBy":["fab/oops"]}' $API/v1/notes)" 201 "a task elsewhere that waits on it"
-  sleep 2 # its first step
+  # Its first step.
+  for i in $(seq 60); do curl -sf $API/v1/workstreams/$(esc fab/oops) | jq -e '.agents | length > 0' >/dev/null && break; sleep 1; done
 
   expect "$(del -d '{}' "$API/v1/notes/$(esc fab/oops)?preview=1")" 409 "its TASK note alone"
   expect "$(del -d '{}' "$API/v1/workstreams/$(esc fab/oops)?preview=1")" 200 "the workstream's preview"

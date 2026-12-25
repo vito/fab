@@ -484,14 +484,16 @@ let restartServeScript: String! = """
   [ -f $J ] || fail "no holder for $WS"
   H1=$(holderpid)
   echo "✔ holder pid $H1 holds $WS"
-  # Let its first steps run: a spawned builder, then its settle.
-  for i in $(seq 120); do
-    [ "$(curl -sf $API/v1/workstreams/$WS | jq '.agents | length')" -gt 0 ] && break
+  # Its first steps: a builder is spawned and fails without a model. Then
+  # nothing more happens by itself.
+  SETTLED='.phase == "failed" and (.agents | length) == 1 and (.agents[0].waiting | not)'
+  for i in $(seq 300); do
+    BEFORE=$(show)
+    echo "$BEFORE" | jq -e "$SETTLED" >/dev/null && break
     sleep 1
   done
-  sleep 20
-  BEFORE=$(show)
   echo "  before: $BEFORE"
+  echo "$BEFORE" | jq -e "$SETTLED" >/dev/null || fail "the builder did not settle"
 
   # As a ^C would: the dagger CLI passes it on to fab as SIGTERM.
   P=$(fabpid)
@@ -508,7 +510,9 @@ let restartServeScript: String! = """
   grep -q "reattached to 1 held sessions: $WS" /tmp/serve.log || fail "no reattach"
   [ "$(holderpid)" = "$H1" ] || fail "holder changed: $(holderpid), was $H1"
   echo "✔ serve again (fab pid $(fabpid)): reattached to holder $H1"
-  sleep 15
+  # Recovery may take a while to read the agent again; then nothing changes.
+  for i in $(seq 300); do [ "$(show)" = "$BEFORE" ] && break; sleep 1; done
+  sleep 5
   AFTER=$(show)
   echo "  after:  $AFTER"
   [ "$(curl -sf $API/v1/workstreams/$WS | jq -r .session)" = held ] || fail "session not held after restart"
@@ -533,9 +537,11 @@ let provenanceProbeScript: String! = """
   curl -sf -X POST -H 'Content-Type: application/json' -d "$BODY" $API/v1/workstreams >/dev/null || fail "create workstream"
   for i in $(seq 600); do [ -f $J ] && [ "$(jq .port $J)" != 0 ] && break; sleep 1; done
   [ -f $J ] || fail "no holder for $WS"
-  # Its first step, and the index sync that lists the engine's archives.
-  for i in $(seq 120); do [ "$(curl -sf $API/v1/workstreams/$WS | jq '.agents | length')" -gt 0 ] && break; sleep 1; done
-  sleep 35
+  # Its first step, and what fab records of its session.
+  for i in $(seq 300); do
+    curl -sf $API/v1/workstreams/$WS | jq -e '(.agents | length) > 0 and (.sessions | length) > 0 and .fabTrace != ""' >/dev/null && break
+    sleep 1
+  done
   echo "holder: $(jq -c '{housekeeping, traceId, cloudUrl}' $J)"
   W=$(curl -sf $API/v1/workstreams/$WS)
   echo "sessions: $(echo "$W" | jq -c .sessions)"
@@ -595,7 +601,11 @@ let seedLedger(source: Workspace!, fixture: String!, test: String!): File! {
 }
 
 # `fab serve --demo`, as http://fab:7070 to what binds it as fab, with a
-# ledger of its own when instance is set, seeded from db if given.
+# ledger of its own when instance is set, seeded from db if given. Held, its
+# agents run until POST /v1/demo says otherwise.
+#
+# A case starts it and stops it at the end: a service nobody holds shuts down
+# between calls, and the next call finds a new, empty ledger.
 let demoServer(
   source: Workspace!,
   settle: String!,
@@ -603,9 +613,11 @@ let demoServer(
   instance: String!,
   db: File,
   manual: Boolean! = false,
+  held: Boolean! = false,
 ): Service! {
   # Its owner merges a delivered PR 20s after it opens, seen within 5s.
   let args = ["fab", "serve", "--demo", "--demo-settle", settle, "--demo-merge-after", "20s", "--tick-deliver", "5s", "--listen", "0.0.0.0:7070", "--host", "fab"]
+  if (held) { args += ["--demo-hold"] }
   if (manual) { args += ["--tick=0s", "--tick-deliver=0s"] }
   if (noToken) {
     args += ["--demo-no-token"]
