@@ -1,8 +1,8 @@
 # Model-free check of fabapi/, the owner's chief-of-staff tools (installed
 # as `fab` in dagger.toml's chief env), against `fab serve --demo`: every
-# read, and writes (start a workstream, steer, tick, write and answer a
-# note, answer a factory question and a prompt) through the same /v1 the
-# owner's fab serves.
+# read, and writes (start a workstream, steer, change its stages and models,
+# tick, write and answer a note, answer a factory question and a prompt)
+# through the same /v1 the owner's fab serves.
 
 # Bind the actual tool receivers, without a model or a real token.
 let checkChiefSurface(source: Workspace!, svc: Service!): Void {
@@ -12,6 +12,13 @@ let checkChiefSurface(source: Workspace!, svc: Service!): Void {
   assert { defaults.contains("staff") and defaults.contains("committer") }
   assert { !defaults.contains("fab") and chief.contains("fab") }
   assert { !chief.contains("editor") and !chief.contains("contributor") }
+  # What fab's own builders and reviewers get from this checkout.
+  ["build", "gate", "report"].each { stage =>
+    let inherited = toolHeads(Dagger.factory(ws: source).project(base: llm(model: "recording/W10="), target: project, stage: stage))
+    ["startWorkstream", "steer", "setStages", "setModels"].each { name =>
+      assert(message: stage + ": " + name) { !inherited.any { l => l.hasSuffix(name) } }
+    }
+  }
 
   let f = fab(fab: svc)
   let base = llm.withWorkspace(source)
@@ -23,6 +30,7 @@ let checkChiefSurface(source: Workspace!, svc: Service!): Void {
   assert { !plain.contains("## editNoteProposal") and !plain.contains("## noteProposals") and !plain.contains("## presentQuestion") }
   assert { plain.contains("## searchConversations") and plain.contains("## conversationExcerpt") }
   assert { plain.contains("## tokenUsage") and plain.contains("## readOnlyUi") }
+  assert { plain.contains("## setStages") and plain.contains("## setModels") }
   # The CLI chief's checkout supplies the browser module, readPage included.
   assert(message: plain.join(", ")) { !plain.contains("## readPage") }
   let pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
@@ -140,10 +148,16 @@ let checkChiefSkills(source: Workspace!, svc: Service!): Void {
     "Label it as proposed unless the owner adopted it",
     "preserve unaffected requirements and owner edits", "when to stop and ask",
     "supplied wording verbatim", "start an accepted TASK unchanged",
+    "steer, setStages, setModels, tick", "change its stages or models on your own initiative",
+    "Don't assume the owner's gender",
     "Only presentQuestion(id) shows an existing open QUESTION's"].each { phrase =>
     assert(message: "missing chief instruction: " + phrase) { prompt.contains(phrase) }
   }
   let docs = web.tools.split("## ")
+  [prompt, web.tools].each { text =>
+    let gendered = text.matchAll(`(?i)[^\n]*\b(he|him|his)\b[^\n]*`).map { m => m.string }
+    assert(message: gendered.join("\n")) { gendered.isEmpty }
+  }
   [
     ["proposeNote", "exact copy, examples and checks", "Keep owner edits"],
     ["presentQuestion", "First say briefly why it", "every question you inspect"],
@@ -151,6 +165,8 @@ let checkChiefSkills(source: Workspace!, svc: Service!): Void {
     ["writeNote", "exact copy, examples and checks", "Keep owner edits"],
     ["startWorkstream", "Preserve supplied wording verbatim", "checks in the brief itself"],
     ["steer", "Relay supplied wording verbatim", "precise delta to the current brief"],
+    ["setStages", "explicitly asks for it in this conversation", "finish now, ask first"],
+    ["setModels", "explicitly asks for it in this conversation", "don't stop an agent or keep retrying"],
     ["answerQuestion", "offered option verbatim as the first line", "supersedes and preserves"],
   ].each { row =>
     let tool = row[0]!
@@ -173,7 +189,7 @@ let checkChiefSkills(source: Workspace!, svc: Service!): Void {
   let cli = llm.withWorkspace(project).compose(entries).withPrompt("skills")
   let tools = cli.tools.split("\n").filter { l => l.hasPrefix("## ") }
   ["staff_status", "committer_status", "fab_readNote", "fab_writeNote", "fab_answerNote",
-    "fab_readOnlyUi", "readPage", "start", "exec", "stop"].each { name =>
+    "fab_setStages", "fab_setModels", "fab_readOnlyUi", "readPage", "start", "exec", "stop"].each { name =>
     assert(message: tools.join(", ")) { tools.contains("## " + name) }
   }
   # The checkout's browser serves the CLI chief: no second reader.
@@ -353,6 +369,120 @@ let checkChiefPresent(source: Workspace!): Void {
     assert(message: row[0]! + ": " + refused.text) { refused.errored and refused.text.contains(row[1]!) }
   }
   assert(message: before) { snapshot == before }
+  svc.stop
+  null
+}
+
+# setStages and setModels on existing workstreams, read back through
+# workstream(id). The demo's builder runs for the whole check.
+let checkChiefSettings(source: Workspace!): Void {
+  let db = seedLedger(source, "settings_test.go", "TestSeedSettings")
+  let svc = demoServer(source, "1h", false, Random.string, db, manual: true).start
+  let f = fab(fab: svc)
+  let head(id: String!): String! { f.workstream(id: id, events: 0).split("\nBRIEF")[0]! }
+  let until(id: String!, want: String!): String! {
+    let tries = 0
+    loop {
+      let text = f.workstream(id: id)
+      if (text.contains(want)) { break text }
+      tries += 1
+      if (tries > 30) { raise `no "${want}" in ${id}:` + "\n" + text }
+      container.from("alpine:3.22").withEnvVariable("NONCE", Random.string).withExec(["sleep", "1"]).sync
+    }
+  }
+
+  # Stages change mid-build, and back, without a word to the builder.
+  let ws = "atlas/stages"
+  f.startWorkstream(path: ws, title: "Restack", brief: "Restack.", repo: "sample/atlas")
+  until(ws, "builder RUNNING")
+  let sent = f.events(workstream: ws, kind: "agent.sent")
+  assert(message: sent) { sent.contains("1 after 0") }
+  let off = f.setStages(workstream: "/" + ws, stages: ["build"])
+  assert(message: off) { off.hasPrefix(`stages for ${ws}: requested build (was build → gate → deliver) · phase build · event `) and off.contains("applies after the current step") }
+  let applied = until(ws, " · stages build · ")
+  assert(message: applied) { applied.contains("event: stages: build\n") and applied.contains("step: stages → build") }
+  let on = f.setStages(workstream: ws, stages: ["deliver", "gate", "build"])
+  assert(message: on) { on.contains("requested build → gate → deliver (was build)") }
+  until(ws, " · stages build → gate → deliver · ")
+  # The receipt is only the request: a started Build stays on.
+  let kept = f.setStages(workstream: ws, stages: ["gate"])
+  assert(message: kept) { kept.contains("requested gate (was build → gate → deliver)") }
+  let after = until(ws, " · stages build → gate · ")
+  assert(message: after) { after.contains("phase build") and after.contains("builder RUNNING") }
+  assert { f.events(workstream: ws, kind: "agent.sent") == sent }
+  [
+    [ws, "deliver needs both build and gate", "build", "deliver"],
+    [ws, "choose from build, gate, deliver", "ship"],
+    [ws, "stages is required"],
+    ["atlas/none", "HTTP 404", "build"],
+    ["atlas/finished", "Only steer reopens it", "build"],
+    ["atlas/retired", "was abandoned", "build"],
+  ].each { row =>
+    let refused = f.setStages(workstream: row[0]!, stages: row.dropFirst(2)) rescue { err: Error! => "refused: " + err.message }
+    assert(message: refused) { refused.hasPrefix("refused: ") and refused.contains(row[1]!) }
+  }
+  # Refused before posting, not queued and then ignored.
+  assert { f.events(workstream: "atlas/finished", kind: "stages").contains("0 after") }
+  assert { head(ws).contains(" · stages build → gate · ") }
+
+  # A running builder keeps its model; the gate's can change meanwhile.
+  let busy = f.setModels(workstream: ws, buildEffort: "high") rescue { err: Error! => "refused: " + err.message }
+  assert(message: busy) { busy.contains("Wait for the builder to finish before changing the model (running).") }
+  let gate = f.setModels(workstream: ws, gateModel: "claude-opus-4-6")
+  assert(message: gate) { gate == `models for ${ws}: gate engine default → claude-opus-4-6` }
+  let both = f.setModels(workstream: ws, buildEffort: "high", gateEffort: "max") rescue { err: Error! => "refused: " + err.message }
+  assert(message: both) { both.contains("Wait for the builder to finish") }
+  assert(message: head(ws)) { head(ws).contains(" · models: build engine default, gate claude-opus-4-6, report engine default · ") }
+
+  # What each combination of arguments does to one setting, in sequence.
+  let quiet = "atlas/quiet"
+  let build = "gpt-5 via openai (effort high)"
+  let rest = "gate claude-opus-4-6 (effort low), report engine default"
+  let expectBuild(receipt: String!, was: String!, now: String!): Void {
+    assert(message: receipt) { receipt == `models for ${quiet}: build ${was} → ${now}` }
+    let text = head(quiet)
+    assert(message: text) { text.contains(` · models: build ${now}, ${rest} · `) }
+    null
+  }
+  expectBuild(f.setModels(workstream: quiet, buildEffort: "low"), build, "gpt-5 via openai (effort low)")
+  expectBuild(f.setModels(workstream: quiet, buildEffort: ""), "gpt-5 via openai (effort low)", "gpt-5 via openai")
+  expectBuild(f.setModels(workstream: quiet, buildEffort: "none"), "gpt-5 via openai", "gpt-5 via openai (effort none)")
+  expectBuild(f.setModels(workstream: quiet, buildModel: "gpt-4.1"), "gpt-5 via openai (effort none)", "gpt-4.1")
+  [
+    [f.setModels(workstream: quiet, buildEffort: "high") rescue { err: Error! => err.message }, `build: unsupported reasoning effort "high" for this model`],
+    [f.setModels(workstream: quiet, buildProvider: "openai") rescue { err: Error! => err.message }, "Give buildModel too"],
+    [f.setModels(workstream: quiet, buildProvider: "openai", buildEffort: "high") rescue { err: Error! => err.message }, "Give buildModel too"],
+    [f.setModels(workstream: quiet, buildModel: "", buildProvider: "openai") rescue { err: Error! => err.message }, "needs a model"],
+    [f.setModels(workstream: quiet) rescue { err: Error! => err.message }, "name at least one model or effort"],
+    [f.setModels(workstream: "atlas/none", buildEffort: "high") rescue { err: Error! => err.message }, "HTTP 404"],
+  ].each { row => assert(message: row[0]!) { row[0]!.contains(row[1]!) } }
+  let same = f.setModels(workstream: quiet, buildModel: "gpt-4.1")
+  assert(message: same) { same == `no change to models for ${quiet}: build gpt-4.1 (unchanged)` }
+  expectBuild(f.setModels(workstream: quiet, buildModel: "gpt-5", buildProvider: "openai", buildEffort: "high"), "gpt-4.1", build)
+  expectBuild(f.setModels(workstream: quiet, buildModel: ""), build, "engine default")
+  expectBuild(f.setModels(workstream: quiet, buildEffort: "none"), "engine default", "engine default (effort none)")
+  # The other settings' arguments reach their own setting.
+  f.setModels(workstream: quiet, gateEffort: "max")
+  f.setModels(workstream: quiet, reportModel: "openai/gpt-5.3-codex", reportProvider: "openrouter", reportEffort: "medium")
+  assert(message: head(quiet)) { head(quiet).contains(" · models: build engine default (effort none), gate claude-opus-4-6 (effort max), report openai/gpt-5.3-codex via openrouter (effort medium) · ") }
+  f.setModels(workstream: quiet, gateModel: "anthropic/claude-opus-4.6", gateProvider: "openrouter", gateEffort: "high", reportEffort: "low")
+  assert(message: head(quiet)) { head(quiet).contains(" · models: build engine default (effort none), gate anthropic/claude-opus-4.6 via openrouter (effort high), report openai/gpt-5.3-codex via openrouter (effort low) · ") }
+
+  # A web chief's own calls. Models can send null for what they leave out.
+  let history = `[{"role":"USER","blocks":[{"kind":"TEXT","text":"Turn the gate's effort down"}]}]`
+  let seed = agent(Dagger.factory(ws: source, fab: svc).chief(history: history, model: "recording/W10=", conversation: "settings", turn: 1)).seed
+  let web = lastResult(chiefCall(seed, "setModels", `{"workstream":"${quiet}","buildModel":null,"buildProvider":null,"buildEffort":null,"gateModel":null,"gateProvider":null,"gateEffort":"low","reportModel":null}`))
+  assert(message: web.text) { !web.errored and web.text == `models for ${quiet}: gate anthropic/claude-opus-4.6 via openrouter (effort high) → anthropic/claude-opus-4.6 via openrouter (effort low)` }
+  let denied = lastResult(chiefCall(seed, "setStages", `{"workstream":"${ws}","stages":["deliver"]}`))
+  assert(message: denied.text) { denied.errored and denied.text.contains("deliver needs both build and gate") }
+
+  # Naming the same build choice again repairs an interrupted save.
+  let fenced = head("atlas/unconfirmed")
+  assert(message: fenced) { fenced.contains("BUILDER'S MODEL UNCONFIRMED") and !head(quiet).contains("UNCONFIRMED") }
+  let repaired = f.setModels(workstream: "atlas/unconfirmed", buildModel: "gpt-5", buildProvider: "openai", buildEffort: "high")
+  assert(message: repaired) { repaired == `models for atlas/unconfirmed: build ${build} (unchanged) · builder's model confirmed` }
+  let clear = head("atlas/unconfirmed")
+  assert(message: clear) { !clear.contains("UNCONFIRMED") and clear.contains(` · models: build ${build}, ${rest} · `) }
   svc.stop
   null
 }

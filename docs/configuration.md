@@ -59,8 +59,9 @@ The model catalogue isn't a list of authorized models.
 Start shows what each stage will use, and you can override any of them. An
 override replaces the whole choice: model, provider and effort. Anything unset
 is Dagger's default. A workstream keeps what it started with; changing a
-default only affects new ones. Edit a workstream's models from its header. A
-change needs that stage's agents idle, so Gate can change while the builder works.
+default only affects new ones. Edit a workstream's models from its header, or
+ask a chief to. A change needs that stage's agents idle, so Gate can change
+while the builder works.
 
 A chief without an explicit model uses Dagger's current default on each new
 turn, not these settings.

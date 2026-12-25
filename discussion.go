@@ -448,6 +448,13 @@ func (b MessageBlock) reference(receipt string) toolActivity {
 		}
 	case "steer":
 		return toolActivity{Verb: "Steered workstream", Path: clean(a.Workstream), Target: "workstream"}
+	case "setStages":
+		return toolActivity{Verb: "Changed stages", Path: clean(a.Workstream), Target: "workstream"}
+	case "setModels":
+		// Saving what was already set succeeds, but changes nothing.
+		if strings.HasPrefix(receipt, "models for ") {
+			return toolActivity{Verb: "Changed models", Path: clean(a.Workstream), Target: "workstream"}
+		}
 	case "tick":
 		return toolActivity{Verb: "Ticked workstream", Path: clean(a.Workstream), Target: "workstream"}
 	case "readNote", "note":

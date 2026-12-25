@@ -351,17 +351,19 @@ let traceLink(cloud: Map[Decoded!], trace: String!): String! {
   `${base}/${org}/traces/${trace}`
 }
 
+# One model setting, e.g. "gpt-5 via openai (effort high)".
+let choiceText(c: Map[Decoded!]!): String! {
+  let model = str(c, "model")
+  let provider = str(c, "provider")
+  let effort = str(c, "effort")
+  (if (model == "") { "engine default" } else { model })
+    + (if (provider == "") { "" } else { " via " + provider })
+    + (if (effort == "") { "" } else { ` (effort ${effort})` })
+}
+
 # Which models its agents get, when that isn't just the engine's default.
 let modelsText(models: Map[Decoded!]!): String! {
-  let each = ["build", "gate", "report"].map { stage =>
-    let c = obj(models, stage) ?? [:]
-    let model = str(c, "model")
-    let provider = str(c, "provider")
-    let effort = str(c, "effort")
-    (if (model == "") { "engine default" } else { model })
-      + (if (provider == "") { "" } else { " via " + provider })
-      + (if (effort == "") { "" } else { ` (effort ${effort})` })
-  }
+  let each = ["build", "gate", "report"].map { stage => choiceText(obj(models, stage) ?? [:]) }
   if (each.uniq.length > 1) { return ` · models: build ${each[0]!}, gate ${each[1]!}, report ${each[2]!}` }
   if (each[0]! == "engine default") { "" } else { " · model " + each[0]! }
 }
@@ -385,6 +387,7 @@ let workstreamText(body: String!, promptsBody: String!, events: Int!): String! {
     `created ${when(str(w, "createdAt"))} · updated ${when(str(w, "updatedAt"))}`,
   ]
     + (if (flag(task, "blocked")) { [`BLOCKED on ${strs(task, "blockedOn").join(", ")}`] } else { [] })
+    + (if (flag(w, "modelUncertain")) { ["BUILDER'S MODEL UNCONFIRMED: a change was interrupted, and fab won't continue until the build setting is saved again (when the owner says): setModels, with the same values or new ones"] } else { [] })
     + (if (str(w, "error") != "") { ["error: " + clip(str(w, "error"), 600)] } else { [] })
     + (if (strs(top, "parents").isEmpty) { [] } else { ["inside " + strs(top, "parents").join(", ")] })
   # The ledger's brief is the original. The factory appends steers to its
@@ -464,7 +467,7 @@ let eventText(e: Map[Decoded!]!, summary: Boolean! = true): String! {
     `${str(d, "kind")} → ${str(d, "phase")}`
   } else if (t == "event") {
     let b = obj(d, "body") ?? [:]
-    str(d, "kind") + (if (str(b, "text") != "") { ": " + str(b, "text") } else if (str(b, "answer") != "") { ": " + str(b, "answer") } else { "" })
+    str(d, "kind") + (if (str(b, "text") != "") { ": " + str(b, "text") } else if (str(b, "answer") != "") { ": " + str(b, "answer") } else if (!strs(b, "stages").isEmpty) { ": " + strs(b, "stages").join(" → ") } else { "" })
   } else if (t == "agent.state") {
     `${str(d, "handle")} ${str(d, "state")}` + (if (str(d, "error") != "") { " " + str(d, "error") } else { "" })
   } else if ((t == "prompt.added" or t == "prompt.removed") and d.length == 1 and str(d, "id") != "") {
