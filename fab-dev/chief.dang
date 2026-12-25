@@ -367,7 +367,12 @@ let checkChiefSteer(source: Workspace!): Void {
       JSON.decode(request("workstreams/" + target.replace("/", "%2F") + "/events?kind=steer", []))
     page.events.map { e => e.data }
   }
-  let snapshot: String! { [request("notes?scope=atlas", []), request("workstreams?scope=atlas", [])].join("\n") }
+  # Not the phase or agents, which the demo's own steps update meanwhile.
+  let snapshot: String! {
+    let list: {{workstreams: [{{id: String!, title: String!, brief: String!, stages: [String!]!}}!]!}}! =
+      JSON.decode(request("workstreams?scope=atlas", []))
+    request("notes?scope=atlas", []) + "\n" + JSON.encode(list)
+  }
   let before = snapshot
 
   let text = '''
