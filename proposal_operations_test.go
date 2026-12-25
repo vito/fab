@@ -269,6 +269,46 @@ func TestMoveRevisionGuardrails(t *testing.T) {
 	}
 }
 
+// The paths a withdrawn move would have changed are history: moving them
+// later doesn't rewrite what the owner was shown.
+func TestWithdrawnMoveKeepsPreview(t *testing.T) {
+	ctx, s := t.Context(), openTestStore(t)
+	r := &Runner{Store: s}
+	putNotes(t, r,
+		NoteInput{ID: "reports/orders", Kind: "TASK", Text: "Export orders"},
+		NoteInput{ID: "reports/orders/privacy", Kind: "TASK", Text: "Hide private fields"},
+		NoteInput{ID: "reports/ship", Kind: "TASK", Text: "Publish", BlockedBy: []string{"reports/orders"}})
+	id, err := s.accept(ctx, "", "Organize", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := proposalRequest{Turn: 1, Note: NoteInput{ID: "reports/orders"}, Operation: "move", To: "reports/sales", Reason: "Use the team name"}
+	p, err := r.changeProposal(ctx, id, "propose", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.changeProposal(ctx, id, "withdraw", proposalRequest{Turn: 1, Note: req.Note, Version: p.Version, Reason: "Keep the name"}); err != nil {
+		t.Fatal(err)
+	}
+	for from, to := range map[string]string{"reports/orders/privacy": "reports/orders/redaction", "reports/ship": "reports/publish"} {
+		if err := r.MoveScope(ctx, from, to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv := httptest.NewServer(Handler(s, r))
+	defer srv.Close()
+	var d threadDetail
+	call(t, srv, "GET", chats+"/"+id, nil, 200, &d)
+	if len(d.Proposals) != 1 {
+		t.Fatal(d.Proposals)
+	}
+	got := d.Proposals[0]
+	if got.State != "withdrawn" || got.Withdrawal != "Keep the name" || got.Reason != req.Reason || got.Move == nil || got.Move.To != req.To ||
+		!slices.Equal(got.Move.Notes, []string{"reports/orders", "reports/orders/privacy"}) || !slices.Equal(got.Move.References, []string{"reports/ship"}) {
+		t.Fatal(got, got.Move)
+	}
+}
+
 func TestOperationReview(t *testing.T) {
 	ctx := t.Context()
 	s := openTestStore(t)
