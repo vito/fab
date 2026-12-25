@@ -2,6 +2,7 @@
 // from TestSeedQuestions (fab-dev/testdata/conversation_test.go): real notes,
 // receipts and projection. Answers go through the live API.
 import assert from 'node:assert/strict';
+import { expect } from '@playwright/test';
 import { test } from '../fixtures.mjs';
 
 test.use({ demo: { settle: '4s', seed: 'questions' } });
@@ -39,12 +40,12 @@ test('reads and mentions stay links; only the proposal has a form', async ({ bro
   await history.locator('[data-draft="export/name"]').getByRole('button', { name: 'Save question for later' }).waitFor();
   const related = (await detail()).related.filter(r => r.kind === 'QUESTION');
   assert.equal(related.length, 5);
-  assert.equal(await history.locator('.chat-document').count(), 1);
-  assert.equal(await history.locator('[data-question]').count(), 0);
+  await expect(history.locator('.chat-document')).toHaveCount(1);
+  await expect(history.locator('[data-question]')).toHaveCount(0);
   assert.deepEqual(noteReads, []); // links need no question histories
   await history.getByText('Read 5 notes').waitFor();
   await page.locator('.chat-related > summary').click();
-  assert.match(await page.locator('.chat-related').innerText(), /5 referenced/);
+  await expect(page.locator('.chat-related')).toHaveText(/5 referenced/, { useInnerText: true });
   await page.locator('.chat-related > summary').click();
   await settled(page);
   await page.screenshot({ path: `${screens}/references.png` });
@@ -71,7 +72,7 @@ test('reads and mentions stay links; only the proposal has a form', async ({ bro
   await draft.getByText(/^Saved for later here · r1/).waitFor();
   await page.reload();
   await draft.getByText(/^Saved for later here · r1/).waitFor();
-  assert.equal(await history.locator('[data-question]').count(), 1);
+  await expect(history.locator('[data-question]')).toHaveCount(1);
   assert.deepEqual(writes.slice(1), [new URL(path + '/proposals/accept', fab).pathname]);
 });
 
@@ -95,7 +96,7 @@ test('a presented question is live beside its reason, then moves to the latest r
   });
   await visit();
   await card(q).getByText('Which separator should the export use?').waitFor();
-  assert.equal(await history.locator('.chat-document').count(), 1);
+  await expect(history.locator('.chat-document')).toHaveCount(1);
   // Between the explanation and the rest of the reply, outside tool details.
   const [reason, rest] = await card(q).evaluate(el => {
     const section = el.closest('.chat-document'), near = n => n && (n.matches('.prose') ? n.textContent : null);
@@ -106,13 +107,13 @@ test('a presented question is live beside its reason, then moves to the latest r
   assert.match(rest, /can wait/);
   assert.equal(await card(q).evaluate(el => el.closest('details')), null);
   await history.getByText('Presented by the chief').waitFor();
-  assert.match(await card(q).innerText(), /Comma\s*Recommended[^]*Semicolon[^]*Other/);
-  assert.equal(await card(q).locator('input:checked').count(), 0);
-  assert(await answer(card(q)).isDisabled());
+  await expect(card(q)).toHaveText(/Comma\s*Recommended[^]*Semicolon[^]*Other/, { useInnerText: true });
+  await expect(card(q).locator('input:checked')).toHaveCount(0);
+  await expect(answer(card(q))).toBeDisabled();
   // The other reference is only a link. So are the later read and mention,
   // and neither failed call has a form.
   assert(await history.locator('.inline-note').filter({ hasText: 'export/header' }).count() >= 2);
-  assert.equal(await history.locator('.inline-note').filter({ hasText: q }).count(), 1);
+  await expect(history.locator('.inline-note').filter({ hasText: q })).toHaveCount(1);
   await history.getByText(/2 errors/).waitFor();
   await settled(page);
   await card(q).scrollIntoViewIfNeeded();
@@ -128,20 +129,20 @@ test('a presented question is live beside its reason, then moves to the latest r
   await card(q).getByLabel('Answer', { exact: true }).fill('Excel needs it');
   await post({ id: q, kind: 'QUESTION', text: 'Which separator for European exports?', options: ['Comma', 'Semicolon'], recommended: 'Semicolon', blocking: true });
   await card(q).getByText('Which separator for European exports?').waitFor();
-  assert.match(await card(q).innerText(), /not applied to this revision:[^]*Semicolon[^]*Excel needs it/);
-  assert.equal(await card(q).locator('input:checked').count(), 0);
-  assert(await answer(card(q)).isDisabled());
+  await expect(card(q)).toHaveText(/not applied to this revision:[^]*Semicolon[^]*Excel needs it/, { useInnerText: true });
+  await expect(card(q).locator('input:checked')).toHaveCount(0);
+  await expect(answer(card(q))).toBeDisabled();
 
   // Asked again while typing: one form, further down, with the same input.
   await card(q).getByRole('radio', { name: 'Semicolon' }).check();
   await card(q).getByLabel('Answer', { exact: true }).fill('For Europe only');
   full = true;
   await history.getByText('Here it is, with nothing changed since:').waitFor();
-  assert.equal(await card(q).count(), 1);
-  assert(await card(q).getByRole('radio', { name: 'Semicolon' }).isChecked());
-  assert.equal(await card(q).getByLabel('Answer', { exact: true }).inputValue(), 'For Europe only');
+  await expect(card(q)).toHaveCount(1);
+  await expect(card(q).getByRole('radio', { name: 'Semicolon' })).toBeChecked();
+  await expect(card(q).getByLabel('Answer', { exact: true })).toHaveValue('For Europe only');
   const earlier = history.getByRole('button', { name: `Asked again below · /${q} ↓` });
-  assert.equal(await earlier.count(), 1);
+  await expect(earlier).toHaveCount(1);
   assert(await earlier.evaluate((el, id) => !!(el.compareDocumentPosition(document.getElementById(id)) & Node.DOCUMENT_POSITION_FOLLOWING), 'question-' + q));
   await earlier.click();
   await page.waitForFunction(id => document.activeElement?.id === id, 'question-' + q);
@@ -158,8 +159,8 @@ test('a presented question is live beside its reason, then moves to the latest r
   await page.locator('.chat-related > summary').click();
   assert((await (await fresh).json()).related.some(r => r.path === q && r.kind === 'DECISION'));
   await card(q).getByText('Sending…').waitFor();
-  assert.equal(await card(q).count(), 1);
-  assert.equal(await answer(card(q)).count(), 0);
+  await expect(card(q)).toHaveCount(1);
+  await expect(answer(card(q))).toHaveCount(0);
   await route.fulfill({ response });
   await card(q).getByText(/Ready to start/).waitFor();
   await page.waitForTimeout(300);
@@ -168,13 +169,13 @@ test('a presented question is live beside its reason, then moves to the latest r
   await post({ id: 'elsewhere', kind: 'DECISION', text: 'Unrelated change' });
   await page.waitForTimeout(5500);
   assert.deepEqual(reads, []);
-  assert.equal(await card(q).locator('[data-answered]').count(), 1);
+  await expect(card(q).locator('[data-answered]')).toHaveCount(1);
 
   // The answer outlives its receipt, with no form.
   const answered = async () => {
     await card(q).locator('.answer-quote').getByText('For Europe only').waitFor();
     await card(q).locator('.answered-question').getByText('Which separator for European exports?').waitFor();
-    assert.equal(await card(q).locator('textarea, input').count(), 0);
+    await expect(card(q).locator('textarea, input')).toHaveCount(0);
   };
   await card(q).locator('[title="dismiss"]').click();
   await answered();
@@ -198,14 +199,14 @@ test('a recorded question keeps its form; an answered one keeps its answer', asy
     const h = document.querySelector('.chat-history');
     return h.scrollTop > 0 && h.scrollTop + h.clientHeight >= h.scrollHeight - 1;
   });
-  assert.match(await history.locator('.chat-action').innerText(), /Wrote ·\s+export\/rounding/);
-  assert.equal(await rounding.count(), 1);
+  await expect(history.locator('.chat-action')).toHaveText(/Wrote ·\s+export\/rounding/, { useInnerText: true });
+  await expect(rounding).toHaveCount(1);
   assert(await rounding.evaluate(el => !!(el.compareDocumentPosition(document.querySelectorAll('.chat-source')[1]) & Node.DOCUMENT_POSITION_FOLLOWING)));
 
   const currency = card('export/currency');
   await currency.locator('.answered-question').getByText('Show the currency code?').waitFor();
-  assert.match(await currency.locator('.answer-quote').innerText(), /Yes[^]*After the total\./);
-  assert.equal(await currency.locator('textarea, input, button').count(), 0);
+  await expect(currency.locator('.answer-quote')).toHaveText(/Yes[^]*After the total\./, { useInnerText: true });
+  await expect(currency.locator('textarea, input, button')).toHaveCount(0);
   await settled(page);
   await page.screenshot({ path: `${screens}/recorded-dark.png` });
 
@@ -214,7 +215,7 @@ test('a recorded question keeps its form; an answered one keeps its answer', asy
   await rounding.getByLabel('Answer', { exact: true }).fill('Half even');
   await post({ id: 'export/zone', kind: 'QUESTION', text: 'Which time zone for dates and times?' });
   await page.waitForTimeout(500);
-  assert.equal(await rounding.getByLabel('Answer', { exact: true }).inputValue(), 'Half even');
+  await expect(rounding.getByLabel('Answer', { exact: true })).toHaveValue('Half even');
   assert(await history.evaluate(el => el.scrollWidth <= el.clientWidth));
   await rounding.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${screens}/recorded-mobile.png` });
@@ -226,5 +227,5 @@ test('a recorded question keeps its form; an answered one keeps its answer', asy
   // Dropped or no longer a question: history, not a form.
   await post({ id: 'export/currency', kind: 'TASK', text: 'Show the currency code' });
   await currency.getByText('No longer open').waitFor();
-  assert.equal(await currency.locator('textarea, input').count(), 0);
+  await expect(currency.locator('textarea, input')).toHaveCount(0);
 });

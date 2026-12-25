@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { expect } from '@playwright/test';
 import { test } from '../fixtures.mjs';
 
 // Keep the same mix of new material and occasional full reads of fresh
@@ -74,18 +75,18 @@ test('compactions in Usage and the transcript', async ({ browser, fab, screens }
   const columns = page.locator('.usage-column');
   const readout = page.locator('.usage-context');
   await readout.filter({ hasText: '· 2 compactions' }).waitFor();
-  assert.match(await page.locator('.usage-stream').innerText(), /· 2 compactions/);
+  await expect(page.locator('.usage-stream')).toHaveText(/· 2 compactions/, { useInnerText: true });
   assert.match(await columns.first().getAttribute('aria-label'), /· 2 compactions/);
   await columns.nth(1).hover();
   await readout.filter({ hasText: '#2 ·' }).waitFor();
-  assert.doesNotMatch(await readout.innerText(), /compaction/);
+  await expect(readout).not.toHaveText(/compaction/, { useInnerText: true });
   await columns.first().click();
   await page.locator('.usage-controls h2').filter({ hasText: '26 API calls' }).waitFor();
   const marked = page.locator('.usage-column.compaction');
-  assert.equal(await marked.count(), 2);
+  await expect(marked).toHaveCount(2);
   await marked.first().hover();
   await readout.filter({ hasText: '#15 · Compacted 402k → 29k · 2.8k summary' }).waitFor();
-  assert.deepEqual(await page.locator('.usage-metrics strong').allTextContents(), ['309,000', '0', '0', '2,812', '—']);
+  await expect(page.locator('.usage-metrics strong')).toHaveText(['309,000', '0', '0', '2,812', '—']);
   await page.waitForTimeout(300);
   await page.screenshot({ path: screens + '/usage-light.png' });
   await page.emulateMedia({ colorScheme: 'dark' });
@@ -96,8 +97,8 @@ test('compactions in Usage and the transcript', async ({ browser, fab, screens }
   await readout.filter({ hasText: '#26 · Compacted · 3.4k summary' }).waitFor();
   await page.goto(`/usage?window=all&ws=${encodeURIComponent(short.ws)}&agent=${short.key}`);
   await columns.first().waitFor();
-  assert.equal(await marked.count(), 0);
-  assert.doesNotMatch(await page.locator('.usage-chart').innerText(), /ompact/);
+  await expect(marked).toHaveCount(0);
+  await expect(page.locator('.usage-chart')).not.toHaveText(/ompact/, { useInnerText: true });
 
   // The transcript keeps both sides of a compaction, and folds its summary.
   const res = await page.request.post('/v1/workstreams', { data: { path: 'atlas/compact', title: 'Compact', repo: 'sample/atlas' } });
@@ -112,7 +113,7 @@ test('compactions in Usage and the transcript', async ({ browser, fab, screens }
   await page.locator('[data-transcript]').first().click();
   const summary = page.locator('.messages > :nth-child(3)');
   await summary.getByText('Compacted · 2.8k token summary').waitFor();
-  assert.equal(await page.locator('.messages .msg').count(), 3);
+  await expect(page.locator('.messages .msg')).toHaveCount(3);
   assert.equal(await page.getByText('Next: quote commas').isVisible(), false);
   await summary.locator('summary').click();
   await page.getByText('Next: quote commas').waitFor();
@@ -155,37 +156,37 @@ test('token rankings and individual gate rounds', async ({ browser, fab }) => {
   const columns = page.locator('.usage-column');
   const metrics = page.locator('.usage-metrics strong');
   await parts.first().waitFor();
-  assert.equal(await rows.count(), 1);
-  assert.deepEqual(await metrics.allTextContents(), ['25,240', '72,000', '0', '2,768', '4,210']);
+  await expect(rows).toHaveCount(1);
+  await expect(metrics).toHaveText(['25,240', '72,000', '0', '2,768', '4,210']);
   assert.deepEqual(await parts.evaluateAll(els => els.map(el => el.firstChild.firstChild.textContent)),
     ['Build', 'Gate round 1', 'Gate round 2', 'Report']);
   for (const part of await parts.all()) {
-    assert.deepEqual(await part.locator('.usage-number').allInnerTexts(), ['6,310', '18,000', '0', '692']);
+    await expect(part.locator('.usage-number')).toHaveText(['6,310', '18,000', '0', '692'], { useInnerText: true });
   }
-  assert.equal(await columns.count(), 4);
+  await expect(columns).toHaveCount(4);
   const gate = page.locator('.usage-column[aria-label*="Gate round 2"]');
   const inspector = page.locator('.usage-context');
   // Build and Report ran on the engine's default, the gate on its own.
-  assert.match(await rows.first().innerText(), /Configured: Different models by stage/);
+  await expect(rows.first()).toHaveText(/Configured: Different models by stage/, { useInnerText: true });
   await gate.hover();
   await inspector.filter({ hasText: 'Gate round 2' }).waitFor();
-  assert.match(await page.locator('.usage-actions').innerText(), /Click for calls/);
-  assert.match(await inspector.innerText(), /Configured: openrouter \/ vendor\/model/);
-  assert.equal(await gate.getAttribute('aria-pressed'), 'false');
+  await expect(page.locator('.usage-actions')).toHaveText(/Click for calls/, { useInnerText: true });
+  await expect(inspector).toHaveText(/Configured: openrouter \/ vendor\/model/, { useInnerText: true });
+  await expect(gate).toHaveAttribute('aria-pressed', 'false');
   await gate.click();
   await page.getByText(/2 API calls/).waitFor();
-  assert.equal(await columns.count(), 2);
-  assert.match(await page.locator('.usage-order').innerText(), /Click or tap to pin/);
+  await expect(columns).toHaveCount(2);
+  await expect(page.locator('.usage-order')).toHaveText(/Click or tap to pin/, { useInnerText: true });
   const callsURL = page.url();
   await columns.first().click();
   await page.mouse.move(1, 1);
   await page.getByText(/#1 · No cache reads/).waitFor();
   assert.equal(page.url(), callsURL);
-  assert.equal(await columns.first().getAttribute('aria-pressed'), 'true');
-  assert.deepEqual(await metrics.allTextContents(), ['2,100', '0', '0', '80', '—']);
+  await expect(columns.first()).toHaveAttribute('aria-pressed', 'true');
+  await expect(metrics).toHaveText(['2,100', '0', '0', '80', '—']);
   await columns.last().hover();
   await page.getByText(/#2 · Warm call/).waitFor();
-  assert.deepEqual(await metrics.allTextContents(), ['4,210', '18,000', '0', '612', '4,210']);
+  await expect(metrics).toHaveText(['4,210', '18,000', '0', '612', '4,210']);
 
   let requests = 0;
   report = activity();
@@ -195,8 +196,8 @@ test('token rankings and individual gate rounds', async ({ browser, fab }) => {
   });
   await page.getByRole('navigation').getByRole('link', { name: 'Usage' }).click();
   await page.locator('.usage-controls h2').filter({ hasText: '12 workstreams' }).waitFor();
-  assert.match(await inspector.innerText(), /Mixed settings/);
-  assert.deepEqual(await page.locator('.usage-period a.on').allInnerTexts(), ['24h', 'Workstreams', 'Tokens']);
+  await expect(inspector).toHaveText(/Mixed settings/, { useInnerText: true });
+  await expect(page.locator('.usage-period a.on')).toHaveText(['24h', 'Workstreams', 'Tokens'], { useInnerText: true });
   await page.getByRole('link', { name: 'Agents', exact: true }).click();
   await page.getByText('60 agents', { exact: true }).waitFor();
   const warm = async () => columns.evaluateAll(els => els.map(el => el.querySelector('.usage-warm span').getBoundingClientRect().height));
@@ -213,8 +214,8 @@ test('token rankings and individual gate rounds', async ({ browser, fab }) => {
   await page.locator('.usage-period a').filter({ hasText: 'Workstreams' }).click();
   await page.locator('.usage-controls h2').filter({ hasText: '12 workstreams' }).waitFor();
   assert.match(await columns.first().getAttribute('aria-label'), /#1 · atlas\/search/);
-  assert.equal(await columns.count(), 12);
-  assert.match(await page.locator('.usage-order').innerText(), /Click to view agents · Tap to pin/);
+  await expect(columns).toHaveCount(12);
+  await expect(page.locator('.usage-order')).toHaveText(/Click to view agents · Tap to pin/, { useInnerText: true });
 
   // WebKit can label a tap's compatibility click as mouse. Only the
   // subsequent real mouse click on that same column should drill down.
@@ -239,16 +240,16 @@ test('token rankings and individual gate rounds', async ({ browser, fab }) => {
   await page.getByText(/API calls · Report/).waitFor();
   await columns.nth(4).focus();
   await page.getByText(/#5 · Counters unavailable/).waitFor();
-  assert.deepEqual(await metrics.allTextContents(), Array(5).fill('—'));
+  await expect(metrics).toHaveText(Array(5).fill('—'));
   await page.goBack();
   await page.getByText('5 agents', { exact: true }).waitFor();
   await inspector.filter({ hasText: '#5 · Report' }).waitFor();
-  assert.equal(await columns.last().getAttribute('aria-pressed'), 'true');
+  await expect(columns.last()).toHaveAttribute('aria-pressed', 'true');
   await page.getByText('All workstreams', { exact: true }).click();
   await page.locator('.usage-controls h2').filter({ hasText: '12 workstreams' }).waitFor();
   assert.match(await columns.first().getAttribute('aria-label'), /#1 · atlas\/search/);
-  assert.equal(await columns.count(), 12);
-  assert.equal(await page.locator('.usage-period a.on').filter({ hasText: '100%' }).count(), 1);
+  await expect(columns).toHaveCount(12);
+  await expect(page.locator('.usage-period a.on').filter({ hasText: '100%' })).toHaveCount(1);
   assert.equal(requests, 1);
 
   // Vary the rankings, including measured zero vs unknown and >int32 input.
@@ -262,15 +263,15 @@ test('token rankings and individual gate rounds', async ({ browser, fab }) => {
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();
   await page.locator('.usage-head strong').filter({ hasText: '4 workstreams' }).waitFor();
   const ids = page.locator('.usage-id strong');
-  assert.deepEqual(await ids.allTextContents(), ['d', 'c', 'b', 'a']);
-  assert.deepEqual(await rows.last().locator('summary .usage-number').allInnerTexts(), Array(4).fill('—'));
-  assert.match(await rows.last().innerText(), /1 message without counters/);
+  await expect(ids).toHaveText(['d', 'c', 'b', 'a']);
+  await expect(rows.last().locator('summary .usage-number')).toHaveText(Array(4).fill('—'), { useInnerText: true });
+  await expect(rows.last()).toHaveText(/1 message without counters/, { useInnerText: true });
   for (const [label, leader] of [['Cached reads', 'b'], ['Output', 'c'], ['Uncached input', 'd']]) {
     await page.locator('.usage-head').getByRole('button', { name: new RegExp(label) }).click();
     await ids.first().filter({ hasText: leader }).waitFor();
     assert.match(await columns.first().getAttribute('aria-label'), /#1 · a · Uncached input —/);
   }
-  assert.match(await rows.first().innerText(), /3,000,000,000/);
+  await expect(rows.first()).toHaveText(/3,000,000,000/, { useInnerText: true });
   await page.setViewportSize({ width: 360, height: 740 });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   // Many more agents than counters. A filter includes missing agents and
@@ -278,7 +279,7 @@ test('token rankings and individual gate rounds', async ({ browser, fab }) => {
   report = activity(true);
   await page.goto('/usage');
   await columns.last().waitFor();
-  assert.equal(await columns.count(), 24);
+  await expect(columns).toHaveCount(24);
   // The large context in cedar/paging should stand out on landing, but
   // both measured stacks should fill the plot when comparing proportions.
   const stackHeight = i => columns.nth(i).locator('.usage-stack:first-child').evaluate(el =>
@@ -295,7 +296,7 @@ test('token rankings and individual gate rounds', async ({ browser, fab }) => {
   await page.goBack();
   await page.waitForFunction(x => document.querySelector('.usage-scroll').scrollLeft === x, left);
   await inspector.filter({ hasText: '#7 · orbit/retry' }).waitFor();
-  assert.equal(await columns.nth(6).getAttribute('aria-pressed'), 'true');
+  await expect(columns.nth(6)).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('link', { name: '100%', exact: true }).click();
   await page.locator('.usage-period a.on').filter({ hasText: '100%' }).waitFor();
   assert.ok(Math.abs(await stackHeight(12) - await stackHeight(0)) < 1);
@@ -314,7 +315,7 @@ test('token rankings and individual gate rounds', async ({ browser, fab }) => {
     await ids.filter({ hasText: matches[0][0] }).waitFor();
     await page.locator('.usage-controls h2').filter({ hasText: /^4 workstreams$/ }).waitFor();
     assert.deepEqual((await ids.allTextContents()).sort(), matches.map(([ws]) => ws).sort());
-    assert.equal(await columns.count(), 4);
+    await expect(columns).toHaveCount(4);
     for (const [i, [ws]] of matches.entries()) assert.ok((await columns.nth(i).getAttribute('aria-label')).startsWith(`#${i+1} · ${ws} ·`));
     assert.ok((await coverage.innerText()).includes(`${sum('covered')}/40 agents with counters · ${sum('calls')} measured calls · ${sum('missing')} messages without counters`));
     assert.deepEqual(await metrics.allTextContents(), [...['uncached', 'reads', 'writes', 'output'].map(sum),
@@ -330,19 +331,19 @@ test('token rankings and individual gate rounds', async ({ browser, fab }) => {
   await page.getByText('10 agents', { exact: true }).waitFor();
   await page.goBack();
   await inspector.filter({ hasText: '#3 · cedar/jobs' }).waitFor();
-  assert.equal(await filter.inputValue(), 'openrouter/vendor/large+beta');
+  await expect(filter).toHaveValue('openrouter/vendor/large+beta');
   await page.goBack();
   await inspector.filter({ hasText: 'Configured: Unknown' }).waitFor();
-  assert.equal(await filter.inputValue(), 'unknown');
+  await expect(filter).toHaveValue('unknown');
 
   // A fresh link can have a route no longer in the window. Clearing it
   // must work on the first selection, before any other option changes.
   await page.goto('/usage?window=24h&by=streams&scale=share&route=unavailable');
   await page.locator('.usage-empty').waitFor();
-  assert.equal(await columns.count(), 0);
+  await expect(columns).toHaveCount(0);
   await filter.selectOption({ label: 'All models' });
   await columns.last().waitFor();
-  assert.equal(await columns.count(), 24);
+  await expect(columns).toHaveCount(24);
   assert.equal(new URL(page.url()).searchParams.has('route'), false);
 
   // Scroll the chart under a stationary mouse, then reverse direction.
@@ -381,17 +382,17 @@ test('token rankings and individual gate rounds', async ({ browser, fab }) => {
   await phone.goto(`${fab}/usage?window=24h`);
   const bars = phone.locator('.usage-column');
   await bars.first().waitFor();
-  assert.equal(await bars.count(), 240);
-  assert.deepEqual(await phone.locator('.usage-period a.on').allInnerTexts(), ['24h', 'Agents', 'Tokens']);
+  await expect(bars).toHaveCount(240);
+  await expect(phone.locator('.usage-period a.on')).toHaveText(['24h', 'Agents', 'Tokens'], { useInnerText: true });
   assert.ok((await bars.last().boundingBox()).width >= 24);
   const cursor = phone.locator('.usage-context');
   await bars.nth(122).tap();
   await cursor.filter({ hasText: '#123 · cedar/paging' }).waitFor();
-  assert.deepEqual(await phone.locator('.usage-metrics strong').allTextContents(), Array(5).fill('—'));
+  await expect(phone.locator('.usage-metrics strong')).toHaveText(Array(5).fill('—'));
   await phone.getByRole('button', { name: 'Next column' }).tap();
   await cursor.filter({ hasText: '#124 · cedar/paging' }).waitFor();
-  assert.match(await cursor.innerText(), /gpt-5 \(auto provider\)/);
-  assert.match(await cursor.innerText(), /1\/1 agent with counters/);
+  await expect(cursor).toHaveText(/gpt-5 \(auto provider\)/, { useInnerText: true });
+  await expect(cursor).toHaveText(/1\/1 agent with counters/, { useInnerText: true });
   const offset = () => phone.locator('.usage-scroll').evaluate(el => el.scrollLeft);
   const scroll = await offset();
   assert.ok(scroll < 0);
@@ -399,7 +400,7 @@ test('token rankings and individual gate rounds', async ({ browser, fab }) => {
   await phone.getByText(/API calls · Gate/).waitFor();
   await bars.last().tap();
   await cursor.filter({ hasText: 'Warm call' }).waitFor();
-  assert.match(await cursor.innerText(), /gpt-5 \(auto provider\)/);
+  await expect(cursor).toHaveText(/gpt-5 \(auto provider\)/, { useInnerText: true });
   await phone.goBack();
   await cursor.filter({ hasText: '#124 · cedar/paging' }).waitFor();
   await phone.waitForFunction(x => document.querySelector('.usage-scroll').scrollLeft === x, scroll);

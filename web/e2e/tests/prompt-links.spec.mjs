@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { expect } from '@playwright/test';
 import { test } from '../fixtures.mjs';
 
 test('requesting call links on prompt cards and in Activity', async ({ browser, fab }) => {
@@ -19,7 +20,7 @@ test('requesting call links on prompt cards and in Activity', async ({ browser, 
   };
   await select('demo01');
   await card(1).waitFor();
-  assert.equal(await page.locator('[data-prompt] .requester a').count(), 0);
+  await expect(page.locator('[data-prompt] .requester a')).toHaveCount(0);
 
   // Keep the demo queue and activity, supplying Cloud settings, missing
   // provenance cases and a different session trace to catch substitutions.
@@ -55,33 +56,33 @@ test('requesting call links on prompt cards and in Activity', async ({ browser, 
     }
     const show = n => path === '/' ? select(typeof n === 'number' ? `demo0${n}` : n) : Promise.resolve();
     await show(1);
-    assert.equal(await request(1).innerText(), 'View call');
-    assert.equal(await request(1).getAttribute('href'), call(1));
+    await expect(request(1)).toHaveText('View call', { useInnerText: true });
+    await expect(request(1)).toHaveAttribute('href', call(1));
     await show(2);
-    assert.equal(await request(2).getAttribute('href'), call(2));
+    await expect(request(2)).toHaveAttribute('href', call(2));
     await show(3);
-    assert.equal(await request(3).innerText(), 'View trace');
-    assert.equal(await request(3).getAttribute('href'), trace(3));
+    await expect(request(3)).toHaveText('View trace', { useInnerText: true });
+    await expect(request(3)).toHaveAttribute('href', trace(3));
     await show(4);
     await card(4).waitFor();
-    assert.equal(await request(4).count(), 0);
+    await expect(request(4)).toHaveCount(0);
     await show(5);
-    assert.equal(await request(5).getAttribute('href'), call(5));
+    await expect(request(5)).toHaveAttribute('href', call(5));
     for (const [i, fragment] of rejected.entries()) {
       await show(`invalid-${i}`);
       const fallback = page.locator(`[data-prompt="invalid-${i}"] .requester a`);
-      assert.equal(await fallback.getAttribute('href'), trace(2), `Expected trace only for #${fragment}`);
+      await expect(fallback, `Expected trace only for #${fragment}`).toHaveAttribute('href', trace(2));
     }
     await show(6);
     await card(6).getByLabel('secret').fill('unsent draft');
-    assert.equal(await request(6).getAttribute('href'), call(6));
+    await expect(request(6)).toHaveAttribute('href', call(6));
   }
   const activity = type => page.locator(`.event a[title^="Dagger Cloud: ${type}"]`);
   // The demo rule already answered prompt 7. Both links remain on the call.
-  assert.equal(await activity('prompt.removed').getAttribute('href'), call(7));
+  await expect(activity('prompt.removed')).toHaveAttribute('href', call(7));
   assert.ok((await activity('prompt.added').evaluateAll(links => links.map(a => a.href))).includes(call(7)));
-  assert.equal(await activity('delivery.plan').getAttribute('href'), call(8));
-  assert.equal(await page.locator('.page-head').getByText('Trace', { exact: true }).getAttribute('href'), trace(8));
+  await expect(activity('delivery.plan')).toHaveAttribute('href', call(8));
+  await expect(page.locator('.page-head').getByText('Trace', { exact: true })).toHaveAttribute('href', trace(8));
   await page.locator('#raw-toggle').click();
   await page.locator(`.event a[href="${trace(8)}?span=00f067aa0ba90208"]`).waitFor();
   console.log('Prompt request links, trace fallbacks and resolved activity passed.');

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { expect } from '@playwright/test';
 import { test } from '../fixtures.mjs';
 
 test.use({ demo: { settle: '200ms' } });
@@ -38,8 +39,8 @@ test('question notices, activity history and answer links', async ({ browser, fa
   await page.route('**/v1/activity?live=1', route => route.fulfill({ json: snapshot }));
   await page.goto('/memory');
   await rows.first().waitFor({ state: 'attached' });
-  assert.equal(await notice.count(), 0);
-  assert.equal(await rows.first().getAttribute('title'), 'CSV export');
+  await expect(notice).toHaveCount(0);
+  await expect(rows.first()).toHaveAttribute('title', 'CSV export');
   snapshot = entries;
   await notice.filter({ hasText: 'CSV export · Fab asked a question' }).click();
   await focused(ws + ':Q-1');
@@ -49,7 +50,7 @@ test('question notices, activity history and answer links', async ({ browser, fa
   await post('notes', note);
   snapshot = await activity();
   await notice.filter({ hasText: 'CSV export · Builder asked a question' }).waitFor();
-  assert.equal(await notice.getAttribute('title'), 'CSV export · Builder asked a question');
+  await expect(notice).toHaveAttribute('title', 'CSV export · Builder asked a question');
   await notice.dispatchEvent('animationend');
   await notice.waitFor({ state: 'detached' });
   await post('notes', { ...note, text: 'Which CSV columns?' });
@@ -58,7 +59,7 @@ test('question notices, activity history and answer links', async ({ browser, fa
   await page.locator('.live').click();
   await rows.first().click();
   await focused(note.id);
-  assert.equal(await notice.count(), 0);
+  await expect(notice).toHaveCount(0);
 
   // A newer transition wins the history sort, not the fading slot. The
   // demo doesn't exhaust its gate budget, so vary the kind for that case.
@@ -68,11 +69,11 @@ test('question notices, activity history and answer links', async ({ browser, fa
     snapshot = [intake];
     await page.goto('/memory');
     await rows.first().waitFor({ state: 'attached' });
-    assert.equal(await notice.count(), 0);
+    await expect(notice).toHaveCount(0);
     snapshot = [{ ...gate, at: ask.at }, { ...ask, at: gate.at }, intake];
     await notice.filter({ hasText: label }).waitFor();
-    assert.match(await rows.first().textContent(), /Build → Gate/);
-    assert.equal(await notice.getAttribute('href'), await rows.nth(1).getAttribute('href'));
+    await expect(rows.first()).toHaveText(/Build → Gate/);
+    await expect(notice).toHaveAttribute('href', await rows.nth(1).getAttribute('href'));
     await notice.click();
     await focused(ask.id);
   }
@@ -100,14 +101,14 @@ test('question notices, activity history and answer links', async ({ browser, fa
   await notice.waitFor({ state: 'detached', timeout: 1000 });
   await next.fulfill({ json: snapshot });
   await notice.filter({ hasText: 'Builder asked' }).waitFor();
-  assert.equal(await notice.getAttribute('href'), await rows.nth(1).getAttribute('href'));
+  await expect(notice).toHaveAttribute('href', await rows.nth(1).getAttribute('href'));
   for (const width of [390, 721, 1104, 1280]) {
     await page.setViewportSize({ width, height: 700 });
     assert.ok(await notice.locator('.ellipsis').evaluate(el => el.clientWidth >= el.scrollWidth), `title clipped at ${width}px`);
   }
   await notice.dispatchEvent('animationend');
   await notice.filter({ hasText: 'Fab asked' }).waitFor();
-  assert.equal(await notice.getAttribute('href'), await rows.nth(2).getAttribute('href'));
+  await expect(notice).toHaveAttribute('href', await rows.nth(2).getAttribute('href'));
   await notice.dispatchEvent('animationend');
   await notice.waitFor({ state: 'detached' });
 
@@ -124,10 +125,10 @@ test('question notices, activity history and answer links', async ({ browser, fa
   snapshot = [builder, ...steps];
   await hide(false);
   await rows.first().filter({ hasText: 'Builder asked' }).waitFor({ state: 'attached' });
-  assert.equal(await notice.count(), 0);
+  await expect(notice).toHaveCount(0);
   snapshot = entries;
   await rows.first().filter({ hasText: 'Fab asked' }).waitFor({ state: 'attached' });
-  assert.equal(await notice.count(), 0);
+  await expect(notice).toHaveCount(0);
   // An older Home read must neither consume a jump nor undo it later.
   const needs = await (await page.request.get('/v1/needs')).json();
   for (const staleFirst of [true, false]) {
@@ -177,13 +178,13 @@ test('question notices, activity history and answer links', async ({ browser, fa
   await card.filter({ hasText: 'Include hidden columns?' }).waitFor();
   await delayed.route.fulfill({ response: delayed.response });
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  assert.match(await card.textContent(), /Include hidden columns/);
+  await expect(card).toHaveText(/Include hidden columns/);
   snapshot = await activity();
   await notice.filter({ hasText: 'Builder asked' }).waitFor();
   await page.keyboard.press('Escape');
   await notice.filter({ hasText: 'Builder asked' }).click();
   await focused(note.id);
-  assert.equal(await receipt.count(), 0);
+  await expect(receipt).toHaveCount(0);
   await notice.dispatchEvent('animationend');
 
   // Revision numbers restart on deletion. A brand new question at the
@@ -200,8 +201,8 @@ test('question notices, activity history and answer links', async ({ browser, fa
   await page.keyboard.press('Escape');
   await notice.filter({ hasText: 'Builder asked' }).click();
   await focused(note.id);
-  assert.equal(await receipt.count(), 0);
-  assert.match(await card.textContent(), /Replace existing files/);
+  await expect(receipt).toHaveCount(0);
+  await expect(card).toHaveText(/Replace existing files/);
   console.log('Question notices, answer cards, edits, reopening, stale reads, silent baseline and simultaneous transitions passed.');
 
   // Promotions are new waits, even when the note predates the whole
@@ -213,11 +214,11 @@ test('question notices, activity history and answer links', async ({ browser, fa
   await rows.first().waitFor({ state: 'attached' });
   snapshot = [{...gate, key:'step:fresh'}, ...newer.slice(1), past];
   await notice.filter({hasText:'Builder asked'}).waitFor();
-  assert.equal(await rows.count(), 20);
+  await expect(rows).toHaveCount(20);
   await notice.dispatchEvent('animationend');
   snapshot = [gate, past];
   await rows.nth(1).filter({hasText:'Builder asked'}).waitFor({state:'attached'});
-  assert.equal(await notice.filter({hasText:'Builder asked'}).count(), 0);
+  await expect(notice.filter({hasText:'Builder asked'})).toHaveCount(0);
   snapshot = [gate];
   await rows.nth(1).waitFor({state:'detached'});
   snapshot = [gate, past];
@@ -248,18 +249,18 @@ test('question notices, activity history and answer links', async ({ browser, fa
     await urgent.waitFor();
     assert(await urgent.evaluate(el => el === document.activeElement));
     await page.keyboard.type('three');
-    assert.equal(await urgent.inputValue(), 'One three');
+    await expect(urgent).toHaveValue('One three');
     // A faster demo can reach Gate and ask a factory question in the
     // same poll. Finish that banner before checking the queued note.
     await notice.waitFor();
     if ((await notice.innerText()).includes('Fab asked')) await notice.dispatchEvent('animationend');
     await notice.filter({hasText:'Blocking question'}).waitFor();
-    assert.equal(await notice.getAttribute('href'), '/#answer-' + encodeURIComponent(naming));
+    await expect(notice).toHaveAttribute('href', '/#answer-' + encodeURIComponent(naming));
     await post('notes', {...bridge, status:'DONE', evidence:['completed']});
     await quiet.waitFor();
     assert(await quiet.evaluate(el => el === document.activeElement));
     await page.keyboard.type('!');
-    assert.equal(await quiet.inputValue(), 'One three!');
+    await expect(quiet).toHaveValue('One three!');
     await notice.filter({hasText:'Blocking question'}).waitFor({state:'detached'});
   }
   console.log('✔ cross-scope Live promotions and focused edits in both directions on both rails');

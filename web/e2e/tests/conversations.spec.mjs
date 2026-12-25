@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
+import { expect } from '@playwright/test';
 import { test } from '../fixtures.mjs';
 
 // Conversations seeded by fab-dev/testdata/conversation_test.go. Back and
@@ -48,8 +49,8 @@ test('keyboard focus cannot transfer to another proposal on live revision', asyn
   assert(proposed.ok(), await proposed.text());
   const reviewUpdate = first.getByText('Review update ↑');
   await reviewUpdate.waitFor();
-  assert.equal(await page.locator('.chat-message [data-draft]').count(), 1);
-  assert.equal(await accept.count(), 0);
+  await expect(page.locator('.chat-message [data-draft]')).toHaveCount(1);
+  await expect(accept).toHaveCount(0);
   assert(!await second.evaluate(el => el.contains(document.activeElement)));
   await page.keyboard.press('Enter');
   const proposals = async () => (await page.request.get(path + '/proposals')).json();
@@ -93,26 +94,26 @@ test('a live move and text revision share one versioned review', async ({ browse
   await button('Accept move').focus();
   await post(proposals, { turn: 1, note: { id }, version: move.version, edits: [{oldText, newText}] });
   await button('Review update ↑').waitFor();
-  assert.equal(await button('Move and revise').count(), 0);
+  await expect(button('Move and revise')).toHaveCount(0);
   await button('Review update ↑').click();
   await button('Edit').click();
   const editor = card.getByLabel('Note text');
-  assert.equal(await editor.inputValue(), newText + keep);
+  await expect(editor).toHaveValue(newText + keep);
   const corrected = newText + keep + ' Check reloads.';
   await editor.fill(corrected);
   await button('Save draft').click();
   await button('Move and revise').waitFor();
   await page.reload();
   await button('Move and revise').waitFor();
-  assert.equal(await page.locator('.proposal-ref').count(), 1);
-  assert.equal(await card.count(), 1);
-  assert.match(await card.innerText(), /Inherited by briefs under \/atlas instead of \/atlas\/editor/);
-  assert.match(await card.innerText(), /Applies to the inbox too/);
-  assert.match(await card.innerText(), /\/atlas\/editor\/focus\/child → \/atlas\/keep-focus\/child/);
-  assert.match(await card.innerText(), /Updates references in \/atlas\/inbox/);
-  assert.equal(await card.locator('.proposal-text strong').innerText(), 'exact version');
-  assert.match(await card.locator('.draft-changes').innerText(), /− Keep the editor selection stable\./);
-  assert.match(await card.locator('.draft-changes').innerText(), /Check reloads\./);
+  await expect(page.locator('.proposal-ref')).toHaveCount(1);
+  await expect(card).toHaveCount(1);
+  await expect(card).toHaveText(/Inherited by briefs under \/atlas instead of \/atlas\/editor/, { useInnerText: true });
+  await expect(card).toHaveText(/Applies to the inbox too/, { useInnerText: true });
+  await expect(card).toHaveText(/\/atlas\/editor\/focus\/child → \/atlas\/keep-focus\/child/, { useInnerText: true });
+  await expect(card).toHaveText(/Updates references in \/atlas\/inbox/, { useInnerText: true });
+  await expect(card.locator('.proposal-text strong')).toHaveText('exact version', { useInnerText: true });
+  await expect(card.locator('.draft-changes')).toHaveText(/− Keep the editor selection stable\./, { useInnerText: true });
+  await expect(card.locator('.draft-changes')).toHaveText(/Check reloads\./, { useInnerText: true });
   const note = async key => (await (await page.request.get('/v1/notes/' + encodeURIComponent(key))).json()).note;
   assert.equal((await note(id)).text, oldText + keep);
   const version = await card.getAttribute('data-version');
@@ -123,8 +124,8 @@ test('a live move and text revision share one versioned review', async ({ browse
   assert.equal((await note(id)).text, oldText + keep);
   await button('Move and revise').click();
   const receipt = card.locator('.proposal-receipt a');
-  assert.equal(await receipt.getAttribute('href'), '#note=' + encodeURIComponent(to));
-  assert.match(await receipt.innerText(), /Moved and revised/);
+  await expect(receipt).toHaveAttribute('href', '#note=' + encodeURIComponent(to));
+  await expect(receipt).toHaveText(/Moved and revised/, { useInnerText: true });
   const saved = await (await page.request.get(proposals)).json();
   assert.equal(saved.length, 1);
   assert.equal(saved[0].acceptedFrom, version);
@@ -204,25 +205,25 @@ test('a conversation shows, keeps and changes its model', async ({ browser, fab,
   page.on('request', r => { if (r.method() === 'POST') writes.push([new URL(r.url()).pathname.split('/').pop(), r.postDataJSON()]); });
 
   await page.goto('/conversations');
-  assert.match(await trigger.innerText(), /Default model/);
+  await expect(trigger).toHaveText(/Default model/, { useInnerText: true });
   await box.fill('Plan the release');
   await send.click();
   await heading.getByText('claude-opus-4-6 via anthropic', { exact: true }).waitFor();
   await heading.getByText('running').waitFor();
-  assert.match(await trigger.innerText(), /Claude Opus 4\.6\s+Anthropic\s+Default effort/);
-  assert(await trigger.isDisabled());
+  await expect(trigger).toHaveText(/Claude Opus 4\.6\s+Anthropic\s+Default effort/, { useInnerText: true });
+  await expect(trigger).toBeDisabled();
   await heading.getByText('idle').waitFor();
-  assert(await trigger.isEnabled());
+  await expect(trigger).toBeEnabled();
   assert.deepEqual(writes.splice(0), [['conversations', { text: 'Plan the release' }]]);
   const saved = async () => (await (await page.request.get('/v1' + new URL(page.url()).pathname)).json()).conversation;
 
   // The catalogue lists this route without a provider. It is still the
   // selected one, with its own levels. The footer must not clip the menu.
   await trigger.click();
-  assert.match(await page.getByRole('option').first().innerText(), /Claude Opus 4\.6/);
-  assert.equal(await page.getByRole('option').first().locator('.model-provider svg').count(), 1);
-  assert.deepEqual(await effort.locator('option').allTextContents(), ['Default', 'None', 'Low', 'Medium', 'High', 'Max']);
-  assert.equal(await button('Reset model and effort').count(), 0);
+  await expect(page.getByRole('option').first()).toHaveText(/Claude Opus 4\.6/, { useInnerText: true });
+  await expect(page.getByRole('option').first().locator('.model-provider svg')).toHaveCount(1);
+  await expect(effort.locator('option')).toHaveText(['Default', 'None', 'Low', 'Medium', 'High', 'Max']);
+  await expect(button('Reset model and effort')).toHaveCount(0);
   assert(await menu.evaluate(el => {
     const r = el.getBoundingClientRect();
     return [[r.left + 20, r.top + 3], [r.right - 20, r.bottom - 3]].every(([x, y]) => el.contains(document.elementFromPoint(x, y)));
@@ -244,7 +245,7 @@ test('a conversation shows, keeps and changes its model', async ({ browser, fab,
   held.resolve();
   await heading.getByText('claude-opus-4-6 via anthropic · effort: medium', { exact: true }).waitFor();
   assert(await menu.isVisible() && await effort.evaluate(el => el === document.activeElement));
-  assert(await send.isEnabled());
+  await expect(send).toBeEnabled();
   const route = { model: 'claude-opus-4-6', provider: 'anthropic' };
   assert.deepEqual(writes.splice(0), [['model', { ...route, effort: 'none' }], ['model', { ...route, effort: 'medium' }]]);
   await effort.selectOption('');
@@ -263,7 +264,7 @@ test('a conversation shows, keeps and changes its model', async ({ browser, fab,
   await heading.getByText('anthropic/claude-opus-4.6 via openrouter · effort: high', { exact: true }).waitFor();
   await trigger.and(page.locator('[aria-disabled=false]')).waitFor();
   assert.deepEqual(writes.splice(0).map(([path]) => path), ['model']);
-  assert.equal(await box.inputValue(), 'Then the notes');
+  await expect(box).toHaveValue('Then the notes');
 
   // A refused save keeps the draft and what was really saved.
   await page.route('**/model', r => r.fulfill({ status: 409, json: { error: 'Already busy' } }), { times: 1 });
@@ -271,14 +272,14 @@ test('a conversation shows, keeps and changes its model', async ({ browser, fab,
   await picker.fill('gemini-2.5-flash');
   await picker.press('Enter');
   await page.getByText('Could not change the model: Already busy').waitFor();
-  assert.match(await trigger.innerText(), /Claude Opus 4\.6\s+OpenRouter\s+High/);
-  assert.equal(await box.inputValue(), 'Then the notes');
+  await expect(trigger).toHaveText(/Claude Opus 4\.6\s+OpenRouter\s+High/, { useInnerText: true });
+  await expect(box).toHaveValue('Then the notes');
 
   await page.reload();
   await heading.getByText('anthropic/claude-opus-4.6 via openrouter · effort: high', { exact: true }).waitFor();
   await send.click();
   await heading.getByText('running').waitFor();
-  assert(await trigger.isDisabled());
+  await expect(trigger).toBeDisabled();
   await heading.getByText('idle').waitFor();
   const { model, provider, effort: level } = await saved();
   assert.deepEqual({ model, provider, level }, { model: 'anthropic/claude-opus-4.6', provider: 'openrouter', level: 'high' });
@@ -320,14 +321,14 @@ test('proposal metadata before approval and in historical snapshots', async ({ b
   const card = page.locator('[data-draft="schedule/date"]');
   const later = card.getByText('Save question for later');
   await later.waitFor();
-  assert.match(await card.innerText(), /Blocked by: audit[^]*Save answer[^]*Blocks this task until answered/);
-  assert.match(await card.locator('fieldset').innerText(), /Use this week/);
-  assert.equal(await card.getByLabel('Answer', {exact:true}).inputValue(), '');
+  await expect(card).toHaveText(/Blocked by: audit[^]*Save answer[^]*Blocks this task until answered/, { useInnerText: true });
+  await expect(card.locator('fieldset')).toHaveText(/Use this week/, { useInnerText: true });
+  await expect(card.getByLabel('Answer', {exact:true})).toHaveValue('');
   await card.getByText('Details', {exact:true}).click();
   const details = card.locator('.draft-details');
-  assert.match(await details.innerText(), /Use this week/);
+  await expect(details).toHaveText(/Use this week/, { useInnerText: true });
   await details.getByText('Previous draft').click();
-  assert.match(await details.innerText(), /Use last week/);
+  await expect(details).toHaveText(/Use last week/, { useInnerText: true });
   await later.click();
   await card.getByRole('link', {name:/Accepted QUESTION/}).waitFor();
   const saved = (await (await page.request.get('/v1/notes/schedule%2Fdate')).json()).note;
@@ -337,8 +338,8 @@ test('proposal metadata before approval and in historical snapshots', async ({ b
   const source = page.locator('[data-draft="schedule/old"]');
   await source.getByText('Source note').click();
   const file = source.locator('.note-file');
-  assert.match(await file.innerText(), /report.txt[^]*Original report/);
-  assert.equal(await file.locator('a').count(), 0);
+  await expect(file).toHaveText(/report.txt[^]*Original report/, { useInnerText: true });
+  await expect(file.locator('a')).toHaveCount(0);
   await page.goto('/notes#note=schedule%2Fold');
   const url = await page.getByRole('link', {name:'Download report.txt'}).getAttribute('href');
   assert.equal(await (await page.request.get(url)).text(), report);
@@ -368,9 +369,9 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   const send = button('Send');
   const upload = page.locator('.chat-composer .private-upload');
   const checkFooter = async action => {
-    assert.equal(await upload.textContent(), '');
-    assert(await upload.locator('svg').isVisible());
-    assert.equal(await upload.locator('input').getAttribute('aria-label'), 'Attach or paste PNG/JPEG');
+    await expect(upload).toHaveText('');
+    await expect(upload.locator('svg')).toBeVisible();
+    await expect(upload.locator('input')).toHaveAttribute('aria-label', 'Attach or paste PNG/JPEG');
     const field = await box.boundingBox();
     const label = await upload.boundingBox();
     const control = await action.boundingBox();
@@ -398,7 +399,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   assert.match(await box.inputValue(), /note \/atlas\/orders/);
   await box.fill('Inspect the orders note');
   await reload();
-  assert.equal(await box.inputValue(), 'Inspect the orders note');
+  await expect(box).toHaveValue('Inspect the orders note');
   await page.getByRole('link', { name: 'New', exact: true }).click();
   await page.waitForURL('/conversations');
   await page.locator('.chat-link').getByText(saved).waitFor();
@@ -423,9 +424,9 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   const pathStyle = el => [getComputedStyle(el).color, getComputedStyle(el).textDecorationLine];
   async function checkInline(token) {
     await paths.waitFor();
-    assert.equal(await partialPath.textContent(), token);
+    await expect(partialPath).toHaveText(token);
     assert.deepEqual(await partialPath.evaluate(pathStyle), await selectedPath.locator('.chat-object').evaluate(pathStyle));
-    assert.doesNotMatch(await paths.innerText(), /\b(DECISION|TASK|QUESTION)\b/);
+    await expect(paths).not.toHaveText(/\b(DECISION|TASK|QUESTION)\b/, { useInnerText: true });
     const line = await partialPath.boundingBox(), list = await paths.boundingBox();
     assert(list.x <= line.x && line.x <= list.x + list.width);
     assert(Math.min(Math.abs(line.y - list.y - list.height), Math.abs(list.y - line.y - line.height)) < 10);
@@ -433,17 +434,17 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   }
   await box.fill('/');
   await paths.waitFor();
-  assert.equal(await paths.getByText('/alpha/conver', { exact: true }).count(), 0);
+  await expect(paths.getByText('/alpha/conver', { exact: true })).toHaveCount(0);
   await box.pressSequentially('conver');
-  assert.match(await selectedPath.innerText(), /\/atlas\/gate\/convergence[\s\S]*Review changes/);
+  await expect(selectedPath).toHaveText(/\/atlas\/gate\/convergence[\s\S]*Review changes/, { useInnerText: true });
   await box.press('ArrowDown');
-  assert.match(await selectedPath.innerText(), /\/billing\/gate\/convergence[\s\S]*Reconcile account/);
+  await expect(selectedPath).toHaveText(/\/billing\/gate\/convergence[\s\S]*Reconcile account/, { useInnerText: true });
   await checkInline('/conver');
   await shot('note-paths');
   await box.press('Escape');
   await noPaths();
   await box.press('Enter');
-  assert.equal(await box.inputValue(), '/conver\n');
+  await expect(box).toHaveValue('/conver\n');
   const scopeReads = [];
   const trackScopes = req => {
     if (new URL(req.url()).pathname === '/v1/scopes') scopeReads.push(req);
@@ -459,7 +460,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await box.press('Enter');
   await noPaths();
   await box.press('.');
-  assert.equal(await box.inputValue(), '/conver\n/atlas/go.mod.');
+  await expect(box).toHaveValue('/conver\n/atlas/go.mod.');
   await noPaths();
   assert.equal(scopeReads.length, 1, 'punctuation after completion must not start a lookup');
   for (const literal of ['https://example.org/conver', '//example.org/conver', 'a/conver', '1/2',
@@ -467,7 +468,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     await box.fill(literal);
     await noPaths();
     await box.press('Enter');
-    assert.equal(await box.inputValue(), literal + '\n');
+    await expect(box).toHaveValue(literal + '\n');
   }
   page.off('request', trackScopes);
   assert.equal(scopeReads.length, 1, 'literal URLs must not start a lookup');
@@ -475,21 +476,21 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await paths.waitFor();
   await box.press('Home');
   await box.press('Enter');
-  assert.equal(await box.inputValue(), '\nLiteral /conver');
+  await expect(box).toHaveValue('\nLiteral /conver');
   const beforePath = 'Check /atlas/import first.\nThen 🔎 (';
   const afterPath = '). Keep this suffix.';
   await box.fill(beforePath + 'obsolete' + afterPath);
   await box.evaluate((el, n) => el.setSelectionRange(n, n), beforePath.length);
   await box.pressSequentially('/bill/verg');
   await selectedPath.getByText('/billing/gate/convergence').waitFor();
-  assert.equal(await paths.getByRole('option').count(), 1);
+  await expect(paths.getByRole('option')).toHaveCount(1);
   await box.press('Enter');
   await noPaths();
   const completed = beforePath + '/billing/gate/convergence';
-  assert.equal(await box.inputValue(), completed + afterPath);
+  await expect(box).toHaveValue(completed + afterPath);
   assert(await box.evaluate(el => el === document.activeElement));
   const checkDraft = async expected => {
-    assert.equal(await box.inputValue(), expected);
+    await expect(box).toHaveValue(expected);
     await page.waitForFunction(body => JSON.parse(sessionStorage.getItem('fab-conversation-drafts'))['/conversations'].body === body, expected);
   };
   await box.press('Control+z');
@@ -500,7 +501,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await page.keyboard.type(' now');
   await checkDraft(completed + ' now' + afterPath);
   await reload();
-  assert.equal(await box.inputValue(), completed + ' now' + afterPath);
+  await expect(box).toHaveValue(completed + ' now' + afterPath);
 
   // Pasting an image moves the field even though the viewport hasn't changed.
   const previewPNG = {
@@ -581,12 +582,12 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   const unknown = touch.getByText(/Outcome unknown/);
   await unknown.waitFor();
   assert.equal(attempts, 1);
-  assert.equal(await searchModel.count(), 0);
+  await expect(searchModel).toHaveCount(0);
   assert(await unknown.evaluate(el => {
     const r = el.getBoundingClientRect();
     return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
   }));
-  assert.equal(await touchBox.inputValue(), 'Check history first');
+  await expect(touchBox).toHaveValue('Check history first');
   await touch.close();
 
   // Keep the last keyboard choice visible as the viewport shortens.
@@ -595,7 +596,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await paths.waitFor();
   await box.press('ArrowUp');
   const lastPath = await paths.getByRole('option').last().getAttribute('data-path');
-  assert.equal(await selectedPath.getAttribute('data-path'), lastPath);
+  await expect(selectedPath).toHaveAttribute('data-path', lastPath);
   await page.setViewportSize({ width: 375, height: 360 });
   await page.waitForFunction(() => {
     const list = document.querySelector('#note-options');
@@ -604,7 +605,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     return bounds.height < 110 && item.top >= bounds.top && item.bottom <= bounds.bottom;
   });
   await box.press('Enter');
-  assert.equal(await box.inputValue(), 'See ' + lastPath);
+  await expect(box).toHaveValue('See ' + lastPath);
   await box.clear();
   await page.setViewportSize({ width: 1280, height: 840 });
   assert.deepEqual(posts, []);
@@ -620,19 +621,19 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await search.fill('existing orders');
   await hits.getByText('Chief').click();
   await focused('#chat-match');
-  assert.equal(await match.textContent(), 'existing orders');
-  assert.match(await hits.innerText(), /before imports\?/);
+  await expect(match).toHaveText('existing orders');
+  await expect(hits).toHaveText(/before imports\?/, { useInnerText: true });
   await shot('search-dialogue');
   await button('Back to results').click();
   await focused('#chat-result');
-  assert.equal(await search.inputValue(), 'existing orders');
+  await expect(search).toHaveValue('existing orders');
   await search.fill('totals');
   await page.getByText('No matches.', { exact: true }).waitFor();
   await include.check();
   await hits.getByText('Tool result').click();
   await focused('#chat-match');
-  assert.equal(await history.locator('.chat-activity[open] .chat-detail[open] summary').innerText(), 'brief');
-  assert.equal(await match.textContent(), 'totals');
+  await expect(history.locator('.chat-activity[open] .chat-detail[open] summary')).toHaveText('brief', { useInnerText: true });
+  await expect(match).toHaveText('totals');
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.waitForSelector('html[data-variant="dark"]');
   await shot('search-result');
@@ -642,12 +643,12 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await shot('search-mobile');
   await button('Back to results').click();
   await focused('#chat-result');
-  assert(await include.isChecked());
-  assert.equal(await search.inputValue(), 'totals');
+  await expect(include).toBeChecked();
+  await expect(search).toHaveValue('totals');
   await search.fill('workstream');
   await hits.getByText('Tool call · Arguments').click();
   await focused('.chat-detail[open] #chat-match');
-  assert.equal(await match.textContent(), 'workstream');
+  await expect(match).toHaveText('workstream');
   await search.fill('events');
   await hits.getByText('Tool call', { exact: true }).click();
   await focused('.chat-detail[open] summary #chat-match');
@@ -673,7 +674,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     await field.press('Enter');
     await field.pressSequentially('two');
     await field.press('Enter');
-    assert.equal(await field.inputValue(), 'one\ntwo\n');
+    await expect(field).toHaveValue('one\ntwo\n');
     assert(await height(field) > short);
     await field.press('Control+a');
     await field.press('Backspace');
@@ -688,7 +689,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   const mobileHeight = await height(box);
   assert(mobileHeight > desktopHeight);
   await reload();
-  assert.equal(await box.inputValue(), wrapped);
+  await expect(box).toHaveValue(wrapped);
   await page.evaluate(() => document.fonts.ready);
   assert.equal(await height(box), mobileHeight);
   const trigger = page.getByRole('button', { name: /^Chief model and effort/ });
@@ -710,7 +711,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   assert(await effort.evaluate(el => el === document.activeElement));
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('ArrowDown');
-  assert.equal(await effort.inputValue(), 'minimal');
+  await expect(effort).toHaveValue('minimal');
   await button('Reset model and effort').click();
   await page.setViewportSize({ width: 1280, height: 840 });
   await checkPicker();
@@ -728,15 +729,15 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await page.route('**/v1/models', async route => { await delayedCatalog; await route.continue(); }, { times: 1 });
   await reload();
   await trigger.click();
-  assert(await effort.isDisabled());
-  assert.equal(await effort.inputValue(), 'high');
+  await expect(effort).toBeDisabled();
+  await expect(effort).toHaveValue('high');
   releaseCatalog();
   await page.getByText(/doesn’t support the saved effort/).waitFor();
-  assert(await send.isDisabled());
+  await expect(send).toBeDisabled();
   await picker.press('Control+Enter');
   await effort.selectOption('');
-  assert(await send.isEnabled());
-  assert(await effort.isDisabled());
+  await expect(send).toBeEnabled();
+  await expect(effort).toBeDisabled();
   await button('Reset model and effort').click();
   await box.fill(fresh);
   const [homeTab] = await Promise.all([
@@ -755,10 +756,10 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     await trigger.click();
     await picker.fill(`gpt-5.3-codex ${provider}`);
     await page.locator('model-menu [role=option]:only-child').click();
-    assert.equal(await trigger.getAttribute('title'), `gpt-5.3-codex via ${provider}`);
+    await expect(trigger).toHaveAttribute('title', `gpt-5.3-codex via ${provider}`);
     await box.click();
     await page.keyboard.type('Draft');
-    assert.equal(await box.inputValue(), 'Draft');
+    await expect(box).toHaveValue('Draft');
     await box.clear();
   }
   await box.fill(fresh);
@@ -779,8 +780,8 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await page.waitForTimeout(100);
   assert(await send.evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)), [resetX - 7, edgeY]));
   await page.mouse.click(resetX - 7, edgeY);
-  assert.equal(await page.locator('.chat-composer textarea:disabled').count(), 0);
-  assert.equal(await box.inputValue(), fresh);
+  await expect(page.locator('.chat-composer textarea:disabled')).toHaveCount(0);
+  await expect(box).toHaveValue(fresh);
   assert.deepEqual(posts, []);
   await page.setViewportSize({ width: 1280, height: 840 });
   await box.press('Control+Enter');
@@ -803,7 +804,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await box.press('Control+a');
   await box.press('Control+x');
   await box.press('Control+v');
-  assert.equal(await box.inputValue(), 'a line\n'.repeat(60));
+  await expect(box).toHaveValue('a line\n'.repeat(60));
   await page.waitForFunction(() => {
     const el = document.querySelector('.chat-composer textarea');
     // Chromium can leave a few pixels of leading below the visible caret.
@@ -842,7 +843,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   assert(afterShrink.height < beforeShrink.height);
   assert(anchor.y >= afterShrink.y && anchor.y + anchor.height <= afterShrink.y + afterShrink.height + 1);
   await box.press('Enter');
-  assert.equal(await box.inputValue(), 'hello\n'.repeat(25) + '/atlas/gate/convergence');
+  await expect(box).toHaveValue('hello\n'.repeat(25) + '/atlas/gate/convergence');
   await thumb.click();
   await send.waitFor();
   // Two pastes in one event loop turn: the second arrives before FileReader completes.
@@ -864,7 +865,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await page.setViewportSize({ width: 1280, height: 840 });
   const queued = page.waitForRequest(r => r.url().endsWith(`/${id}/messages`) && r.method() === 'POST');
   await box.fill('Focus on the export.');
-  assert(await send.isEnabled());
+  await expect(send).toBeEnabled();
   await box.press('Control+Enter');
   assert.equal((await queued).postDataJSON().pausedTurn, 1);
   await history.getByText('You · #1 · Pending').waitFor();
@@ -877,7 +878,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await noPaths();
   assert(await box.evaluate(el => el === document.activeElement));
   await page.keyboard.type('.');
-  assert.equal(await box.inputValue(), 'Check the CSV totals too for /atlas/import.');
+  await expect(box).toHaveValue('Check the CSV totals too for /atlas/import.');
   assert.deepEqual(posts, [api, `${api}/${id}/pause`, `${api}/${id}/messages`]);
   await send.click();
   await history.getByText('You · #2 · Pending').waitFor();
@@ -902,15 +903,15 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   };
   await rename.click();
   await page.waitForSelector('#chat-title:focus');
-  assert.equal(await titleInput.inputValue(), fresh);
+  await expect(titleInput).toHaveValue(fresh);
   await titleInput.fill('   ');
-  assert(await button('Save').isDisabled());
+  await expect(button('Save')).toBeDisabled();
   await titleInput.press('Enter');
   await titleInput.fill('Not this one');
   await titleInput.press('Escape');
   await checkTitle(id, fresh);
   await rename.click();
-  assert.equal(await titleInput.inputValue(), fresh);
+  await expect(titleInput).toHaveValue(fresh);
   await titleInput.fill(`  ${renamed}  `);
   await titleInput.press('Enter');
   await checkTitle(id, renamed);
@@ -918,17 +919,17 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await hits.getByText('Title').click();
   await focused('h1 #chat-match');
   await rename.click();
-  assert.equal(await titleInput.inputValue(), renamed);
+  await expect(titleInput).toHaveValue(renamed);
   await titleInput.press('Escape');
   await button('Back to results').click();
   await focused('#chat-result');
-  assert.equal(await search.inputValue(), 'priorities');
+  await expect(search).toHaveValue('priorities');
   await search.clear();
-  assert.equal(await box.inputValue(), 'And tomorrow?');
+  await expect(box).toHaveValue('And tomorrow?');
   await page.locator('.chat-link').getByText(saved).click();
   await history.getByText(saved).waitFor();
   const savedID = new URL(page.url()).pathname.split('/').pop();
-  assert.equal(await box.inputValue(), '');
+  await expect(box).toHaveValue('');
   const checkSaved = async () => {
     await history.getByText(saved).waitFor();
     assert.deepEqual(await history.locator('.prose, summary').allTextContents(), [
@@ -951,38 +952,38 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await box.fill('Check the totals.');
   await box.dispatchEvent('keydown', { key: 'Enter', ctrlKey: true, repeat: true });
   await box.dispatchEvent('keydown', { key: 'Enter', ctrlKey: true, isComposing: true });
-  assert(await send.isEnabled());
+  await expect(send).toBeEnabled();
   await box.press('Control+Enter');
   await history.getByText('Check the totals.').waitFor();
   await link(id).click();
   await page.waitForURL(`/conversations/${id}`);
   await reload();
   await send.waitFor();
-  assert.equal(await button('Resume').count(), 0);
+  await expect(button('Resume')).toHaveCount(0);
   await checkTitle(id, renamed);
-  assert.equal(await box.inputValue(), 'And tomorrow?');
-  assert.deepEqual(await history.locator('strong').allTextContents(), ['You', 'You · #1 · Pending', 'You · #2 · Pending']);
+  await expect(box).toHaveValue('And tomorrow?');
+  await expect(history.locator('strong')).toHaveText(['You', 'You · #1 · Pending', 'You · #2 · Pending']);
   await search.fill('CSV totals too');
   await hits.getByText('You').click();
   await focused('.mine #chat-match');
-  assert.equal(await history.locator('article:has(#chat-match) strong').innerText(), 'You · #2 · Pending');
+  await expect(history.locator('article:has(#chat-match) strong')).toHaveText('You · #2 · Pending', { useInnerText: true });
   await shot('queued-search');
   const lookup = async query => (await (await page.request.get(`${api}/search?${query}`)).json()).hits;
   assert.deepEqual(await lookup('path=atlas/import'), []);
   assert.deepEqual(await lookup('recall=true&q=CSV%20totals%20too'), []);
   assert.deepEqual(await lookup('recall=true&q=tomorrow'), []); // unsent composer
-  assert.equal(await page.locator('.chat-related').count(), 0);
+  await expect(page.locator('.chat-related')).toHaveCount(0);
   await box.clear();
   await button('Resume').click();
   await history.getByText('You · #2 · Confirmed').waitFor();
-  assert.equal(await history.locator('article:has(#chat-match) strong').innerText(), 'You · #2 · Confirmed');
+  await expect(history.locator('article:has(#chat-match) strong')).toHaveText('You · #2 · Confirmed', { useInnerText: true });
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.waitForSelector('html[data-variant="dark"]');
   await shot('confirmed-search');
   await page.emulateMedia({ colorScheme: 'light' });
   await button('Back to results').click();
   await focused('#chat-result');
-  assert.equal(await search.inputValue(), 'CSV totals too');
+  await expect(search).toHaveValue('CSV totals too');
   await search.clear();
   await history.getByText(/Demo chief · turn 1/).waitFor();
   await box.fill('And tomorrow?');
@@ -995,8 +996,8 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     fresh, 'Focus on the export.', 'Check the CSV totals too for /atlas/import.', `Demo chief · turn 1. You started with: ${fresh}`,
     'And tomorrow?', `Demo chief · turn 2. You started with: ${fresh}`,
   ]);
-  assert.equal(await history.locator('.chat-source').count(), 2);
-  assert.equal(await history.locator(`#turn-${id}-2 .prose`).innerText(), 'And tomorrow?');
+  await expect(history.locator('.chat-source')).toHaveCount(2);
+  await expect(history.locator(`#turn-${id}-2 .prose`)).toHaveText('And tomorrow?', { useInnerText: true });
   const [recalled] = await lookup('recall=true&q=CSV%20totals%20too');
   assert.equal(recalled.kind, 'user');
   assert.equal(recalled.source, `/conversations/${id}?turn=1`);
@@ -1004,7 +1005,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   assert.deepEqual(excerpt.messages[2], { kind: 'user', text: 'Check the CSV totals too for /atlas/import.' });
   const related = page.locator('.chat-related');
   const toggleRelated = related.locator(':scope > summary');
-  assert.equal(await history.locator('.mine .chat-object').innerText(), '/atlas/import');
+  await expect(history.locator('.mine .chat-object')).toHaveText('/atlas/import', { useInnerText: true });
   assert.deepEqual(await history.locator('.mine .chat-object').evaluate(pathStyle), draftStyle);
   assert.deepEqual(await lookup('path=imp'), []);
   await toggleRelated.click();
@@ -1019,14 +1020,14 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await hits.getByText('You', { exact: true }).click();
   await focused('.mine #chat-match');
   assert.equal(new URL(page.url()).search, '');
-  assert.equal(await history.locator('article:has(#chat-match) strong').innerText(), 'You · #2 · Confirmed');
+  await expect(history.locator('article:has(#chat-match) strong')).toHaveText('You · #2 · Confirmed', { useInnerText: true });
   await button('Back to results').click();
   await focused('#chat-result');
   await search.clear();
   console.log('✔ only confirmed follow-ups enter Related, Discussions and recall; phrase jumps keep send identity');
   await link(savedID).click();
   await history.getByText(`Demo chief · turn 2. You started with: ${saved}`).waitFor();
-  assert.match(await history.innerText(), /interrupted/i);
+  await expect(history).toHaveText(/interrupted/i, { useInnerText: true });
   assert.deepEqual(posts, [api, `${api}/${id}/pause`, `${api}/${id}/messages`, `${api}/${id}/messages`,
     `${api}/${id}/rename`, `${api}/${savedID}/messages`, `${api}/${id}/resume`, `${api}/${id}/messages`]);
   page.off('request', capture);
@@ -1037,13 +1038,13 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await titleInput.fill('Export status');
   await button('Save').click();
   await page.getByRole('alert').filter({ hasText: 'Try again' }).waitFor();
-  assert.equal(await titleInput.inputValue(), 'Export status');
-  assert.equal(await link(savedID).locator('.chat-subject').textContent(), saved);
+  await expect(titleInput).toHaveValue('Export status');
+  await expect(link(savedID).locator('.chat-subject')).toHaveText(saved);
   await search.fill('export status');
   await page.getByText('No matches.', { exact: true }).waitFor();
   await button('Save').click();
   await hits.getByText('Title').waitFor();
-  assert.equal(await hits.locator('.chat-subject').textContent(), 'Export status');
+  await expect(hits.locator('.chat-subject')).toHaveText('Export status');
   await search.clear();
   await checkTitle(savedID, 'Export status');
   console.log('✔ rename: blank, Escape, Enter, retained draft, reload, later turn and retry');
@@ -1064,13 +1065,13 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await link(savedID).waitFor({ state: 'detached' });
   await page.locator('.chat-heading').getByText('Archived').waitFor();
   assert.equal(new URL(page.url()).pathname, older);
-  assert.equal(await box.inputValue(), 'Not ready to send');
+  await expect(box).toHaveValue('Not ready to send');
   await reload();
   await page.locator('.chat-heading').getByText('Archived').waitFor();
-  assert.equal(await box.inputValue(), 'Not ready to send');
+  await expect(box).toHaveValue('Not ready to send');
   await box.clear();
   await link(id).waitFor();
-  assert.equal(await link(savedID).count(), 0);
+  await expect(link(savedID)).toHaveCount(0);
   await button('Archived').click();
   await button('Restore: Export status').waitFor();
   assert.deepEqual(await sidebarOrder(), [older]);
@@ -1081,7 +1082,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await hits.getByText(/Archived/).waitFor();
   await button('Restore: Export status').click();
   await button('Archive: Export status').waitFor();
-  assert.equal(await hits.getByText(/Archived/).count(), 0);
+  await expect(hits.getByText(/Archived/)).toHaveCount(0);
   assert.equal(new URL(page.url()).pathname, `/conversations/${id}`);
   await search.clear();
   assert.deepEqual(await sidebarOrder(), pinnedOrder);
@@ -1095,12 +1096,12 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   const docs = history.locator('[data-draft]');
   assert.deepEqual(await docs.evaluateAll(nodes => nodes.map(n => n.dataset.draft)),
     ['ledger/audit/replay', 'ledger/retry', 'ledger/retry/provider']);
-  assert.match(await history.innerText(), /first patch[^]*120 invoices[^]*restore the window[^]*idempotency key[^]*1 error[^]*Test against which provider/);
-  assert.doesNotMatch(await history.innerText(), /Do not save/);
+  await expect(history).toHaveText(/first patch[^]*120 invoices[^]*restore the window[^]*idempotency key[^]*1 error[^]*Test against which provider/, { useInnerText: true });
+  await expect(history).not.toHaveText(/Do not save/, { useInnerText: true });
   await reload();
   await docs.nth(2).waitFor();
-  assert.equal(await docs.count(), 3);
-  assert(await docs.nth(0).locator('table').isVisible());
+  await expect(docs).toHaveCount(3);
+  await expect(docs.nth(0).locator('table')).toBeVisible();
   console.log('✔ interleaved stored Markdown, failed attempt and interrupted turn fallback once after reload');
 
   // Review against the real ledger, including another conversation at rest.
@@ -1119,10 +1120,10 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await reference('atlas/export').press('Enter');
   await taskCard.locator('.draft-heading:focus').waitFor();
   await taskCard.getByText('Revision of r1').waitFor();
-  assert.match(await taskCard.innerText(), /− atlas\/import/);
-  assert.match(await taskCard.innerText(), /− Include all fields/);
+  await expect(taskCard).toHaveText(/− atlas\/import/, { useInnerText: true });
+  await expect(taskCard).toHaveText(/− Include all fields/, { useInnerText: true });
   assert(await taskCard.evaluate(el => el.contains(document.activeElement)));
-  assert.equal(await page.locator('.proposal-panel, #proposal-toggle').count(), 0);
+  await expect(page.locator('.proposal-panel, #proposal-toggle')).toHaveCount(0);
   await shot('proposals-desktop');
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.waitForSelector('html[data-variant="dark"]');
@@ -1143,10 +1144,10 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   } });
   assert.equal(changed.status(), 200);
   await taskCard.getByText('Draft changed').waitFor();
-  assert.equal(await taskCard.locator('.draft-review').count(), 0);
+  await expect(taskCard.locator('.draft-review')).toHaveCount(0);
   await reference('atlas/export').press('Enter');
   await taskCard.getByText('Review update ↑').waitFor();
-  assert.equal(await taskCard.getByText('Accept', { exact: true }).count(), 0);
+  await expect(taskCard.getByText('Accept', { exact: true })).toHaveCount(0);
   await taskCard.getByText('Review update ↑').click();
   await page.waitForFunction(() => {
     const heading = document.querySelector('.draft-heading');
@@ -1161,8 +1162,8 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await box.fill('Leave unsent');
   await noteText.fill('Local changes');
   await noteText.press('Control+Enter');
-  assert.equal(await box.inputValue(), 'Leave unsent');
-  assert.equal(await noteText.inputValue(), 'Local changes');
+  await expect(box).toHaveValue('Leave unsent');
+  await expect(noteText).toHaveValue('Local changes');
   const reviewed = 'Include public orders only.\nKeep the totals.';
   await noteText.fill('Export orders\n\n' + reviewed);
   await button('Save draft').click();
@@ -1198,7 +1199,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await button('Latest ↓').click();
   await page.waitForFunction(() => [...document.querySelectorAll('.chat-document')].every(el =>
     el.getBoundingClientRect().bottom < document.querySelector('.chat-history').getBoundingClientRect().top));
-  assert.equal(await pendingRefs.count(), 2);
+  await expect(pendingRefs).toHaveCount(2);
   await box.fill('Not sent');
   await pendingRefs.first().press('Enter');
   await taskCard.locator('.draft-heading:focus').waitFor();
@@ -1206,19 +1207,19 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await history.locator('.chat-preview p').nth(80).waitFor();
   assert(await taskCard.evaluate(el => el.getBoundingClientRect().top >= el.closest('.chat-history').getBoundingClientRect().top));
   await button('Latest ↓').click();
-  assert.equal(await box.inputValue(), 'Not sent');
+  await expect(box).toHaveValue('Not sent');
   await box.fill('');
   await rename.click();
   await titleInput.fill('Exports and returns');
   await titleInput.press('Enter');
   await checkTitle(exportsID, 'Exports and returns');
-  assert(await button('Interrupt').isEnabled());
-  assert(await history.getByText('Checking returns…').isVisible());
+  await expect(button('Interrupt')).toBeEnabled();
+  await expect(history.getByText('Checking returns…')).toBeVisible();
   assert(await page.evaluate(() => window.reply === window.beforeReview));
   await taskCard.getByText('Accept', { exact: true }).click();
   await link(exportsID).getByText('1 pending').waitFor();
   await history.getByRole('link', {name:/Accepted TASK/}).waitFor();
-  assert(await history.getByText('Checking returns…').isVisible());
+  await expect(history.getByText('Checking returns…')).toBeVisible();
   assert(await page.evaluate(() => window.reply === window.beforeReview));
   assert.equal((await exportNote()).history.length, 2);
   assert.deepEqual((await exportNote()).note.blockedBy, []);
@@ -1233,19 +1234,19 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await page.waitForURL('/conversations?path=atlas%2Fexport');
   // The existing thread keeps its search field while the route changes.
   await page.locator('dialog.reader').waitFor({state:'hidden'});
-  assert.equal(await search.inputValue(), '/atlas/export');
+  await expect(search).toHaveValue('/atlas/export');
   const accepted = hits.filter({ hasText: 'Accepted proposal' });
   const inspected = hits.filter({ hasText: 'Inspected' });
   await accepted.waitFor();
   await inspected.waitFor();
-  assert.equal(await hits.count(), 2);
+  await expect(hits).toHaveCount(2);
   assert.equal((await reload()).status(), 200);
   await accepted.click();
   await page.waitForURL(`/conversations/${exportsID}?turn=1`);
   await focused(`#turn-${exportsID}-1`);
   await button('Back to results').click();
   await focused('#chat-result');
-  assert.equal(await search.inputValue(), '/atlas/export');
+  await expect(search).toHaveValue('/atlas/export');
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.waitForSelector('html[data-variant="dark"]');
   await shot('demo-discussions');
@@ -1263,7 +1264,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   console.log('✔ accepted proposal and tool reference → note → related turns in Conversations → dialogue search');
   await history.getByText('Check readiness →').click();
   await page.locator('[data-start="atlas/export"]').click();
-  assert.equal(await page.getByLabel('Brief', { exact: true }).inputValue(), reviewed);
+  await expect(page.getByLabel('Brief', { exact: true })).toHaveValue(reviewed);
   assert.deepEqual(otherWrites, []);
   console.log('✔ independent counts, desktop and phone, metadata diff, edit and reload, accept during chat, dismiss, prefill only');
 
@@ -1281,7 +1282,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await selectedScope.click();
   const staleReady = page.locator('[data-ready="atlas/export"]');
   await staleReady.getByText(/brief changed after acceptance/).waitFor();
-  assert.equal(await staleReady.locator('[data-start]').count(), 0);
+  await expect(staleReady.locator('[data-start]')).toHaveCount(0);
   assert.match(await staleReady.getByText('Review history').getAttribute('href'), /note=atlas%2Fexport/i);
 
   await staleReady.getByText('Review history').click();
@@ -1289,7 +1290,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await page.locator('dialog.reader').waitFor({state:'hidden'});
   assert.match(page.url(), /reviewed=/);
   await staleReady.getByText(/brief changed after acceptance/).waitFor();
-  assert.equal(await staleReady.locator('[data-start]').count(), 0);
+  await expect(staleReady.locator('[data-start]')).toHaveCount(0);
   await page.setViewportSize({ width: 1280, height: 840 });
   const probe = async (notes, text = 'Review ' + notes[0].id) => {
     const { conversation } = await postJSON(api, { text });
@@ -1298,7 +1299,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     for (const note of notes) await postJSON(path + '/proposals', { turn: 1, note });
     await visit('/conversations/' + conversation.id);
     await pendingCount(notes.length);
-    assert.deepEqual(await pendingRefs.locator('.note-path').allTextContents(), notes.map(n => '/' + n.id));
+    await expect(pendingRefs.locator('.note-path')).toHaveText(notes.map(n => '/' + n.id));
     await pendingRefs.first().press('Enter');
     await draftCard(notes[0].id).locator('.draft-heading:focus').waitFor();
     return path + '/proposals';
@@ -1322,9 +1323,9 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   // Markdown can silently consume log lines as reference definitions.
   // Inspect the exact launch instructions without entering Edit.
   await history.getByText('Details', { exact: true }).click();
-  assert(!await history.locator('.proposal-source .prose').isVisible());
+  await expect(history.locator('.proposal-source .prose')).not.toBeVisible();
   await history.getByText('Source', { exact: true }).click();
-  assert.equal(await history.locator('.proposal-source .prose').innerText(), startDraft.text + '\n\n' + details);
+  await expect(history.locator('.proposal-source .prose')).toHaveText(startDraft.text + '\n\n' + details, { useInnerText: true });
   await acceptStart.click();
   await history.getByText('Workstream started →').waitFor();
   const summaryWS = (await (await page.request.get('/v1/workstreams/orders%2Fsummary')).json()).workstream;
@@ -1338,9 +1339,9 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   const blockedURL = await probe([{ ...startDraft, id: 'orders/after', blockedBy: [prerequisite.id] },
     { ...startDraft, id: 'orders/unknown', labels: [] }, { ...startDraft, id: 'orders/choice', labels: ['repo:a/b', 'repo:c/d'] }]);
   await history.getByText('Blocked by dependencies').waitFor();
-  assert.equal(await button('Accept').count(), 3);
-  assert.equal(await acceptStart.count(), 1);
-  assert(await acceptStart.isDisabled());
+  await expect(button('Accept')).toHaveCount(3);
+  await expect(acceptStart).toHaveCount(1);
+  await expect(acceptStart).toBeDisabled();
   // Leave the pointer on Edit while the live readiness projection changes.
   const editFirst = history.locator('[data-draft="orders/after"]').getByText('Edit', { exact: true });
   await editFirst.hover();
@@ -1352,7 +1353,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await history.getByText('Ready on main').waitFor();
   page.off('request', observePoll);
   assert(polls.length && polls.every(url => url.includes('/proposals?readiness=')), polls.join(', '));
-  assert(await acceptStart.isEnabled());
+  await expect(acceptStart).toBeEnabled();
   assert.deepEqual(await editFirst.boundingBox(), editPos);
   await page.mouse.down();
   await page.mouse.up();
@@ -1397,10 +1398,10 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   }, { times: 1 });
   await acceptStart.click();
   await history.getByText(/Acceptance unconfirmed/).waitFor();
-  for (const name of ['Edit', 'Accept', 'Accept and start', 'Dismiss']) assert(await button(name).isDisabled());
+  for (const name of ['Edit', 'Accept', 'Accept and start', 'Dismiss']) await expect(button(name)).toBeDisabled();
   await (await reconcile.held).fulfill({ status: 503, json: { error: 'Refresh unavailable' } });
   await page.getByText(/Showing last update.*Refresh unavailable/).waitFor();
-  assert(await acceptStart.isDisabled());
+  await expect(acceptStart).toBeDisabled();
   await button('Refresh status').click();
   await history.getByText(/Acceptance confirmed after a lost reply/).waitFor();
   assert.deepEqual(otherWrites, []);
@@ -1433,7 +1434,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await rewriteField.fill(rewrite);
   await postJSON(lateURL + '/accept', body);
   await history.getByText(/Acceptance confirmed after a lost reply/).waitFor();
-  assert.equal(await pendingRefs.count(), 0);
+  await expect(pendingRefs).toHaveCount(0);
   assert.equal(await refs.locator('.recovery').count(), 2); // unsaved rewrite and failed start
   const followReceipt = async link => {
     const originalURL = page.url();
@@ -1445,14 +1446,14 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     assert(await tab.evaluate(() => window.opener === null));
     await tab.close();
     assert.equal(page.url(), originalURL);
-    assert.equal(await rewriteField.inputValue(), rewrite);
+    await expect(rewriteField).toHaveValue(rewrite);
   };
   await followReceipt(history.getByText('Check readiness →'));
   await history.getByRole('link', {name:/Accepted TASK/}).click();
   await page.locator('dialog.reader .history').waitFor();
   await page.keyboard.press('Escape');
   await page.locator('dialog.reader').waitFor({state:'hidden'});
-  assert.equal(await rewriteField.inputValue(), rewrite);
+  await expect(rewriteField).toHaveValue(rewrite);
   assert.deepEqual(otherWrites, []);
   await button('Retry Start').click();
   await followReceipt(history.getByText('Workstream started →'));
@@ -1475,11 +1476,11 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   page.on('request', countProjection);
   await history.getByText('Save question for later', { exact: true }).click();
   await history.locator('.draft-heading').getByText('Accepted', { exact: true }).waitFor();
-  assert(await acceptStart.isDisabled());
+  await expect(acceptStart).toBeDisabled();
   await history.getByText('Blocked by dependencies').waitFor();
   await pollRoute.fulfill({ json: oldProjection });
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  assert(await acceptStart.isDisabled());
+  await expect(acceptStart).toBeDisabled();
   page.off('request', countProjection);
   assert.equal(projections.length, 1);
   console.log('✔ accepting a blocking question refreshes readiness once and fences the older projection');
@@ -1530,7 +1531,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await page.goBack();
   await raceCard.getByText('Retry Start').waitFor();
   assert.equal(await documents.count(), 3); // including the dismissal
-  assert.equal(await button('Review update ↑').count(), 0);
+  await expect(button('Review update ↑')).toHaveCount(0);
   await button('Accept').waitFor();
   await refs.getByText(/Check start/).click();
   await raceCard.locator('.draft-heading:focus').waitFor();
@@ -1549,7 +1550,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await send.click();
   await history.getByText(/Demo chief · turn 2/).waitFor();
   const illustrated = history.locator('.mine').filter({ hasText: 'Another look' });
-  assert.equal(await illustrated.locator('.chat-object').count(), 2);
+  await expect(illustrated.locator('.chat-object')).toHaveCount(2);
   const struck = illustrated.locator('del .inline-note .note-path');
   await struck.hover();
   assert.match(await struck.evaluate(el => getComputedStyle(el).textDecorationLine), /line-through/);
@@ -1557,7 +1558,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await photo.evaluate(img => img.decode());
   const illustratedID = new URL(page.url()).pathname.split('/').pop();
   const illustratedPage = await (await page.request.get(`${api}/excerpt?id=${illustratedID}&turn=2`)).json();
-  assert.equal(await photo.getAttribute('src'), `/v1/images/${illustratedPage.images[0].id}`);
+  await expect(photo).toHaveAttribute('src', `/v1/images/${illustratedPage.images[0].id}`);
   console.log('✔ the owner gallery, inline paths and recalled attachment agree on the source turn');
   await history.getByText('Edit', { exact: true }).click();
   const unsaved = history.getByLabel('Note text');
@@ -1573,13 +1574,13 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     if (new URL(destination).hash.startsWith('#note=')) {
       await object.click();
       await page.locator('dialog.reader').getByText('Move this later').waitFor();
-      assert.equal(await page.locator('dialog.reader').getByText('Discussions', {exact:true}).getAttribute('target'), '_blank');
+      await expect(page.locator('dialog.reader').getByText('Discussions', {exact:true})).toHaveAttribute('target', '_blank');
       await page.keyboard.press('Escape');
       await page.locator('dialog.reader').waitFor({state:'hidden'});
       assert.equal(page.url(), original);
-      assert.equal(await box.inputValue(), 'Unsent follow-up');
+      await expect(box).toHaveValue('Unsent follow-up');
       assert(await object.evaluate(el => document.activeElement === el));
-      assert.equal(await unsaved.inputValue(), 'Not saved yet');
+      await expect(unsaved).toHaveValue('Not saved yet');
       continue;
     }
     const opened = page.context().waitForEvent('page', { timeout: 5000 });
@@ -1591,26 +1592,26 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     assert(await tab.evaluate(() => window.opener === null));
     await tab.close();
     assert.equal(page.url(), original);
-    assert.equal(await unsaved.inputValue(), 'Not saved yet');
+    await expect(unsaved).toHaveValue('Not saved yet');
   }
   console.log('✔ Related, inline objects and cross-thread citations keep proposal edits in the original tab');
   await related.getByText('Turn 2').first().click();
   await page.locator('.chat-source:focus').filter({ hasText: 'Another look' }).waitFor();
-  assert.equal(await unsaved.inputValue(), 'Not saved yet');
+  await expect(unsaved).toHaveValue('Not saved yet');
   await related.getByText('Turn 1').click();
   await page.locator('.chat-source:focus').filter({ hasText: 'Review /jump' }).waitFor();
   await page.goBack({ waitUntil: 'commit' });
   await page.locator('.chat-source:focus').filter({ hasText: 'Another look' }).waitFor();
-  assert.equal(await unsaved.inputValue(), 'Not saved yet');
+  await expect(unsaved).toHaveValue('Not saved yet');
   await toggleRelated.click();
   await postJSON('/v1/scopes/jump%2Fhere/move', { to: 'jump/there' });
   await toggleRelated.click();
   await related.getByRole('link', {name: 'TASK /jump/there', includeHidden:true}).first().waitFor();
-  assert.equal(await related.getByRole('link', {name: 'TASK /jump/here', includeHidden:true}).count(), 0);
+  await expect(related.getByRole('link', {name: 'TASK /jump/here', includeHidden:true})).toHaveCount(0);
   const movedLink = history.locator('.mine .chat-object').first();
-  assert.equal(await movedLink.textContent(), '/jump/here');
-  assert.equal(await movedLink.getAttribute('href'), '#note=jump%2Fthere');
-  assert.equal(await unsaved.inputValue(), 'Not saved yet');
+  await expect(movedLink).toHaveText('/jump/here');
+  await expect(movedLink).toHaveAttribute('href', '#note=jump%2Fthere');
+  await expect(unsaved).toHaveValue('Not saved yet');
   console.log('✔ same-thread jumps, Back and refreshed paths preserve proposal edits');
 
   // Save commits before the receipt reaches this tab. Opening Related
@@ -1627,8 +1628,8 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   const version = await savedVersion.promise;
   await toggleRelated.click();
   await history.locator(`[data-version="${version}"]`).waitFor();
-  assert(await unsaved.isDisabled());
-  assert(await history.getByText('Cancel', { exact: true }).isDisabled());
+  await expect(unsaved).toBeDisabled();
+  await expect(history.getByText('Cancel', { exact: true })).toBeDisabled();
   // Even an input event already in flight must survive the late receipt.
   await unsaved.evaluate(el => {
     el.value = 'Newer local changes';
@@ -1636,8 +1637,8 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   });
   releaseSave.resolve();
   await history.getByText(/The draft changed/).waitFor();
-  assert(await unsaved.isEnabled());
-  assert.equal(await unsaved.inputValue(), 'Newer local changes');
+  await expect(unsaved).toBeEnabled();
+  await expect(unsaved).toHaveValue('Newer local changes');
   await button('Cancel').click();
   await history.locator('.proposal-text').getByText('Not saved yet').waitFor();
   console.log('✔ Related refresh keeps Save busy and a late receipt preserves newer edits');
@@ -1656,7 +1657,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await postJSON(`/v1${jumpURL}/messages`, { text: 'Third look at /jump/there' });
   await search.press('Enter');
   await turnHit(3).waitFor();
-  assert.equal(await history.getByText(/Third look/).count(), 0);
+  await expect(history.getByText(/Third look/)).toHaveCount(0);
   await turnHit(3).click();
   await atTurn(3);
   await page.waitForURL(`${jumpURL}?turn=3`);
@@ -1686,11 +1687,11 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await search.fill('Another look');
   await hits.filter({ hasText: 'You' }).click();
   await focused('#chat-match');
-  assert.equal(await match.textContent(), 'Another look');
+  await expect(match).toHaveText('Another look');
   assert.equal(page.url(), new URL(jumpURL, page.url()).href);
   await button('Back to results').click();
   await focused('#chat-result');
-  assert.equal(await search.inputValue(), 'Another look');
+  await expect(search).toHaveValue('Another look');
   console.log('✔ navigation retires pending jumps; phrase replaces turn URL without exposing search');
 
   const drafts = await probe([
@@ -1708,7 +1709,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   const outcome = questionReader.locator('[data-answered]');
   const steered = outcome.locator('a[href="/ws/fab/intake/triage-box"]');
   await steered.waitFor();
-  assert.equal(await outcome.locator('a[href^="#note="]').first().getAttribute('target'), null);
+  await expect(outcome.locator('a[href^="#note="]').first()).not.toHaveAttribute('target');
   const inspecting = page.context().waitForEvent('page');
   await steered.click();
   const work = await inspecting;
@@ -1717,7 +1718,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await work.close();
   await page.keyboard.press('Escape');
   await questionReader.waitFor({state:'hidden'});
-  assert.equal(await unsaved.inputValue(), 'Unsaved words');
+  await expect(unsaved).toHaveValue('Unsaved words');
   assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/fab%2Fintake%2Ftriage-box%2Fshape/answer']);
   console.log('✔ steered receipt opens separately without losing proposal edits');
   const withdraw = async (path, { note, version }, reason) => {
@@ -1729,23 +1730,23 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   };
   await withdraw(drafts, csv, 'Covered by the combined export.');
   await history.getByRole('alert').filter({ hasText: 'Withdrawn by chief' }).waitFor();
-  assert.equal(await history.getByLabel('Note text').inputValue(), 'Unsaved words');
-  assert.equal(await button('Save draft').count(), 0);
+  await expect(history.getByLabel('Note text')).toHaveValue('Unsaved words');
+  await expect(button('Save draft')).toHaveCount(0);
   await button('Discard local edits').click();
   await refs.locator('.recovery').waitFor({state: 'detached'});
   const receipt = draftCard('probe/csv');
   await receipt.locator('.proposal-receipt').getByText(/Covered by/).waitFor();
-  assert.equal(await receipt.locator('button:not(.draft-heading,.draft-collapse)').count(), 0);
+  await expect(receipt.locator('button:not(.draft-heading,.draft-collapse)')).toHaveCount(0);
   await page.reload();
   await pendingCount(1);
   const withdrawn = documents.filter({hasText:'Withdrawn by chief'});
   await withdrawn.locator('.note-path').getByText('/probe/csv').waitFor();
   await withdrawn.getByText('Covered by the combined export.').waitFor();
   await history.locator('[data-draft="probe/csv"] .markdown').getByText('Export CSV only').waitFor();
-  assert.equal(await withdrawn.locator('button:not(.draft-heading,.draft-collapse)').count(), 0);
+  await expect(withdrawn.locator('button:not(.draft-heading,.draft-collapse)')).toHaveCount(0);
   await pendingCount(1);
   await history.locator('.proposal-text').getByText('Support both formats').waitFor();
-  assert.equal(await documents.count(), 2);
+  await expect(documents).toHaveCount(2);
   console.log('✔ chief withdrawal keeps unsaved edits and draft history; only the replacement awaits review');
 
   // Appending and retiring drafts must not replace the composer or hide the
@@ -1762,13 +1763,13 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   const remaining = [...alternatives, combined].map(n => '/' + n.id);
   const checkPile = async () => {
     await pendingCount(remaining.length);
-    assert.deepEqual(await pendingRefs.locator('.note-path').allTextContents(), remaining);
+    await expect(pendingRefs.locator('.note-path')).toHaveText(remaining);
     assert(await refs.evaluate(el => el.scrollWidth <= el.clientWidth && el.nextElementSibling.classList.contains('chat-composer')));
     assert(await box.evaluate(el => document.activeElement === el && el.getBoundingClientRect().bottom <= innerHeight));
     assert(await send.evaluate(inFooter));
     assert(await upload.evaluate(inFooter));
     assert(await refs.evaluate(el => el.clientHeight >= 38 && el.closest('.chat-foot').scrollTop === 0));
-    assert.equal(await documents.count(), 4);
+    await expect(documents).toHaveCount(4);
   };
   await checkPile();
   assert(await refs.evaluate(el => el.scrollHeight > el.clientHeight));
@@ -1780,8 +1781,8 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await pendingRefs.first().press('Enter');
   await draftCard(combined.id).getByText('Dismiss', { exact: true }).click();
   await refs.waitFor({state:'detached'});
-  assert.equal(await box.inputValue(), deciding);
-  assert.equal(await documents.count(), 4);
+  await expect(box).toHaveValue(deciding);
+  await expect(documents).toHaveCount(4);
   await page.setViewportSize({ width: 1280, height: 840 });
   console.log('✔ every pending path stays above the composer; withdrawal closes gaps and retains history');
 
@@ -1812,15 +1813,15 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   assert.equal((await staleAccept).status(), 409);
   const movedCard = history.locator(`[data-draft="${newPath}"]`);
   await movedCard.getByText('Review update ↑').waitFor();
-  assert.equal(await acceptStart.count(), 0);
+  await expect(acceptStart).toHaveCount(0);
   await relocate(1, newPath + '/depth', 'Clarify the choice.');
   await reload();
   await pendingCount(3);
   await reference(newPath + '/depth').click();
   const child = history.locator(`[data-draft="${newPath}/depth"]`);
   await child.getByText(`Draft moved from /${newPath}/mode: Clarify the choice.`).waitFor();
-  assert(await child.getByText('Save question for later', { exact: true }).isDisabled());
-  assert.equal(await history.getByText(`Accept TASK /${newPath} first.`).count(), 2);
+  await expect(child.getByText('Save question for later', { exact: true })).toBeDisabled();
+  await expect(history.getByText(`Accept TASK /${newPath} first.`)).toHaveCount(2);
   assert.deepEqual(otherWrites, []);
   for (const id of [oldPath, newPath]) assert.equal((await page.request.get('/v1/notes/' + encodeURIComponent(id))).status(), 404);
   await movedCard.getByText('Accept', { exact: true }).click();
@@ -1860,7 +1861,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await pendingCount(1);
   await refs.getByText(/Unsaved edits/).click();
   await noteCards.first().locator('.draft-heading:focus[aria-expanded=true]').waitFor();
-  assert.equal(await noteCards.first().getByLabel('Note text').inputValue(), 'Keep these local edits');
+  await expect(noteCards.first().getByLabel('Note text')).toHaveValue('Keep these local edits');
   assert(await warning.evaluate(el => el.getBoundingClientRect().top >= 0 && el.getBoundingClientRect().bottom <= innerHeight));
   await button('Discard local edits').click();
 
@@ -1869,7 +1870,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   const labelsPath = await probe([{ ...labeled, text: 'Revised task' }]);
   await button('Edit').click();
   await history.locator('.retained-labels').getByText('repo:sample/atlas').waitFor();
-  assert.equal(await button('Remove').count(), 0);
+  await expect(button('Remove')).toHaveCount(0);
   await button('+ Labels').click();
   await history.getByLabel('Labels 1').fill('branch:new');
   await button('Save draft').click();
@@ -1892,18 +1893,18 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await postJSON(pair + '/accept', pairAfter[1]);
   await history.getByRole('alert').filter({ hasText: 'reviewed elsewhere' }).waitFor();
   await refs.getByText(/Unsaved edits/).click();
-  assert.equal(await history.getByLabel('Note text').inputValue(), 'More unsaved words');
+  await expect(history.getByLabel('Note text')).toHaveValue('More unsaved words');
   await button('Discard local edits').click();
   await refs.waitFor({state:'detached'});
-  assert.equal(await documents.count(), 2);
+  await expect(documents).toHaveCount(2);
   const format = { kind: 'QUESTION', id: 'probe/a/format', text: 'Format?' };
   await postJSON('/v1/notes', { ...format, options: ['CSV', 'JSON'] });
   await probe([{ ...format, options: ['CSV\nJSON'] }]);
   await history.locator('ins .proposal-item').waitFor();
-  assert.equal(await history.locator('del .proposal-item').count(), 2);
+  await expect(history.locator('del .proposal-item')).toHaveCount(2);
   await button('Edit').click();
   const option = history.getByLabel('Options 1');
-  assert.equal(await option.inputValue(), 'CSV\nJSON');
+  await expect(option).toHaveValue('CSV\nJSON');
   await page.setViewportSize({ width: 375, height: 640 });
   await checkGrowth(option);
   await option.fill('CSV\nJSON');
@@ -1911,7 +1912,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await page.setViewportSize({ width: 1280, height: 840 });
   await history.getByLabel('Note text').fill('Which ~~old~~ **format**?');
   await button('Save draft').click();
-  assert.equal(await history.locator('.proposal-text p strong').innerText(), 'format');
+  await expect(history.locator('.proposal-text p strong')).toHaveText('format', { useInnerText: true });
   const strike = history.locator('.proposal-text del');
   assert.equal(await strike.evaluate(el => getComputedStyle(el).display), 'inline');
   assert.equal(await strike.evaluate(el => getComputedStyle(el).textDecorationLine), 'line-through');
@@ -1924,7 +1925,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     { kind: 'QUESTION', id: 'probe/b/child/q', text: 'Format?', blocking: true }]);
   const questionCard = history.locator('[data-draft="probe/b/child/q"]');
   await questionCard.getByText('Accept TASK /probe/b/child first.').waitFor();
-  assert(await questionCard.getByRole('button', { name: 'Save question for later' }).isDisabled());
+  await expect(questionCard.getByRole('button', { name: 'Save question for later' })).toBeDisabled();
   console.log('✔ changed brief, double-click isolation, external acceptance during edits, multiline options and prerequisite');
 
   const { conversation: cleanup } = await postJSON(api, { text: 'Organize the order notes' });
@@ -1941,8 +1942,8 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await reference('orders/draft').click();
   await draftCard('orders/draft').locator('.draft-heading:focus').waitFor();
   await history.getByText('/orders/export/privacy → /reports/orders/privacy').waitFor();
-  assert.equal(await draftCard('orders/draft').getByText('Edit').count(), 0);
-  assert.equal(await button('Accept and delete').count(), 0);
+  await expect(draftCard('orders/draft').getByText('Edit')).toHaveCount(0);
+  await expect(button('Accept and delete')).toHaveCount(0);
   await button('Preview deletion').click();
   await history.getByText('orders/ship stops waiting on orders/draft').waitFor();
   assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/orders%2Fdraft?preview=1']);
@@ -1955,7 +1956,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   assert.equal((await page.request.get('/v1/notes/reports%2Forders%2Fprivacy')).status(), 200);
   assert.deepEqual((await (await page.request.get(ops + '/proposals')).json()).map(p => p.state), ['accepted', 'accepted']);
   await related.getByRole('link', {name: 'TASK /reports/orders', includeHidden:true}).waitFor({ state: 'attached' });
-  assert.equal(await related.getByRole('link', {name: 'TASK /orders/draft', includeHidden:true}).count(), 0);
+  await expect(related.getByRole('link', {name: 'TASK /orders/draft', includeHidden:true})).toHaveCount(0);
   console.log('✔ subtree move and owner-confirmed single-note deletion');
 
   await postJSON('/v1/notes', { id: 'reports/ship', kind: 'TASK', text: 'Publish reports', blockedBy: ['reports/orders'] });
@@ -1971,8 +1972,8 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await withdrawn.getByText('Use the sales team name.').waitFor();
   await withdrawn.getByText('/reports/orders/privacy → /reports/sales/privacy').waitFor();
   await withdrawn.getByText('/reports/ship', { exact: true }).waitFor();
-  assert.doesNotMatch(await withdrawn.innerText(), /redaction|publish/);
-  assert.equal(await withdrawn.locator('button:not(.draft-heading,.draft-collapse)').count(), 0);
+  await expect(withdrawn).not.toHaveText(/redaction|publish/, { useInnerText: true });
+  await expect(withdrawn.locator('button:not(.draft-heading,.draft-collapse)')).toHaveCount(0);
   console.log('✔ withdrawn rename retains the original subtree and references after changes and reload');
 
   await page.locator('.chat-link').getByText('How long should we keep archived requests?').click();
@@ -1980,19 +1981,19 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await longThread.nth(35).waitFor();
   const lastOwner = longThread.last();
   const lastChief = history.locator('article:not(.mine)').last();
-  assert.equal(await lastOwner.locator('code a').getAttribute('href'), '/ws/fab/intake/triage-box');
-  assert.equal(await lastOwner.locator('strong a').getAttribute('href'), '/notes?scope=inbox');
-  assert.equal(await lastChief.locator('code a').getAttribute('href'), '#note=inbox%2Fretention');
-  assert.deepEqual(await lastChief.locator('.chat-object').allTextContents(), ['/fab/intake/triage-box', 'inbox/retention']);
+  await expect(lastOwner.locator('code a')).toHaveAttribute('href', '/ws/fab/intake/triage-box');
+  await expect(lastOwner.locator('strong a')).toHaveAttribute('href', '/notes?scope=inbox');
+  await expect(lastChief.locator('code a')).toHaveAttribute('href', '#note=inbox%2Fretention');
+  await expect(lastChief.locator('.chat-object')).toHaveText(['/fab/intake/triage-box', 'inbox/retention']);
   await lastChief.locator('.chat-object [aria-label="DECISION"]').waitFor();
   const [branchIcon] = await lastChief.locator('.chat-object .icon').evaluateAll(icons => icons.map(icon => icon.outerHTML));
   const firstChief = history.locator('article:not(.mine)').first();
-  assert.deepEqual(await firstChief.locator('.chat-object').allTextContents(), ['/inbox/limits']);
-  assert.equal(await firstChief.locator('pre a, a a').count(), 0);
+  await expect(firstChief.locator('.chat-object')).toHaveText(['/inbox/limits']);
+  await expect(firstChief.locator('pre a, a a')).toHaveCount(0);
   await toggleRelated.click();
-  assert.equal(await toggleRelated.innerText(), 'Related · 1 outcome · 4 referenced');
-  assert.equal(await related.getByRole('link', {name:'DECISION /inbox/retention'}).count(), 1);
-  assert.equal(await related.locator('a:visible').last().textContent(), 'Turn 35');
+  await expect(toggleRelated).toHaveText('Related · 1 outcome · 4 referenced', { useInnerText: true });
+  await expect(related.getByRole('link', {name:'DECISION /inbox/retention'})).toHaveCount(1);
+  await expect(related.locator('a:visible').last()).toHaveText('Turn 35');
   await button('Latest ↓').click();
   await shot('inline-outcomes');
   await related.getByText('Mentions · 3').click();
@@ -2004,9 +2005,9 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await related.getByText('Mentions · 3').click();
   await related.getByText('Inspections · 1').click();
   const readsRow = related.locator('.row').filter({ has: page.getByRole('link', {name:'DECISION /inbox/archive'}) });
-  assert.equal(await readsRow.count(), 1);
+  await expect(readsRow).toHaveCount(1);
   await readsRow.getByText('+35 turns').click();
-  assert.equal(await readsRow.locator('a[href*="?turn="]').count(), 36);
+  await expect(readsRow.locator('a[href*="?turn="]')).toHaveCount(36);
   await readsRow.getByText('Turn 17', { exact: true }).click();
   await history.locator('.chat-source:focus').filter({ hasText: 'sample 17.' }).waitFor();
   console.log('✔ inline owner and chief paths; 36 turns grouped by outcome, mention and inspection');
@@ -2025,7 +2026,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await visit(`/conversations/${shipping.id}`);
   const actions = history.locator('.chat-action');
   await history.getByText('Worked through 40 tool calls').waitFor();
-  assert.equal(await actions.count(), 0);
+  await expect(actions).toHaveCount(0);
   await page.unroute(endpoint);
   const checkActions = async () => {
     await history.getByText('Read 32 notes, 1 note list · 4 other tool calls · 1 error').waitFor();
@@ -2040,10 +2041,10 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     ]);
     assert.deepEqual(await targets.locator('.icon').evaluateAll(icons => icons.map(icon => icon.outerHTML)),
       [branchIcon, branchIcon]);
-    assert.equal(await targets.first().locator('.note-mark').getAttribute('aria-label'), 'TASK');
-    assert.equal(await history.locator('.chat-detail').count(), 40);
-    assert.equal(await history.locator('.chat-detail.errored summary').textContent(), 'writeNote · Error');
-    assert.equal(await history.getByText('No result recorded').count(), 1);
+    await expect(targets.first().locator('.note-mark')).toHaveAttribute('aria-label', 'TASK');
+    await expect(history.locator('.chat-detail')).toHaveCount(40);
+    await expect(history.locator('.chat-detail.errored summary')).toHaveText('writeNote · Error');
+    await expect(history.getByText('No result recorded')).toHaveCount(1);
     assert.equal(await history.locator('.chat-detail').filter({ hasText: 'startWorkstream' }).locator('pre').last().textContent(),
       'started shipping/csv-2: Download CSV');
     assert(await history.evaluate(el => el.scrollWidth <= el.clientWidth));
@@ -2060,19 +2061,19 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await pendingCount(1);
   await history.getByText('Edit', { exact: true }).click();
   await unsaved.fill('Keep my unsaved rule');
-  assert.equal(await actions.last().locator('a').getAttribute('target'), '_blank');
+  await expect(actions.last().locator('a')).toHaveAttribute('target', '_blank');
   await actions.first().locator('a').click();
   await page.locator('dialog.reader .history').waitFor();
   await page.goBack();
   await page.locator('dialog.reader').waitFor({state:'hidden'});
-  assert.equal(await unsaved.inputValue(), 'Keep my unsaved rule');
+  await expect(unsaved).toHaveValue('Keep my unsaved rule');
   await reload();
   await search.fill('noted shipping');
   await page.getByText('No matches.', { exact: true }).waitFor();
   await include.check();
   await hits.getByText('Tool result').click();
   await focused('.chat-detail[open] #chat-match');
-  assert.equal(await history.locator('.chat-detail[open] summary').innerText(), 'writeNote');
+  await expect(history.locator('.chat-detail[open] summary')).toHaveText('writeNote', { useInnerText: true });
   console.log('✔ per-call actions, private prompt, reads vs lists, errors and draft; poll, reload, search and safe links');
 
   // An ordinary clarification remains a chat message. The chief callbacks
@@ -2111,11 +2112,11 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     await reload();
     const current = draftCard(csvTask.id);
     await current.locator('ins').getByText(/old header/).waitFor();
-    assert.equal(await current.count(), 1);
+    await expect(current).toHaveCount(1);
     await history.getByText(/Earlier draft .*shore\/csv ↓/).click();
-    assert.match(await current.locator('.markdown').innerText(), /Include archived rows[^]*No email/);
+    await expect(current.locator('.markdown')).toHaveText(/Include archived rows[^]*No email/, { useInnerText: true });
     const refund = draftCard(refunds.note.id);
-    assert.equal(await refund.locator('textarea').count(), 0);
+    await expect(refund.locator('textarea')).toHaveCount(0);
     await refund.getByText('Review TASK /shore/csv').click();
     await button('Accept').click();
     await history.locator('.draft-heading').getByText('Accepted', { exact: true }).waitFor();
@@ -2131,7 +2132,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     await recorded.getByText(/Ready to start/).waitFor();
     assert.equal((await noteAt(refunds.note.id)).kind, 'DECISION');
     assert.equal((await noteAt(refunds.note.id)).rev, 2);
-    assert.equal(await box.inputValue(), 'Do not replace');
+    await expect(box).toHaveValue('Do not replace');
     assert.deepEqual(messagesSent.splice(0), [clarification]);
     assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/shore%2Fcsv%2Frefunds/answer']);
     await reload();
@@ -2153,7 +2154,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     const intro = draftCard('book/intro/count');
     const color = draftCard('book/color');
     const field = color.getByLabel('Answer', { exact: true });
-    assert.equal(await intro.locator('textarea').count(), 0);
+    await expect(intro.locator('textarea')).toHaveCount(0);
     // A pending amendment of an existing TASK is not a prerequisite.
     await field.fill('Blue');
     await color.getByText('Collapse').click();
@@ -2162,23 +2163,23 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     await draftCard('book/paper').locator('.draft-heading').getByText('Accepted', { exact: true }).waitFor();
     await draftCard('book/intro').getByText('Dismiss').click();
     await draftCard('book/intro').getByText('Dismissed', { exact: true }).waitFor();
-    assert(await intro.getByText('Save answer', { exact: true }).isDisabled());
-    assert.equal(await field.inputValue(), 'Blue');
+    await expect(intro.getByText('Save answer', { exact: true })).toBeDisabled();
+    await expect(field).toHaveValue('Blue');
     const saveAnswer = color.getByText('Save answer', { exact: true });
-    assert(await saveAnswer.isEnabled());
+    await expect(saveAnswer).toBeEnabled();
     // As above: a one-shot route must not end interception mid-refresh.
     await page.route('**/proposals/accept', keepInterception);
     const refusal = await holdRequest('**/proposals/accept');
     await saveAnswer.click();
     const refused = await refusal.held;
     await color.getByText('Saving question and answer…').waitFor();
-    assert.equal(await history.getByText('Saving question and answer…').count(), 1);
-    assert(await intro.getByLabel('Answer', { exact: true }).isDisabled());
-    assert(await field.isDisabled());
+    await expect(history.getByText('Saving question and answer…')).toHaveCount(1);
+    await expect(intro.getByLabel('Answer', { exact: true })).toBeDisabled();
+    await expect(field).toBeDisabled();
     await refused.fulfill({ status: 409, json: { error: 'Question changed' } });
     await color.getByText(/Question changed/).waitFor();
     assert.deepEqual(otherWrites, []);
-    assert.equal(await field.inputValue(), 'Blue');
+    await expect(field).toHaveValue('Blue');
     // A click and context input in the same animation frame must compose.
     await color.evaluate(el => {
       el.querySelector('input[value="Include"]').click();
@@ -2193,7 +2194,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     const first = await acceptance.held;
     const savedQuestion = await first.fetch();
     await color.getByText(/Waiting for confirmation/).waitFor();
-    assert.equal(await color.locator('textarea').count(), 0);
+    await expect(color.locator('textarea')).toHaveCount(0);
     assert.deepEqual(otherWrites, []);
     const delivery = await holdRequest('**/notes/*/answer');
     await first.fulfill({ response: savedQuestion });
@@ -2204,11 +2205,11 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     assert.deepEqual(payload.expected, { rev: 1, createdAt: stored.createdAt });
     await route.fulfill({ status: 409, json: { error: 'Refresh this question' } });
     await color.getByText(/Refresh this question/).waitFor();
-    assert.equal(await field.inputValue(), 'Green instead');
-    assert.equal(await saveAnswer.count(), 0);
+    await expect(field).toHaveValue('Green instead');
+    await expect(saveAnswer).toHaveCount(0);
     await color.getByRole('button', { name: 'Answer', exact: true }).click();
     await color.locator('[data-answered="book/color"]').waitFor();
-    assert.match(await color.innerText(), /Green instead/);
+    await expect(color).toHaveText(/Green instead/, { useInnerText: true });
     assert.deepEqual((await (await page.request.get(drafts)).json()).map(p => p.state), ['pending', 'dismissed', 'pending', 'accepted', 'accepted']);
     assert.deepEqual(messagesSent, []);
     assert.deepEqual(otherWrites.splice(0), Array(2).fill(fab + '/v1/notes/book%2Fcolor/answer'));
@@ -2225,8 +2226,8 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     assert.equal(stale.status(), 409);
     await old.fulfill({ response: stale });
     await intro.locator('.need-warn').getByText('Keep it under three pages').waitFor();
-    assert(await saveIntro.isDisabled());
-    assert.equal(await intro.getByLabel('Answer', { exact: true }).inputValue(), '');
+    await expect(saveIntro).toBeDisabled();
+    await expect(intro.getByLabel('Answer', { exact: true })).toHaveValue('');
     assert.deepEqual(otherWrites, []);
     await intro.getByRole('radio', { name: 'Include' }).check();
     await saveIntro.click();
@@ -2252,7 +2253,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     await mention.waitFor();
     await page.locator('.chat-heading').getByText('idle').waitFor({ timeout: 15000 });
     await postJSON('/v1/notes', { ...q, text: 'Hard covers for all copies?' });
-    assert.equal(await history.locator('[data-question], .chat-document').count(), 0);
+    await expect(history.locator('[data-question], .chat-document')).toHaveCount(0);
     assert.equal((await (await page.request.get('/v1/notes/print%2Fbinding')).json()).note.kind, 'QUESTION');
     assert.deepEqual(otherWrites, []);
     await mention.click();
@@ -2263,7 +2264,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     await page.keyboard.press('Escape');
     await questionReader.waitFor({ state: 'hidden' });
     assert.equal(new URL(page.url()).pathname, '/conversations/' + conversation.id);
-    assert.equal(await history.locator('[data-question]').count(), 0);
+    await expect(history.locator('[data-question]')).toHaveCount(0);
     assert.deepEqual(messagesSent, []);
     assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/print%2Fbinding/answer']);
     console.log('✔ a mentioned question stays a link, answered in the reader without leaving the conversation');
@@ -2285,11 +2286,11 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     await postJSON(drafts, { turn: 1, version: initial.version, note: { ...wording, blocking: true } });
     const reviewUpdate = format.getByText('Review update ↑');
     await reviewUpdate.waitFor();
-    assert.equal(await later.count(), 0);
-    assert.equal(await format.getByText('Save answer', { exact: true }).count(), 0);
+    await expect(later).toHaveCount(0);
+    await expect(format.getByText('Save answer', { exact: true })).toHaveCount(0);
     await reference('edition/cover').click();
     await reference(wording.id).press('Enter');
-    assert.equal(await later.count(), 0);
+    await expect(later).toHaveCount(0);
     await reviewUpdate.click();
     await format.locator('.draft-heading:focus').waitFor();
     await format.getByText('Blocks this task until answered').waitFor();
@@ -2302,12 +2303,12 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     await format.locator('[data-answered]').waitFor();
     await reload();
     await format.locator('.answered-question').getByText('Exclude formatting?').waitFor();
-    assert.equal(await format.locator('.answer-quote').innerText(), 'Yes');
+    await expect(format.locator('.answer-quote')).toHaveText('Yes', { useInnerText: true });
     await postJSON('/v1/notes', { id: wording.id, kind: 'DECISION', text: 'Later policy change', by: 'USER' });
     await reload();
     await format.getByText(/Decision updated since/).waitFor();
-    assert.match(await format.innerText(), /Include formatting\?[^]*Exclude formatting\?[^]*Answered · r3[^]*Yes/);
-    assert.doesNotMatch(await format.innerText(), /Later policy change/);
+    await expect(format).toHaveText(/Include formatting\?[^]*Exclude formatting\?[^]*Answered · r3[^]*Yes/, { useInnerText: true });
+    await expect(format).not.toHaveText(/Later policy change/, { useInnerText: true });
     await page.setViewportSize({ width: 1280, height: 840 });
     assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/edition%2Fformat/answer']);
     console.log('✔ live blocking replacement needs its own review; reload pairs the exact answer and question, not a later policy');
@@ -2333,13 +2334,13 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
         await card.getByText(/You left during acceptance/).waitFor();
       }
       await card.locator('.need-warn').getByText(new RegExp(context)).waitFor();
-      assert.match(await card.locator('.need-warn').innerText(), /No/);
+      await expect(card.locator('.need-warn')).toHaveText(/No/, { useInnerText: true });
       await answer(card).waitFor();
-      assert(await answer(card).isDisabled());
-      assert.equal(await card.locator('input:checked').count(), 0);
+      await expect(answer(card)).toBeDisabled();
+      await expect(card.locator('input:checked')).toHaveCount(0);
       await card.getByRole('link', { name: /Accepted QUESTION/ }).click();
       await questionReader.getByText('Send answer').waitFor();
-      assert(await questionReader.getByText('Send answer').isDisabled());
+      await expect(questionReader.getByText('Send answer')).toBeDisabled();
       await page.keyboard.press('Escape');
       await questionReader.waitFor({ state: 'hidden' });
       assert.deepEqual(otherWrites, []);
@@ -2349,8 +2350,8 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     await index.getByLabel('Answer', { exact: true }).fill('Omit index this time.');
     await answer(index).click();
     await index.locator('[data-answered]').waitFor();
-    assert.equal(await index.locator('.need-warn').count(), 0);
-    assert.match(await index.locator('.answer-quote').innerText(), /No[^]*Omit index this time/);
+    await expect(index.locator('.need-warn')).toHaveCount(0);
+    await expect(index.locator('.answer-quote')).toHaveText(/No[^]*Omit index this time/, { useInnerText: true });
     assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/edition%2Findex/answer']);
     console.log('✔ lost acceptance and navigation retain the submitted choice without sending or defaulting');
 
@@ -2389,7 +2390,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     // Only now: ending interception can strand the refresh above.
     await page.unroute('**' + detailPath, holdDetail);
     await price.locator('.need-warn').getByText(/Ask before printing prices/).waitFor();
-    assert(await answer(price).isDisabled());
+    await expect(answer(price)).toBeDisabled();
     assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/edition%2Fprice/answer']);
     assert.deepEqual(messagesSent, []);
     console.log('✔ answer conflict refreshes the recorded revision without repeating the write');
@@ -2406,8 +2407,8 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     await submitted.fulfill({ status: 409, json: { error: 'Conflict' } });
     await page.goBack();
     await tax.getByText(/You left while this answer was sending/).waitFor();
-    assert.match(await tax.innerText(), /No[^]*Omit taxes too/);
-    assert(await answer(tax).isDisabled());
+    await expect(tax).toHaveText(/No[^]*Omit taxes too/, { useInnerText: true });
+    await expect(answer(tax)).toBeDisabled();
     assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/edition%2Ftax/answer']);
     console.log('✔ navigation after dispatch retains the unconfirmed answer without resubmitting');
   }
@@ -2447,16 +2448,16 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     };
     await record(card('a'));
     await field(card('a')).fill('No, skip A entirely.');
-    assert(await answer(card('a')).isDisabled());
+    await expect(answer(card('a'))).toBeDisabled();
     await card('a').getByRole('link', { name: /Accepted QUESTION/ }).click();
     await questionReader.getByText('Open scope').click();
     const inScope = page.locator('.need[data-note="proof/a"]');
-    assert.equal(await field(inScope).inputValue(), 'No, skip A entirely.');
-    assert(await inScope.getByText('Send answer').isDisabled());
-    assert.equal(await inScope.locator('input:checked').count(), 0);
+    await expect(field(inScope)).toHaveValue('No, skip A entirely.');
+    await expect(inScope.getByText('Send answer')).toBeDisabled();
+    await expect(inScope.locator('input:checked')).toHaveCount(0);
     await page.goBack();
     await questionReader.getByText('Send answer').waitFor();
-    assert(await questionReader.getByText('Send answer').isDisabled());
+    await expect(questionReader.getByText('Send answer')).toBeDisabled();
     await page.keyboard.press('Escape');
     await questionReader.waitFor({ state: 'hidden' });
     assert.deepEqual(otherWrites, []);
@@ -2472,11 +2473,11 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     assert.equal(submitted.request().postDataJSON().answer, 'No\n\nKeep legacy behavior');
     await switchThread();
     await submitted.fulfill({ status: 409, json: { error: 'Conflict' } });
-    assert.doesNotMatch(await history.innerText(), /Keep legacy behavior/);
+    await expect(history).not.toHaveText(/Keep legacy behavior/, { useInnerText: true });
     await page.goBack();
     await answer(legacy).waitFor();
-    assert.match(await legacy.innerText(), /You left while this answer was sending[^]*No[^]*Keep legacy behavior/);
-    assert(await answer(legacy).isDisabled());
+    await expect(legacy).toHaveText(/You left while this answer was sending[^]*No[^]*Keep legacy behavior/, { useInnerText: true });
+    await expect(answer(legacy)).toBeDisabled();
     assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/proof%2Flegacy/answer']);
     console.log('✔ sidebar switch parks the submitted choice in its thread, without retrying after 409');
 
@@ -2491,7 +2492,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
       await accept.abort('failed');
       await answer(el).waitFor();
       await el.getByText(/Your answer was not sent/).waitFor();
-      assert.equal(await el.locator('[data-answered]').count(), 0);
+      await expect(el.locator('[data-answered]')).toHaveCount(0);
       assert.deepEqual(otherWrites, []);
       await el.getByRole('link', { name: /Accepted QUESTION/ }).click();
       await no(questionReader).check();
@@ -2501,10 +2502,10 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
       await page.keyboard.press('Escape');
       await el.locator('[data-answered]').waitFor();
       const checkRecovery = async () => {
-        assert.match(await el.locator('.answer-quote').innerText(), /No[^]*B exception/);
-        if (id === 'b') assert.equal(await el.locator('.need-warn').count(), 0);
-        else assert.match(await el.locator('.need-warn').innerText(), /Different unsent text/);
-        assert.doesNotMatch(await el.innerText(), /answering again|retry/i);
+        await expect(el.locator('.answer-quote')).toHaveText(/No[^]*B exception/, { useInnerText: true });
+        if (id === 'b') await expect(el.locator('.need-warn')).toHaveCount(0);
+        else await expect(el.locator('.need-warn')).toHaveText(/Different unsent text/, { useInnerText: true });
+        await expect(el).not.toHaveText(/answering again|retry/i, { useInnerText: true });
       };
       await checkRecovery();
       await switchThread();
@@ -2527,14 +2528,14 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     await reload();
     const quote = design.locator('.answered-question');
     await quote.getByText(image.text).waitFor();
-    assert.match(await quote.innerText(), /blue version/);
-    assert.equal(await quote.locator('img').getAttribute('src'), src);
-    assert.equal(await design.locator('img[alt="red version"]').count(), 1);
-    assert.equal(await design.locator('.answer-quote').innerText(), 'Yes');
+    await expect(quote).toHaveText(/blue version/, { useInnerText: true });
+    await expect(quote.locator('img')).toHaveAttribute('src', src);
+    await expect(design.locator('img[alt="red version"]')).toHaveCount(1);
+    await expect(design.locator('.answer-quote')).toHaveText('Yes', { useInnerText: true });
     await postJSON('/v1/notes', { id: image.id, kind: 'DECISION', by: 'USER', text: 'Later design', uploads: [await background('green')] });
     await reload();
     await design.getByText(/Decision updated since/).waitFor();
-    assert.equal(await quote.locator('img').getAttribute('src'), src);
+    await expect(quote.locator('img')).toHaveAttribute('src', src);
     assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/proof%2Fimage/answer']);
     assert.deepEqual(messagesSent, []);
     console.log('✔ historical Yes quotes blue after an attachment-only revision, not original red or later green');
@@ -2543,10 +2544,10 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     await visit('/notes?scope=proof%2Ffresh');
     const freshCard = page.locator('.need[data-note="proof/fresh"]');
     const recommended = freshCard.getByRole('radio', { name: /Yes/ });
-    assert(await recommended.isChecked());
+    await expect(recommended).toBeChecked();
     await field(freshCard).fill('At the very end');
-    assert(await recommended.isChecked());
-    assert(await freshCard.getByText('Send answer').isEnabled());
+    await expect(recommended).toBeChecked();
+    await expect(freshCard.getByText('Send answer')).toBeEnabled();
     assert.deepEqual(otherWrites, []);
     console.log('✔ fresh Notes cards retain their recommended default while adding context');
   }
@@ -2656,7 +2657,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   });
   await button('Back to results').click();
   await focused('#chat-result');
-  assert.equal(await search.inputValue(), 'end of export');
+  await expect(search).toHaveValue('end of export');
   await page.unroute(searchPath);
 
   // The result was captured with two receipts immediately after the input.
@@ -2673,7 +2674,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await search.fill(repeated);
   await hits.click();
   await focused('.mine #chat-match');
-  assert.equal(await history.locator('article:has(#chat-match) strong').innerText(), 'You · #2 · Confirmed');
+  await expect(history.locator('article:has(#chat-match) strong')).toHaveText('You · #2 · Confirmed', { useInnerText: true });
   threads.pop();
   console.log('✔ search follows a queued message past a new step and an identical uncertain send');
 
@@ -2704,17 +2705,17 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   threads.unshift(review);
   await visit('/conversations/review');
   await history.getByRole('heading', { name: 'Ready for staging' }).waitFor();
-  assert.equal(await history.locator('.mine p strong').textContent(), 'migration rehearsal');
-  assert.equal(await history.locator('em').textContent(), 'old');
-  assert.equal(await history.locator('li').count(), 2);
-  assert.equal(await history.locator('li code').textContent(), 'order_id');
-  assert.equal(await history.locator('tbody tr').count(), 3);
-  assert.equal(await history.locator('a').getAttribute('href'), 'https://example.org/orders');
+  await expect(history.locator('.mine p strong')).toHaveText('migration rehearsal');
+  await expect(history.locator('em')).toHaveText('old');
+  await expect(history.locator('li')).toHaveCount(2);
+  await expect(history.locator('li code')).toHaveText('order_id');
+  await expect(history.locator('tbody tr')).toHaveCount(3);
+  await expect(history.locator('a')).toHaveAttribute('href', 'https://example.org/orders');
   assert.equal((await history.locator('pre code').textContent()).trim(), 'SELECT COUNT(*) FROM orders;');
   const activity = history.locator('.chat-activity > summary');
   const summary = 'Worked through 31 tool calls · 4 errors';
-  assert.deepEqual(await history.locator('summary:visible').allInnerTexts(), [summary]);
-  assert.deepEqual(await history.locator('.chat-message > strong').allInnerTexts(), ['You', 'Chief']);
+  await expect(history.locator('summary:visible')).toHaveText([summary], { useInnerText: true });
+  await expect(history.locator('.chat-message > strong')).toHaveText(['You', 'Chief'], { useInnerText: true });
   await history.evaluate(el => { el.scrollTop = 0; });
   const mixed = history.locator('.chat-message:not(.mine) .markdown');
   for (const [size, width, height] of [['desktop', 1280, 1040], ['mobile', 375, 812]]) {
@@ -2748,8 +2749,8 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await page.keyboard.press('Tab');
   await page.keyboard.press('Enter');
   const failure = history.locator('.chat-detail.errored').first();
-  assert.deepEqual(await failure.locator('pre').allTextContents(), [JSON.stringify(call(0).arguments), output(0).text]);
-  assert.equal(await failure.locator('strong').count(), 0);
+  await expect(failure.locator('pre')).toHaveText([JSON.stringify(call(0).arguments), output(0).text]);
+  await expect(failure.locator('strong')).toHaveCount(0);
   await shot('review-expanded');
   await page.emulateMedia({ colorScheme: 'light' });
   await page.waitForSelector('html[data-variant="light"]');
@@ -2762,18 +2763,18 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   );
   review.conversation.state = 'running';
   await button('Interrupt').waitFor();
-  assert.deepEqual(await activity.allInnerTexts(), [summary, 'Worked through 1 tool call', 'Worked through 1 tool call']);
-  assert.equal(await history.getByText('No result recorded').count(), 2);
+  await expect(activity).toHaveText([summary, 'Worked through 1 tool call', 'Worked through 1 tool call'], { useInnerText: true });
+  await expect(history.getByText('No result recorded')).toHaveCount(2);
   review.messages.push({ role: 'USER', blocks: [output(1), output(0)] });
   await history.getByText('Worked through 1 tool call · 1 error').waitFor();
   assert.deepEqual(await history.locator('.chat-message:last-child > .prose, .chat-message:last-child > details > summary').allInnerTexts(),
     ['Worked through 1 tool call · 1 error', 'Checking again.', 'Worked through 1 tool call']);
-  assert.equal(await history.getByText('No result recorded').count(), 0);
-  assert.equal(await activity.first().innerText(), summary);
-  assert.equal(await history.locator('details[open]').count(), 3);
+  await expect(history.getByText('No result recorded')).toHaveCount(0);
+  await expect(activity.first()).toHaveText(summary, { useInnerText: true });
+  await expect(history.locator('details[open]')).toHaveCount(3);
   assert(await failure.locator('summary').evaluate(el => el === document.activeElement));
   assert.equal(await history.evaluate(el => el.scrollTop), 0);
-  assert.equal(await failure.locator('pre').count(), 2);
+  await expect(failure.locator('pre')).toHaveCount(2);
   console.log('✔ 31 calls across steps, paired errors, keyboard, focus, poll, prose boundaries and reused IDs');
 
   const remote = [];
@@ -2797,11 +2798,11 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   }));
   assert(await history.evaluate(el => el.scrollWidth <= el.clientWidth));
   await page.setViewportSize({ width: 1280, height: 840 });
-  assert.equal(await history.locator('p code').innerText(), 'echo "a   b"');
+  await expect(history.locator('p code')).toHaveText('echo "a   b"', { useInnerText: true });
   assert.deepEqual((await history.locator('.prose').allInnerTexts()).slice(-2), ['[INFO]: completed', '<!-- use a heading -->']);
-  assert.equal(await history.locator('img, b').count(), 0);
-  assert.equal(await history.locator('a').count(), 1);
-  assert.match(await history.innerText(), /diagram/);
+  await expect(history.locator('img, b')).toHaveCount(0);
+  await expect(history.locator('a')).toHaveCount(1);
+  await expect(history).toHaveText(/diagram/, { useInnerText: true });
   assert.deepEqual(remote, []);
   await page.unroute('https://example.org/**');
   console.log('✔ Markdown in both roles, numbering, code spacing, table, literal fallback and no raw HTML, unsafe links or image requests');
@@ -2819,13 +2820,13 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   ].join(' ')));
   await reload();
   const reply = history.locator('p').filter({ hasText: 'Final report' });
-  assert.equal(await reply.innerText(), 'Final report Other Relative Wrong file Traversal Empty segment Branch');
-  assert.deepEqual(await reply.locator('a').allTextContents(), ['Final report']);
+  await expect(reply).toHaveText('Final report Other Relative Wrong file Traversal Empty segment Branch', { useInnerText: true });
+  await expect(reply.locator('a')).toHaveText(['Final report']);
   const popup = page.waitForEvent('popup');
   await reply.getByRole('link', { name: 'Final report' }).click();
   const reportTab = await popup;
   await reportTab.waitForURL(reportURL);
-  assert.equal(await reportTab.locator('h1').innerText(), 'Order totals verified');
+  await expect(reportTab.locator('h1')).toHaveText('Order totals verified', { useInnerText: true });
   await reportTab.close();
   console.log('✔ saved Markdown opens the nested final report alone, not arbitrary relative paths');
 
@@ -2839,9 +2840,9 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   const checkReport = async () => {
     await button('Interrupt').waitFor();
     const report = history.locator('.chat-message:not(.mine) .prose').last();
-    assert.equal(await report.locator('h2').count(), batches.length);
-    assert.equal(await report.locator('p strong').last().innerText(), '659 orders');
-    assert.equal(await report.locator('li code').last().innerText(), 'order_id');
+    await expect(report.locator('h2')).toHaveCount(batches.length);
+    await expect(report.locator('p strong').last()).toHaveText('659 orders', { useInnerText: true });
+    await expect(report.locator('li code').last()).toHaveText('order_id', { useInnerText: true });
     assert(await box.isEditable());
   };
   await reload();
@@ -2869,13 +2870,13 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await preview.getByText('The **longest').waitFor();
   await preview.getByText('Reasoning').click();
   await update(partial);
-  assert.equal(await preview.locator('p strong').innerText(), 'longest test');
-  assert.equal(await preview.locator('p code').innerText(), '12 seconds');
+  await expect(preview.locator('p strong')).toHaveText('longest test', { useInnerText: true });
+  await expect(preview.locator('p code')).toHaveText('12 seconds', { useInnerText: true });
   await preview.getByText(thought.text).waitFor();
   await preview.getByText('2 tool calls', { exact: true }).waitFor();
-  assert.deepEqual(await history.locator('.chat-message > strong:visible').allInnerTexts(), ['You', 'Chief']);
-  assert.doesNotMatch(await history.innerText(), /live preview/i);
-  assert.deepEqual(await preview.locator('summary').allTextContents(), ['Reasoning']);
+  await expect(history.locator('.chat-message > strong:visible')).toHaveText(['You', 'Chief'], { useInnerText: true });
+  await expect(history).not.toHaveText(/live preview/i, { useInnerText: true });
+  await expect(preview.locator('summary')).toHaveText(['Reasoning']);
   await shot('reply-light');
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.waitForSelector('html[data-variant="dark"]');
@@ -2895,18 +2896,18 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   assert.deepEqual(await history.locator('.prose').allTextContents(), [
     b.conversation.title, 'Checking the test timings.', 'The longest test takes 12 seconds. Confirmed.', 'Another step.',
   ]);
-  assert.equal(await history.locator('p strong').innerText(), 'longest test');
+  await expect(history.locator('p strong')).toHaveText('longest test', { useInnerText: true });
   await history.getByText('Reasoning').click();
   await history.getByText(thought.text).waitFor();
-  assert.deepEqual(await activity.allInnerTexts(), ['Worked through 2 tool calls']);
+  await expect(activity).toHaveText(['Worked through 2 tool calls'], { useInnerText: true });
   await activity.click();
   await history.getByText('query', { exact: true }).first().click();
   await history.getByText(output(1).text).waitFor();
-  assert.doesNotMatch(await history.innerText(), /Stale/);
+  await expect(history).not.toHaveText(/Stale/, { useInnerText: true });
   await link('a-1').click();
   await history.getByText(/Use CSV/).waitFor();
   await update('Wrong thread');
-  assert.doesNotMatch(await history.innerText(), /Wrong thread|Another step/);
+  await expect(history).not.toHaveText(/Wrong thread|Another step/, { useInnerText: true });
   b.messages.splice(2);
   console.log('✔ partial Markdown, reasoning, disconnect, saved prose and grouped calls without duplicates, navigation');
 
@@ -2919,17 +2920,17 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await box.fill('Draft B');
   await page.goBack({ waitUntil: 'commit' });
   await page.waitForFunction(() => window.restored);
-  assert.equal(await box.inputValue(), 'Draft A');
+  await expect(box).toHaveValue('Draft A');
   await box.fill('Edit A');
   await link('b_2').click();
   await history.getByText(/slow test/).waitFor();
-  assert.equal(await box.inputValue(), 'Draft B');
+  await expect(box).toHaveValue('Draft B');
   await reload();
-  assert.equal(await box.inputValue(), 'Draft B');
+  await expect(box).toHaveValue('Draft B');
   await box.fill('');
   await link('a-1').click();
   await history.getByText(/Use CSV/).waitFor();
-  assert.equal(await box.inputValue(), 'Edit A');
+  await expect(box).toHaveValue('Edit A');
   await box.fill('');
   console.log('✔ cross-document Back preserves both drafts in memory and storage');
 
@@ -2938,13 +2939,13 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await dot.waitFor();
   // Let the initial index read finish before EventSource opens.
   const openFeed = Promise.withResolvers();
-  await page.route('**/v1/events', async route => { await openFeed.promise; await route.continue(); });
+  await page.route('**/v1/events?*', async route => { await openFeed.promise; await route.continue(); });
   reads.length = 0;
   await reload();
   await dot.waitFor();
   openFeed.resolve();
   await page.locator('.live.up').waitFor();
-  await page.unroute('**/v1/events');
+  await page.unroute('**/v1/events?*');
   assert.deepEqual(reads, [undefined], 'one startup summary request');
   const states = threads.map(t => t.conversation.state);
   threads.forEach(t => { t.conversation.state = 'idle'; });
@@ -2981,7 +2982,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     assert((await box.inputValue()).includes(`${kind} /atlas/export`));
     await box.fill(`My ${kind} draft`);
     await reload();
-    assert.equal(await box.inputValue(), `My ${kind} draft`);
+    await expect(box).toHaveValue(`My ${kind} draft`);
   }
   await page.locator('nav [href="/conversations"]').click();
   await page.waitForFunction(() => document.querySelector('.chat-composer textarea')?.value === 'Unrelated new draft');
@@ -3006,8 +3007,8 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await reload();
   await trigger.filter({ hasText: /Claude Opus 4.6.*OpenRouter.*High/ }).waitFor();
   await trigger.click();
-  assert.equal(await picker.inputValue(), '');
-  assert.equal(await effort.inputValue(), 'high');
+  await expect(picker).toHaveValue('');
+  await expect(effort).toHaveValue('high');
   await box.click();
   await picker.waitFor({ state: 'hidden' });
   assert.deepEqual(writes, []);
@@ -3021,15 +3022,15 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   const primary = async name => {
     const action = button(name);
     await action.waitFor();
-    assert(await action.isEnabled());
-    assert.equal(await page.locator('.chat-box button').count(), 1);
+    await expect(action).toBeEnabled();
+    await expect(page.locator('.chat-box button')).toHaveCount(1);
     assert(await action.evaluate(el => el.matches('.chat-composer .btn-primary')));
-    assert.equal(await button('Pause').count(), 0);
+    await expect(button('Pause')).toHaveCount(0);
     return action;
   };
   const blankAction = async name => {
     const action = await primary(name);
-    assert.equal(await action.getAttribute('type'), 'button');
+    await expect(action).toHaveAttribute('type', 'button');
     await box.press('Control+Enter');
     await box.fill('  \n');
     await box.press('Control+Enter');
@@ -3037,13 +3038,13 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
     await action.press('Control+Enter');
     await box.fill('One more thing');
     await primary('Send');
-    assert.equal(await action.count(), 0);
+    await expect(action).toHaveCount(0);
     await box.clear();
     return primary(name);
   };
   const interrupt = await blankAction('Interrupt');
-  assert.equal(await interrupt.getAttribute('title'), 'Interrupt');
-  assert.equal(await interrupt.getAttribute('aria-label'), 'Interrupt');
+  await expect(interrupt).toHaveAttribute('title', 'Interrupt');
+  await expect(interrupt).toHaveAttribute('aria-label', 'Interrupt');
   assert(await interrupt.evaluate(el => el.offsetWidth === el.offsetHeight && !!el.querySelector('svg')));
   assert.equal(writes.length, 1);
   const followup = 'Check the staging plan.';
@@ -3063,14 +3064,14 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await resume.click();
   await primary('Interrupt');
   await history.getByText('You · #2 · Confirmed').waitFor();
-  assert(await history.getByText('You · #1 · Interrupted').isVisible());
+  await expect(history.getByText('You · #1 · Interrupted')).toBeVisible();
   assert.deepEqual(writes.slice(1), [
     { id: 'new-42', action: 'messages', body: { text: followup } },
     { id: 'new-42', action: 'pause', body: {} },
     { id: 'new-42', action: 'messages', body: { text: 'Start with rollback options.', pausedTurn: 1 } },
     { id: 'new-42', action: 'resume', body: {} },
   ]);
-  assert.equal(await box.inputValue(), '');
+  await expect(box).toHaveValue('');
   await link('a-1').click();
   await history.getByText(/Use CSV/).waitFor();
   const checkBlocks = async () => {
@@ -3079,7 +3080,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
       a.conversation.title, 'Worked through 1 tool call', 'Reasoning', 'brief', answer, 'Reasoning', question,
     ]);
     assert(!(await history.innerHTML()).includes(signature));
-    assert.equal(await history.locator('details[open]').count(), 0);
+    await expect(history.locator('details[open]')).toHaveCount(0);
   };
   const reasoningLabels = history.getByText('Reasoning', { exact: true });
   await checkBlocks();
@@ -3100,35 +3101,35 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await reasoningLabels.last().click();
   const longBlock = history.locator('pre').filter({ hasText: 'End of comparison.' });
   await longBlock.waitFor();
-  assert.equal(await longBlock.textContent(), longReasoning);
+  await expect(longBlock).toHaveText(longReasoning);
   assert(await longBlock.evaluate(el => {
     el.scrollTop = el.scrollHeight;
     return el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
   }));
-  assert.equal(await history.locator('pre').filter({ hasText: 'END OF EXPORT' }).textContent(), result);
+  await expect(history.locator('pre').filter({ hasText: 'END OF EXPORT' })).toHaveText(result);
   await box.fill('Include totals');
   await link('b_2').click();
   await history.getByText(/slow test/).waitFor();
-  assert.equal(await box.inputValue(), '');
+  await expect(box).toHaveValue('');
   await box.fill('Only integration tests');
   await reload();
-  assert.equal(await box.inputValue(), 'Only integration tests');
+  await expect(box).toHaveValue('Only integration tests');
   await history.getByText('Checking the test timings.').waitFor();
-  assert.equal(await reasoningLabels.count(), 0);
+  await expect(reasoningLabels).toHaveCount(0);
   assert(!(await history.innerText()).includes('CSV'));
   console.log('✔ ordered reasoning, full text after reload, no signatures or placeholders');
   await page.setViewportSize({ width: 375, height: 812 });
   await shot('mobile');
   await link('a-1').click();
   await history.getByText(/Use CSV/).waitFor();
-  assert.equal(await box.inputValue(), 'Include totals');
+  await expect(box).toHaveValue('Include totals');
   await page.setViewportSize({ width: 1280, height: 840 });
   console.log('✔ model, create, pause/resume without send, full tool blocks, isolated threads and reload');
 
   reject = true;
   await send.click();
   await page.getByText('Chief is already busy').waitFor();
-  assert.equal(await box.inputValue(), 'Include totals');
+  await expect(box).toHaveValue('Include totals');
   reject = false;
   hold = Promise.withResolvers();
   await send.click();
@@ -3137,7 +3138,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await history.getByText(/slow test/).waitFor();
   hold.resolve();
   await link('a-1').getByText('running', { exact: true }).waitFor();
-  assert.equal(await box.inputValue(), 'Only integration tests');
+  await expect(box).toHaveValue('Only integration tests');
   assert(!(await history.innerText()).includes('totals'));
   assert.deepEqual(writes.at(-1), { id: 'a-1', action: 'messages', body: { text: 'Include totals' } });
   a.conversation.state = 'interrupted';
@@ -3148,7 +3149,7 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await page.getByText(/Turn interrupted/).waitFor();
   await history.getByText('Include totals', { exact: true }).waitFor();
   await history.getByText(/Delivery uncertain/).waitFor();
-  assert.equal(await box.inputValue(), '');
+  await expect(box).toHaveValue('');
   await box.fill('Check progress first');
   lose = true;
   await send.click();
@@ -3156,22 +3157,22 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   lose = false;
   await history.getByText('Check progress first').waitFor();
   await primary('Send');
-  assert.equal(await button('Interrupt').count(), 0);
+  await expect(button('Interrupt')).toHaveCount(0);
   a.conversation.state = 'idle';
   await reload();
   await page.getByText(/Outcome unknown/).waitFor();
-  assert.equal(await box.inputValue(), 'Check progress first');
+  await expect(box).toHaveValue('Check progress first');
   offline = true;
   await page.getByText(/Showing last update/).waitFor();
-  assert(await send.isDisabled());
+  await expect(send).toBeDisabled();
   offline = false;
   a.conversation.state = 'failed';
   a.error = 'stream error: stream ID 39; INTERNAL_ERROR; received from peer\n<provider> connection reset';
   const retry = button('Retry');
   const raw = page.locator('.chat-progress .chat-warning');
   await retry.waitFor();
-  assert.equal(await raw.textContent(), a.error);
-  assert.equal(await box.inputValue(), 'Check progress first');
+  await expect(raw).toHaveText(a.error);
+  await expect(box).toHaveValue('Check progress first');
   assert.equal(writes.length, 8);
   hold = Promise.withResolvers();
   const failedAt = a.conversation.updatedAt;
@@ -3182,13 +3183,13 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   assert(await retry.isDisabled() && await send.isDisabled());
   hold.resolve();
   await page.getByText(/Chief is working/).waitFor();
-  assert.equal(await retry.count(), 0);
-  assert.equal(await raw.count(), 0);
+  await expect(retry).toHaveCount(0);
+  await expect(raw).toHaveCount(0);
   a.conversation.state = 'idle';
   a.messages.push(msg('ASSISTANT', 'The export includes totals.'));
   await history.getByText('The export includes totals.').waitFor();
-  assert.equal(await box.inputValue(), 'Check progress first');
-  assert.equal(await retry.count(), 0);
+  await expect(box).toHaveValue('Check progress first');
+  await expect(retry).toHaveCount(0);
   console.log('✔ interrupted, uncertain delivery, reconnect, raw failure and retry without sending the draft');
 
   // Don't move a reader inspecting earlier tool results. Latest opts back in.
@@ -3264,19 +3265,19 @@ test('conversation handlers and HTTP edge cases', async ({ browser, fab, screens
   await send.click();
   await started;
   await visit('/conversations/a-1');
-  assert.equal(await box.inputValue(), 'Slow send');
+  await expect(box).toHaveValue('Slow send');
   await box.fill('Unsent after submit');
   await page.evaluate(() => window.addEventListener('pageshow', e => { window.restored = e.persisted; }));
   hold.resolve();
   await page.goBack({ waitUntil: 'commit' });
   await page.waitForFunction(() => location.search === '?first');
   await history.getByText('Slow send').waitFor();
-  assert.equal(await box.inputValue(), 'Unsent after submit');
+  await expect(box).toHaveValue('Unsent after submit');
   await page.goForward({ waitUntil: 'commit' });
   await page.waitForFunction(() => window.restored);
-  assert.equal(await box.inputValue(), 'Unsent after submit');
+  await expect(box).toHaveValue('Unsent after submit');
   await reload();
-  assert.equal(await box.inputValue(), 'Unsent after submit');
+  await expect(box).toHaveValue('Unsent after submit');
   assert.equal(writes.length, 10);
   console.log('✔ delayed receipt preserves the next draft across Back, Forward and reload');
   assert.deepEqual(errors, []);
@@ -3373,8 +3374,8 @@ async function liveTabs(browser, fab) {
     assert.equal(replies.size, 1);
 
     const history = tab.locator('.chat-history');
-    assert.deepEqual(await history.locator('.chat-message > strong:visible').allInnerTexts(), ['You', 'Chief']);
-    assert.match(await history.locator('.chat-preview').innerText(), /^Chief\s+Preview 6$/);
+    await expect(history.locator('.chat-message > strong:visible')).toHaveText(['You', 'Chief'], { useInnerText: true });
+    await expect(history.locator('.chat-preview')).toHaveText(/^Chief\s+Preview 6$/, { useInnerText: true });
     delay = true;
     for (const terminal of [false, true]) {
       // Markdown folds soft breaks, so use a list for a tall reply.
@@ -3446,7 +3447,7 @@ async function liveTabs(browser, fab) {
     assert.equal(feeds.size, 1);
     assert.equal(replies.size, 0);
     const [feed] = feeds;
-    assert.equal(feed.req.url, `/v1/events?ws=${encodeURIComponent(workstream.id)}`);
+    assert(feed.req.url.startsWith(`/v1/events?ws=${encodeURIComponent(workstream.id)}&`), feed.req.url);
     workstream.title = 'Updated while visible';
     feed.write('event: transition\ndata: {}\n\n');
     await heading(workstream.title);
@@ -3461,29 +3462,29 @@ async function liveTabs(browser, fab) {
     await live.press('Enter');
     await rows.last().waitFor();
     assert.deepEqual(await rows.evaluateAll(as => as.map(a => a.pathname)), ['/conversations/stream', '/ws/other/path']);
-    assert.equal(await rows.first().locator('.event-icon.tone-green').count(), 1);
-    assert.equal(await rows.last().locator('.event-icon.tone-purple').count(), 1);
-    assert.equal(await notice.count(), 0);
+    await expect(rows.first().locator('.event-icon.tone-green')).toHaveCount(1);
+    await expect(rows.last().locator('.event-icon.tone-purple')).toHaveCount(1);
+    await expect(notice).toHaveCount(0);
     await tab.keyboard.press('Tab');
     assert(await rows.first().evaluate(a => a === document.activeElement));
     await tab.keyboard.press('Escape');
     assert(await live.evaluate(b => b === document.activeElement));
     activity.unshift({ ...activity[0], key: 'stream:2', at: new Date().toISOString(), state: 'failed' });
     await notice.waitFor();
-    assert.match(await notice.innerText(), /Turn failed/);
+    await expect(notice).toHaveText(/Turn failed/, { useInnerText: true });
     assert.equal(await notice.locator('.icon').evaluate(icon => getComputedStyle(icon).color),
       await rows.first().locator('.event-icon.tone-red').evaluate(icon => getComputedStyle(icon).color));
-    assert.equal(await notice.getAttribute('href'), '/conversations/stream');
+    await expect(notice).toHaveAttribute('href', '/conversations/stream');
     assert(await live.evaluate(b => b === document.activeElement));
     await tab.keyboard.press('Shift+Tab');
     activity.unshift({ ...activity[2], key: 'step:2', at: new Date().toISOString(), from: 'gate', to: 'deliver' });
     await rows.nth(3).waitFor({ state: 'attached' });
     assert(await notice.evaluate(a => a === document.activeElement));
-    assert.equal(await notice.getAttribute('href'), '/conversations/stream');
+    await expect(notice).toHaveAttribute('href', '/conversations/stream');
     await tab.keyboard.press('Tab');
     await notice.waitFor({ state: 'detached', timeout: 9000 });
     await live.click();
-    assert.equal(await rows.count(), 4);
+    await expect(rows).toHaveCount(4);
     assert(await rows.first().evaluate(a => a.getBoundingClientRect().right <= innerWidth));
     await rows.last().click();
     await tab.waitForURL('**/ws/other/path');

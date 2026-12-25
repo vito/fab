@@ -4,7 +4,7 @@ import { test } from '../fixtures.mjs';
 
 // The parked stack is seeded by fab-dev/testdata/delivery_test.go, in the
 // format saved before workstreams had stages.
-test.use({ demo: { settle: '4s', seed: 'delivery', manual: true } });
+test.use({ demo: { held: true, seed: 'delivery', manual: true } });
 
 const labels = page => page.locator('.step-label');
 const stage = (scope, name) => scope.locator('.stage-choice', { hasText: name }).locator('input');
@@ -28,7 +28,7 @@ async function openEditor(page) {
   return page.locator('#stages-editor');
 }
 
-test('a parked review ends from Needs you, with its findings and PRs kept', async ({ browser, fab, screens }) => {
+test('a parked review ends from Needs you, with its findings and PRs kept', async ({ browser, fab, clock, screens }) => {
   const page = await browser.newPage({ baseURL: fab, viewport: { width: 1320, height: 900 } });
   page.setDefaultTimeout(8000);
   const before = await detail(page, 'dang/restack');
@@ -56,10 +56,11 @@ test('a parked review ends from Needs you, with its findings and PRs kept', asyn
   await editor.getByRole('button', { name: 'Save and finish' }).click();
 
   await page.locator('.page-title-row .pill', { hasText: 'Done' }).waitFor();
-  assert.equal(await editor.count(), 0);
+  await expect(editor).toHaveCount(0);
   await expect(labels(page)).toHaveText(['Intake', 'Build', 'Done']);
-  assert.equal(await page.locator('.rail [data-q]').count(), 0);
+  await expect(page.locator('.rail [data-q]')).toHaveCount(0);
   await page.locator('.rounds .round').getByText('INCOMPLETE · no verdict').waitFor();
+  await clock.settle('dang/restack'); // its reporter
   await page.getByText('Show final report').waitFor();
   const after = await detail(page, 'dang/restack');
   assert.deepEqual(after.state.incomplete[0].review, before.state.incomplete[0].review);
@@ -70,11 +71,11 @@ test('a parked review ends from Needs you, with its findings and PRs kept', asyn
   // A late tick, with the editor gone from the menu.
   await page.request.post('/v1/workstreams/dang%2Frestack/tick', { data: {} });
   await page.getByRole('button', { name: 'more' }).click();
-  assert.equal(await page.locator('#edit-stages').count(), 0);
+  await expect(page.locator('#edit-stages')).toHaveCount(0);
   assert.equal((await detail(page, 'dang/restack')).workstream.phase, 'done');
 });
 
-test('stages at Start, and turned off while the builder works', async ({ browser, fab, screens }) => {
+test('stages at Start, and turned off while the builder works', async ({ browser, fab, clock, screens }) => {
   const page = await browser.newPage({ baseURL: fab, viewport: { width: 1320, height: 960 } });
   page.setDefaultTimeout(12000);
   await page.goto('/');
@@ -117,7 +118,9 @@ test('stages at Start, and turned off while the builder works', async ({ browser
   await page.goto('/');
   await page.locator(`[data-card="${ws}"] .floor-route`, { hasText: 'Build' }).waitFor();
   await page.goto(`/ws/${ws}`);
+  await clock.settle(ws);
   await page.locator('.page-title-row').getByText('Not reviewed').waitFor();
+  await clock.settle(ws); // its reporter
   await page.getByText('Show final report').waitFor();
   const done = await detail(page, ws);
   assert.equal(done.agents.filter(a => a.role === 'gate').length, 0);
@@ -125,12 +128,13 @@ test('stages at Start, and turned off while the builder works', async ({ browser
   await shots(page, screens, 'unreviewed');
 });
 
-test('a running review stops, and Gate alone reviews an existing PR', async ({ browser, fab, screens }) => {
+test('a running review stops, and Gate alone reviews an existing PR', async ({ browser, fab, clock, screens }) => {
   const page = await browser.newPage({ baseURL: fab, viewport: { width: 1320, height: 960 } });
   page.setDefaultTimeout(15000);
   const created = await page.request.post('/v1/workstreams', { data: { path: 'atlas/first', title: 'First', repo: 'sample/atlas' } });
   assert(created.ok(), await created.text());
   await page.goto('/ws/atlas/first');
+  await clock.settle('atlas/first');
   await page.locator('.step-current .step-label', { hasText: 'Gate' }).waitFor();
   await page.locator('.agent', { hasText: 'reviewer' }).getByText('running').waitFor();
   const editor = await openEditor(page);
@@ -154,8 +158,9 @@ test('a running review stops, and Gate alone reviews an existing PR', async ({ b
   // Nothing to turn off: the editor says how to add a build.
   const fixed = await openEditor(page);
   await fixed.getByText('Steer the workstream to start a build.').waitFor();
-  assert.equal(await fixed.getByRole('button', { name: /Save/ }).count(), 0);
+  await expect(fixed.getByRole('button', { name: /Save/ })).toHaveCount(0);
   await fixed.getByRole('button', { name: 'Cancel' }).click();
+  await clock.settle('atlas/review');
   await page.locator('.page-title-row .pill', { hasText: 'Done' }).waitFor();
   assert(!(await detail(page, 'atlas/review')).agents.some(a => a.role === 'builder'));
   await page.locator('.steer-input').fill('Fix what you found');

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { test } from '../fixtures.mjs';
+import { expect } from '@playwright/test';
+import { quiet, test } from '../fixtures.mjs';
 
 const A = 'atlas/import', B = 'atlas/export';
 const path = id => `/v1/workstreams/${encodeURIComponent(id)}`;
@@ -24,6 +25,7 @@ test('out-of-order workstream and deletion responses', async ({ browser, fab, sc
   page.setDefaultTimeout(6000);
   const unexpected = [];
   page.on('pageerror', e => unexpected.push(e.message));
+  await quiet(page);
   // Keep real Elm requests, URL changes and feed debounce. Drive just the event
   // source and HTTP responses; no writes ever reach the demo.
   await page.addInitScript(() => {
@@ -114,12 +116,12 @@ test('out-of-order workstream and deletion responses', async ({ browser, fab, sc
   const heading = text => page.getByRole('heading', { name: text, exact: true }).waitFor();
   async function checkB(expected = title(B)) {
     assert.equal(new URL(page.url()).pathname, `/ws/${B}`);
-    assert.equal(await page.locator('h1').innerText(), expected);
-    assert.equal(await page.getByRole('link', { name: 'Final report · open in new tab' }).getAttribute('href'), report(B));
-    assert.equal(await page.locator('.page-head a[href*="/pull/"]').getAttribute('href'), pr(B));
-    assert.equal(await page.locator('.rail a[href*="/pull/"]').getAttribute('href'), pr(B));
-    assert.equal(await page.locator('.note-line').getAttribute('title'), `Format for ${B}`);
-    assert.equal(await page.locator('.need-text').innerText(), `Review ${B}?`);
+    await expect(page.locator('h1')).toHaveText(expected, { useInnerText: true });
+    await expect(page.getByRole('link', { name: 'Final report · open in new tab' })).toHaveAttribute('href', report(B));
+    await expect(page.locator('.page-head a[href*="/pull/"]')).toHaveAttribute('href', pr(B));
+    await expect(page.locator('.rail a[href*="/pull/"]')).toHaveAttribute('href', pr(B));
+    await expect(page.locator('.note-line')).toHaveAttribute('title', `Format for ${B}`);
+    await expect(page.locator('.need-text')).toHaveText(`Review ${B}?`, { useInnerText: true });
   }
   const shot = async name => {
     await page.evaluate(() => document.fonts.ready);
@@ -149,8 +151,8 @@ test('out-of-order workstream and deletion responses', async ({ browser, fab, sc
   await oldSteer({});
   await oldTick({ error: 'previous tick' }, 500);
   await checkB();
-  assert.equal(await steer.inputValue(), 'Keep this edit');
-  assert.doesNotMatch(await page.locator('main').innerText(), /previous tick|Sent to the factory/);
+  await expect(steer).toHaveValue('Keep this edit');
+  await expect(page.locator('main')).not.toHaveText(/previous tick|Sent to the factory/, { useInnerText: true });
   console.log('✔ live reads, 404, steer success and tick failure across visits, including B → A → B');
 
   const staleError = await hold(`GET ${path(B)}`, refresh);
@@ -160,7 +162,7 @@ test('out-of-order workstream and deletion responses', async ({ browser, fab, sc
   await stale(detail(B));
   await staleError({ error: 'gone' }, 404);
   await checkB('Export orders (updated)');
-  assert.equal(await steer.inputValue(), 'Keep this edit');
+  await expect(steer).toHaveValue('Keep this edit');
   const bad = await hold(`GET ${path(B)}`, refresh);
   await bad(detail(A));
   await checkB('Export orders (updated)');
@@ -168,12 +170,12 @@ test('out-of-order workstream and deletion responses', async ({ browser, fab, sc
   const submit = text => hold(`POST ${path(B)}/steer`, () => send(text), { text });
   const receipt = page.locator('#steer .hint');
   async function keepTyping(message) {
-    assert.equal(await steer.inputValue(), 'Next dra');
-    assert(await receipt.isVisible());
-    assert.equal(await receipt.innerText(), message);
+    await expect(steer).toHaveValue('Next dra');
+    await expect(receipt).toBeVisible();
+    await expect(receipt).toHaveText(message, { useInnerText: true });
     await steer.pressSequentially('ft');
-    assert.equal(await steer.inputValue(), 'Next draft');
-    assert.equal(await receipt.innerText(), message);
+    await expect(steer).toHaveValue('Next draft');
+    await expect(receipt).toHaveText(message, { useInnerText: true });
   }
   const desktop = page.viewportSize();
   const phone = width => page.setViewportSize({ width, height: 740 });
@@ -204,7 +206,7 @@ test('out-of-order workstream and deletion responses', async ({ browser, fab, sc
 
   const sent = await submit('Send this');
   await steer.fill('Next dr');
-  assert.equal(await receipt.innerText(), 'Sending…');
+  await expect(receipt).toHaveText('Sending…', { useInnerText: true });
   const afterSend = await hold(`GET ${path(B)}`, () => sent({}, 200, 'a'));
   await afterSend(detail(B, 'Export orders (steered)'));
   await checkB('Export orders (steered)');
@@ -212,28 +214,28 @@ test('out-of-order workstream and deletion responses', async ({ browser, fab, sc
   await shot('steer-success');
   await page.getByRole('button', { name: 'Dismiss Steer status' }).click();
   await receipt.waitFor({ state: 'hidden' });
-  assert.equal(await steer.inputValue(), 'Next draft');
+  await expect(steer).toHaveValue('Next draft');
 
   // No input after this response: a later keystroke mustn't be what restores the draft.
-  const quiet = await submit('Send again');
+  const silent = await submit('Send again');
   await steer.fill('Keep this draft');
-  const afterQuiet = await hold(`GET ${path(B)}`, () => quiet({}));
+  const afterQuiet = await hold(`GET ${path(B)}`, () => silent({}));
   await afterQuiet(detail(B, 'Export orders (steered)'));
-  assert.equal(await steer.inputValue(), 'Keep this draft');
-  assert.equal(await receipt.innerText(), 'Sent to the factory.');
+  await expect(steer).toHaveValue('Keep this draft');
+  await expect(receipt).toHaveText('Sent to the factory.', { useInnerText: true });
 
   const superseded = await submit('Earlier instruction');
   const latestSend = await submit('Later instruction');
   await latestSend({ error: 'Later instruction failed' }, 500);
   await superseded({});
-  assert.equal(await receipt.innerText(), 'Later instruction failed');
-  assert.equal(await steer.inputValue(), 'Later instruction');
+  await expect(receipt).toHaveText('Later instruction failed', { useInnerText: true });
+  await expect(steer).toHaveValue('Later instruction');
   await checkB('Export orders (steered)');
   const retry = await submit('Later instruction');
   const afterRetry = await hold(`GET ${path(B)}`, () => retry({}));
   await afterRetry(detail(B, 'Export orders (retried)'));
-  assert.equal(await steer.inputValue(), '');
-  assert.equal(await receipt.innerText(), 'Sent to the factory.');
+  await expect(steer).toHaveValue('');
+  await expect(receipt).toHaveText('Sent to the factory.', { useInnerText: true });
   console.log('✔ Steer acknowledges edits on success and failure, refreshes on success and ignores superseded submissions');
 
   const tick = await hold(`POST ${path(B)}/tick`, () => menu('tick'), {});
@@ -271,7 +273,7 @@ test('out-of-order workstream and deletion responses', async ({ browser, fab, sc
   await toggle.click();
   const reopened = await hold(agentRead, () => toggle.click());
   await beforeClose(transcript('closed'));
-  assert.equal(await page.locator('.msg-body').count(), 0);
+  await expect(page.locator('.msg-body')).toHaveCount(0);
   await reopened(transcript(1));
   await steer.fill('Draft through live updates');
 
@@ -295,13 +297,13 @@ test('out-of-order workstream and deletion responses', async ({ browser, fab, sc
     };
   }
   async function checkLive(n) {
-    assert.equal(await page.locator('h1').innerText(), `Export ${n}`);
-    assert.equal(await page.locator('.note-line').getAttribute('title'), `Format ${n}`);
-    assert.equal(await page.locator('.need-text').innerText(), `Review ${n}?`);
+    await expect(page.locator('h1')).toHaveText(`Export ${n}`, { useInnerText: true });
+    await expect(page.locator('.note-line')).toHaveAttribute('title', `Format ${n}`);
+    await expect(page.locator('.need-text')).toHaveText(`Review ${n}?`, { useInnerText: true });
     assert((await page.locator('details.more .kv').textContent()).includes(`Queue ${n}`));
-    assert.equal(await page.locator('.msg-body').innerText(), `Message ${n}`);
-    assert.equal(await page.getByText(`Blocker ${n}`, { exact: true }).count(), 1);
-    assert.equal(await steer.inputValue(), 'Draft through live updates');
+    await expect(page.locator('.msg-body')).toHaveText(`Message ${n}`, { useInnerText: true });
+    await expect(page.getByText(`Blocker ${n}`, { exact: true })).toHaveCount(1);
+    await expect(steer).toHaveValue('Draft through live updates');
   }
   let older = await liveRead(2);
   for (const n of [2, 3, 4]) {
@@ -313,14 +315,14 @@ test('out-of-order workstream and deletion responses', async ({ browser, fab, sc
     older = newer;
   }
   const olderBlocker = await older.detail();
-  assert.equal(await page.locator('.rail .dependency').count(), 2);
+  await expect(page.locator('.rail .dependency')).toHaveCount(2);
   const newest = await liveRead(6);
   const newestBlocker = await newest.detail();
   // New detail must not invalidate the previous blocker while its own is pending.
   await olderBlocker();
-  assert.equal(await page.getByText('Blocker 5', { exact: true }).count(), 1);
-  assert.equal(await page.locator('.rail .dependency').count(), 1);
-  assert.equal(await page.locator('.page-head [title^="blocked on "]').getAttribute('title'), 'blocked on ' + blocker);
+  await expect(page.getByText('Blocker 5', { exact: true })).toHaveCount(1);
+  await expect(page.locator('.rail .dependency')).toHaveCount(1);
+  await expect(page.locator('.page-head [title^="blocked on "]')).toHaveAttribute('title', 'blocked on ' + blocker);
   await newest.rest();
   await newestBlocker();
   await older.rest();
@@ -348,18 +350,18 @@ test('out-of-order workstream and deletion responses', async ({ browser, fab, sc
   await revised.task({error:'Unavailable'}, 503);
   await revised.needs(ask('Revised?'));
   const dependencies = page.locator('.rail .dependency');
-  assert.equal(await dependencies.getByText('Revised?').count(), 1);
-  assert.equal(await dependencies.getByText('Blocker 6').count(), 1);
+  await expect(dependencies.getByText('Revised?')).toHaveCount(1);
+  await expect(dependencies.getByText('Blocker 6')).toHaveCount(1);
   const slow = await filtered();
   await slow.needs(ask('Again?'));
   await slow.task({error:'Unavailable'}, 503);
-  assert.equal(await dependencies.getByText('Again?').count(), 1);
+  await expect(dependencies.getByText('Again?')).toHaveCount(1);
   const late = await filtered();
   const currentTask = await filtered();
   await currentTask.task(taskSnapshot('Latest?'));
   await late.needs(ask('Older?'));
   await late.task(taskSnapshot('Older?'));
-  assert.equal(await dependencies.getByText('Latest?').count(), 1);
+  await expect(dependencies.getByText('Latest?')).toHaveCount(1);
   await currentTask.needs(ask('Latest?'));
   console.log('✔ independent question summaries survive a failed TASK read without overwriting newer titles');
   await visit(B);
@@ -382,22 +384,22 @@ test('out-of-order workstream and deletion responses', async ({ browser, fab, sc
   const current = await openNote();
   await current(preview(noteId, 'note', 1, 'note'));
   await delayed(preview(B, 'wrong', 16));
-  assert.equal(await dialog.getAttribute('aria-label'), `delete note ${noteId}`);
-  assert.match(await dialog.innerText(), /1 note\./);
-  assert.equal(await typed.count(), 0);
+  await expect(dialog).toHaveAttribute('aria-label', `delete note ${noteId}`);
+  await expect(dialog).toHaveText(/1 note\./, { useInnerText: true });
+  await expect(typed).toHaveCount(0);
   const deleted = await hold(`DELETE ${notePath}`, () => confirm.click(), token('note'));
   await close();
   const earlier = await open();
   await close();
   const latest = await open();
   await earlier(preview(B, 'earlier', 2));
-  assert.equal(await confirm.count(), 0);
+  await expect(confirm).toHaveCount(0);
   await latest(preview(B, 'latest', 3));
   await deleted({ result: {} });
-  assert.equal(await dialog.getAttribute('aria-label'), `delete workstream ${B}`);
-  assert.match(await dialog.innerText(), /3 notes/);
+  await expect(dialog).toHaveAttribute('aria-label', `delete workstream ${B}`);
+  await expect(dialog).toHaveText(/3 notes/, { useInnerText: true });
   await typed.fill(A);
-  assert(await confirm.isDisabled());
+  await expect(confirm).toBeDisabled();
   await typed.fill(B);
   const branches = dialog.locator('[data-opt="deleteBranches"]');
   await branches.check();
@@ -408,18 +410,18 @@ test('out-of-order workstream and deletion responses', async ({ browser, fab, sc
 
   const refused = await hold(`DELETE ${path(B)}`, () => confirm.click(), token('latest', true));
   await refused(preview(B, 'changed', 4), 409);
-  assert.match(await dialog.innerText(), /4 notes/);
-  assert.equal(await typed.inputValue(), '');
-  assert(!await branches.isChecked());
-  assert(await confirm.isDisabled());
+  await expect(dialog).toHaveText(/4 notes/, { useInnerText: true });
+  await expect(typed).toHaveValue('');
+  await expect(branches).not.toBeChecked();
+  await expect(confirm).toBeDisabled();
   await typed.fill(B);
   const retried = await hold(`DELETE ${path(B)}`, () => confirm.click(), token('changed'));
   await retried(preview(B, 'wrong-kind', 1, 'note'), 409);
-  assert.equal(await confirm.count(), 0);
+  await expect(confirm).toHaveCount(0);
   await close();
   const wrong = await open();
   await wrong(preview(A, 'wrong-root', 5));
-  assert.equal(await confirm.count(), 0);
+  await expect(confirm).toHaveCount(0);
   await close();
   await page.getByLabel('colour scheme', { exact: true }).click();
   await page.locator('button[title="gruvbox-dark-hard"]').click();
@@ -440,8 +442,8 @@ test('out-of-order workstream and deletion responses', async ({ browser, fab, sc
   const newScope = await openScope(B);
   await newScope(preview(B, 'scope', 6, 'scope'));
   await oldScope({ error: 'old scope' }, 500);
-  assert.equal(await dialog.getAttribute('aria-label'), `delete scope ${B}`);
-  assert.match(await dialog.innerText(), /6 notes/);
+  await expect(dialog).toHaveAttribute('aria-label', `delete scope ${B}`);
+  await expect(dialog).toHaveText(/6 notes/, { useInnerText: true });
   await typed.fill(B);
   const done = await hold(`DELETE ${scopePath(B)}`, () => confirm.click(), token('scope'));
   await done({ result: { deleted: { counts: { notes: 6 } } } });
@@ -472,7 +474,7 @@ test('out-of-order workstream and deletion responses', async ({ browser, fab, sc
   await trailing(notes(B));
   await page.getByTitle(`Explore ${B}`, {exact:true}).waitFor();
   assert.equal(inventories, 2);
-  assert.equal(await folder.count(), 0);
+  await expect(folder).toHaveCount(0);
   assert.deepEqual(unexpected, []);
   console.log('✔ Notes makes progress during refresh and reuses pending inventory across navigation');
 
@@ -497,22 +499,22 @@ test('out-of-order workstream and deletion responses', async ({ browser, fab, sc
   const original = await draft.elementHandle();
   const checkForm = async () => {
     assert(await original.evaluate(el => el === document.activeElement));
-    assert(await pick.isChecked());
-    assert.equal(await draft.inputValue(), 'Keep this context');
-    assert.equal(await outside.count(), 1);
-    assert.equal(await page.locator('.all-clear').count(), 0);
+    await expect(pick).toBeChecked();
+    await expect(draft).toHaveValue('Keep this context');
+    await expect(outside).toHaveCount(1);
+    await expect(page.locator('.all-clear')).toHaveCount(0);
   };
   const fail = reply => reply({error:'offline'}, 503);
   await Promise.all((await queues(A, refresh)).map(fail));
   await checkForm();
   const [retryNeeds, retryReady] = await queues(A, refresh);
   const warnings = page.locator('.notes .banner-error');
-  assert.equal(await warnings.filter({hasText:'out of date'}).count(), 2);
+  await expect(warnings.filter({hasText:'out of date'})).toHaveCount(2);
   await checkForm();
   await retryNeeds(snapshot);
-  assert.match(await warnings.innerText(), /Ready/);
+  await expect(warnings).toHaveText(/Ready/, { useInnerText: true });
   await retryReady(prerequisite);
-  assert.equal(await warnings.count(), 0);
+  await expect(warnings).toHaveCount(0);
   await checkForm();
 
   // A newer revision still invalidates an old pick under a stale queue.
@@ -521,16 +523,16 @@ test('out-of-order workstream and deletion responses', async ({ browser, fab, sc
   ]);
   await fail(failedNeeds);
   await inventory({notes:[{...question, rev:2}]});
-  assert.equal(await draft.count(), 0);
-  assert.match(await page.locator('.notes-panel').innerText(), /newer revision/);
+  await expect(draft).toHaveCount(0);
+  await expect(page.locator('.notes-panel')).toHaveText(/newer revision/, { useInnerText: true });
   await Promise.all((await queues(B, () => navigate(inbox(B)))).map(fail));
-  assert.equal(await warnings.filter({hasText:'unavailable'}).count(), 2);
-  assert.equal(await page.locator('.notes-panel .need, .notes-panel .all-clear, .notes-panel [data-start]').count(), 0);
+  await expect(warnings.filter({hasText:'unavailable'})).toHaveCount(2);
+  await expect(page.locator('.notes-panel .need, .notes-panel .all-clear, .notes-panel [data-start]')).toHaveCount(0);
   const [emptyNeeds, emptyReady] = await queues(B, refresh);
   await emptyNeeds({needs:[]});
   await emptyReady({ready:[]});
   await page.locator('.notes-panel .all-clear').waitFor();
-  assert.equal(await warnings.count(), 0);
+  await expect(warnings).toHaveCount(0);
   assert.deepEqual(unexpected, []);
   console.log('✔ scoped queues distinguish failure from empty, preserve focus through retry and respect revisions');
 });

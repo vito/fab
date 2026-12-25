@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { expect } from '@playwright/test';
 import { test } from '../fixtures.mjs';
 
 test.use({ demo: { settle: '200ms', seed: 'compaction' } });
@@ -57,14 +58,14 @@ test('compaction in a saved and a running reply', async ({ browser, fab, screens
   };
   const checkSaved = async () => {
     await history.getByText('Yes, on Saturday morning.').waitFor();
-    assert.equal(await dividers.count(), 3);
+    await expect(dividers).toHaveCount(3);
     // One before the chief has said anything stands between the two of you.
-    assert.equal(await history.locator('.chat-message .chat-divider').count(), 2);
-    assert.deepEqual(await headings.allInnerTexts(), ['You', 'Chief', 'You · Confirmed', 'Chief', 'You', 'Chief']);
+    await expect(history.locator('.chat-message .chat-divider')).toHaveCount(2);
+    await expect(headings).toHaveText(['You', 'Chief', 'You · Confirmed', 'Chief', 'You', 'Chief'], { useInnerText: true });
     // Activity on each side keeps its own count, and stays there to open.
-    assert.deepEqual(await history.locator('.chat-activity > summary').allInnerTexts(), ['Read 1 brief', 'Read 1 event page', 'Read 1 event page']);
+    await expect(history.locator('.chat-activity > summary')).toHaveText(['Read 1 brief', 'Read 1 event page', 'Read 1 event page'], { useInnerText: true });
     await order('export notes', 'Context compacted', 'Leave out', 'Leaving those out', 'Context compacted', 'Two failed', 'been retried?', 'Context compacted', 'Saturday');
-    assert.doesNotMatch(await page.locator('body').innerText(), /PRIVATE HANDOFF|Interrupted|Outcome unknown/);
+    await expect(page.locator('body')).not.toHaveText(/PRIVATE HANDOFF|Interrupted|Outcome unknown/, { useInnerText: true });
   };
   await page.goto(`/conversations/${id}`);
   await checkSaved();
@@ -93,16 +94,16 @@ test('compaction in a saved and a running reply', async ({ browser, fab, screens
 
   await frame(3, { mode: 'auto', before: 182000, seconds: 4 });
   await auto.waitFor();
-  assert.match(await progress.innerText(), /~182k tokens\s*4s/);
-  assert.equal(await working.count(), 0);
+  await expect(progress).toHaveText(/~182k tokens\s*4s/, { useInnerText: true });
+  await expect(working).toHaveCount(0);
   // It is the turn's status: no reply, heading or divider of its own.
-  assert.deepEqual(await headings.allInnerTexts(), ['You', 'Chief']);
-  assert.equal(await history.locator('.chat-preview').count(), 0);
-  assert.equal(await dividers.count(), 0);
-  assert(await page.getByRole('button', { name: 'Interrupt' }).isEnabled());
+  await expect(headings).toHaveText(['You', 'Chief'], { useInnerText: true });
+  await expect(history.locator('.chat-preview')).toHaveCount(0);
+  await expect(dividers).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Interrupt' })).toBeEnabled();
   await frame(3, { mode: 'auto', before: 182000, seconds: 5 });
   await progress.getByText('5s').waitFor();
-  assert.equal(await auto.count(), 1);
+  await expect(auto).toHaveCount(1);
   await shots('live');
 
   await frame(3, null);
@@ -110,7 +111,7 @@ test('compaction in a saved and a running reply', async ({ browser, fab, screens
   // Older holders, or a span without the optional details.
   await frame(3, { mode: 'manual', seconds: 0 });
   await progress.getByText(/^Compacting context…/).waitFor();
-  assert.doesNotMatch(await progress.innerText(), /tokens/);
+  await expect(progress).not.toHaveText(/tokens/, { useInnerText: true });
 
   // The saved boundary replaces the status. Then the next step streams.
   count = 4;
@@ -120,25 +121,25 @@ test('compaction in a saved and a running reply', async ({ browser, fab, screens
   const text = t => [{ kind: 'TEXT', text: t }];
   await frame(4, null, text('Checking the runs…'));
   await history.getByText('Checking the runs…').waitFor();
-  assert.deepEqual(await headings.allInnerTexts(), ['You', 'Chief']);
+  await expect(headings).toHaveText(['You', 'Chief'], { useInnerText: true });
   await order('export notes', 'Context compacted', 'Checking the runs…');
   // A late frame from before the boundary brings neither back.
   await frame(3, { mode: 'auto', before: 182000, seconds: 9 }, text('Stale'));
   await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
   await working.waitFor();
-  assert.doesNotMatch(await page.locator('body').innerText(), /Stale|Auto-compacting/);
-  assert(await history.getByText('Checking the runs…').isVisible());
-  assert.equal(await dividers.count(), 1);
+  await expect(page.locator('body')).not.toHaveText(/Stale|Auto-compacting/, { useInnerText: true });
+  await expect(history.getByText('Checking the runs…')).toBeVisible();
+  await expect(dividers).toHaveCount(1);
 
   // A second compaction, then the turn ends with its status still up.
   count = 9;
   await frame(9, { mode: 'auto', before: 175000, seconds: 1 });
   await auto.waitFor();
-  assert.equal(await dividers.count(), 1);
+  await expect(dividers).toHaveCount(1);
   count = null;
   await page.evaluate(() => window.reply.dispatchEvent(new MessageEvent('message', { data: 'null' })));
   await checkSaved();
-  assert.equal(await auto.count(), 0);
-  assert.equal(await progress.locator('.spin').count(), 0);
+  await expect(auto).toHaveCount(0);
+  await expect(progress.locator('.spin')).toHaveCount(0);
   assert.deepEqual(errors, []);
 });

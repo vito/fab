@@ -1,19 +1,29 @@
 import assert from 'node:assert/strict';
-import { test } from '../fixtures.mjs';
+import { expect } from '@playwright/test';
+import { quiet, test } from '../fixtures.mjs';
 
 test.use({ demo: { settle: '200ms' } });
 
-test("Home's factory floor and its queues", async ({ browser, fab }) => {
+const id = 'fab/intake/region';
+const path = '/v1/notes/' + encodeURIComponent(id);
+const shape = 'fab/intake/triage-box/shape';
+const unavailable = route => route.fulfill({status:503, json:{error:'Try later'}});
+const ago = days => new Date(Date.now() - days * 86400000).toISOString();
+const batch = (phase, n) => Array.from({length:n}, (_, i) => ({
+  id: `app/${phase}-${i}`, title: `${phase} ${i}`, phase, updatedAt: ago(30 + i), createdAt: ago(40 + i),
+}));
+
+// A page on a fab with an open question that holds up nothing. The page's
+// refreshes are the test's to make (refresh), unless it follows the live feed.
+async function home(browser, fab, { live = false } = {}) {
   const page = await browser.newPage({ baseURL: fab });
   page.setDefaultTimeout(8000);
-  const id = 'fab/intake/region';
   const ask = async text => {
     const res = await page.request.post('/v1/notes', { data: { id, kind: 'QUESTION', text, options: ['East', 'West'] } });
     assert(res.ok(), await res.text());
     return (await res.json()).note;
   };
   const original = await ask('Which region?');
-  const path = '/v1/notes/' + encodeURIComponent(id);
   const read = async () => (await (await page.request.get(path)).json()).note;
   // The floor opens each queue on demand; the dialog switches between them.
   const open = name => page.locator(`[data-queue="${name}"]`).click();
@@ -32,12 +42,57 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   const waitCount = (name, n) => page.locator(counts[name]).filter({ hasText: new RegExp(`^${n}$`) }).waitFor();
   const writes = [];
   page.on('request', r => { if (r.method() === 'POST') writes.push(r.url()); });
+  const reader = page.locator('dialog.reader');
+  const card = page.locator(`.need[data-note="${id}"]`);
+  const question = page.locator(`[id="answer-${shape}"]`);
+  const closeDetail = page.getByRole('dialog', {name:'Details'}).getByRole('button', {name:'Close', exact:true});
+  const failedDetail = pane.getByRole('alert').filter({hasText:'full waits unavailable'});
+  const checkJump = async card => {
+    await card.and(page.locator(':focus')).waitFor();
+    assert.equal(await card.evaluate(el => getComputedStyle(el).outlineStyle), 'none');
+    await page.keyboard.press('Tab');
+    await card.locator(':focus-visible').waitFor();
+    assert.notEqual(await card.locator(':focus-visible').evaluate(el => getComputedStyle(el).outlineStyle), 'none');
+    assert.equal(await card.evaluate(el => getComputedStyle(el).outlineStyle), 'none');
+  };
+  const revise = async text => {
+    const result = await page.request.post('/v1/notes', {data:{id, kind:'QUESTION', text,
+      options:['Yes','No','Other'], recommended:'Yes'}});
+    assert(result.ok(), await result.text());
+  };
+  await quiet(page);
+  if (!live) {
+    await page.addInitScript(() => { window.EventSource = class extends EventTarget {
+      constructor() { super(); window.feed = this; }
+      close() {}
+    }; });
+  }
+  const refresh = () => page.evaluate(() => window.feed.dispatchEvent(new Event('transition')));
+  // start creates a workstream and waits for its gate's question: nothing
+  // more happens to it then.
+  const start = async data => {
+    const res = await page.request.post('/v1/workstreams', { data });
+    assert(res.ok(), await res.text());
+    let asked;
+    await expect.poll(async () => {
+      const {needs} = await (await page.request.get('/v1/needs')).json();
+      asked = needs.find(n => n.ws === data.path && n.question)?.question;
+      return asked;
+    }, { timeout: 30000 }).toBeTruthy();
+    return asked;
+  };
+  return {
+    page, original, ask, read, open, tab, row, pane, answer, send, floorCount, waitCount, writes,
+    reader, card, question, closeDetail, failedDetail, checkJump, revise, refresh, start,
+  };
+}
 
+test('a workstream follows its blockers over its own feed', async ({ browser, fab }) => {
+  const { page, ask, read, row, answer, reader, refresh, start } = await home(browser, fab, { live: true });
   // Use the real filtered SSE feed: a blocker outside this workstream
   // sends needs.changed rather than a full workstream update.
   const blocker = 'fab/intake/repo-discovery';
   const rail = page.locator(`.need[data-note="${blocker}"]`);
-  const live = page.locator('dialog.reader');
   const prerequisite = 'shipping/rates';
   const checkout = 'shop/checkout';
   const updateRates = async (text, status = 'OPEN') => {
@@ -45,18 +100,8 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
     assert(res.ok(), await res.text());
   };
   await updateRates('Estimate shipping');
-  const started = await page.request.post('/v1/workstreams', {data:{path:checkout, title:'Checkout', repo:'sample/shop',
-    blockedBy:[blocker, prerequisite]}});
-  assert(started.ok(), await started.text());
-  // Start from a settled gate. Otherwise the question can land between
-  // the initial Needs you read and the filtered SSE subscription.
-  const deadline = Date.now() + 8000;
-  for (;;) {
-    const activity = await (await page.request.get('/v1/activity')).json();
-    if (activity.some(event => event.id === checkout + ':Q-1')) break;
-    assert(Date.now() < deadline, 'checkout did not reach the gate question');
-    await page.waitForTimeout(100);
-  }
+  // Its own events would reload the whole page.
+  await start({path:checkout, title:'Checkout', repo:'sample/shop', blockedBy:[blocker, prerequisite]});
   await page.goto('/ws/' + checkout);
   await page.locator('.live.up').waitFor();
   await page.locator('.rail').getByText('Rerun the gate', {exact:true}).waitFor();
@@ -77,11 +122,11 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   };
   const checkoutNote = '**/v1/notes/' + encodeURIComponent(checkout);
   await page.locator('.task-link').click();
-  await live.getByText('Estimate shipping').waitFor();
+  await reader.getByText('Estimate shipping').waitFor();
   let taskReads = 0;
   await page.route(checkoutNote, route => { taskReads++; return route.continue(); });
   await updateRates('Estimate freight');
-  await live.getByText('Estimate freight').waitFor();
+  await reader.getByText('Estimate freight').waitFor();
   await rates.getByText('Estimate freight').waitFor();
   assert.equal(taskReads, 1);
   await page.unroute(checkoutNote);
@@ -92,13 +137,13 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   await updateRates('Estimate postage');
   await taskRead;
   await page.keyboard.press('Escape');
-  await live.waitFor({state:'detached'});
+  await reader.waitFor({state:'detached'});
   await (await pendingTask.promise).continue();
   await rates.getByText('Estimate postage').waitFor();
-  assert.equal(await live.count(), 0);
+  await expect(reader).toHaveCount(0);
   console.log('✔ the live TASK reader shares one refresh with the rail and can close independently');
   await rates.press('Enter');
-  await live.locator('.reader-bar').getByText(prerequisite).waitFor();
+  await reader.locator('.reader-bar').getByText(prerequisite).waitFor();
   await setBlocker('DROPPED');
   await dependency.waitFor({state:'detached'});
   await page.keyboard.press('Escape');
@@ -107,23 +152,23 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   await dependency.waitFor();
   console.log('✔ Escape returns to the surviving blocker after a preceding row disappears');
   await rail.locator('a[href^="#note="]').first().click();
-  await live.getByRole('radio', {name:'Always ask'}).check();
-  await live.getByLabel('Answer', {exact:true}).fill('Old context');
+  await reader.getByRole('radio', {name:'Always ask'}).check();
+  await reader.getByLabel('Answer', {exact:true}).fill('Old context');
   const changedBlocker = await page.request.post('/v1/notes', {data:{id:blocker, kind:'QUESTION', blocking:true,
     text:'Ask before looking up the repo?', options:['Always ask','Never'], recommended:'Never'}});
   assert(changedBlocker.ok(), await changedBlocker.text());
   await rail.getByText('Ask before looking up the repo?').waitFor();
-  await live.locator('.history > .note-body').getByText('Ask before looking up the repo?').waitFor();
-  await live.getByText(/Question changed/).waitFor();
-  assert.equal(await live.getByRole('radio', {checked:true}).count(), 0);
-  assert.equal(await live.getByLabel('Answer', {exact:true}).inputValue(), '');
-  assert(await live.getByText('Send answer').isDisabled());
+  await reader.locator('.history > .note-body').getByText('Ask before looking up the repo?').waitFor();
+  await reader.getByText(/Question changed/).waitFor();
+  await expect(reader.getByRole('radio', {checked:true})).toHaveCount(0);
+  await expect(reader.getByLabel('Answer', {exact:true})).toHaveValue('');
+  await expect(reader.getByText('Send answer')).toBeDisabled();
   await dependency.getByText('Ask before looking up the repo?').waitFor();
   console.log('✔ cross-scope revision reaches Needs you, Blocked by and reader over SSE and requires reselection');
 
   // The same filtered feed must not re-read a loaded immutable revision.
-  await live.getByText('Link to revision').first().click();
-  await live.getByText('pinned').waitFor();
+  await reader.getByText('Link to revision').first().click();
+  await reader.getByText('pinned').waitFor();
   const pin = '/v1/notes/' + new URL(page.url()).hash.slice('#note='.length);
   let pinReads = 0;
   await page.route('**' + pin, route => {
@@ -155,74 +200,67 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   await delayed.fulfill({response:snapshot});
   await delivered;
   await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
-  assert.equal(await dependency.count(), 0);
-  assert(await rates.getByText('Calculate shipping costs').isVisible());
-  assert.equal(await badge.getAttribute('title'), 'blocked on ' + prerequisite);
+  await expect(dependency).toHaveCount(0);
+  await expect(rates.getByText('Calculate shipping costs')).toBeVisible();
+  await expect(badge).toHaveAttribute('title', 'blocked on ' + prerequisite);
   await updateRates('Calculate shipping costs', 'DROPPED');
   await rates.waitFor({state:'detached'});
-  assert.equal(await badge.count(), 0);
-  assert.equal(await draft.inputValue(), 'Keep this draft');
+  await expect(badge).toHaveCount(0);
+  await expect(draft).toHaveValue('Keep this draft');
   page.off('request', watch);
   assert.deepEqual(fullReads, []);
   console.log('✔ filtered events update TASK titles and retire blockers and badge without reloading the workstream');
   assert.equal(pinReads, 0);
-  assert(await live.getByText('pinned').isVisible());
+  await expect(reader.getByText('pinned')).toBeVisible();
   await page.unroute('**' + pin);
   // Full feed events still resolve the citation at its new path or retire it.
   const {note:source} = await (await page.request.get('/v1/notes/elsewhere%2Fchoice')).json();
   await page.goto('/ws/fab/notes/dogfood#note=' + encodeURIComponent(source.citation));
-  await live.getByText('pinned').waitFor();
+  await reader.getByText('pinned').waitFor();
   const moved = await page.request.post('/v1/scopes/elsewhere%2Fchoice/move', {data:{to:'elsewhere/moved'}});
   assert(moved.ok(), await moved.text());
-  await live.locator('.reader-bar').getByText('elsewhere/moved').waitFor();
+  await reader.locator('.reader-bar').getByText('elsewhere/moved').waitFor();
   const movedPath = '/v1/notes/elsewhere%2Fmoved';
   const plan = await (await page.request.delete(movedPath + '?preview=1', {data:{}})).json();
   const removed = await page.request.delete(movedPath, {data:{token:plan.preview.token}});
   assert(removed.ok(), await removed.text());
-  await live.getByText('The cited revision or image is unavailable.').waitFor();
+  await reader.getByText('The cited revision or image is unavailable.').waitFor();
   console.log('✔ pinned evidence ignores unrelated needs changes but follows moves and deletion');
+});
 
-  const shape = 'fab/intake/triage-box/shape';
-  const question = page.locator(`[id="answer-${shape}"]`);
-  const checkJump = async card => {
-    await card.and(page.locator(':focus')).waitFor();
-    assert.equal(await card.evaluate(el => getComputedStyle(el).outlineStyle), 'none');
-    await page.keyboard.press('Tab');
-    await card.locator(':focus-visible').waitFor();
-    assert.notEqual(await card.locator(':focus-visible').evaluate(el => getComputedStyle(el).outlineStyle), 'none');
-    assert.equal(await card.evaluate(el => getComputedStyle(el).outlineStyle), 'none');
-  };
+test('jumps focus the question', async ({ browser, fab }) => {
+  const { page, answer, question, checkJump } = await home(browser, fab, { live: true });
   await page.goto('/#answer-' + shape);
   await checkJump(question);
   await page.goto('/ws/fab/intake/triage-box');
   await page.locator(`.waiting-on a[href="#answer-${shape}"]`).first().click();
   await checkJump(question);
   console.log('✔ Inbox and waiting-on jumps focus the question; Tab highlights only its control');
+});
 
+test('the reader keeps an answer through its scope and Back', async ({ browser, fab }) => {
+  const { page, reader, question } = await home(browser, fab, { live: true });
   for (const boardClick of [true, false]) {
     await page.goto('/memory?' + (boardClick ? 'scope=' : 'note=') + encodeURIComponent(shape));
     if (boardClick) await question.locator('a[href^="#note="]').first().click();
-    const pick = live.getByRole('radio', {name:'A box per field'});
-    const context = live.getByLabel('Answer', {exact:true});
+    const pick = reader.getByRole('radio', {name:'A box per field'});
+    const context = reader.getByLabel('Answer', {exact:true});
     await pick.check();
     await context.fill('Keep repo separate, please.');
-    await live.getByText('Open scope').click();
+    await reader.getByText('Open scope').click();
     await page.waitForURL('**/notes?*');
-    await live.waitFor({state:'detached'});
+    await reader.waitFor({state:'detached'});
     await question.waitFor();
     await page.goBack();
-    await live.locator('a:focus').filter({hasText:'Open scope'}).waitFor();
-    assert.equal(await context.inputValue(), 'Keep repo separate, please.');
-    assert(await pick.isChecked());
+    await reader.locator('a:focus').filter({hasText:'Open scope'}).waitFor();
+    await expect(context).toHaveValue('Keep repo separate, please.');
+    await expect(pick).toBeChecked();
   }
   console.log('✔ Memory reader → scope → Back keeps context and choice from board and deep link');
+});
 
-  // Control refresh boundaries without changing the questions or answer endpoint.
-  await page.addInitScript(() => { window.EventSource = class extends EventTarget {
-    constructor() { super(); window.feed = this; }
-    close() {}
-  }; });
-  const refresh = () => page.evaluate(() => window.feed.dispatchEvent(new Event('transition')));
+test('an answer survives arrivals, reorders and removals', async ({ browser, fab }) => {
+  const { page, open, tab, row, pane, answer, send, waitCount, writes, question, refresh } = await home(browser, fab);
   const {needs, otherQuestions} = await (await page.request.get('/v1/needs')).json();
   const selected = otherQuestions.find(n => n.id === id);
   const other = needs.find(n => n.note && n.id !== id);
@@ -232,7 +270,7 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   await page.goto('/');
   await page.locator('.floor-lane').first().waitFor();
   await waitCount('Needs you', 0);
-  assert.equal(await page.locator('dialog').count(), 0);
+  await expect(page.locator('dialog')).toHaveCount(0);
   // Questions that hold up nothing active stay out of Needs you, but in reach.
   await open('Questions');
   await tab('Questions').and(page.locator('[aria-pressed=true]')).waitFor();
@@ -243,13 +281,13 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   await refresh();
   await tab('Needs you').getByText('1').waitFor();
   await tab('Needs you').click();
-  assert.equal(await answer.inputValue(), 'Draft');
+  await expect(answer).toHaveValue('Draft');
   waiting = [];
   quiet = [selected];
   await refresh();
   await tab('Needs you').getByText('0').waitFor();
-  assert.equal(await answer.inputValue(), 'Draft');
-  assert.equal(await tab('Questions').getAttribute('aria-pressed'), 'true');
+  await expect(answer).toHaveValue('Draft');
+  await expect(tab('Questions')).toHaveAttribute('aria-pressed', 'true');
   console.log('✔ quiet floor and stable draft across promotion and demotion');
   waiting = [selected];
   quiet = [];
@@ -262,33 +300,35 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   await refresh();
   await row.nth(1).filter({ hasText: 'Which region?' }).waitFor();
   await page.locator('.floor-need').nth(1).filter({ hasText: 'Which region?' }).waitFor();
-  assert.equal(await answer.inputValue(), 'only/');
-  assert(await pane.getByRole('radio', { name: 'West' }).isChecked());
+  await expect(answer).toHaveValue('only/');
+  await expect(pane.getByRole('radio', { name: 'West' })).toBeChecked();
   assert(await answer.evaluate(el => el === document.activeElement));
   waiting = [selected, other];
   await refresh();
   await row.first().filter({ hasText: 'Which region?' }).waitFor();
-  assert.equal(await answer.inputValue(), 'only/');
+  await expect(answer).toHaveValue('only/');
   await row.last().click();
   await pane.locator(`[data-note="${other.id}"]`).waitFor();
-  assert.equal(await answer.inputValue(), '');
+  await expect(answer).toHaveValue('');
   await row.first().click();
   await pane.locator(`[data-note="${id}"]`).waitFor();
-  assert.equal(await answer.inputValue(), 'only/');
+  await expect(answer).toHaveValue('only/');
   const oldSend = await send.elementHandle();
   waiting = [other];
   await refresh();
   await pane.getByText(/No longer/).waitFor();
-  assert.equal(await send.count(), 0);
+  await expect(send).toHaveCount(0);
   assert.equal(await oldSend.evaluate(el => el.isConnected), false);
   assert.deepEqual(writes, []);
   await page.keyboard.press('Escape');
   await page.locator('dialog').waitFor({ state: 'detached' });
   await page.locator(`.floor-need[data-need="${other.id}"]`).waitFor();
   console.log('✔ answer from the floor: arrival, reorder, switch, removal keep draft and radio with one question');
+});
 
+test('a changed question refuses a stale answer', async ({ browser, fab }) => {
+  const { page, original, ask, read, row, pane, answer, send, question, refresh } = await home(browser, fab);
   // Change the note before SSE catches up. A stale form can't answer the new revision.
-  await page.unroute('**/v1/needs');
   await page.setViewportSize({width:390,height:844});
   await page.goto('/#answer-' + id);
   await page.locator('dialog .inbox-question').waitFor();
@@ -303,19 +343,21 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   await pane.getByText(/No longer/).waitFor();
   await page.keyboard.press('Escape');
   await row.filter({ hasText: revised.text }).click();
-  assert.equal(await answer.inputValue(), '');
+  await expect(answer).toHaveValue('');
   await pane.getByRole('radio', { name: 'East' }).check();
   await answer.fill('For backups');
   await send.click();
   await pane.locator(`[data-answered="${id}"]`).waitFor();
   assert.equal((await read()).text, 'East\n\nFor backups');
   console.log('✔ phone deep link, revision conflict, reselect and real answer receipt');
+});
 
+test('an indirect wait keeps the answer on a phone', async ({ browser, fab }) => {
+  const { page, open, pane, answer, reader, question, closeDetail, failedDetail, checkJump } = await home(browser, fab);
+  await page.setViewportSize({width:390,height:844});
   // Navigate a real indirect wait while drafting on the phone.
-  const unavailable = route => route.fulfill({status:503, json:{error:'Try later'}});
   await page.route('**/v1/notes/' + encodeURIComponent(shape), unavailable, {times:1});
   await page.goto('/#answer-' + shape);
-  const closeDetail = page.getByRole('dialog', {name:'Details'}).getByRole('button', {name:'Close', exact:true});
   await closeDetail.waitFor();
   await checkJump(question);
   const header = await closeDetail.boundingBox();
@@ -323,14 +365,13 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   const choice = pane.getByRole('radio', {name:'A box per field'});
   await choice.check();
   await answer.fill('Still deciding');
-  const failedDetail = pane.getByRole('alert').filter({hasText:'full waits unavailable'});
   const editor = await answer.elementHandle();
   await failedDetail.getByRole('button', {name:'Retry'}).click();
   await pane.getByText('History & evidence').waitFor();
-  assert.equal(await failedDetail.count(), 0);
+  await expect(failedDetail).toHaveCount(0);
   assert(await editor.evaluate(el => el.isConnected));
-  assert(await choice.isChecked());
-  assert.equal(await answer.inputValue(), 'Still deciding');
+  await expect(choice).toBeChecked();
+  await expect(answer).toHaveValue('Still deciding');
   await pane.getByText('1 more indirectly').click();
   const downstream = pane.locator('.indirect .dependency');
   await downstream.focus();
@@ -338,22 +379,29 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   assert(waitTop > 0);
   assert.equal((await closeDetail.boundingBox()).y, header.y);
   await downstream.press('Enter');
-  const reader = page.locator('dialog.reader');
   await reader.getByText(/Waiting on/).waitFor();
   await page.goBack();
   await pane.locator('.indirect[open] .dependency:focus').waitFor();
   assert.equal(await downstream.evaluate(el => el.closest('dialog').scrollTop), waitTop);
-  assert(await choice.isChecked());
-  assert.equal(await answer.inputValue(), 'Still deciding');
+  await expect(choice).toBeChecked();
+  await expect(answer).toHaveValue('Still deciding');
   await pane.getByText('History & evidence').click();
   await pane.getByText('Link to revision').click();
   await reader.getByText('pinned').waitFor();
-  assert.equal(await reader.getByText('Send answer').count(), 0);
+  await expect(reader.getByText('Send answer')).toHaveCount(0);
   await page.keyboard.press('Escape');
   await reader.waitFor({state:'hidden'});
-  assert(await choice.isChecked());
+  await expect(choice).toBeChecked();
   console.log('✔ phone question → indirect wait and pin → preserved selection and draft');
+});
 
+test('Ready details retry on their own', async ({ browser, fab }) => {
+  const { page, open, row, pane, card, question, closeDetail, failedDetail } = await home(browser, fab);
+  for (const name of ['refunds', 'totals']) {
+    const res = await page.request.post('/v1/notes', { data: { id: 'atlas/' + name, kind: 'TASK', text: 'Export ' + name } });
+    assert(res.ok(), await res.text());
+  }
+  await page.setViewportSize({width:390,height:844});
   await page.goto('/');
   await page.locator('[data-shortcut="Ready"]').click();
   await row.first().click();
@@ -375,7 +423,7 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   await failedDetail.waitFor();
   await row.first().click();
   await pane.getByText('History & evidence').waitFor();
-  assert.equal(await failedDetail.count(), 0);
+  await expect(failedDetail).toHaveCount(0);
   const late = Promise.withResolvers();
   await page.route('**/v1/notes/*', route => { late.resolve(route); }, {times:1});
   await row.nth(1).click();
@@ -384,18 +432,15 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   await pane.getByText('History & evidence').waitFor();
   await unavailable(failed);
   await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
-  assert.equal(await failedDetail.count(), 0);
+  await expect(failedDetail).toHaveCount(0);
   console.log('✔ detail retry keeps the question draft; reselect retries Ready and ignores late failures');
+});
 
+test('a long question keeps its place and layout', async ({ browser, fab }) => {
+  const { page, pane, answer, card, failedDetail, revise, refresh } = await home(browser, fab);
   // A refresh can replace the form before a click reaches Send. The
   // replacement's expected revision would pass the server's stale check.
   await page.setViewportSize({width:1440,height:960});
-  const revise = async text => {
-    const result = await page.request.post('/v1/notes', {data:{id, kind:'QUESTION', text,
-      options:['Yes','No','Other'], recommended:'Yes'}});
-    assert(result.ok(), await result.text());
-  };
-  const card = page.locator(`.need[data-note="${id}"]`);
   await revise('Please consider this context. '.repeat(180) + 'Approve?');
   await page.route('**' + path, unavailable, {times:2});
   await page.goto('/#answer-' + id);
@@ -415,8 +460,8 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
     // Recovery may shorten the content when the error banner disappears.
     const end = await pane.evaluate(el => el.scrollHeight - el.clientHeight);
     assert.equal(await position(), Math.min(readingAt, end));
-    assert.equal(await answer.inputValue(), 'Needs work');
-    assert(await pane.getByRole('radio', {name:'No', exact:true}).isChecked());
+    await expect(answer).toHaveValue('Needs work');
+    await expect(pane.getByRole('radio', {name:'No', exact:true})).toBeChecked();
   }
   console.log('✔ long desktop detail retains reading position and draft on failed and successful retry');
   const verbose = ['Keep each field separate, with defaults taken from the current scope',
@@ -441,6 +486,10 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
     assert(trash.x + trash.width > bounds.x + bounds.width - 24);
   }
   console.log('✔ wrapped answers stay beside their radios; Delete stays on the right with a touch target');
+});
+
+test('a replaced question needs a fresh choice', async ({ browser, fab }) => {
+  const { page, answer, writes, reader, card, revise, refresh } = await home(browser, fab);
   await page.setViewportSize({width:1440,height:960});
   await revise('Approve this?');
   const board = '/memory?scope=' + id;
@@ -454,8 +503,8 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
     const refreshed = page.waitForResponse(r => r.url().includes(url.startsWith('/scopes') ? '/v1/needs' : '/v1/notes'));
     await refresh();
     await refreshed;
-    assert(await no.isChecked());
-    assert.equal(await context.inputValue(), 'Not yet');
+    await expect(no).toBeChecked();
+    await expect(context).toHaveValue('Not yet');
     await submit.hover();
     const box = await submit.boundingBox();
     const before = writes.length;
@@ -463,14 +512,14 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
     await refresh();
     await form.getByText(/Question changed/).waitFor();
     await page.mouse.click(box.x + box.width/2, box.y + box.height/2);
-    assert(await submit.isDisabled());
-    assert.equal(await form.getByRole('radio', {checked:true}).count(), 0);
-    assert.equal(await context.inputValue(), '');
+    await expect(submit).toBeDisabled();
+    await expect(form.getByRole('radio', {checked:true})).toHaveCount(0);
+    await expect(context).toHaveValue('');
     await context.fill('New context');
-    assert(await submit.isDisabled());
+    await expect(submit).toBeDisabled();
     await no.check();
     await form.getByText(/Question changed/).waitFor({state:'detached'});
-    assert(await submit.isEnabled());
+    await expect(submit).toBeEnabled();
     assert.equal(writes.length, before);
   }
   await reader.getByText('Open scope').click();
@@ -481,11 +530,17 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   await card.getByText(/Question changed/).waitFor();
   await page.goBack();
   await reader.getByText(/Question changed/).waitFor();
-  assert.equal(await reader.getByRole('radio', {checked:true}).count(), 0);
-  assert.equal(await reader.getByLabel('Answer', {exact:true}).inputValue(), '');
-  assert(await reader.getByText('Send answer').isDisabled());
+  await expect(reader.getByRole('radio', {checked:true})).toHaveCount(0);
+  await expect(reader.getByLabel('Answer', {exact:true})).toHaveValue('');
+  await expect(reader.getByText('Send answer')).toBeDisabled();
   console.log('✔ replacement questions require fresh selection on Memory, Scopes and reader, even across visits');
+});
 
+test('receipts retire when a question reopens', async ({ browser, fab }) => {
+  const { page, read, answer, card, revise, refresh } = await home(browser, fab);
+  await page.setViewportSize({width:1440,height:960});
+  await revise('Approve this?');
+  const board = '/memory?scope=' + id;
   await page.goto(board);
   const receipt = page.locator(`[data-answered="${id}"]`);
   const submit = card.getByText('Send answer');
@@ -496,7 +551,7 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   await revise('Approve again?');
   await refresh();
   await card.getByText('Approve again?').waitFor();
-  assert.equal(await receipt.count(), 0);
+  await expect(receipt).toHaveCount(0);
   // Reverse the ordering: hold the receipt until after the reopen.
   const held = Promise.withResolvers();
   await page.route('**/notes/*/answer', async route => {
@@ -510,37 +565,30 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   await revise('Another revision?');
   await refresh();
   await card.getByText('Another revision?').waitFor();
-  const reloaded = page.waitForResponse(r => new URL(r.url()).pathname === '/v1/notes');
+  const delivered = page.waitForEvent('requestfinished', r => r === pending.route.request());
   await pending.route.fulfill({response:pending.response});
-  await reloaded;
+  await delivered;
   await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
-  assert.equal(await receipt.count(), 0);
-  assert(await submit.isDisabled());
+  await expect(receipt).toHaveCount(0);
+  await expect(submit).toBeDisabled();
   console.log('✔ literal Other vs free text; Memory retires early and late receipts on reopen');
-  await page.setViewportSize({width:390,height:844});
+});
 
+test("the factory's questions need an explicit action", async ({ browser, fab }) => {
+  const { page, row, pane, answer, send, writes, card, question, checkJump, refresh, start } = await home(browser, fab);
+  await page.setViewportSize({width:390,height:844});
   // Keep the actual form mounted while replacing its workstream, even
   // reusing Q-1. No feed until after Send.
   const ws = 'shop/region';
-  const create = async () => {
-    const res = await page.request.post('/v1/workstreams', { data: {path:ws, title:'Region', repo:'sample/shop'} });
-    assert(res.ok(), await res.text());
-    for (let i = 0; i < 60; i++) {
-      const {needs} = await (await page.request.get('/v1/needs')).json();
-      const q = needs.find(n => n.ws === ws && n.question)?.question;
-      if (q) return q;
-      await page.waitForTimeout(100);
-    }
-    assert.fail('no gate question');
-  };
+  const create = () => start({path:ws, title:'Region', repo:'sample/shop'});
   const first = await create();
   await page.goto('/#answer-' + first.id);
   const rerun = pane.getByRole('radio', {name:/Rerun/});
   await rerun.waitFor();
-  assert(await send.isDisabled());
-  assert.equal(await pane.getByRole('radio', {name:'Other'}).count(), 0);
+  await expect(send).toBeDisabled();
+  await expect(pane.getByRole('radio', {name:'Other'})).toHaveCount(0);
   await rerun.check();
-  assert.equal(await answer.count(), 0);
+  await expect(answer).toHaveCount(0);
   const endpoint = '/v1/workstreams/' + encodeURIComponent(ws);
   const {preview} = await (await page.request.delete(endpoint + '?preview=1', {data:{}})).json();
   const deleted = await page.request.delete(endpoint, {data:{token:preview.token}});
@@ -557,8 +605,8 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   await row.locator(`text=${ws}`).click();
   const action = pane.getByRole('radio').first();
   await action.waitFor();
-  assert(await send.isDisabled());
-  assert.equal(await pane.getByRole('radio', {checked:true}).count(), 0);
+  await expect(send).toBeDisabled();
+  await expect(pane.getByRole('radio', {checked:true})).toHaveCount(0);
   if (next.kind === 'failed') {
     const abandon = endpoint + '/abandon';
     const {token} = await (await page.request.get(abandon)).json();
@@ -600,11 +648,11 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   const retry = pane.getByRole('radio',{name:'Retry'});
   await retry.waitFor();
   const beforeRetry = writes.length;
-  assert(await send.isDisabled());
-  assert.equal(await pane.getByRole('radio').count(), 2);
+  await expect(send).toBeDisabled();
+  await expect(pane.getByRole('radio')).toHaveCount(2);
   await pane.getByRole('radio',{name:'Abandon'}).check();
   await retry.check();
-  assert.equal(await pane.locator('textarea').count(), 0);
+  await expect(pane.locator('textarea')).toHaveCount(0);
   assert.equal(writes.length, beforeRetry);
   const replay = page.waitForRequest(r => r.url().endsWith('/answer'));
   await send.click();
@@ -619,8 +667,8 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   await page.route('**/v1/needs*', route => route.fulfill({json:{needs:[{kind:'question',id:pushed.id,ws,question:pushed}]}}));
   await page.reload();
   await pane.getByRole('radio',{name:accept}).waitFor();
-  assert(await send.isDisabled());
-  assert.equal(await pane.locator('textarea, input[type=text]').count(), 0);
+  await expect(send).toBeDisabled();
+  await expect(pane.locator('textarea, input[type=text]')).toHaveCount(0);
   await pane.getByRole('radio',{name:accept}).check();
   const consent = page.waitForRequest(r => r.url().endsWith('/answer'));
   await send.click();
@@ -628,18 +676,18 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   await page.goto('/ws/' + ws);
   const pushedCard = page.locator(`[data-q="${pushed.id}"]`);
   await pushedCard.getByText(accept, {exact:true}).waitFor();
-  assert.equal(await pushedCard.locator('input, textarea').count(), 0);
+  await expect(pushedCard.locator('input, textarea')).toHaveCount(0);
   await page.goto('/');
   await page.locator(`[data-need="${pushed.id}"]`).getByText('#42 (topic) moved').waitFor();
-  assert.equal(await page.locator('[data-retries]').count(), 0);
+  await expect(page.locator('[data-retries]')).toHaveCount(0);
   console.log('✔ accepting a change is its own card, with exact options and no free text');
   await page.unroute('**/v1/questions/*/answer');
   await page.unroute('**/v1/needs*');
+});
 
-  const ago = days => new Date(Date.now() - days * 86400000).toISOString();
-  const batch = (phase, n) => Array.from({length:n}, (_, i) => ({
-    id: `app/${phase}-${i}`, title: `${phase} ${i}`, phase, updatedAt: ago(30 + i), createdAt: ago(40 + i),
-  }));
+test('overlapping reads and a Ready prefill', async ({ browser, fab }) => {
+  const { page, open, row, pane, floorCount, waitCount, refresh, start } = await home(browser, fab);
+  const {needs} = await (await page.request.get('/v1/needs')).json();
   // All three reads overlap. Let the first through with newer requests
   // pending, then deliver the newest before its predecessor.
   await page.setViewportSize({width:844,height:390});
@@ -674,24 +722,27 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
 
   await open('Ready');
   await row.last().click();
-  const start = pane.locator('[data-start="app/task-2"]');
-  await start.click();
+  const begin = pane.locator('[data-start="app/task-2"]');
+  await begin.click();
   const brief = page.locator('[name=brief]');
   await brief.fill('Keep this draft');
-  await start.dispatchEvent('click'); // even an already queued event must not refill it
+  await begin.dispatchEvent('click'); // even an already queued event must not refill it
   await page.setViewportSize({width:390,height:844});
   await page.waitForFunction(() => !document.querySelector('.inbox-grid .inbox-pane'));
-  assert.equal(await brief.inputValue(), 'Keep this draft');
+  await expect(brief).toHaveValue('Keep this draft');
   await brief.press('End');
   await brief.press('!');
   await page.setViewportSize({width:844,height:390});
-  await start.waitFor();
-  assert.equal(await brief.inputValue(), 'Keep this draft!');
+  await begin.waitFor();
+  await expect(brief).toHaveValue('Keep this draft!');
   await page.getByText('Cancel', {exact:true}).click();
-  await start.click();
-  assert.equal(await brief.inputValue(), '');
+  await begin.click();
+  await expect(brief).toHaveValue('');
   console.log('✔ Ready prefill survives rotation and duplicate Start… until cancelled');
+});
 
+test('jumps scroll the queue, refreshes do not', async ({ browser, fab }) => {
+  const { page, open, tab, row, pane, answer, question, refresh } = await home(browser, fab);
   // Same-page jumps may need to scroll in either direction. A feed
   // refresh, in contrast, must not scroll back to the selected question.
   const questions = Array.from({length:14}, (_,i) => {
@@ -730,7 +781,10 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   assert.equal(await scroll(), before);
   await page.unroute('**/v1/needs');
   console.log('✔ explicit answer and queue jumps reveal the row; live refresh preserves scroll');
+});
 
+test('focused links keep their destination', async ({ browser, fab }) => {
+  const { page, waitCount, refresh } = await home(browser, fab);
   const pair = batch('done',2);
   await page.route('**/v1/workstreams', route => route.fulfill({json:{workstreams:pair}}));
   await page.setViewportSize({width:1280,height:800});
@@ -756,7 +810,10 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   }
   await page.unroute('**/v1/workstreams');
   console.log('✔ focused Latest and search links retain their destination through both reorder directions');
+});
 
+test('the floor at a busy scale', async ({ browser, fab }) => {
+  const { page, open, tab, row, pane, floorCount, waitCount, card, question, refresh, start } = await home(browser, fab);
   // A day on the floor: every active title and both current verdicts at
   // once. Gate rounds and waits show on the cards themselves.
   const mins = m => new Date(Date.now() - m * 60000).toISOString();
@@ -786,21 +843,21 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   await page.goto('/');
   await waitCount('Done', 128);
   for (const w of flying) await inView(page.locator(`[data-card="${w.id}"] strong`), 800);
-  assert.equal(await page.locator('[data-card="atlas/tiles"] .floor-pr').innerText(), '#218 · PASS');
-  assert.equal(await page.locator('[data-card="relay/filters"] .floor-pr').innerText(), '#74 · BLOCK');
+  await expect(page.locator('[data-card="atlas/tiles"] .floor-pr')).toHaveText('#218 · PASS', { useInnerText: true });
+  await expect(page.locator('[data-card="relay/filters"] .floor-pr')).toHaveText('#74 · BLOCK', { useInnerText: true });
   for (const el of await page.locator('.floor-pr').all()) await inView(el, 800);
-  assert.match(await page.locator('[data-card="moss/index"]').innerText(), /Reviewing · R2/);
-  assert.match(await page.locator('[data-card="atlas/export"]').innerText(), /Waiting for you/);
+  await expect(page.locator('[data-card="moss/index"]')).toHaveText(/Reviewing · R2/, { useInnerText: true });
+  await expect(page.locator('[data-card="atlas/export"]')).toHaveText(/Waiting for you/, { useInnerText: true });
   // A Failed card alone is not a decision; fab's explicit retry questions are.
   assert.equal(await floorCount('Needs you'), '0');
-  assert.equal(await page.locator('[data-retries]').count(), 0);
+  await expect(page.locator('[data-retries]')).toHaveCount(0);
   floorNeeds = retries;
   await refresh();
   await waitCount('Needs you', 2);
   await page.locator('[data-retries]').getByText('2').waitFor();
   await page.locator('[data-retries]').click();
   await pane.locator('[data-q="Q-1"]').waitFor();
-  assert.equal(await tab('Needs you').getAttribute('aria-pressed'), 'true');
+  await expect(tab('Needs you')).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('Escape');
   floorNeeds = [];
   console.log('✔ 3 Build, 2 Gate, 2 Deliver: every title and both current verdicts on one screen');
@@ -816,9 +873,9 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
     await waitCount('Done', 1280);
     await waitCount('Build', 30);
     assert.equal(await floorCount('Needs you'), '0');
-    assert.equal(await page.locator('[data-queue="Build"] .floor-more').innerText(), '+27');
-    assert.equal(await page.locator('[data-queue="Build"]').locator('..').locator('.floor-card').count(), 3);
-    assert.match(await page.locator('.floor-updates a').first().innerText(), /build 29/);
+    await expect(page.locator('[data-queue="Build"] .floor-more')).toHaveText('+27', { useInnerText: true });
+    await expect(page.locator('[data-queue="Build"]').locator('..').locator('.floor-card')).toHaveCount(3);
+    await expect(page.locator('.floor-updates a').first()).toHaveText(/build 29/, { useInnerText: true });
     if (width < 1000) {
       for (const q of ['Needs you', 'Open PRs', 'Ready']) await inView(page.locator(`[data-shortcut="${q}"]`), height);
     } else {
@@ -829,7 +886,7 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
     await page.keyboard.press('/');
     await page.getByRole('searchbox').fill('restore');
     const result = page.locator('.inbox-hits a');
-    assert.match(await result.innerText(), /21d ago/);
+    await expect(result).toHaveText(/21d ago/, { useInnerText: true });
     await result.click();
     await page.waitForURL('/ws/fab/notes/dogfood');
     await page.locator('.page-title-row').waitFor();
@@ -843,11 +900,18 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   await oldest.click();
   await pane.locator('[data-ws="app/done-1279"]').waitFor();
   await page.keyboard.press('Escape');
+});
+
+test('Start… fills the composer, with a model per role', async ({ browser, fab }) => {
+  const { page, open, writes, start } = await home(browser, fab);
+  const ready = batch('task', 1).map(w => ({ ...w, at:w.createdAt, repos:['sample/app'] }));
+  await page.route('**/v1/ready', route => route.fulfill({ json: { ready } }));
+  await page.goto('/');
   // Start… only fills the composer; Start confirms.
   const unwritten = writes.length;
   await page.locator('.floor-ready [data-start="app/task-0"]').click();
-  assert.equal(await page.locator('[name=path]').inputValue(), 'app/task-0');
-  assert.equal(await page.locator('[name=repo]').inputValue(), 'sample/app');
+  await expect(page.locator('[name=path]')).toHaveValue('app/task-0');
+  await expect(page.locator('[name=repo]')).toHaveValue('sample/app');
   const build = page.locator('.composer [data-setting=build]');
   const trigger = build.locator('.model-trigger');
   const picker = page.getByRole('combobox', { name: 'Build model', exact: true });
@@ -868,9 +932,11 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   await picker.fill('no-such-model');
   await page.getByText('No matching models').waitFor();
   await picker.press('Escape');
+  await picker.waitFor({ state: 'detached' });
   await trigger.click();
   await picker.fill('anthropic claude-sonnet-5');
   await matches.first().click();
+  await picker.waitFor({ state: 'detached' });
   await trigger.click();
   await effort.selectOption('high');
   // Escape in the menu leaves the form open.
@@ -881,11 +947,15 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   await build.getByText('Engine default').waitFor();
   assert.equal(writes.length, unwritten);
   await page.getByText('Cancel', {exact:true}).click();
-  console.log('✔ 1280 Done + 30 Build: lanes capped, Ready in reach, search, older work and Start…');
+});
 
+test("a workstream's models and effort", async ({ browser, fab }) => {
+  const { start } = await home(browser, fab);
   // A quiet workstream, via the real API (not the large-history routes).
   const settings = await browser.newPage({ baseURL: fab });
   settings.setDefaultTimeout(8000);
+  const checkout = 'shop/checkout';
+  await start({path:checkout, title:'Checkout', repo:'sample/shop'});
   const modelURL = '/v1/workstreams/' + encodeURIComponent(checkout) + '/model';
   const explicit = { model: 'gpt-5', provider: 'openai', effort: 'high' };
   const models = build => ({ build, gate: {}, report: {} });
@@ -895,6 +965,11 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   const edit = settings.getByRole('button', { name: /^Change models and effort/ });
   const panel = settings.locator('.workstream-model');
   const choose = panel.locator('[data-setting=build] .model-trigger');
+  // The menu lies over Save and Cancel until it is closed.
+  const closeMenu = async () => {
+    await panel.locator('select').press('Escape');
+    await panel.locator('select').waitFor({ state: 'detached' });
+  };
   const save = async choice => {
     const response = settings.waitForResponse(r => r.url().endsWith(modelURL));
     await panel.getByText('Save', { exact: true }).click();
@@ -906,17 +981,19 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   await edit.click();
   await choose.getByText('OpenAI (explicit)').waitFor();
   await choose.click();
-  assert.equal(await panel.locator('select').inputValue(), 'high');
+  await expect(panel.locator('select')).toHaveValue('high');
   await panel.locator('select').selectOption('low');
+  await closeMenu();
   await save({ ...explicit, effort: 'low' });
   await settings.reload();
   await edit.click();
   await choose.click();
-  assert.equal(await panel.locator('select').inputValue(), 'low');
+  await expect(panel.locator('select')).toHaveValue('low');
   await panel.getByRole('combobox', { name: 'Build model' }).fill('gpt-5');
   await panel.getByRole('option').filter({ has: settings.getByText('OpenAI', { exact: true }) })
     .filter({ hasText: /gpt-5 ·/ }).first().click();
-  await settings.waitForTimeout(650); // boot.js swallows a second click this soon
+  // Choosing a model guards what lay under it from a second tap (boot.js).
+  await settings.waitForTimeout(650);
   await save({ model: 'gpt-5', effort: 'low' });
   await edit.click();
   await panel.getByText('Reset to engine defaults').click();
@@ -924,6 +1001,7 @@ test("Home's factory floor and its queues", async ({ browser, fab }) => {
   await edit.filter({ hasText: 'Engine default' }).click();
   await choose.click();
   await panel.locator('select').selectOption('none');
+  await closeMenu();
   await panel.getByText('Cancel').click();
   await edit.filter({ hasText: 'Engine default' }).waitFor();
   console.log('✔ effort-only save, explicit → inferred, defaults and Cancel');
