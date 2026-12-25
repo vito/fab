@@ -536,14 +536,15 @@ document.addEventListener('keydown', e => {
   window.fab = {
     start: function () {
       // Review controls can move between the clicks of one double-click
-      // (Save collapses an editor, Review update reveals Accept). Browsers
+      // (Save collapses an editor, Review update reveals Accept, answering
+      // the chief reveals its next request). Browsers
       // can reset click.detail when the target changes. Also check position
       // and time across controls. Keyboard clicks have no pointer detail.
       let reviewClick;
       document.addEventListener("click", function (e) {
         const previous = reviewClick;
         reviewClick = null;
-        if (!e.detail || !e.target.closest?.(".chat-document button, button.proposal-ref")) return;
+        if (!e.detail || !e.target.closest?.(".chat-document button, button.proposal-ref, .chat-prompts .need button")) return;
         reviewClick = { x: e.clientX, y: e.clientY, at: e.timeStamp };
         if (e.detail > 1 || (previous && e.timeStamp - previous.at < 600 &&
             Math.hypot(e.clientX - previous.x, e.clientY - previous.y) < 12)) {

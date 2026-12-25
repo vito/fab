@@ -8,6 +8,7 @@ import Images
 import Api exposing (Conversation, ConversationAction(..), ConversationDetail)
 import Browser.Dom as Dom
 import Browser.Navigation as Nav
+import ChiefPrompts
 import ConversationSearch as Search
 import Dict exposing (Dict)
 import Html exposing (Html, a, div, span, text)
@@ -22,6 +23,7 @@ import Needs
 import NoteReader
 import NoteRef
 import NoteCompletion as Paths
+import Process
 import Prose exposing (prose)
 import Proposals
 import Related
@@ -175,6 +177,7 @@ type alias Questions =
 
 type alias Model =
     { cards : Needs.Model
+    , prompts : ChiefPrompts.Model
     , questionSerial : Int
     , recorded : Dict String Recorded
     , answers : Dict ReplyKey Answer
@@ -232,7 +235,7 @@ init flags =
         stored =
             D.decodeValue (D.field "drafts" draftsDecoder) flags
     in
-    { cards = Needs.init, questionSerial = 0, recorded = Dict.empty, answers = Dict.empty, savingAnswer = Nothing
+    { cards = Needs.init, prompts = ChiefPrompts.init, questionSerial = 0, recorded = Dict.empty, answers = Dict.empty, savingAnswer = Nothing
     , active = Nothing, titles = Dict.empty, uploads = Dict.empty, drafts = Result.withDefault Dict.empty stored, storageFailed = Result.toMaybe stored == Nothing
     , documentId = D.decodeValue (D.field "documentId" D.string) flags |> Result.withDefault ""
     , paths = Paths.init, search = Search.init, archived = False, organizing = Dict.empty, choosing = Dict.empty
@@ -294,6 +297,9 @@ type Msg
     | AnswerResult Int String Needs.Msg
     | AnswerConfirmed Api.Note String
     | RefreshQuestions String
+    | Prompts ChiefPrompts.Msg
+    | PromptsChanged
+    | CatchUp String
     | GotQuestion Int String (Result Api.Error Api.NoteHistory)
     | JumpToDraft Int
     | JumpToQuestion String
@@ -373,7 +379,7 @@ reset : Model -> Model
 reset m =
     let
         cleared =
-            invalidate { m | active = Nothing, questionSerial = m.questionSerial + 1, recorded = Dict.empty, answers = Dict.empty, savingAnswer = Nothing, modelSearch = Nothing, paths = Paths.close m.paths, review = Proposals.init, detail = Nothing, detailError = "", pendingTurn = 0, reviewing = False, atEnd = True }
+            invalidate { m | active = Nothing, prompts = ChiefPrompts.clear m.prompts, questionSerial = m.questionSerial + 1, recorded = Dict.empty, answers = Dict.empty, savingAnswer = Nothing, modelSearch = Nothing, paths = Paths.close m.paths, review = Proposals.init, detail = Nothing, detailError = "", pendingTurn = 0, reviewing = False, atEnd = True }
     in
     case m.active of
         Just (Thread name) ->
@@ -1056,6 +1062,41 @@ update shared msg m =
             else
                 stay
 
+        Prompts event ->
+            let
+                ( prompts, cmd, moved ) =
+                    ChiefPrompts.update event m.prompts
+
+                next =
+                    ( { m | prompts = prompts }, Cmd.map Prompts cmd )
+            in
+            case ( moved, m.active ) of
+                ( True, Just (Thread name) ) ->
+                    -- The turn's state follows within a second or so. Don't
+                    -- wait for the next poll to show it going on.
+                    next
+                        |> withCmd (Process.sleep 1500 |> Task.perform (always (CatchUp name)))
+                        |> withCmd (if m.atEnd then followChat name else Cmd.none)
+
+                _ ->
+                    next
+
+        PromptsChanged ->
+            case m.active of
+                Just (Thread name) ->
+                    ChiefPrompts.refresh name m.prompts
+                        |> Tuple.mapBoth (\prompts -> { m | prompts = prompts }) (Cmd.map Prompts)
+
+                _ ->
+                    stay
+
+        CatchUp name ->
+            if m.active == Just (Thread name) then
+                fetch name m
+
+            else
+                stay
+
         NoOp ->
             stay
 
@@ -1153,6 +1194,18 @@ locateHit messages hit =
 
 show : ConversationDetail -> Model -> ( Model, Cmd Msg )
 show d m =
+    let
+        ( prompts, cmd ) =
+            ChiefPrompts.observe d.conversation.id
+                (if inTurn d.conversation then Just (turnNumber d) else Nothing)
+                (d.conversation.state == "waiting")
+                m.prompts
+    in
+    showDetail d { m | prompts = prompts } |> withCmd (Cmd.map Prompts cmd)
+
+
+showDetail : ConversationDetail -> Model -> ( Model, Cmd Msg )
+showDetail d m =
     let
         jump =
             m.pendingTurn > 0 && m.pendingTurn <= turnNumber d
@@ -1499,7 +1552,7 @@ view shared target m =
                 [ ( url target
                   , case target of
                         Thread _ ->
-                            threadView target m
+                            threadView shared target m
 
                         _ ->
                             div [ class "chat-new" ]
@@ -1709,8 +1762,8 @@ threadTitle c editing titleHit =
                 ]
 
 
-threadView : Target -> Model -> Html Msg
-threadView target m =
+threadView : Shared -> Target -> Model -> Html Msg
+threadView shared target m =
     case m.detail of
         Nothing ->
             if m.detailError == "" then
@@ -1750,7 +1803,11 @@ threadView target m =
                     m.answers m.recorded m.cards (answerAvailability m)
                 , div [ class "chat-foot" ]
                     [ Ui.when (m.detailError /= "") (warning ("Showing last update. Refresh failed: " ++ m.detailError))
-                    , progress (Dict.member (url target) m.sending || Dict.member c.id m.choosing || m.detailError /= "") (Maybe.andThen .compaction m.preview) d
+                    , Html.map Prompts (ChiefPrompts.view shared.clock c.id (c.state == "waiting") m.prompts)
+                    , div [ class "chat-status" ]
+                        [ progress (Dict.member (url target) m.sending || Dict.member c.id m.choosing || m.detailError /= "") (Maybe.andThen .compaction m.preview) (ChiefPrompts.waiting m.prompts) d
+                        , Html.map Prompts (ChiefPrompts.pager m.prompts)
+                        ]
                     , Proposals.navigator JumpToDraft m.review d.proposals
                     , composer target m
                     ]
@@ -1762,8 +1819,8 @@ related name links editing =
     Related.view (url (Thread name)) (RelatedOpened name) editing links
 
 
-progress : Bool -> Maybe Compaction -> ConversationDetail -> Html Msg
-progress busy compaction d =
+progress : Bool -> Maybe Compaction -> String -> ConversationDetail -> Html Msg
+progress busy compaction waiting d =
     div [ class "chat-progress", attribute "role" "status" ]
         [ case d.conversation.state of
             "running" ->
@@ -1784,7 +1841,7 @@ progress busy compaction d =
                     )
 
             "waiting" ->
-                span [] [ text "Check ", a [ href "/#needs-you" ] [ text "Needs you" ], text " for pending prompts. Don’t send credentials here." ]
+                text waiting
 
             "paused" ->
                 text "Send queues a follow-up. Resume continues this turn."

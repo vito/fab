@@ -418,6 +418,27 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
    one row and scroll the whole footer only if even that won't fit. */
 .chat-foot { display: flex; flex-direction: column; max-height: 60%; overflow: auto; padding: 4px; }
 .chat-foot > :not(.proposal-refs) { flex: none; }
+/* A request takes what room the composer leaves and scrolls inside it. */
+.chat-foot:has(> .chat-prompts) { max-height: 78%; }
+.chat-foot > .chat-prompts { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 6px; margin-bottom: 4px; }
+.chat-foot > .chat-prompts:has(.need) { min-height: 150px; }
+@media (max-height: 760px) {
+  .chat-foot > .chat-prompts:has(.need) { min-height: 116px; }
+  .chat-history:has(+ .chat-foot > .chat-prompts .need) { min-height: 48px; }
+}
+.chat-prompts > .chat-warning { flex: none; }
+.chat-prompt { display: flex; flex-direction: column; min-height: 0; }
+/* The shade at the bottom shows while there is more to scroll to. */
+.chat-prompt > .need {
+  overflow-y: auto; overscroll-behavior: contain;
+  background: linear-gradient(var(--surface), var(--surface)) bottom / 100% 24px no-repeat local,
+    linear-gradient(transparent, color-mix(in srgb, var(--fg) 22%, transparent)) bottom / 100% 24px no-repeat,
+    var(--surface);
+}
+.chat-prompt > .need > * { flex: none; }
+.chat-status { display: flex; align-items: center; }
+.chat-status > .chat-progress { flex: 1; min-width: 0; }
+.chat-pager { flex: none; flex-wrap: nowrap; gap: 4px; }
 .chat-progress { font-size: 13px; padding: 6px 4px; color: var(--fg-muted); }
 .chat-warning { color: var(--red); padding: 6px 0; overflow-wrap: anywhere; font-size: 13px; white-space: pre-wrap; max-height: 20vh; overflow: auto; }
 .chat-box { padding: 12px; }
@@ -544,6 +565,7 @@ textarea.input { height: auto; padding: 8px 11px; resize: vertical; line-height:
 /* Reserve room for status, the attachment button and
    the active Send, Interrupt or Resume control in the thread footer. */
 .chat-thread .growing { --field-limit: clamp(3lh, 60dvh - 270px, 32dvh); }
+.chat-thread:has(.chat-prompts .need) .growing { --field-limit: clamp(2lh + 4px, 60dvh - 400px, 32dvh); }
 .chat-thread .private-gallery:not(:empty) ~ .growing { --field-limit: clamp(2lh, 60dvh - 340px, 32dvh); }
 @media (max-height: 760px) {
   .chat-composer .private-thumb { display: flex; align-items: center; gap: 4px; flex-basis: auto; }
@@ -876,6 +898,7 @@ model-options [aria-selected=true] { background: color-mix(in srgb, var(--accent
 .subject { margin-top: 6px; padding: 7px 10px; border-radius: 8px; background: var(--sunken); border: 1px solid var(--border-soft); font-size: 12px; overflow-wrap: anywhere; }
 .requester { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 12px; color: var(--fg-muted); }
 .requester .mono { font-size: 11px; }
+.requester > span > .icon { margin-right: 5px; }
 .answer-quote { padding: 6px 10px; border-left: 3px solid var(--green); background: color-mix(in srgb, var(--green) 7%, transparent); border-radius: 0 8px 8px 0; white-space: pre-wrap; font-size: 13px; }
 .outcome { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; font-size: 12.5px; }
 .outcome .icon { color: var(--green); }

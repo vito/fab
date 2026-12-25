@@ -31,6 +31,10 @@ module Needs exposing
     , cardKey
     , receipts
     , inboxCard
+    , chiefPrompt
+    , promptKey
+    , keepPrompts
+    , promptResult
     , homeWaitingOn
     , waitingOn
     )
@@ -159,7 +163,12 @@ cardKey nd =
             noteKey n
 
         NeedPrompt _ pr ->
-            "p:" ++ pr.ws ++ "/" ++ pr.id
+            promptKey pr
+
+
+promptKey : Prompt -> String
+promptKey pr =
+    "p:" ++ pr.ws ++ "/" ++ pr.id
 
 
 questionKey : Question -> String
@@ -226,6 +235,27 @@ sync needs model =
             , abandon = Abandon.sync needs model.abandon
             , picks = Dict.filter keep model.picks
         }
+
+
+{-| For a model that holds only prompts: forget everything typed into or
+sent from the ones that are gone.
+-}
+keepPrompts : List Prompt -> Model -> Model
+keepPrompts prompts model =
+    let
+        keys =
+            Set.fromList (List.map promptKey prompts)
+
+        keep key _ =
+            Set.member key keys
+    in
+    { model
+        | drafts = Dict.filter keep model.drafts
+        , notes = Dict.filter keep model.notes
+        , sending = Set.intersect keys model.sending
+        , sent = Dict.filter keep model.sent
+        , errors = Dict.filter keep model.errors
+    }
 
 
 -- A replacement question must not inherit permission to send the default
@@ -314,6 +344,15 @@ confirmedAnswer msg =
         _ -> Nothing
 
 
+{-| The key of a prompt whose answer came back, and whether it was taken.
+-}
+promptResult : Msg -> Maybe ( String, Bool )
+promptResult msg =
+    case msg of
+        Answered key _ result -> Just ( key, result == Ok () )
+        _ -> Nothing
+
+
 failedAnswer : Msg -> Maybe String
 failedAnswer msg =
     case msg of
@@ -386,9 +425,25 @@ update msg model =
         AnswerPrompt pr answer what ->
             let
                 key =
-                    "p:" ++ pr.ws ++ "/" ++ pr.id
+                    promptKey pr
+
+                -- Enter reaches here even where the button is disabled.
+                blank =
+                    case answer of
+                        Api.AnswerSecret s ->
+                            s == ""
+
+                        Api.AnswerChoice c ->
+                            c.id == "" && c.other == ""
+
+                        _ ->
+                            False
             in
-            ( sending key what model, Api.answerPrompt pr answer (Answered key what), [] )
+            if blank || Dict.member key model.sent then
+                ( model, Cmd.none, [] )
+
+            else
+                ( sending key what model, Api.answerPrompt pr answer (Answered key what), [] )
 
         Answered key _ (Ok ()) ->
             ( { model
@@ -1212,14 +1267,18 @@ orDefault d s =
         s
 
 
-requesterView : Maybe Api.Cloud -> Prompt -> Html Msg
-requesterView links pr =
+requesterView : Bool -> Maybe Api.Cloud -> Prompt -> Html Msg
+requesterView chief links pr =
     let
         r =
             pr.requester
 
         who =
-            if r.agentHandle /= "" then
+            if chief then
+                -- Its transcript is the conversation itself.
+                span [] [ Ui.icon Icon.bot, text (orDefault "the chief" r.agentName) ]
+
+            else if r.agentHandle /= "" then
                 button [ type_ "button", class "link-btn", onClick (OpenAgent pr.ws r.agentHandle), title ("its transcript: " ++ r.agentHandle) ]
                     [ Ui.icon Icon.bot, text (orDefault (Api.short r.agentHandle) r.agentName) ]
 
@@ -1244,9 +1303,22 @@ requesterView links pr =
 
 promptCard : Clock -> Bool -> Model -> Need -> Maybe Api.Cloud -> Prompt -> Html Msg
 promptCard clock showWs model nd links pr =
+    promptView clock [ wsLink showWs pr.ws ] [ requesterView False links pr, holds nd ] True model pr
+
+
+{-| A prompt of the chief in its own conversation: no workstream, no Cloud
+link, and no rule to write, since its approvals last for the turn only.
+-}
+chiefPrompt : Clock -> Model -> Prompt -> Html Msg
+chiefPrompt clock model pr =
+    promptView clock [] [ requesterView True Nothing pr ] False model pr
+
+
+promptView : Clock -> List (Html Msg) -> List (Html Msg) -> Bool -> Model -> Prompt -> Html Msg
+promptView clock tags origin rules model pr =
     let
         key =
-            "p:" ++ pr.ws ++ "/" ++ pr.id
+            promptKey pr
 
         busy =
             Set.member key model.sending
@@ -1254,14 +1326,15 @@ promptCard clock showWs model nd links pr =
         controls =
             case Dict.get key model.sent of
                 Just what ->
-                    sentView what
+                    -- Not a receipt until the session took it.
+                    Ui.when (not busy) (sentView what)
 
                 Nothing ->
-                    promptControls key busy model pr
+                    promptControls key busy rules model pr
     in
     div [ class "need", classList [ ( "need-danger", pr.danger ) ], attribute "data-prompt" pr.id, attribute "data-type" pr.type_ ]
-        [ head clock (promptKind pr) [ wsLink showWs pr.ws ] pr.createdAt
-        , if pr.type_ == "approval" then
+        ([ head clock (promptKind pr) tags pr.createdAt
+         , if pr.type_ == "approval" then
             let
                 q =
                     orDefault pr.message pr.question
@@ -1285,15 +1358,14 @@ promptCard clock showWs model nd links pr =
                 [ Ui.when (pr.title /= "") (p [ class "need-title" ] [ text pr.title ])
                 , p [ class "need-text" ] [ text pr.message ]
                 ]
-        , requesterView links pr
-        , holds nd
-        , controls
-        , status key model
-        ]
+         ]
+            ++ origin
+            ++ [ controls, status key model ]
+        )
 
 
-promptControls : String -> Bool -> Model -> Prompt -> Html Msg
-promptControls key busy model pr =
+promptControls : String -> Bool -> Bool -> Model -> Prompt -> Html Msg
+promptControls key busy rules model pr =
     case pr.type_ of
         "boolean" ->
             div [ class "options" ]
@@ -1386,7 +1458,7 @@ promptControls key busy model pr =
         "approval" ->
             let
                 ruleable =
-                    not pr.danger && pr.requester.module_ /= "" && List.member "session" pr.decisions
+                    rules && not pr.danger && pr.requester.module_ /= "" && List.member "session" pr.decisions
             in
             div []
                 [ div [ class "options" ]
