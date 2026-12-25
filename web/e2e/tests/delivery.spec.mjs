@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { expect } from '@playwright/test';
 import { test } from '../fixtures.mjs';
 
-// Delivery fixtures seeded by fab-dev/testdata/delivery_test.go.
-test.use({ demo: { settle: '2s', seed: 'delivery', manual: true } });
+// Delivery fixtures seeded by fab-dev/testdata/delivery_test.go. Held, so the
+// demo's own workstreams don't move ahead of them on Home, and a builder is at
+// work until the test stops it.
+test.use({ demo: { held: true, settle: '200ms', seed: 'delivery', manual: true } });
 
 test('Gate activity shows the checkpointed attempt, history only recorded rounds', async ({ browser, fab }) => {
   const home = await browser.newPage({ baseURL: fab });
@@ -16,8 +19,8 @@ test('Gate activity shows the checkpointed attempt, history only recorded rounds
     await gate.waitFor();
     assert.deepEqual([await states.textContent(), await gate.locator('.step-round').allTextContents()],
       [activity, displayed ? [`round ${displayed}`] : []]);
-    assert.equal(await history.count(), recorded);
-    if (recorded) assert.equal(await history.first().locator('summary b').textContent(), `Round ${recorded}`);
+    await expect(history).toHaveCount(recorded);
+    if (recorded) await expect(history.first().locator('summary b')).toHaveText(`Round ${recorded}`);
   };
   const reload = () => Promise.all([home.reload(), detail.reload()]);
   for (const page of [home, detail]) {
@@ -31,7 +34,7 @@ test('Gate activity shows the checkpointed attempt, history only recorded rounds
   // Both pages read the real seeded checkpoint through their respective APIs.
   await Promise.all([home.goto('/'), detail.goto('/ws/charts')]);
   await check('Reviewing · R12', 12, 11);
-  assert.match(await history.first().innerText(), /BLOCK/);
+  await expect(history.first()).toHaveText(/BLOCK/, { useInnerText: true });
   const d = await (await detail.request.get('/v1/workstreams/charts')).json();
   const list = await (await home.request.get('/v1/workstreams')).json();
   const w = list.workstreams.find(w => w.id === 'charts');
@@ -94,7 +97,7 @@ test('Gate activity shows the checkpointed attempt, history only recorded rounds
   await check('Opening PRs', 0, 0);
 });
 
-test('live delivery submissions and a demo stack through draft creation', async ({ browser, fab, screens }) => {
+test('live delivery submissions and a demo stack through draft creation', async ({ browser, fab, clock, screens }) => {
   const page = await browser.newPage({ baseURL: fab, timezoneId: 'UTC', viewport: { width: 1320, height: 960 } });
   const visit = path => page.goto(path, {waitUntil:'domcontentloaded'});
   page.setDefaultTimeout(10000);
@@ -158,8 +161,8 @@ test('live delivery submissions and a demo stack through draft creation', async 
   const refresh = () => page.evaluate(() => window.feed.dispatchEvent(new Event('transition')));
   await visit('/ws/orders');
   await page.getByText('First check').waitFor();
-  assert.equal(await page.locator('.result-toggle').count(), 3);
-  assert.equal(await page.getByText('Stale').count(), 0);
+  await expect(page.locator('.result-toggle')).toHaveCount(3);
+  await expect(page.getByText('Stale')).toHaveCount(0);
   await page.locator('.steer-input').fill('Check May');
   direct.resultsSince = '2026-02-01T00:00:00Z';
   direct.reports = [{...finished.reports[0], previous:true}];
@@ -171,22 +174,22 @@ test('live delivery submissions and a demo stack through draft creation', async 
   // reaffirm the second result's conclusion.
   Object.assign(direct, finished, {resultsSince:direct.resultsSince});
   await refresh();
-  assert.equal(await page.getByRole('link', {name:'Final report · open in new tab'}).getAttribute('href'), '/report.html');
-  assert.equal(await stale.count(), 1);
-  assert(await page.locator('.result-row').nth(1).getByText('Stale').isVisible());
+  await expect(page.getByRole('link', {name:'Final report · open in new tab'})).toHaveAttribute('href', '/report.html');
+  await expect(stale).toHaveCount(1);
+  await expect(page.locator('.result-row').nth(1).getByText('Stale')).toBeVisible();
   rows[2].updatedAt = '2026-03-01T00:00:00Z';
   rows[2].rev++;
   await refresh();
   await page.getByText('Stale').first().waitFor({state:'hidden'});
-  assert.equal(await page.locator('.steer-input').inputValue(), 'Check May');
-  assert.equal(await page.locator('.step-dot:visible').count(), 3);
-  assert.deepEqual(await page.locator('.step-label').allTextContents(), ['Intake','Build','Done']);
+  await expect(page.locator('.steer-input')).toHaveValue('Check May');
+  await expect(page.locator('.step-dot:visible')).toHaveCount(3);
+  await expect(page.locator('.step-label')).toHaveText(['Intake','Build','Done']);
   await checkStepperEnd();
-  assert.equal(await page.locator('.rounds, a[href*="/pull/"]').count(), 0);
+  await expect(page.locator('.rounds, a[href*="/pull/"]')).toHaveCount(0);
   await page.locator('.task-evidence .list-item').getByText('orders/one · rev 2').waitFor();
   await page.locator('.result-toggle').nth(1).waitFor();
-  assert.equal(await page.locator('.result-toggle').count(), 2);
-  assert.equal(await page.locator('.expanded-result, iframe, .result-row img').count(), 0);
+  await expect(page.locator('.result-toggle')).toHaveCount(2);
+  await expect(page.locator('.expanded-result, iframe, .result-row img')).toHaveCount(0);
   await page.getByText('Read full note').click();
   await page.getByText('Check the ledger for refunds.').waitFor();
   await page.getByText('Expand all notes').click();
@@ -198,18 +201,18 @@ test('live delivery submissions and a demo stack through draft creation', async 
   await page.getByText('Show final report').click();
   const frame = page.frameLocator('.result-report iframe');
   await frame.locator('summary').press('Enter');
-  assert.equal(await frame.locator('details[open]').count(), 1);
-  assert.equal(await page.locator('iframe').getAttribute('sandbox'), '');
+  await expect(frame.locator('details[open]')).toHaveCount(1);
+  await expect(page.locator('iframe')).toHaveAttribute('sandbox', '');
   assert(!((await page.content()).includes('Report only')));
   rows[2].text += ' Updated in place.';
   await page.evaluate(() => window.feed.dispatchEvent(new Event('note.recorded')));
   await page.locator('.expanded-result').getByText(/Updated in place/).waitFor();
-  assert.equal(await page.locator('.expanded-result').count(), 2);
-  assert.equal(await frame.locator('details[open]').count(), 1);
+  await expect(page.locator('.expanded-result')).toHaveCount(2);
+  await expect(frame.locator('details[open]')).toHaveCount(1);
   assert.equal(loads, 1);
   await page.getByText('Hide final report').click();
   await page.locator('#raw-toggle').click();
-  assert.equal(await page.locator('.steer-input').inputValue(), 'Check May');
+  await expect(page.locator('.steer-input')).toHaveValue('Check May');
   console.log('✔ private results, note comparison and open report through refresh');
 
   await page.setViewportSize({width:375,height:780});
@@ -223,17 +226,17 @@ test('live delivery submissions and a demo stack through draft creation', async 
   const toggle = withdrawn.locator('.result-toggle');
   await toggle.getByText('Dropped').waitFor();
   await page.evaluate(() => document.fonts.ready);
-  assert.equal(await toggle.locator('.note-ref:has([aria-label="RESULT"])').innerText(), 'orders/one');
-  assert.match(await toggle.locator('.result-excerpt').innerText(), /March sales/);
+  await expect(toggle.locator('.note-ref:has([aria-label="RESULT"])')).toHaveText('orders/one', { useInnerText: true });
+  await expect(toggle.locator('.result-excerpt')).toHaveText(/March sales/, { useInnerText: true });
   assert((await toggle.boundingBox()).height < 130);
   const headings = page.locator('.result-toggle strong');
   const excerpts = page.locator('.result-toggle .result-excerpt');
-  assert.deepEqual(await headings.allTextContents(), [paragraph, 'Title', paragraph]);
+  await expect(headings).toHaveText([paragraph, 'Title', paragraph]);
   assert.deepEqual((await excerpts.allTextContents()).slice(1), ['Still current.', 'Results.', 'More results.']);
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await toggle.click();
   await withdrawn.getByText('Withdrawn after checking April.').waitFor();
-  assert(await toggle.getByText('Dropped').isVisible());
+  await expect(toggle.getByText('Dropped')).toBeVisible();
   await page.setViewportSize({width:1320,height:960});
   console.log('✔ dropped status, compact prose and explicit headings at 375px');
 
@@ -252,10 +255,10 @@ test('live delivery submissions and a demo stack through draft creation', async 
   // Creating a nearer TASK and revising its result must update the parent tab.
   await post('/v1/workstreams', {path:'typo/metrics', title:'Count orders', repo:'sample/atlas'});
   await page.locator('.rail .note-line').getByText(note.text).waitFor();
-  assert.equal(await page.locator('.result-row').count(), 0);
+  await expect(page.locator('.result-row')).toHaveCount(0);
   await post('/v1/notes', {...note, text:'Count was actually 678'});
   await page.locator('.rail .note-line').getByText('Count was actually 678').waitFor();
-  assert.equal(await page.locator('.result-row').count(), 0);
+  await expect(page.locator('.result-row')).toHaveCount(0);
   console.log('✔ revision download and live transfer of results to a child task');
   const submit = (id, data) => post(`/v1/workstreams/${id}/delivery/submit`, {
     token: `test-${id}`, attempt: '2:1', nonce: randomUUID(), ...data,
@@ -265,7 +268,7 @@ test('live delivery submissions and a demo stack through draft creation', async 
   const receipt = {key:randomUUID(),kind:'open',actor:'operator',target:{branch:observed.branch}};
   await submit('typo', {receipt:{...receipt,key:randomUUID(),rejected:true}});
   await page.getByText('GitHub · open rejected').waitFor();
-  assert.equal(await page.locator('.rail a.chip-draft').count(), 0);
+  await expect(page.locator('.rail a.chip-draft')).toHaveCount(0);
   await submit('typo', {receipt});
   await submit('typo', {receipt:{...receipt,observed}});
   await page.locator('.rail a.chip-draft[href$="/pull/42"]').waitFor();
@@ -289,20 +292,19 @@ test('live delivery submissions and a demo stack through draft creation', async 
   await page.setViewportSize({width:375,height:800});
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await page.setViewportSize({width:1320,height:960});
-  for (let i = 0; i < 80; i++) {
-    const detail = await (await page.request.get('/v1/workstreams/atlas%2Fexport')).json();
-    if (detail.questions?.length) {
-      await post(`/v1/questions/${encodeURIComponent(detail.questions[0].id)}/answer`, {answer:'A'});
-      break;
-    }
-    await new Promise(resolve => setTimeout(resolve, 150));
-  }
+  await clock.run();
+  let asked;
+  await expect.poll(async () => {
+    [asked] = (await (await page.request.get('/v1/workstreams/atlas%2Fexport')).json()).questions ?? [];
+    return asked;
+  }, { timeout: 30000 }).toBeTruthy();
+  await post(`/v1/questions/${encodeURIComponent(asked.id)}/answer`, {answer:'A'});
   const drafts = page.locator('.rail a[href*="/pull/"]');
   await drafts.nth(1).waitFor();
-  assert.equal(await drafts.count(), 2);
+  await expect(drafts).toHaveCount(2);
   await page.locator('.main').getByText('Show final report').waitFor();
-  assert.equal(await page.locator('.step-dot:visible').count(), 5);
-  assert.equal(await page.locator('.result-row, iframe').count(), 0);
+  await expect(page.locator('.step-dot:visible')).toHaveCount(5);
+  await expect(page.locator('.result-row, iframe')).toHaveCount(0);
   await shots('ready');
   await page.getByRole('link', {name: /Final report note/}).click();
   await page.getByRole('link', {name: /Download report.html/}).first().waitFor();
@@ -317,8 +319,8 @@ test('live delivery submissions and a demo stack through draft creation', async 
   await visit('/ws/atlas/export');
   await page.locator(`.task-evidence a[href="${source}"]`).waitFor();
   const delivery = page.locator('.rail section:has(.list:not(.task-evidence) a.chip)');
-  assert.equal(await delivery.locator('.section-title').innerText(), 'Delivery');
-  assert.equal(await delivery.locator('a.chip-open').count(), 2);
+  await expect(delivery.locator('.section-title')).toHaveText('Delivery', { useInnerText: true });
+  await expect(delivery.locator('a.chip-open')).toHaveCount(2);
 
   // Replay merge using this stack's actual report publication and revision URL.
   stack.workstream.phase = stack.state.workstream.phase = 'done';
@@ -326,9 +328,9 @@ test('live delivery submissions and a demo stack through draft creation', async 
   stack.task.evidence = stack.state.prs.map(pr => pr.url);
   await visit('/ws/atlas/export');
   await page.locator('.step-done .step-dot').nth(4).waitFor();
-  assert.equal(await page.locator('.task-evidence a').count(), 2);
-  assert.deepEqual(await page.locator('.step-label').allTextContents(), ['Intake','Build','Gate','Deliver','Done']);
-  assert.equal(await page.locator('.step').filter({ hasText: 'Gate' }).locator('.step-round').textContent(), `round ${stack.state.round.gate}`);
+  await expect(page.locator('.task-evidence a')).toHaveCount(2);
+  await expect(page.locator('.step-label')).toHaveText(['Intake','Build','Gate','Deliver','Done']);
+  await expect(page.locator('.step').filter({ hasText: 'Gate' }).locator('.step-round')).toHaveText(`round ${stack.state.round.gate}`);
   await checkStepperEnd();
   await page.getByText('Show final report').click();
   await frame.getByText('Export orders', {exact:true}).waitFor();
@@ -339,7 +341,7 @@ test('live delivery submissions and a demo stack through draft creation', async 
     el.querySelector('.step:last-child .step-label').getBoundingClientRect().right <= el.getBoundingClientRect().right));
   const widths = await page.locator('.stepper > .step').evaluateAll(steps => steps.map(step => step.getBoundingClientRect().width));
   assert(Math.max(...widths) - Math.min(...widths) < 1, 'Mobile steps should be equally wide');
-  assert.equal(await page.locator('.step-round:visible').count(), 2);
+  await expect(page.locator('.step-round:visible')).toHaveCount(2);
   const shortcut = page.getByRole('link', {name:'Task & evidence'});
   assert((await shortcut.boundingBox()).y < (await page.locator('.results-card').boundingBox()).y);
   stack.workstream.title = 'Verify refunds for ' + 'an-unusually-long-order-identifier'.repeat(5);
@@ -348,7 +350,7 @@ test('live delivery submissions and a demo stack through draft creation', async 
   await page.reload({waitUntil:'domcontentloaded'});
   await page.getByText('No final report was published.').waitFor();
   await page.getByText('Show previous report').waitFor();
-  assert.equal(await page.locator('iframe').count(), 0);
+  await expect(page.locator('iframe')).toHaveCount(0);
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   // A replacement is not another layer, and the closed PR isn't evidence.
   const [first, replacement] = stack.state.prs;
@@ -359,13 +361,13 @@ test('live delivery submissions and a demo stack through draft creation', async 
   const single = page.locator('.task-evidence .chip-merged').first();
   await single.waitFor();
   const proofs = page.locator('.task-evidence .list-item');
-  assert.equal(await proofs.count(), 3);
-  assert.equal(await proofs.nth(0).innerText(), 'Unit tests passed');
-  assert.equal(await proofs.nth(1).locator('a.chip-merged').getAttribute('href'), replacement.url);
-  assert.equal(await proofs.nth(2).innerText(), 'Smoke check passed');
-  assert.equal(await delivery.locator('.section-title').innerText(), 'Other pull requests');
-  assert.equal(await delivery.locator('a.chip-closed').getAttribute('href'), first.url);
-  assert.equal(await page.locator('.rail a.chip-merged').count(), 1);
+  await expect(proofs).toHaveCount(3);
+  await expect(proofs.nth(0)).toHaveText('Unit tests passed', { useInnerText: true });
+  await expect(proofs.nth(1).locator('a.chip-merged')).toHaveAttribute('href', replacement.url);
+  await expect(proofs.nth(2)).toHaveText('Smoke check passed', { useInnerText: true });
+  await expect(delivery.locator('.section-title')).toHaveText('Other pull requests', { useInnerText: true });
+  await expect(delivery.locator('a.chip-closed')).toHaveAttribute('href', first.url);
+  await expect(page.locator('.rail a.chip-merged')).toHaveCount(1);
 
   // A steer can also leave two *merged* PRs on a single branch.
   first.state = 'MERGED';
@@ -373,7 +375,7 @@ test('live delivery submissions and a demo stack through draft creation', async 
   await page.reload({waitUntil:'domcontentloaded'});
   await single.waitFor();
   assert.deepEqual(await proofs.locator('a.chip-merged').evaluateAll(links => links.map(a => a.href)), stack.task.evidence);
-  assert.equal(await page.locator('.rail .chip-merged').count(), 2);
+  await expect(page.locator('.rail .chip-merged')).toHaveCount(2);
   await page.setViewportSize({width:1320,height:960});
   await page.unroute('**' + stackPath);
   console.log('✔ merged stack, sandboxed publication and mobile layout');
@@ -390,10 +392,11 @@ test('live delivery submissions and a demo stack through draft creation', async 
   await deliver();
   await row('export').click();
   await card('export').getByText('Gate: PASS', { exact: true }).waitFor();
-  assert.equal(await card('export').locator('a.chip-open').count(), 2);
+  await expect(card('export').locator('a.chip-open')).toHaveCount(2);
 
   // Ready PRs are protected. Exercise draft cleanup on a separate
   // interrupted Build, before promotion.
+  await clock.hold();
   await post('/v1/workstreams', {path:'atlas/paused', title:'Paused stack', repo:'sample/atlas', brief:'Build a stack'});
   const pausedPath = '/v1/workstreams/atlas%2Fpaused';
   await visit('/ws/atlas/paused');
@@ -408,14 +411,14 @@ test('live delivery submissions and a demo stack through draft creation', async 
   await page.locator('.step-failed').waitFor();
   await open.click();
   await cleanup.waitFor();
-  assert.equal(await preview.locator('a').count(), 2);
-  assert(await cleanup.isChecked());
+  await expect(preview.locator('a')).toHaveCount(2);
+  await expect(cleanup).toBeChecked();
   await cleanup.uncheck();
   await preview.getByText('Cancel').click();
   await preview.waitFor({state:'hidden'});
   assert.equal((await read(pausedPath)).workstream.phase, 'failed');
   await open.click();
-  assert(await cleanup.isChecked());
+  await expect(cleanup).toBeChecked();
   await cleanup.press('Space');
   await Promise.all([page.waitForResponse('**' + pausedPath), refresh()]);
   await confirm.click();
@@ -451,19 +454,19 @@ test('live delivery submissions and a demo stack through draft creation', async 
   await failed.getByText('Dispatch outcome unknown').waitFor();
   await page.locator('.step-failed').waitFor();
   await checkStepperEnd();
-  assert.equal(await failed.locator('textarea, input').count(), 0);
+  await expect(failed.locator('textarea, input')).toHaveCount(0);
   await failed.getByText('Retry', {exact:true}).waitFor();
   await failed.getByText('Abandon', {exact:true}).click();
-  assert(await cleanup.isChecked());
+  await expect(cleanup).toBeChecked();
   await preview.getByText('Cancel').click();
   await page.setViewportSize({width:390,height:844});
   await visit('/');
   await page.locator('[data-shortcut="Needs you"]').click();
   await column.locator('[data-item^="q:atlas/search:"]').click();
   await failed.getByRole('radio', {name:'Abandon'}).check();
-  assert.equal(await preview.count(), 0);
+  await expect(preview).toHaveCount(0);
   await failed.getByRole('button', {name:'Send answer'}).click();
-  assert(await cleanup.isChecked());
+  await expect(cleanup).toBeChecked();
   await preview.getByText('Cancel').click();
   await page.unroute('**/v1/needs*');
   await visit('/');
@@ -471,10 +474,10 @@ test('live delivery submissions and a demo stack through draft creation', async 
   await column.locator('[data-item^="q:atlas/search:"]').click();
   await failed.getByText('Abandon', {exact:true}).click();
   await failed.getByRole('button', {name:'Send answer'}).click();
-  assert(await cleanup.isChecked());
-  assert.equal(await page.getByRole('dialog').count(), 1);
+  await expect(cleanup).toBeChecked();
+  await expect(page.getByRole('dialog')).toHaveCount(1);
   // Home's modal queues make way for the preview; the floor stays inert.
-  assert.equal(await column.count(), 0);
+  await expect(column).toHaveCount(0);
   assert(await page.locator('.floor').evaluate(el => el.inert));
   await cleanup.uncheck();
   // A newly obsolete question invalidates even an unchecked confirmation.
@@ -490,7 +493,7 @@ test('live delivery submissions and a demo stack through draft creation', async 
   assert.equal(conflict.status(), 409);
   await preview.getByText('Preview again').click();
   await preview.getByText('atlas/search/order').waitFor();
-  assert(await cleanup.isChecked());
+  await expect(cleanup).toBeChecked();
   await preview.getByText('Cancel').click();
 
   await failed.getByRole('button', {name:'Send answer'}).waitFor();
@@ -501,13 +504,13 @@ test('live delivery submissions and a demo stack through draft creation', async 
   await visit('/ws/atlas/search');
   const answer = failed.getByText('Abandon', {exact:true});
   await answer.click();
-  assert(await cleanup.isChecked());
+  await expect(cleanup).toBeChecked();
   await cleanup.uncheck();
-  assert.equal(await page.getByRole('dialog').count(), 1);
-  assert.equal(await page.locator('[data-opt="closeDraftPRs"]').count(), 1);
+  await expect(page.getByRole('dialog')).toHaveCount(1);
+  await expect(page.locator('[data-opt="closeDraftPRs"]')).toHaveCount(1);
   assert(await open.evaluate(el => !!el.closest('[inert]')));
   await open.dispatchEvent('click'); // even a queued second trigger cannot replace it
-  assert(!await cleanup.isChecked());
+  await expect(cleanup).not.toBeChecked();
   await preview.getByText('Cancel').click();
   const unchanged = await read(path);
   assert.equal(unchanged.workstream.phase, 'failed');
@@ -523,10 +526,10 @@ test('live delivery submissions and a demo stack through draft creation', async 
   await cleanup.uncheck();
   await held.fulfill({response:original});
   await Promise.all([page.waitForResponse('**' + path), refresh()]);
-  assert(!await cleanup.isChecked());
+  await expect(cleanup).not.toBeChecked();
   await page.locator('.modal-backdrop').click({position:{x:5,y:5}});
   await open.click();
-  assert(await cleanup.isChecked());
+  await expect(cleanup).toBeChecked();
   await preview.getByText('Cancel').click();
 
   // A second tab must retire its header dialog on the terminal feed
@@ -536,14 +539,14 @@ test('live delivery submissions and a demo stack through draft creation', async 
   await other.getByRole('button', {name:'Abandon…', exact:true}).click();
   await other.getByRole('dialog').getByRole('checkbox').waitFor();
   await answer.click();
-  assert(await cleanup.isChecked());
+  await expect(cleanup).toBeChecked();
   const [submitted] = await Promise.all([page.waitForResponse(endpoint), confirm.click()]);
   assert.equal(submitted.status(), 200);
   assert.equal(submitted.request().postDataJSON().answer, 'Abandon');
   for (const tab of [page, other]) {
     await tab.getByText('Task dropped. This workstream cannot be restarted.').waitFor();
-    assert.equal(await tab.locator('.modal-backdrop').count(), 0);
-    assert.equal(await tab.getByRole('button', {name:/^Abandon/}).count(), 0);
+    await expect(tab.locator('.modal-backdrop')).toHaveCount(0);
+    await expect(tab.getByRole('button', {name:/^Abandon/})).toHaveCount(0);
   }
   await other.close();
   const closed = await read(path);
@@ -556,9 +559,10 @@ test('live delivery submissions and a demo stack through draft creation', async 
   await post('/v1/notes', {id:'atlas/tax/rate', kind:'QUESTION', blocking:true, text:'Which rate?'});
   await post('/v1/workstreams', {path:'atlas/tax', title:'Calculate tax', repo:'sample/atlas'});
   await visit('/ws/atlas/tax');
+  await clock.settle('atlas/tax');
   await open.click();
   await preview.getByText('atlas/tax/rate').waitFor();
-  assert.equal(await cleanup.count(), 1);
+  await expect(cleanup).toHaveCount(1);
   await confirm.click();
   await page.getByText('Task dropped. This workstream cannot be restarted.').waitFor();
   assert.equal((await read('/v1/workstreams/atlas%2Ftax')).task.status, 'DROPPED');
@@ -585,13 +589,13 @@ test('live delivery submissions and a demo stack through draft creation', async 
   await visit('/');
   // The floor shows only the current round's verdict for each open PR.
   await page.locator('[data-card="atlas/import"] .floor-pr').getByText('#22 · BLOCK').waitFor();
-  assert.equal(await page.locator('[data-card="atlas/totals"] .floor-pr').innerText(), '#23 · no verdict');
+  await expect(page.locator('[data-card="atlas/totals"] .floor-pr')).toHaveText('#23 · no verdict', { useInnerText: true });
   await page.locator('[data-queue="Build"]').click();
   const checkPending = async () => {
     await row('export').click();
-    assert.match(await row('export').innerText(), /#21 · no verdict/);
-    assert.equal(await card('export').locator('.tags').innerText(), 'Gate: no verdict');
-    assert.equal(await card('export').locator('a.chip').getAttribute('href'), oldest.prs[0].url);
+    await expect(row('export')).toHaveText(/#21 · no verdict/, { useInnerText: true });
+    await expect(card('export').locator('.tags')).toHaveText('Gate: no verdict', { useInnerText: true });
+    await expect(card('export').locator('a.chip')).toHaveAttribute('href', oldest.prs[0].url);
   };
   await checkPending();
   oldest.phase = 'gate'; // a steer retains the previous PASS until review finishes
@@ -609,7 +613,7 @@ test('live delivery submissions and a demo stack through draft creation', async 
     await row('export').click();
     assert.deepEqual(await column.locator('[data-item]').evaluateAll(cards => cards.map(c => c.dataset.item.slice(3))),
       ['atlas/export', 'atlas/totals', 'atlas/import']);
-    assert.equal(await card('export').locator('.time').innerText(), '4m ago');
+    await expect(card('export').locator('.time')).toHaveText('4m ago', { useInnerText: true });
     assert.match(await card('export').getAttribute('title'), /started Dec 15, 03:30 · elapsed 10h 30m/);
   };
   await checkRecency();
@@ -620,7 +624,7 @@ test('live delivery submissions and a demo stack through draft creation', async 
   for (const [id, verdict] of [['export', 'PASS'], ['import', 'BLOCK'], ['totals', 'no verdict']]) {
     await row(id).click();
     assert((await row(id).innerText()).includes(verdict));
-    assert.equal(await card(id).locator('.tags').innerText(), `Gate: ${verdict}`);
+    await expect(card(id).locator('.tags')).toHaveText(`Gate: ${verdict}`, { useInnerText: true });
   }
   // A skip keeps round 3 in history, not as this handoff's verdict.
   for (const id of ['export', 'import']) {
@@ -630,10 +634,10 @@ test('live delivery submissions and a demo stack through draft creation', async 
   for (const [id, number] of [['export', 21], ['import', 22]]) {
     await row(id).getByText(`#${number} · no verdict`, {exact:true}).waitFor();
     await row(id).click();
-    assert.equal(await card(id).locator('.tags').innerText(), 'Gate: no verdict');
-    assert.equal(await page.locator(`[data-card="atlas/${id}"] .floor-pr`).innerText(), `#${number} · no verdict`);
+    await expect(card(id).locator('.tags')).toHaveText('Gate: no verdict', { useInnerText: true });
+    await expect(page.locator(`[data-card="atlas/${id}"] .floor-pr`)).toHaveText(`#${number} · no verdict`, { useInnerText: true });
   }
-  assert.doesNotMatch(await column.innerText(), /ready to merge/i);
+  await expect(column).not.toHaveText(/ready to merge/i, { useInnerText: true });
   await page.setViewportSize({width: 375, height: 800});
   await page.getByRole('dialog', {name:'Details'}).getByLabel('Close', {exact:true}).click();
   const shot = async theme => {

@@ -1378,6 +1378,10 @@ control target m =
                     "running" ->
                         Just (Pause name)
 
+                    -- Cancels the call that asked.
+                    "waiting" ->
+                        Just (Pause name)
+
                     "paused" ->
                         Just (Resume name)
 

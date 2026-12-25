@@ -14,7 +14,7 @@ import (
 // webAssets, never committed): tests serve it unless the real one is
 // there.
 var testWeb = fstest.MapFS{
-	"index.html": {Data: []byte(`<!doctype html><html><head><link rel="stylesheet" href="/static/app.css"><script src="/static/boot.js"></script></head><body><script src="/static/app.js"></script></body></html>`)},
+	"index.html": {Data: []byte(`<!doctype html><html><head><meta name="fab-cursor" content=""><link rel="stylesheet" href="/static/app.css"><script src="/static/boot.js"></script></head><body><script src="/static/app.js"></script></body></html>`)},
 	"app.js":     {Data: []byte("// app")},
 	"app.css":    {Data: []byte("/* app */")},
 	"boot.js":    {Data: []byte("// boot")},
@@ -41,7 +41,7 @@ func TestUIPages(t *testing.T) {
 		}
 		b, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if resp.StatusCode != 200 || string(b) != string(index) {
+		if resp.StatusCode != 200 || string(b) != strings.Replace(string(index), `content=""`, `content="0"`, 1) {
 			t.Errorf("GET %s: %s, want index.html", p, resp.Status)
 		}
 		if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
@@ -72,7 +72,7 @@ func TestUIPages(t *testing.T) {
 // serves its API.
 func TestUIUnbuilt(t *testing.T) {
 	mux := http.NewServeMux()
-	webHandlers(mux, fstest.MapFS{".gitkeep": {}})
+	webHandlers(mux, fstest.MapFS{".gitkeep": {}}, nil)
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	resp, err := http.Get(srv.URL + "/ws/fab/x")

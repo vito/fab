@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { expect } from '@playwright/test';
 import { test } from '../fixtures.mjs';
 
 test.use({ demo: { settle: '200ms' } });
@@ -53,13 +54,13 @@ test("the demo's report viewer", async ({ browser, fab, screens }) => {
         for (const [id, text] of [['one', 'ac01ded'], ['three', 'b02feed'], ['two', 'restated in round 2']]) {
           await page.locator(`#${id}`).check();
           const panel = page.locator('article:visible');
-          assert.equal(await panel.count(), 1);
+          await expect(panel).toHaveCount(1);
           assert((await panel.innerText()).includes(text));
           await fits();
         }
         const summary = page.locator('summary').filter({ hasText: 'Record evidence' });
         await summary.click();
-        assert(await page.getByText(/recordFinding\(claim/).isVisible());
+        await expect(page.getByText(/recordFinding\(claim/)).toBeVisible();
         await fits();
         await summary.click();
       } else {
@@ -98,10 +99,10 @@ test("the demo's report viewer", async ({ browser, fab, screens }) => {
     const frame = page.frames()[1];
     if (denied) {
       await refusal;
-      assert.equal(await frame.locator('summary').count(), 0);
+      await expect(frame.locator('summary')).toHaveCount(0);
     } else {
       await frame.locator('summary').click();
-      assert.match(await frame.locator('details').innerText(), /Inside/);
+      await expect(frame.locator('details')).toHaveText(/Inside/, { useInnerText: true });
       await frame.locator('button').click();
       assert.equal(await frame.title(), '');
       assert.equal(await frame.evaluate(() => self.origin), 'null');

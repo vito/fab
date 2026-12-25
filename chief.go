@@ -493,13 +493,15 @@ func (r *Runner) recoverChiefs(ctx context.Context) error {
 type DemoChief struct {
 	Settle time.Duration
 	Runner *Runner
+	Clock  *DemoClock // its own if nil
 }
 
 type demoTurn struct {
 	runner  *Runner
 	session string
+	id      string
 	settle  time.Duration
-	ready   time.Time
+	clock   *DemoClock
 	paused  bool
 	reply   string
 	inbox   []AgentMessage
@@ -523,8 +525,13 @@ func (d DemoChief) open(ctx context.Context, t thread, attach bool) (chiefTurn, 
 	if x.Model == "" {
 		seed.model, seed.provider = "claude-opus-4-6", "anthropic"
 	}
+	clock := d.Clock
+	if clock == nil {
+		clock = &DemoClock{}
+	}
+	clock.start(x.ID, d.Settle)
 	return &demoTurn{
-		runner: d.Runner, session: x.session(), settle: d.Settle, ready: time.Now().Add(d.Settle), asks: demoAsks(x.Input),
+		runner: d.Runner, session: x.session(), id: x.ID, settle: d.Settle, clock: clock, asks: demoAsks(x.Input),
 		reply: fmt.Sprintf("Demo chief · turn %d. You started with: %s", len(t), t[0].Input),
 	}, seed, nil
 }
@@ -558,7 +565,7 @@ func (d *demoTurn) observe(ctx context.Context, _ ...followup) (string, []AgentM
 		return "paused", d.inbox[:d.visible], nil
 	}
 	d.visible = len(d.inbox)
-	if time.Now().Before(d.ready) {
+	if left, _ := d.clock.left(d.id); left > 0 {
 		return "running", d.inbox, nil
 	}
 	if d.runner != nil {
@@ -576,7 +583,8 @@ func (d *demoTurn) observe(ctx context.Context, _ ...followup) (string, []AgentM
 	}
 	if d.waiting {
 		// Answered or canceled: finish the call before replying.
-		d.waiting, d.ready = false, time.Now().Add(d.settle)
+		d.waiting = false
+		d.clock.start(d.id, d.settle)
 		return "running", d.inbox, nil
 	}
 	return "idle", append(d.inbox, textMessage("ASSISTANT", d.reply)), nil

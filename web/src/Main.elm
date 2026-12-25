@@ -749,7 +749,7 @@ update msg model =
             let
                 -- Conversations skip the page reload below.
                 ( next, cmd ) =
-                    if List.member kind [ "prompt.added", "prompt.removed" ] then
+                    if List.member kind [ "prompt.added", "prompt.removed", "resume" ] then
                         update (ChatMsg Chats.PromptsChanged) model
 
                     else

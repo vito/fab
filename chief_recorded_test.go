@@ -37,7 +37,7 @@ type seededChief struct{ EngineChief }
 
 func (c seededChief) open(ctx context.Context, t thread, attach bool) (chiefTurn, chiefSeed, error) {
 	_, seed, err := c.EngineChief.open(ctx, t, attach)
-	return &demoTurn{reply: "Done"}, seed, err
+	return &demoTurn{reply: "Done", clock: &DemoClock{}}, seed, err
 }
 
 // Each turn opens its own session, under the engine config of the moment.

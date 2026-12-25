@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -314,7 +315,7 @@ func TestAPISessionHeld(t *testing.T) {
 // Each must consume the guidance once and settle the original wait.
 func TestAPIResumeAwaitedAgents(t *testing.T) {
 	// Don't race a timer: advance the turn to completion after resuming.
-	d := &DemoAgents{Settle: time.Hour}
+	d := &DemoAgents{Settle: time.Hour, Clock: &DemoClock{}}
 	e := newFakeGQL(t, DemoFactory{Agents: d, Reporter: true})
 	r, ctx := newTestRunner(t, e)
 	r.Agents = d
@@ -364,9 +365,7 @@ func TestAPIResumeAwaitedAgents(t *testing.T) {
 			t.Fatalf("not running in %s on the same wait: %+v", phase, a)
 		}
 		call(t, srv, "POST", path+"/resume", nil, 409, nil)
-		d.mu.Lock()
-		d.since[handle] = time.Time{}
-		d.mu.Unlock()
+		d.Clock.Settle(handle)
 		eventually(t, handle+" settled", func() bool { a, _ := r.Store.Agent(ctx, handle); return !a.Waiting })
 		if n := consumed(); n != 1 {
 			t.Fatalf("%s consumed guidance %d times", handle, n)
@@ -667,5 +666,54 @@ func TestAPIEvents(t *testing.T) {
 			}
 			break
 		}
+	}
+}
+
+// A page's stream starts from now, saying whether anything it shows changed
+// since the page was served or last heard.
+func TestAPIEventsSeen(t *testing.T) {
+	st := openTestStore(t)
+	srv := httptest.NewServer(Handler(st, &Runner{Store: st}))
+	t.Cleanup(srv.Close)
+	for _, id := range []string{"atlas/a", "atlas/b"} {
+		if _, _, err := st.CreateWorkstream(t.Context(), Workstream{ID: id, Title: "x"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen, _ := st.LastFeedSeq(t.Context())
+	if err := st.AddFeed(t.Context(), "atlas/a", "agent.sent", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ ws, last, want string }{
+		{"", "", "resume"},
+		{"atlas/a", "", "resume"},
+		{"atlas/b", "", "cursor"},
+		{"", fmt.Sprint(seen + 1), "cursor"},
+	} {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		req, _ := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("%s/v1/events?ws=%s&seen=%d", srv.URL, tc.ws, seen), nil)
+		req.Header.Set("Last-Event-ID", tc.last)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sc := bufio.NewScanner(resp.Body)
+		var id string
+		for sc.Scan() {
+			if v, ok := strings.CutPrefix(sc.Text(), "id: "); ok {
+				id = v
+			}
+			if v, ok := strings.CutPrefix(sc.Text(), "event: "); ok {
+				if v != tc.want || id != fmt.Sprint(seen+1) {
+					t.Errorf("%+v: %s at %s", tc, v, id)
+				}
+				break
+			}
+		}
+		if sc.Err() != nil {
+			t.Errorf("%+v: %v", tc, sc.Err())
+		}
+		resp.Body.Close()
+		cancel()
 	}
 }

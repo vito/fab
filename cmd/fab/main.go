@@ -142,6 +142,7 @@ func serve(ctx context.Context, args []string) error {
 	demoMergeAfter := fs.Duration("demo-merge-after", 30*time.Second, "how long after a demo pull request opens the demo owner merges it")
 	demo := fs.Bool("demo", false, "use a built-in demo factory and fake agents instead of the engine")
 	demoSettle := fs.Duration("demo-settle", 20*time.Second, "how long demo agents run")
+	demoHold := fs.Bool("demo-hold", false, "demo agents run until POST /v1/demo settles them or lets time pass (for tests)")
 	demoNoToken := fs.Bool("demo-no-token", false, "demo delivery fails as it does without a GitHub token")
 	demoPrompts := fs.Bool("demo-prompts", true, "the demo starts with a workstream whose session has a prompt of every type waiting (if fab.db has no prompts yet)")
 	demoScopes := fs.Bool("demo-scopes", true, "the demo starts with scopes to look at: workstreams at paths, decisions above them, blocking questions and cross-scope blockedBy (if fab.db has no note at \"fab\" yet)")
@@ -215,10 +216,12 @@ func serve(ctx context.Context, args []string) error {
 	var holder *fab.Holder
 	if *demo {
 		fab.UseDemoModels()
-		agents := &fab.DemoAgents{Settle: *demoSettle}
+		r.Demo = &fab.DemoClock{}
+		r.Demo.Hold(*demoHold)
+		agents := &fab.DemoAgents{Settle: *demoSettle, Clock: r.Demo}
 		r.Factory = fab.DemoFactory{NoToken: *demoNoToken, MergeAfter: *demoMergeAfter, Reporter: true, Agents: agents}
 		r.Agents = agents
-		r.Chief = fab.DemoChief{Settle: *demoSettle, Runner: r}
+		r.Chief = fab.DemoChief{Settle: *demoSettle, Runner: r, Clock: r.Demo}
 		// No engine sessions, but released like real ones: the agents of a
 		// done workstream show RELEASED, with their transcripts kept.
 		r.Sessions = fab.NoSessions{}

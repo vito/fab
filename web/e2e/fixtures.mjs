@@ -10,7 +10,12 @@
 //   });
 //
 // demo options: settle (--demo-settle, default 8s), seed (a ledger from
-// /fixtures, e.g. 'conversations') and manual (no automatic ticks).
+// /fixtures, e.g. 'conversations'), manual (no automatic ticks) and held: the
+// demo's agents and chief run until the spec settles them, so a spec that needs
+// one at work, or to see it finish, never races a timer:
+//
+//   test.use({ demo: { held: true } });
+//   test('…', async ({ clock }) => { …; await clock.settle('atlas/export'); });
 import { test as base } from '@playwright/test';
 import { spawn } from 'node:child_process';
 import { copyFile, mkdtemp, readdir, rm } from 'node:fs/promises';
@@ -19,7 +24,27 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { watchRunner } from './runner.mjs';
 
+// Chromium never finishes a request that is being intercepted when a page's
+// last route goes (unroute, or a route's times), so a page that has had a
+// route keeps one.
+function keepIntercepting(page) {
+  const route = page.route.bind(page);
+  let kept;
+  page.route = async (...args) => {
+    await (kept ??= route('**/no-such-request', r => r.continue()));
+    return route(...args);
+  };
+  return page;
+}
+
 export const test = base.extend({
+  browser: [async ({ browser }, use) => {
+    const newPage = browser.newPage.bind(browser);
+    browser.newPage = async options => keepIntercepting(await newPage(options));
+    await use(browser);
+    browser.newPage = newPage;
+  }, { scope: 'worker' }],
+
   demo: [{ settle: '8s' }, { option: true }],
 
   // fab's base URL, e.g. http://127.0.0.1:7071.
@@ -32,6 +57,7 @@ export const test = base.extend({
     const args = ['serve', '--demo', '--demo-settle', demo.settle ?? '8s', '--demo-merge-after', '20s',
       '--tick-deliver', '5s', '--listen', `127.0.0.1:${port}`];
     if (demo.manual) args.push('--tick=0s', '--tick-deliver=0s');
+    if (demo.held) args.push('--demo-hold');
     const log = [];
     const server = spawn('fab', args, { env: { ...process.env, FAB_HOME: home }, stdio: ['ignore', 'pipe', 'pipe'] });
     server.stdout.on('data', chunk => log.push(chunk));
@@ -43,13 +69,43 @@ export const test = base.extend({
       await use(url);
     } finally {
       console.log(`[runner] ${testInfo.titlePath[0]}: ${await starved()}`);
-      // The spec's pages, before their server goes.
-      await Promise.all(browser.contexts().map(context => context.close()));
+      // The spec's pages, before their server goes. A route still fetching for
+      // a page's own refresh is not the spec's failure.
+      await Promise.all(browser.contexts().map(async context => {
+        await Promise.all([context, ...context.pages()].map(on => on.unrouteAll({ behavior: 'ignoreErrors' })));
+        await context.close();
+      }));
       server.kill('SIGTERM');
       await exited;
       await testInfo.attach('fab serve', { body: Buffer.concat(log), contentType: 'text/plain' });
       await rm(home, { recursive: true, force: true });
     }
+  },
+
+  // A held demo's time (see democlock.go). settle ends what runs in a
+  // workstream or conversation, once it has started; run lets time pass, until
+  // hold.
+  clock: async ({ fab }, use) => {
+    const post = data => fetch(`${fab}/v1/demo`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+    });
+    const hold = async hold => {
+      const res = await post({ hold });
+      if (!res.ok) throw new Error(`hold ${hold}: ${await res.text()}`);
+    };
+    await use({
+      settle: async id => {
+        for (let i = 0; i < 300; i++) {
+          const res = await post({ settle: id });
+          if (res.ok) return;
+          if (res.status !== 409) throw new Error(`settle ${id}: ${await res.text()}`);
+          await sleep(100);
+        }
+        throw new Error(`nothing started in ${id}`);
+      },
+      run: () => hold(false),
+      hold: () => hold(true),
+    });
   },
 
   // A directory for the spec's screenshots, attached to its report.
@@ -61,6 +117,13 @@ export const test = base.extend({
       await testInfo.attach(name, { path: join(dir, name), contentType: 'image/png' });
     }
   },
+});
+
+// quiet stops the page's own refresh, every 30 seconds (Main.elm), in pages
+// opened from now on: for specs that count, hold or time what the page reads.
+export const quiet = page => page.addInitScript(() => {
+  const every = window.setInterval;
+  window.setInterval = (f, ms, ...args) => ms === 30000 ? 0 : every(f, ms, ...args);
 });
 
 async function up(url, server) {
