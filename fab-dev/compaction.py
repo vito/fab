@@ -11,8 +11,8 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 # One builder turn. Twice, a request reports more than Dagger's default 400k
-# threshold, so Dagger asks for a summary (a request without tools) before the
-# next step. An engine without compaction (COMPACTIONS=0) never asks.
+# threshold, so Dagger asks for a summary before the next step (see requests).
+# An engine without compaction (COMPACTIONS=0) never asks.
 # (text, tool, its arguments, (input, cached reads, output))
 filler = 'orders,total\n' * 500
 TURN = [
@@ -36,7 +36,7 @@ SCRIPT = TURN + CHIEF + [NEXT]
 
 
 class Provider(BaseHTTPRequestHandler):
-    calls = []  # whether each request offered tools, and its messages
+    calls = []  # each request's tools and messages
 
     def do_GET(self):
         self.send_response(200)
@@ -46,7 +46,7 @@ class Provider(BaseHTTPRequestHandler):
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         n = len(self.calls)
-        self.calls.append((bool(data.get('tools')), data['messages']))
+        self.calls.append((data.get('tools'), data['messages']))
         if n >= len(SCRIPT):
             self.send_error(400, 'unexpected request')
             return
@@ -154,10 +154,38 @@ def settled(url, frames):
     return d['messages']
 
 
-def offered(script):
+def requests(script):
+    """The requests the provider got, and the first line of what each handoff added.
+
+    These conversations fit the window, so a handoff is the request the next
+    step would make, plus a last user message asking for the summary. (One too
+    large for that is sent as a transcript, without tools; not covered here.)
+    """
     calls = call('http://provider:8080/')
-    assert [tools for tools, _ in calls] == [t[0].startswith('step') for t in script], [tools for tools, _ in calls]
-    return calls
+    assert len(calls) == len(script), (len(calls), [t[0][:40] for t in script])
+    assert all(tools for tools, _ in calls), [bool(tools) for tools, _ in calls]
+    handoffs = {i for i, t in enumerate(script) if t[0].startswith('summary')}
+    asked = []
+    for i in sorted(handoffs):
+        (tools, before), (offered, handoff), (resumed, after) = calls[i - 1:i + 2]
+        assert tools == offered == resumed, (i, [[t['function']['name'] for t in ts] for ts in (tools, offered, resumed)])
+        # The step before it verbatim, system prompt included, then that step's
+        # reply and tool result, which the next step gets too.
+        added = handoff[len(before):]
+        assert handoff[:len(before)] == before, (i, before, handoff)
+        assert [m['role'] for m in added] == ['assistant', 'tool', 'user'], (i, added)
+        reply, result, (_, instruction, _, _) = context(added)
+        assert reply[1] == script[i - 1][0] and [c[0] for c in reply[2]] == [result[3]], (i, reply, result)
+        assert context(after)[-2:] == [reply, result], (i, added, after)
+        asked.append(instruction.strip().splitlines()[0])
+    for i, (_, messages) in enumerate(calls):
+        assert i in handoffs or not mentions(messages, asked), (i, asked, messages)
+    return calls, asked
+
+
+def mentions(messages, lines):
+    """Whether any of the lines is anywhere in the messages, whatever their shape."""
+    return any(json.dumps(line)[1:-1] in json.dumps(messages) for line in lines)
 
 
 def context(messages):
@@ -180,9 +208,11 @@ for _ in range(180):
 handle = d['agents'][0]['handle']
 assert d['agents'][0]['state'] == 'IDLE', d['agents']
 shown, usage, report, stored = read(handle)
-offered(TURN)
+_, asked = requests(TURN)
+assert len(asked) == compactions, asked
 assert not stored and usage['live'] == 1
 check(shown, usage, report)
+assert not mentions(shown['messages'], asked), (asked, shown['messages'])
 print(f'{compactions} compactions in one turn: every message once, each summary in place, usage matches the engine')
 
 question, frames = 'compaction-fixture-question', []
@@ -196,6 +226,8 @@ for text, tool, *_ in CHIEF:
 assert [(m['role'], m['text']) for m in said] == want, [(m['role'], m['text'][:40]) for m in said]
 assert not any(b.get('errored') for m in said for b in m['blocks']), said
 assert 'summary' not in json.dumps(said)  # Dagger's note to the model
+_, asked = requests(TURN + CHIEF)
+assert len(asked) == 2 * compactions and not mentions(said, asked), (asked, said)
 # Each compaction shows while it runs, by the time what precedes it is saved.
 seen = {f['base']: f['compaction']['mode'] for f in frames if f.get('compaction')}
 assert bool(seen) == bool(compactions), seen
@@ -220,7 +252,7 @@ print('Released and restarted: same transcript, count and totals')
 assert call(chat)['messages'] == said
 call(chat + '/messages', dict(text='and then?'))
 assert [(m['role'], m['text']) for m in settled(chat, [])] == want + [('USER', 'and then?'), ('ASSISTANT', NEXT[0])]
-calls = offered(SCRIPT)
+calls, _ = requests(SCRIPT)
 before, after = context(calls[-2][1]), context(calls[-1][1])
 assert after == before + [('assistant', TURN[-1][0], [], None), ('user', 'and then?', [], None)], (before, after)
 print('The next chief turn continues from exactly the context the last one ended with')
