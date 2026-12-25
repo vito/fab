@@ -524,6 +524,7 @@ document.addEventListener('keydown', e => {
     "agent.added", "agent.state", "agent.sent", "agent.paused", "agent.resumed", "agent.resume-failed", "agent.stopped", "question.asked",
     "question.answered", "question.closed", "question.reopened", "report.added", "note", "note.recorded",
     "delivery.receipt", "delivery.plan", "delivery.open", "delivery.withdraw", "delivery.update", "delivery.close", "delivery.answer", "delivery.report", "delivery.finish",
+    "notification.recorded", "notification.delivered", "notification.withdrawn", "notification.refused",
     "note.answered", "note.ready", "note.relay-failed", "prompt.added", "prompt.removed", "deleted", "scope.moved"];
 
   // Tab-local: reloading one conversation must not pick up another tab's edits.

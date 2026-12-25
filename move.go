@@ -243,7 +243,7 @@ func moveWorkstream(ctx context.Context, tx *sql.Tx, from, to string) error {
 			return err
 		}
 	}
-	for _, table := range []string{"events", "steps", "agents", "questions", "reports", "feed", "prompts", "prompt_grants", "reviews", "finding_links", "delivery_grants", "submissions", "final_reports"} {
+	for _, table := range []string{"events", "steps", "agents", "questions", "reports", "feed", "prompts", "prompt_grants", "reviews", "finding_links", "delivery_grants", "submissions", "final_reports", "notifications"} {
 		if _, err := tx.ExecContext(ctx, `UPDATE `+table+` SET ws = ? WHERE ws = ?`, to, from); err != nil {
 			return fmt.Errorf("%s: %w", table, err)
 		}

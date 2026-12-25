@@ -407,6 +407,23 @@ func (d *DemoAgents) send(m SendSpec) (MessageReceipt, error) {
 	return receipt, nil
 }
 
+// SendPassive reaches an agent mid-turn, as at its next model step. To any
+// other it expires.
+func (d *DemoAgents) SendPassive(ctx context.Context, h, text string) (string, error) {
+	if st, _ := d.State(ctx, h); st != "RUNNING" {
+		return "expired", nil
+	}
+	receipt, err := d.Send(ctx, h, text)
+	return receipt.Ref, err
+}
+
+func (d *DemoAgents) Delivery(_ context.Context, _, ref string) (string, error) {
+	if ref == "expired" {
+		return "EXPIRED", nil
+	}
+	return "STEERED", nil
+}
+
 // Resume drains queued input once and runs the paused agent for Settle again.
 func (d *DemoAgents) Resume(_ context.Context, h string) error {
 	d.mu.Lock()

@@ -313,6 +313,8 @@ let probeNames: [String!]! = [
   "change-model",
   "compaction",
   "no-compaction",
+  "notify",
+  "notify-unsupported",
   "live-index",
 ]
 
@@ -451,6 +453,12 @@ let runProbe(source: Workspace!, name: String!): Void {
     "compaction" => print(runCompactionProbe(source, "31299fd3df944afec431f7c9b6cca0785802c8a3", true))
     # The same turns on an engine that can't compact, or return compacted messages.
     "no-compaction" => print(runCompactionProbe(source, null, false))
+    # Notifications to a running, finishing, idle, paused and replaced builder,
+    # across a fab restart, checked in the requests its provider receives.
+    # dagger/dagger#15633 adds passive sends: use the release image once it's in one.
+    "notify" => print(runNotifyProbe(source, "d7c0beeb47a896732d7fbdeb4bb4d9cb07330ba4", true))
+    # The same on an engine without them: only the replacement is told.
+    "notify-unsupported" => print(runNotifyProbe(source, null, false))
     # `fab index --once` lists this engine's archives and indexes them (not isolated).
     "live-index" => print(runLiveIndex(source))
     else => raise `no probe ${name}`
@@ -558,6 +566,26 @@ let runCompactionProbe(source: Workspace!, engineRef: String, compacts: Boolean!
     .withEnvVariable("OPENAI_BASE_URL", "http://provider:8080/")
     .withEnvVariable("OPENAI_API_KEY", "fixture")
     .withExec(["python3", "-u", "fab-dev/compaction.py"], disableDaggerInDagger: true)
+    .stdout
+}
+
+let runNotifyProbe(source: Workspace!, engineRef: String, passive: Boolean!): String! {
+  let provider = container.from("python:3.13-alpine")
+    .withFile("/probe.py", source.file("fab-dev/notify.py"))
+    .withEnvVariable("INSTANCE", Random.string)
+    .withExposedPort(8080)
+    .asService(args: ["python", "/probe.py", "provider"])
+  devClient(source, engineRef, provider: provider)
+    .withServiceBinding("provider", provider)
+    .withExec(["apk", "add", "git", "python3"])
+    .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
+    .withWorkdir("/fab")
+    .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
+    .withEnvVariable("FAB_HOME", "/tmp/notify")
+    .withEnvVariable("PASSIVE", if (passive) { "1" } else { "0" })
+    .withEnvVariable("OPENAI_BASE_URL", "http://provider:8080/")
+    .withEnvVariable("OPENAI_API_KEY", "fixture")
+    .withExec(["python3", "-u", "fab-dev/notify.py"], disableDaggerInDagger: true)
     .stdout
 }
 

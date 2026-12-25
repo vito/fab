@@ -24,6 +24,7 @@ import ModelPicker
 import Models
 import Needs
 import Prose
+import Set exposing (Set)
 import Shared exposing (Shared)
 import Stages
 import Task
@@ -94,6 +95,29 @@ missing c =
         Nothing
 
 
+{-| Notifying is a notification being written for some of the workstreams that
+were unfinished when it was opened: live updates don't move the choices.
+-}
+type alias Notifying =
+    { choices : List Summary
+    , chosen : Set String
+    , text : String
+    , status : NotifyStatus
+    }
+
+
+type NotifyStatus
+    = Writing
+    | Sending
+    | Refused String
+    | Sent Api.Notified
+
+
+unfinished : Model -> List Summary
+unfinished model =
+    List.filter (\w -> not (List.member w.ws.phase [ "done", "abandoned" ])) model.workstreams
+
+
 type Queue
     = Waiting
     | Questions
@@ -127,6 +151,7 @@ type alias Model =
     , defaults : Api.Models
     , errors : Dict.Dict String String
     , composer : Composer
+    , notifying : Maybe Notifying
     , cards : Needs.Model
     , delete : Delete.Model
     }
@@ -162,6 +187,12 @@ type Msg
     | Submit
     | Created (Result Api.Error Api.Workstream)
     | StartReady Ready
+    | OpenNotify
+    | CloseNotify
+    | SetNotice String
+    | Choose (List String) Bool
+    | SendNotice
+    | Notified (Result Api.Error Api.Notified)
     | NeedsMsg Needs.Msg
     | DeleteMsg Delete.Msg
     | NoOp
@@ -171,7 +202,7 @@ init : Shared -> Maybe Prefill -> String -> ( Model, Cmd Msg )
 init _ prefill fragment =
     let
         model =
-            { workstreams = [], needs = [], ready = [], detail = Nothing, detailRequest = 0, models = [], defaults = Api.engineModels, errors = Dict.empty, composer = emptyComposer, cards = Needs.init, delete = Delete.init
+            { workstreams = [], needs = [], ready = [], detail = Nothing, detailRequest = 0, models = [], defaults = Api.engineModels, errors = Dict.empty, composer = emptyComposer, notifying = Nothing, cards = Needs.init, delete = Delete.init
             , generation = 0, applied = Dict.empty, barrier = 0, jumpTarget = fragment, queue = Nothing, selection = Nothing
             , narrow = False, reading = False, search = Nothing
             }
@@ -445,6 +476,15 @@ step shared msg model =
         resetPane =
             Dom.setViewportOf "inbox-pane" 0 0 |> Task.attempt (always NoOp)
 
+        -- A send in flight owns the dialog until it answers.
+        notifying change =
+            ( { model
+                | notifying =
+                    Maybe.map (\n -> if n.status == Sending then n else change { n | status = Writing }) model.notifying
+              }
+            , Cmd.none
+            )
+
         receive generation source result apply =
             if generation < model.barrier || generation <= (Dict.get source model.applied |> Maybe.withDefault 0) then
                 ( model, Cmd.none )
@@ -594,6 +634,49 @@ step shared msg model =
             else
                 fill { start = r.id, title = r.title, brief = r.brief, repos = r.repos, base = "main" } model
 
+        OpenNotify ->
+            ( { model | notifying = Just { choices = unfinished model, chosen = Set.empty, text = "", status = Writing } }, Cmd.none )
+
+        CloseNotify ->
+            ( { model | notifying = Maybe.andThen (\n -> if n.status == Sending then Just n else Nothing) model.notifying }, Cmd.none )
+
+        SetNotice s ->
+            notifying (\n -> { n | text = s })
+
+        Choose paths on ->
+            notifying (\n -> { n | chosen = (if on then Set.union else \new old -> Set.diff old new) (Set.fromList paths) n.chosen })
+
+        SendNotice ->
+            case model.notifying of
+                Just n ->
+                    if n.status == Sending || String.trim n.text == "" || Set.isEmpty n.chosen then
+                        ( model, Cmd.none )
+
+                    else
+                        ( { model | notifying = Just { n | status = Sending } }
+                        , Api.notify { workstreams = Set.toList n.chosen, text = String.trim n.text, replaces = 0 } Notified
+                        )
+
+                Nothing ->
+                    ( model, Cmd.none )
+
+        Notified result ->
+            ( { model
+                | notifying =
+                    Maybe.map
+                        (\n ->
+                            { n
+                                | status =
+                                    case result of
+                                        Ok sent -> Sent sent
+                                        Err e -> Refused e.message
+                            }
+                        )
+                        model.notifying
+              }
+            , Cmd.none
+            )
+
         NeedsMsg m ->
             let
                 ( cards, cmd, outs ) =
@@ -647,6 +730,11 @@ view shared model =
                 [ h1 [ class "grow" ] [ text "Factory floor" ]
                 , Ui.btn "" [ id "find-work", onClick (Search (Just "")), attribute "aria-label" "Find work", attribute "aria-keyshortcuts" "/" ]
                     [ Ui.icon Icon.search, span [] [ text "Find work…" ], Html.kbd [] [ text "/" ] ]
+                , Ui.btn ""
+                    [ onClick OpenNotify, disabled (List.isEmpty (unfinished model)), attribute "aria-label" "Notify workstreams", attribute "aria-haspopup" "dialog"
+                    , title "Give running work context without waking or redirecting it"
+                    ]
+                    [ Ui.icon Icon.bell, span [] [ text "Notify…" ] ]
                 , a [ class "chief-link btn", href "/conversations", attribute "aria-label" "Talk to a chief" ] [ Ui.icon Icon.messageCircle, span [] [ text "Talk to a chief" ] ]
                 , Ui.btn "primary" [ onClick Open, attribute "aria-label" "New workstream" ] [ Ui.icon Icon.plus, span [] [ text "New workstream" ] ]
                 ]
@@ -673,6 +761,7 @@ view shared model =
                 Just query -> searchDialog shared query model.workstreams
                 Nothing -> Ui.none
             , if model.composer.open then viewComposer model.models model.defaults model.composer else Ui.none
+            , Maybe.map viewNotify model.notifying |> Maybe.withDefault Ui.none
             ]
         , Html.map NeedsMsg (Needs.dialog model.cards)
         , Html.map DeleteMsg (Delete.view model.delete)
@@ -1287,6 +1376,73 @@ searchDialog shared query ws =
         , input [ class "input", Html.Attributes.type_ "search", Html.Attributes.autofocus True, placeholder "Find work…", attribute "aria-label" "Find work", value query, onInput (Just >> Search) ] []
         , div [ class "inbox-line" ] [ text (if List.length matches == 1 then "1 match" else String.fromInt (List.length matches) ++ " matches"), span [ class "grow" ] [], text "Last updated ↓" ]
         , Keyed.node "div" [ class "inbox-hits" ] (List.map (\w -> ( w.ws.id, hit w )) matches)
+        ]
+
+
+viewNotify : Notifying -> Html Msg
+viewNotify n =
+    modal "Notify workstreams" CloseNotify <|
+        div [ class "inbox-heading" ] [ Ui.icon Icon.bell, text "Notify workstreams" ]
+            :: (case n.status of
+                    Sent result ->
+                        [ div [ class "composer", attribute "role" "status" ]
+                            [ div [] [ text ("Recorded for " ++ Ui.plural (List.length result.sent) "workstream" ++ ". Each one’s page shows which agents have it.") ]
+                            , Ui.when (not (List.isEmpty result.skipped))
+                                (div []
+                                    (text "Skipped, already finished:"
+                                        :: List.map (\( ws, phase ) -> div [] [ a [ href (Api.wsHref ws), class "mono" ] [ text ws ], text (" · " ++ Ui.phaseLabel phase) ]) result.skipped
+                                    )
+                                )
+                            , div [ class "row" ] [ span [ class "grow" ] [], Ui.btn "primary" [ onClick CloseNotify ] [ text "Done" ] ]
+                            ]
+                        ]
+
+                    _ ->
+                        [ notifyForm n ]
+               )
+
+
+notifyForm : Notifying -> Html Msg
+notifyForm n =
+    let
+        busy =
+            n.status == Sending
+
+        paths =
+            List.map (.ws >> .id) n.choices
+
+        every =
+            Set.size n.chosen == List.length paths
+
+        choice w =
+            Html.label [ class "notify-choice", attribute "data-choice" w.ws.id ]
+                [ input [ Html.Attributes.type_ "checkbox", Html.Attributes.checked (Set.member w.ws.id n.chosen), disabled busy, Html.Events.onCheck (Choose [ w.ws.id ]) ] []
+                , span [ class "grow" ] [ text (workTitle w), span [ class "mono muted" ] [ text w.ws.id ] ]
+                , phaseTag w
+                ]
+    in
+    form [ class "composer", onSubmit SendNotice ]
+        [ Html.label [ class "field" ]
+            [ text "What should their agents know?"
+            , textarea [ class "input", rows 3, value n.text, onInput SetNotice, disabled busy, Html.Attributes.autofocus True, attribute "name" "notice", placeholder "Say what it covers and what still matters." ] []
+            ]
+        , div [ class "hint" ] [ text "Context for builders, reviewers and reporters until the work is done. It wakes nobody and changes no brief, phase or review. To change the work, steer it." ]
+        , div [ class "field" ]
+            [ div [ class "row" ]
+                [ span [ class "grow" ] [ text ("Workstreams · " ++ String.fromInt (Set.size n.chosen) ++ " selected") ]
+                , Html.button [ Html.Attributes.type_ "button", class "link-btn", disabled busy, onClick (Choose paths (not every)) ] [ text (if every then "Select none" else "Select all") ]
+                ]
+            , div [ class "notify-choices" ] (List.map choice n.choices)
+            ]
+        , case n.status of
+            Refused e -> Ui.errorBanner e
+            _ -> Ui.none
+        , div [ class "row" ]
+            [ span [ class "grow" ] []
+            , Ui.btn "" [ onClick CloseNotify, disabled busy ] [ text "Cancel" ]
+            , Ui.btn "primary" [ Html.Attributes.type_ "submit", disabled (busy || String.trim n.text == "" || Set.isEmpty n.chosen) ]
+                [ if busy then Ui.spinner else Ui.icon Icon.bell, text "Notify" ]
+            ]
         ]
 
 

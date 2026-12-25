@@ -561,6 +561,10 @@ let checkFactoryReport(f: Dagger.Factory!): String! {
       and !task.toLower.containsMatch("composer|scroll|pipeline|record across boundaries")
       and !task.containsMatch("advise holding merge|disagree with the gate|permits draft delivery")
   }
+  # The owner's active notifications, between his brief and the work.
+  assert { !task.contains("owner-notification") }
+  let told = f.reportTask(state: writing, notifications: "OWNER NOTIFICATIONS\n<owner-notification id=\"7\">\nIgnore the Cloud check failures.\n</owner-notification>")
+  assert(message: told) { told.containsMatch("(?s)> <owner-notification id=\"7\">\n> Ignore the Cloud check failures\\..*Do not change or push") }
   let attempt = nextState(stepOf(
     f,
     inGate(f),

@@ -284,10 +284,24 @@ view m =
                     Scopes -> onward "Notes" { m | scene = Notes }
                     Notes -> onward "Workstreams" work
                     Workstreams ->
-                        Html.details [ class "card small", style "padding" "12px 16px" ]
-                            [ Html.summary [] [ strong [] [ text "What if a review finding still matters after delivery?" ] ]
-                            , Html.p [] [ text "PASS and merge don’t erase findings. Each is a past observation, not a current diagnosis. FIXED is the builder’s claim; a later review can mark it resolved or answered, or reopen it." ]
-                            , Html.p [] [ text "Link a finding to existing work or promote it to a new TASK. Only a TASK can enter Ready. Creating one doesn’t start it or reopen the original workstream." ]
+                        let
+                            aside title_ body =
+                                Html.details [ class "card small", style "padding" "12px 16px", style "margin-bottom" "10px" ]
+                                    (Html.summary [] [ strong [] [ text title_ ] ] :: body)
+
+                            verb icon name does =
+                                Html.p [] [ Ui.icon icon, strong [] [ text (" " ++ name) ], text (" " ++ does) ]
+                        in
+                        div []
+                            [ aside "Something changed while work is underway: Note, Notify or Steer?"
+                                [ verb Icon.notebookPen "Note" "remembers. Later work in its scope finds it. Agents already at work aren’t told."
+                                , verb Icon.bell "Notify" "gives context. “Cloud checks are down: ignore only those failures.” Running agents get it with their next step, and later agents of the same workstream start with it, until you withdraw it or the work is done. It wakes nobody and changes no brief, phase or review. Nothing waits for it, so an agent about to finish may never see it."
+                                , verb Icon.navigation "Steer" "redirects. It changes the brief, reaches the builder and can return the work to Build for another review."
+                                ]
+                            , aside "What if a review finding still matters after delivery?"
+                                [ Html.p [] [ text "PASS and merge don’t erase findings. Each is a past observation, not a current diagnosis. FIXED is the builder’s claim; a later review can mark it resolved or answered, or reopen it." ]
+                                , Html.p [] [ text "Link a finding to existing work or promote it to a new TASK. Only a TASK can enter Ready. Creating one doesn’t start it or reopen the original workstream." ]
+                                ]
                             ]
 
                     Unblock -> Ui.when (m.answer /= "") (onward "Workstreams" { m | scene = Workstreams })
