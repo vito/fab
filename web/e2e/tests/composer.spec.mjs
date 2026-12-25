@@ -168,11 +168,22 @@ test('a second tap or a repeated key sends nothing more', async ({ browser, fab 
   const touchSend = touch.getByRole('button', { name: 'Send', exact: true });
   const rect = await touchSend.boundingBox();
   const tx = rect.x + rect.width / 2, ty = rect.y + rect.height / 2;
-  await touch.touchscreen.tap(tx, ty);
+  // The browser counts two taps as one double tap by when they happened, so say
+  // when: 100ms apart, however long a busy runner takes between them.
+  const input = await touch.context().newCDPSession(touch);
+  const start = Date.now() / 1000;
+  const tap = (x, y, at) => Promise.all([
+    input.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }], timestamp: start + at }),
+    input.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [], timestamp: start + at + 0.01 }),
+  ]);
+  await tap(tx, ty, 0);
+  await expect(touchBox).toHaveValue(/^Look at \/.+/);
   await touch.waitForTimeout(100);
   assert(await touchSend.evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)), [tx + 14, ty]));
   await touch.evaluate(() => document.addEventListener('submit', () => { window.submitted = true; }, true));
-  await touch.touchscreen.tap(tx + 14, ty);
+  await touch.evaluate(() => window.addEventListener('click', () => { window.tapped = true; }, { capture: true, once: true }));
+  await tap(tx + 14, ty, 0.1);
+  await touch.waitForFunction(() => window.tapped);
   assert.equal(await touch.evaluate(() => !!window.submitted), false);
   await expect(touchBox).toHaveValue(/^Look at \/.+/);
 
