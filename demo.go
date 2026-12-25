@@ -118,6 +118,43 @@ func SeedDemoPrompts(ctx context.Context, r *Runner) error {
 	return nil
 }
 
+// demoAsks are the prompts a message to the demo chief asks it for, by
+// type: "Demo: ask approval choice".
+func demoAsks(text string) []Prompt {
+	kinds, ok := strings.CutPrefix(text, "Demo: ask ")
+	if !ok {
+		return nil
+	}
+	const tag = "https://github.com/sample/atlas @ refs/tags/v2.4.0"
+	var asks []Prompt
+	for _, kind := range strings.Fields(kinds) {
+		switch kind {
+		case "approval":
+			asks = append(asks, Prompt{Type: "approval", Kind: "git-push", PersistentKey: "demo:chief", Approval: &PromptApproval{
+				Question: "Push to " + tag + "?", Subject: tag, Decisions: []string{"deny", "once", "session", "forever"}}})
+		case "danger":
+			asks = append(asks, Prompt{Type: "approval", Kind: "git-force-push", Approval: &PromptApproval{
+				Question: "Force-push to " + tag + "?", Subject: tag, Danger: true, Decisions: []string{"deny", "once"}}})
+		case "boolean":
+			asks = append(asks, Prompt{Type: "boolean", Kind: "prompt", Message: "Include archived orders in this export?", Boolean: &PromptBoolean{}})
+		case "string":
+			asks = append(asks, Prompt{Type: "string", Kind: "prompt", Title: "Release name", Message: "What should customers see?", String: &PromptString{Default: "Atlas 2.4"}})
+		case "text":
+			asks = append(asks, Prompt{Type: "string", Kind: "prompt", Title: "Release notes", Message: "What changed for customers?", String: &PromptString{Multiline: true}})
+		case "secret":
+			asks = append(asks, Prompt{Type: "secret", Kind: "secret", Title: "Registry token", Message: "Paste a token that can read the sample registry.", Secret: &PromptSecret{}})
+		case "choice":
+			c := &PromptChoice{Default: "1", Recommended: "2", AllowOther: true, AllowNotes: true}
+			for i := range 9 {
+				c.Choices = append(c.Choices, PromptChoiceOption{ID: fmt.Sprint(i + 1), Label: fmt.Sprintf("Export plan %d", i+1),
+					Description: "Split the orders by month, then join the totals once every part has finished uploading."})
+			}
+			asks = append(asks, Prompt{Type: "choice", Kind: "prompt", Title: "Which export plan?", Message: "The full export no longer fits in one file.", Choice: c})
+		}
+	}
+	return asks
+}
+
 // SeedDemoScopes gives the demo scopes to look at: two roots (fab, dagger),
 // workstreams at paths, decisions above them (constraints), blocking
 // questions, a follow-on question and tasks blockedBy work in other scopes,

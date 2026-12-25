@@ -218,7 +218,7 @@ func serve(ctx context.Context, args []string) error {
 		agents := &fab.DemoAgents{Settle: *demoSettle}
 		r.Factory = fab.DemoFactory{NoToken: *demoNoToken, MergeAfter: *demoMergeAfter, Reporter: true, Agents: agents}
 		r.Agents = agents
-		r.Chief = fab.DemoChief{Settle: *demoSettle}
+		r.Chief = fab.DemoChief{Settle: *demoSettle, Runner: r}
 		// No engine sessions, but released like real ones: the agents of a
 		// done workstream show RELEASED, with their transcripts kept.
 		r.Sessions = fab.NoSessions{}

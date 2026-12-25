@@ -487,47 +487,95 @@ func (r *Runner) recoverChiefs(ctx context.Context) error {
 }
 
 // DemoChief makes no engine calls. A restart loses its timer, like losing
-// a holder, not the inputs or any earlier turns.
-type DemoChief struct{ Settle time.Duration }
+// a holder, not the inputs or any earlier turns. With a Runner, a message
+// like "Demo: ask approval secret" has it wait on such prompts (demoAsks).
+type DemoChief struct {
+	Settle time.Duration
+	Runner *Runner
+}
 
 type demoTurn struct {
+	runner  *Runner
+	session string
+	settle  time.Duration
 	ready   time.Time
 	paused  bool
 	reply   string
 	inbox   []AgentMessage
 	visible int
+	asks    []Prompt
+	asked   int
+	waiting bool
 }
 
 func (DemoChief) canStart() bool { return true }
 
-func (d DemoChief) open(_ context.Context, t thread, attach bool) (chiefTurn, chiefSeed, error) {
+func (d DemoChief) open(ctx context.Context, t thread, attach bool) (chiefTurn, chiefSeed, error) {
+	x := t.latest()
 	if attach {
+		if d.Runner != nil {
+			d.Runner.endPrompts(ctx, x.session(), nil, "demo ended")
+		}
 		return nil, chiefSeed{}, errors.New("demo ended")
 	}
-	x := t.latest()
 	seed := chiefSeed{"demo", x.Model, x.Provider}
 	if x.Model == "" {
 		seed.model, seed.provider = "claude-opus-4-6", "anthropic"
 	}
-	return &demoTurn{ready: time.Now().Add(d.Settle), reply: fmt.Sprintf("Demo chief · turn %d. You started with: %s", len(t), t[0].Input)}, seed, nil
+	return &demoTurn{
+		runner: d.Runner, session: x.session(), settle: d.Settle, ready: time.Now().Add(d.Settle), asks: demoAsks(x.Input),
+		reply: fmt.Sprintf("Demo chief · turn %d. You started with: %s", len(t), t[0].Input),
+	}, seed, nil
 }
-func (d *demoTurn) control(_ context.Context, action chiefAction) error {
+func (d *demoTurn) control(ctx context.Context, action chiefAction) error {
 	d.paused = action == pauseChief
+	if d.paused {
+		// An interrupt cancels the call that asked.
+		for _, p := range d.pending(ctx) {
+			d.runner.promptRemoved(ctx, d.session, p.ID, "canceled")
+		}
+	}
 	return nil
+}
+func (d *demoTurn) pending(ctx context.Context) []PromptRecord {
+	if d.runner == nil {
+		return nil
+	}
+	ps, _ := d.runner.Store.Prompts(ctx, PromptQuery{WS: d.session, Pending: true})
+	return ps
 }
 func (d *demoTurn) send(_ context.Context, text string) string {
 	m := textMessage("USER", text)
 	m.SendIndex = len(d.inbox) + 1
 	m.Ref, m.SendState = fmt.Sprintf("#%d", m.SendIndex), "confirmed"
 	d.inbox = append(d.inbox, m)
+	d.asks = append(d.asks, demoAsks(text)...)
 	return m.Ref
 }
-func (d *demoTurn) observe(context.Context, ...followup) (string, []AgentMessage, error) {
+func (d *demoTurn) observe(ctx context.Context, _ ...followup) (string, []AgentMessage, error) {
 	if d.paused {
 		return "paused", d.inbox[:d.visible], nil
 	}
 	d.visible = len(d.inbox)
 	if time.Now().Before(d.ready) {
+		return "running", d.inbox, nil
+	}
+	if d.runner != nil {
+		for _, p := range d.asks {
+			d.asked++
+			p.ID, p.CreatedAt = fmt.Sprint(d.asked), time.Now().UTC()
+			p.Requester = &PromptRequester{AgentName: "chief", AgentHandle: "demo", Module: "fab", Function: "Fab.demo"}
+			d.runner.promptAdded(ctx, d.session, p)
+			d.waiting = true
+		}
+		d.asks = nil
+	}
+	if len(d.pending(ctx)) > 0 {
+		return "waiting", d.inbox, nil
+	}
+	if d.waiting {
+		// Answered or canceled: finish the call before replying.
+		d.waiting, d.ready = false, time.Now().Add(d.settle)
 		return "running", d.inbox, nil
 	}
 	return "idle", append(d.inbox, textMessage("ASSISTANT", d.reply)), nil
