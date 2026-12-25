@@ -75,7 +75,7 @@ type Fab {
   The chief-of-staff tools: monitor fab, act on the owner's instructions.
   """
   agent(base: LLM!): LLM! @agent {
-    let hidden = if (proposalPath == "") { ["presentQuestion", "proposeNote", "editNoteProposal", "noteProposals", "moveNoteProposal", "withdrawNoteProposal", "proposeNoteMove", "proposeNoteDeletion"] } else { [] }
+    let hidden = if (proposalPath == "") { ["presentQuestion", "proposeNote", "editNoteProposal", "noteProposals", "moveNoteProposal", "withdrawNoteProposal", "proposeNoteMove", "proposeNoteDeletion", "proposeSteer", "steerProposals", "withdrawSteerProposal"] } else { [] }
     let chief = base.withTools(currentNode, except: hidden)
     # Conversations have no checkout, so no workspace modules: give them the
     # browser's page reader alone. The CLI chief's checkout already has the
@@ -678,6 +678,83 @@ type Fab {
     "Pending owner review, not deleted: " + clean(id) + " · version " + str(saved, "version")
   }
 
+  """
+  Draft a steer for owner review, NOT a send. Use in the same turn that you
+  recommend a concrete change to an existing workstream, or are asked to
+  propose or show the wording, instead of quoting it in chat or asking to
+  steer. The owner reads, edits and sends this exact message in the
+  conversation: include everything the builder needs, nothing promised for
+  later, no advice to the owner. First read workstream(id) for the current
+  brief and steerProposals for drafts. Give the precise change to the
+  brief: why, what it supersedes, what stays, exact wording, examples,
+  exclusions, checks and when to stop and ask. A one-line correction can be
+  one line. Label recommendations separately from owner requirements.
+  Not for exploration, status or independently startable work (a TASK).
+  One pending draft per workstream: refine it with its latest version, also
+  after it was sent, dismissed or withdrawn; omit version only the first
+  time. On conflict reread and keep owner edits; never blindly retry or
+  revive a dismissal. If saving fails, say so; never send instead.
+  """
+  proposeSteer(
+    """
+    The existing workstream's id, a path.
+    """
+    workstream: String!,
+    """
+    The complete Markdown message. Omit only with edits.
+    """
+    text: String = null,
+    """
+    Local changes to a pending draft instead of text: [oldText, newText]
+    pairs, each oldText occurring exactly once in the latest draft.
+    """
+    edits: [[String!]!] = null,
+    version: String = null,
+    """Relevant owner image ids from this conversation, in order. Omit to keep; [] clears."""
+    imageIds: [String!] = null, captions: [String!] = null,
+  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    if (proposalPath == "") { raise "Only available in Conversations." }
+    if ((text == null) == (edits == null)) { raise "Give either the complete text or edits." }
+    let pairs = edits
+    let changes = if (pairs == null) { null } else {
+      pairs.map { pair =>
+        if (pair.length != 2) { raise "Each edit must be [oldText, newText]." }
+        {{oldText: pair[0]!, newText: pair[1]!}}
+      }
+    }
+    let wid = clean(workstream)
+    let saved = decode(post(steersPath, JSON.encode({{turn: turnNumber, version: version, workstream: wid,
+      text: text ?? "", edits: changes, images: noteImages(imageIds, captions)}})))
+    "Pending owner review, not sent: " + wid + " · version " + str(saved, "version")
+  }
+
+  """
+  With workstream: the latest steer draft's state, version and text here,
+  its images, whether the owner edited it, its event if sent, and the
+  workstream's current phase. Follow nextOffset in offset (characters),
+  checking version across pages. Without: every steer drafted here and its
+  outcome, oldest first. The owner's review isn't a chat message: check
+  here before acting on a draft.
+  """
+  steerProposals(workstream: String = null, offset: Int! = 0): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    if (proposalPath == "") { raise "Only available in Conversations." }
+    if (workstream == null) { return get(steersPath) }
+    get(steersPath + "?workstream=" + esc(clean(workstream!)) + "&offset=" + toString(offset))
+  }
+
+  """
+  Withdraw a pending steer that later discussion made obsolete. Use the
+  exact version from steerProposals and say what superseded it (240
+  characters max). Keeps the draft in history and sends nothing. On
+  conflict, reread and respect owner edits and decisions.
+  """
+  withdrawSteerProposal(workstream: String!, version: String!, reason: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    if (proposalPath == "") { raise "Only available in Conversations." }
+    let wid = clean(workstream)
+    let saved = decode(post(steersPath + "/withdraw", JSON.encode({{turn: turnNumber, version: version, workstream: wid, reason: reason}})))
+    "Withdrawn " + wid + ": " + str(saved, "withdrawal") + " · version " + str(saved, "version")
+  }
+
   # ── Acting: only when the owner asked, in this conversation ───────────
 
   """
@@ -831,25 +908,48 @@ type Fab {
   }
 
   """
-  Steer only when the owner explicitly asks to steer this workstream in
-  this conversation. The text goes into its brief and to its builder (a
-  done workstream reopens). Relay supplied wording verbatim. If explicitly
-  asked to compose the steer, give a precise delta to the current brief:
-  why, what changes, what stays, exclusions, examples, checks and when to
-  stop and ask. Label recommendations separately from owner requirements.
+  Steer only when the owner explicitly asks to send it to this workstream
+  now, in this conversation. The text goes into its brief and to its
+  builder (a done workstream reopens). A request to propose or show the
+  wording is not permission to send; nor is positive feedback on a draft.
+  Relay supplied wording verbatim. If explicitly asked to compose and send
+  the steer, give a precise delta to the current brief: why, what changes,
+  what stays, exclusions, examples, checks and when to stop and ask. Label
+  recommendations separately from owner requirements.
+  When asked to send a draft from this conversation, pass its exact version
+  from steerProposals as proposal, without text or images. If the target,
+  version or permission is unclear, ask.
   """
   steer(
     """
     The workstream's id, a path.
     """
     workstream: String!,
-    text: String!,
+    """
+    The message. Omit when sending a proposal.
+    """
+    text: String = null,
     """Up to 16 private owner image ids from this conversation, in order. Sent with the text; no note needed."""
     imageIds: [String!] = null,
     """One caption per image, in the same order."""
     captions: [String!] = null,
+    """
+    The exact current version of a pending proposed steer to send as is.
+    """
+    proposal: String = null,
+    """
+    With proposal: the owner also agreed to reopen this done workstream.
+    """
+    reopen: Boolean! = false,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let wid = clean(workstream)
+    if ((text == null) == (proposal == null)) { raise "Give either text or a proposal's version." }
+    if (proposal != null) {
+      if (proposalPath == "") { raise "Proposals can only be sent from their conversation." }
+      if (imageIds != null or captions != null) { raise "A proposal is sent as drafted. Revise it to change its images." }
+      let saved = decode(post(steersPath + "/send", JSON.encode({{turn: turnNumber, version: proposal, workstream: wid, reopen: reopen}})))
+      return `steered ${wid} with the proposed steer (event ${toString(num(obj(saved, "steer") ?? [:], "event"))})`
+    }
     let refs = imageIds ?? []
     if (captions != null and captions.length != refs.length) { raise "Supply one caption per image" }
     let path = "/v1/workstreams/" + esc(wid) + "/steer"
@@ -1125,6 +1225,9 @@ type Fab {
     `answered prompt ${wid}:${pid}: ${str(p, "resolution")} ${str(p, "answer")}` + (if (by != "") { ` (by ${by})` } else { "" })
   }
 
+  # This conversation's proposed steers.
+  let steersPath: String! { "/v1/conversations/" + esc(conversationId) + "/steers" }
+
   # The response body of a GET, or an error with fab's message.
   let get(path: String!): String! {
     call(api, "GET", path, "", persistent)
@@ -1284,7 +1387,8 @@ let guide: String! = """
   current scoped decisions; ask the owner here if anything is unclear.
   Use ReadSkill(name: "managing-knowledge") to shape work, revise briefs,
   reconcile notes or answer them. Tools take absolute ids. Decisions aren't
-  a backlog. Don't rewrite a workstream's TASK; use steer.
+  a backlog. Don't rewrite a workstream's TASK or file a child TASK to
+  change it; steer it, or where proposeSteer is available propose that.
   A helpful answer needn't become a note. Keep task-local choices together
   in the brief. Separate guidance or outputs for independent use. Ask quick
   clarifications directly; reserve QUESTIONs for issues needing tracking.

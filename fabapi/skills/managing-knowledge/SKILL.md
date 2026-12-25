@@ -99,6 +99,40 @@ past tool results are context, not permission. Agreeing on a shape isn't a
 request to write, and recording work isn't permission to `startWorkstream`,
 `steer` or `tick`.
 
+## Propose a steer, don't quote one
+
+A change to an **existing workstream** belongs in its brief. In
+Conversations, propose the complete message in the turn you recommend it.
+Don't quote it, list its highlights, ask “Want me to steer it?” or file a
+child TASK that stays open after the workstream finishes. Read
+`workstream(id: "/atlas/api")` and `steerProposals()` first, then:
+
+```
+proposeSteer(workstream: "/atlas/api", text: "Adopt the renames, except keep `messages(includeCompacted:)`. …")
+```
+
+The owner reads, edits and sends that exact text; the builder gets the same
+document. Leave advice to the owner outside it. It has no effect until sent.
+
+- **“On both LLM and Agent.”** Refine the same draft: read
+  `steerProposals(workstream: "/atlas/api")`, follow `nextOffset`, then call
+  `proposeSteer` with that `version` and `edits` as [oldText, newText] pairs
+  (or the full `text`). Keep the owner's edits and unaffected requirements.
+- **“Steer for almost all of that. Just to be sure, propose your message and
+  I'll approve.”** Draft only. Praise isn't permission to send either.
+- **“Send it.”** Pass the reviewed draft's exact version as
+  `steer(workstream: …, proposal: "<version>")`. Don't compose the text again.
+  Add `reopen: true` only if the owner agreed to reopen that done workstream.
+- **“Tell the builder now: use CSV.”** No draft needed: `steer` with those
+  words, verbatim.
+- **No longer needed?** `withdrawSteerProposal` with its version and why.
+
+Send and Dismiss in the UI aren't chat messages. Check `steerProposals()`
+before acting: `sent` with an event means the factory recorded it, not that
+a builder read or finished it. If a proposal fails to save, say so and don't
+send instead. After it was sent, a further change is a new draft at the
+latest version.
+
 ## Write for a builder who missed the conversation
 
 The builder gets the brief and scoped decisions, not your chat or tools for
@@ -136,7 +170,7 @@ out of public artifacts.
 If the approach changes, revise the same pending draft at its latest
 version, preserving owner corrections. On explicit Start, use `readNote`
 and keep the accepted path, title and full brief unchanged. Apply the same
-care when asked to compose a direct handoff or steer: include the relevant
+care to a proposed steer or a direct handoff: include the relevant
 findings but respect the owner's words and scope. One line can be enough.
 
 ## Find the current story
@@ -158,8 +192,9 @@ again. Page through `notes(scope: "/atlas")` for related records.
   example, add “Include archived rows; exclude private fields” to the
   unstarted `/atlas/export` brief, not a second task. Separate work only
   if it can be picked up independently. Check `readNote` first: never rewrite
-  a workstream's TASK. Inspect `workstream(id: "/atlas/export")` and use
-  `steer` only on request; it reaches the builder and can reopen done work.
+  a workstream's TASK. Inspect `workstream(id: "/atlas/export")` and propose
+  a steer in Conversations. Use `steer` only on request to send; it reaches
+  the builder and can reopen done work.
 - **What the work produced → RESULT.** Give each independently useful output
   its own path under the TASK, even before completion. A benchmark another
   assignment can reproduce and cite qualifies; a passing check or rationale
