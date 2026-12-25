@@ -279,6 +279,7 @@ func TestAPIPrompts(t *testing.T) {
 	e := promptEngine(t)
 	st := openTestStore(t)
 	r, _, _, ws := startPromptRunner(t, e, st, "api prompts")
+	waitFollowed(t, r, ws)
 	srv := httptest.NewServer(Handler(st, r))
 	t.Cleanup(srv.Close)
 

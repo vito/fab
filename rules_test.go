@@ -2,6 +2,7 @@ package fab
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -352,6 +353,41 @@ func TestAlwaysAllowWritesRule(t *testing.T) {
 	after, _ := os.ReadFile(path)
 	if strings.Count(string(after), "[[prompts.rules]]") != 2 || !strings.HasPrefix(string(after), string(before)) {
 		t.Errorf("fab.toml:\n%s", after)
+	}
+}
+
+// The rules watcher can answer by the rule "Always allow this" writes as soon
+// as it is in fab.toml. By then your answer must have the prompt, or it
+// fails: "it is being answered".
+func TestAlwaysAllowTakesThePromptFirst(t *testing.T) {
+	e := promptEngine(t)
+	st := openTestStore(t)
+	path := filepath.Join(t.TempDir(), "fab.toml")
+	r, ctx, _, ws := startPromptRunner(t, e, st, "race", func(r *Runner) { r.Rules = &PromptRules{Path: path} })
+	for i := range 20 {
+		subject := fmt.Sprintf("r @ refs/tags/v%d.0", i)
+		id := e.ask(ws, pushApproval(subject, ""))
+		waitRecorded(t, st, ws, id)
+		written := make(chan bool)
+		go func() {
+			for ctx.Err() == nil {
+				if data, _ := os.ReadFile(path); strings.Contains(string(data), subject) {
+					break
+				}
+			}
+			r.prompts.mu.Lock()
+			taken := r.prompts.answering[promptKey(ws, id)] != nil
+			r.prompts.mu.Unlock()
+			p, err := st.PromptByID(ctx, ws, id)
+			written <- taken || err == nil && !p.Pending()
+		}()
+		out, err := r.AlwaysAllow(ctx, ws, id, "", true)
+		if err != nil || out.Prompt.AnsweredBy != "you" {
+			t.Fatalf("prompt %d: %v, %+v", i, err, out.Prompt)
+		}
+		if !<-written {
+			t.Fatalf("prompt %d: its rule was written while anyone could answer it", i)
+		}
 	}
 }
 

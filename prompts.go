@@ -477,15 +477,22 @@ func (r *Runner) AlwaysAllow(ctx context.Context, ws, id, scope string, save boo
 	if !rec.Pending() {
 		return out, fmt.Errorf("%w: it was %s", ErrPromptResolved, rec.Resolution)
 	}
-	if rules, _ := r.Rules.Rules(); !hasRule(rules, out.Rule) {
-		if err := r.Rules.Append(out.Rule, comment); err != nil {
-			return out, err
-		}
-		log.Printf("%s: wrote rule %q to %s", ws, out.Rule.Name, r.Rules.Path)
-	}
-	out.Saved = true
 	session := "session"
-	out.Prompt, err = r.answerPrompt(context.WithoutCancel(ctx), ws, id, PromptAnswer{Approval: &session}, "you", "and wrote rule "+out.Rule.Name+" to fab.toml")
+	// Written once this answer has the prompt: the rules watcher would
+	// otherwise answer it by the new rule first, and yours would fail.
+	out.Prompt, err = r.answerPromptAfter(context.WithoutCancel(ctx), ws, id, PromptAnswer{Approval: &session}, "you", "and wrote rule "+out.Rule.Name+" to fab.toml", func() error {
+		if rules, _ := r.Rules.Rules(); !hasRule(rules, out.Rule) {
+			if err := r.Rules.Append(out.Rule, comment); err != nil {
+				return err
+			}
+			log.Printf("%s: wrote rule %q to %s", ws, out.Rule.Name, r.Rules.Path)
+		}
+		out.Saved = true
+		return nil
+	})
+	if !out.Saved {
+		return out, err
+	}
 	if err != nil {
 		err = fmt.Errorf("wrote rule %s to %s, but answering this prompt: %w", out.Rule.Name, r.Rules.Path, err)
 	}
@@ -514,6 +521,12 @@ func (r *Runner) AnswerPrompt(ctx context.Context, ws, id string, a PromptAnswer
 // ErrPromptResolved one no longer pending (recorded as such); ErrBadAnswer
 // an answer that does not answer it (it stays pending).
 func (r *Runner) answerPrompt(ctx context.Context, ws, id string, a PromptAnswer, by, why string) (PromptRecord, error) {
+	return r.answerPromptAfter(ctx, ws, id, a, by, why, nil)
+}
+
+// answerPromptAfter is answerPrompt, running before (if any) once no other
+// answer can take the prompt; its error keeps the prompt pending.
+func (r *Runner) answerPromptAfter(ctx context.Context, ws, id string, a PromptAnswer, by, why string, before func() error) (PromptRecord, error) {
 	use := r.sessionLock(ws)
 	use.RLock()
 	defer use.RUnlock()
@@ -550,6 +563,11 @@ func (r *Runner) answerPrompt(ctx context.Context, ws, id string, a PromptAnswer
 		r.prompts.mu.Unlock()
 	}()
 
+	if before != nil {
+		if err := before(); err != nil {
+			return rec, err
+		}
+	}
 	err = r.sendAnswer(ctx, ws, id, a)
 	resolve := func(resolution, by, answer, why string) {
 		if ok, rerr := r.Store.ResolvePrompt(ctx, ws, id, resolution, by, answer, why); rerr != nil {
