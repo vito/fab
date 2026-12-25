@@ -165,7 +165,11 @@ let runApiCase(source: Workspace!, name: String!): Void {
     # A prompt of every type answered over /v1; refusals, the event log, no kept secret.
     "prompts" => print(checkPrompts(source))
     # The scope tree, Needs-you by leverage, workstreams at paths, answer routing, a scoped brief.
-    "scopes" => print(checkScopes(demoServer(source, "200ms", false, "", null)))
+    "scopes" => {
+      let svc = demoServer(source, "200ms", false, Random.string, null).start
+      print(checkScopes(svc))
+      svc.stop
+    }
     # The Ready list, its ranking, ?scope=, and starting a workstream at a ready TASK.
     "ready" => print(checkReady(source))
     # Previewed deletion of a workstream, a note and a scope, and its refusals.
@@ -207,7 +211,11 @@ let runApiCase(source: Workspace!, name: String!): Void {
     # From PASS to ready on 1 and 11 PRs: call counts, races, lost responses, a moving chain.
     "publication" => print(checkPublication(source))
     # Private conversation screenshots through the chief, ledger and native agent messages.
-    "steer-images" => checkSteerImages(source, demoServer(source, "1h", false, Random.string, null))
+    "steer-images" => {
+      let svc = demoServer(source, "1h", false, Random.string, null).start
+      checkSteerImages(source, svc)
+      svc.stop
+    }
     # Real Git HTTP checkouts without GitHub, a model or host credentials.
     "checkout" => checkFactoryCheckout(factory(ws: source))
     # The factory's effects reach GitHub and find their tools (live, no model).
@@ -277,7 +285,11 @@ let runChiefCase(source: Workspace!, name: String!): Void {
     # gh through a recorded web chief turn without a GitHub login or API call.
     "github" => checkChiefGithub
     # readPage on a fixture page, then the browsing skill to a read-only Usage drill-down.
-    "browser" => print(checkChiefBrowser(source, demoServer(source, "200ms", false, Random.string, null)))
+    "browser" => {
+      let svc = demoServer(source, "200ms", false, Random.string, null).start
+      print(checkChiefBrowser(source, svc))
+      svc.stop
+    }
     # Two chief turns across a database reopen and prompt upgrade
     # (TestRecordedChief, which go test skips), on an isolated engine.
     "recorded" => print(
@@ -618,10 +630,12 @@ let gateRestartContainer(source: Workspace!): Container! {
 # The chief tools case: the overview, reads and writes against the demo, and
 # findings against the findings demo.
 let checkChiefTools(source: Workspace!): Void {
-  let svc = demoServer(source, "3s", false, Random.string, null)
+  let svc = demoServer(source, "1s", false, Random.string, null, held: true).start
   checkChiefSurface(source, svc)
   print(checkChief(svc))
-  let chief = fab(fab: findingsServer(source))
+  svc.stop
+  let reviewed = findingsServer(source).start
+  let chief = fab(fab: reviewed)
   let results = chief.findings(scope: "/atlas/conversations", query: "stuck tabs")
   assert(message: results) { results.contains("1 matches") and results.contains("atlas/conversations/streaming@1:1 · done · Reopened") and results.contains("last observed Round 3 #2 · PASS") }
   let history = chief.findings(ref: "atlas/conversations/streaming@1:1")
@@ -654,6 +668,7 @@ let checkChiefTools(source: Workspace!): Void {
       and retry.contains("(partial) · last verdict: Round 5 #1 · PASS")
       and !retry.contains("Incomplete review observations")
   }
+  reviewed.stop
   null
 }
 

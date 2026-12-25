@@ -665,7 +665,12 @@ let checkChief(fabSvc: Service!): String! {
   assert(message: ap) { ap.contains("answered prompt") and ap.contains("deny") }
 
   # The 'later' workstream has never been steered, so its first gate
-  # question stays open even if the note checks above took a while.
+  # question stays open. Nothing in the demo has finished until now.
+  container.from("alpine:3.22")
+    .withExec(["apk", "add", "--no-cache", "curl"])
+    .withServiceBinding("fab", fabSvc)
+    .withEnvVariable("NONCE", Random.string)
+    .withExec(["curl", "-fsS", "-H", "Host: localhost", "--json", '{"hold":false}', "http://fab:7070/v1/demo"]).sync
   let tries = 0
   let qid = loop {
     let detail = f.workstream(id: "fab/chief/later")
