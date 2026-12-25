@@ -17,7 +17,9 @@ source = "factory"
 
 # Go tests, one check per test: `dagger check go --go-test=TestUIEmbedsDist`.
 [modules.go]
-source = "dagger.io/go@v0.7.0"
+# From v0.7.1 a failed package runs again on the next check; before, its
+# failure was cached and replayed on commits that never touched it.
+source = "dagger.io/go@v0.7.1"
 
 [modules.go.settings]
 # Files the tests read beyond Go sources: the embedded UI's placeholder, the
@@ -35,7 +37,9 @@ includeExtraFiles = [
 # `dagger check playwright --playwright-test-file=tests/inbox.spec.mjs`.
 # Each spec starts its own `fab serve --demo` from the image fab-dev builds.
 [modules.playwright]
-source = "dagger.io/js/playwright@v0.3.0"
+# dagger/playwright#7: a failed run is executed again rather than replayed
+# from cache. Move to the release that has it.
+source = "github.com/dagger/playwright@61c7d7c6eb7dda314b9ea0fadecefbfa3b57fe3d"
 
 [modules.playwright.settings]
 baseCtr = "dag://#FabDev.browserBase"
