@@ -573,7 +573,17 @@ update shared msg m =
                             -- Don't collapse the scroll range while waiting for
                             -- the saved step. Swap both rows in one render.
                             handoff next =
-                                fetch d.conversation.id { m | outgoing = visiblePreview d m, preview = next }
+                                let
+                                    waiting =
+                                        { m | outgoing = visiblePreview d m, preview = next }
+                                in
+                                -- A read already under way may predate the
+                                -- saved step. Start again, once per step.
+                                if m.loadingDetail && (next == Nothing || Maybe.map .base next /= Maybe.map .base m.preview) then
+                                    refresh (fetch d.conversation.id (invalidateReads waiting))
+
+                                else
+                                    fetch d.conversation.id waiting
                         in
                         case D.decodeValue (D.nullable previewDecoder) raw of
                             Ok (Just frame) ->

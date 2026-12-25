@@ -195,6 +195,37 @@ test('a reply grows without moving its reader', async ({ browser, fab }) => {
   }
 });
 
+test('a read from before a saved step does not replace its reply', async ({ browser, fab }) => {
+  const { context, url, messages, push, frame, replies, close } = await streams(browser, fab);
+  try {
+    const tab = await context.newPage();
+    await tab.goto(url);
+    await tab.locator('.chat-preview').getByText('Preview 1').waitFor();
+    const text = 'First line\n\n' + '- Sample timing\n'.repeat(120);
+    const [stream] = replies;
+    push(stream, frame(text));
+    const history = tab.locator('.chat-history');
+    await tab.waitForFunction(() => document.querySelector('.chat-history').scrollTop > 1000);
+    const offset = await history.evaluate(h => h.scrollTop = 200);
+    // A poll reads the conversation, the step is saved and the next begins,
+    // and only then does the poll answer.
+    const polling = Promise.withResolvers();
+    await tab.route('**/v1/conversations/stream', route => polling.resolve(route), { times: 1 });
+    const poll = await polling.promise;
+    const before = await poll.fetch();
+    messages.push({ role: 'ASSISTANT', text });
+    push(stream, frame('Next step'));
+    await tab.waitForTimeout(200);
+    await poll.fulfill({ response: before }).catch(() => {}); // the page may have given up on it
+    await tab.waitForTimeout(100);
+    await history.locator('.chat-preview').getByText('Next step').waitFor();
+    await expect(history.getByText('First line')).toHaveCount(1);
+    assert.equal(await history.evaluate(h => h.scrollTop), offset);
+  } finally {
+    await close();
+  }
+});
+
 test('a hidden tab catches up on another page', async ({ browser, fab }) => {
   const { context, url, conversation, workstream, activity, feeds, replies, close } = await streams(browser, fab);
   try {
