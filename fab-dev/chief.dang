@@ -21,6 +21,7 @@ let checkChiefSurface(source: Workspace!, svc: Service!): Void {
   assert(message: plain.join(", ")) { plain.contains("## brief") and plain.contains("## readNote") and plain.contains("## writeNote") }
 
   assert { !plain.contains("## editNoteProposal") and !plain.contains("## noteProposals") and !plain.contains("## presentQuestion") }
+  assert { plain.contains("## steer") and !["proposeSteer", "steerProposals", "withdrawSteerProposal"].any { name => plain.contains("## " + name) } }
   assert { plain.contains("## searchConversations") and plain.contains("## conversationExcerpt") }
   assert { plain.contains("## tokenUsage") and plain.contains("## readOnlyUi") }
   # The CLI chief's checkout supplies the browser module, readPage included.
@@ -140,7 +141,10 @@ let checkChiefSkills(source: Workspace!, svc: Service!): Void {
     "Label it as proposed unless the owner adopted it",
     "preserve unaffected requirements and owner edits", "when to stop and ask",
     "supplied wording verbatim", "start an accepted TASK unchanged",
-    "Only presentQuestion(id) shows an existing open QUESTION's"].each { phrase =>
+    "Only presentQuestion(id) shows an existing open QUESTION's",
+    "call proposeSteer with the complete message", "not in a second chat answer",
+    "propose or show wording is not permission to send", "don't send as a",
+    "pass its exact current version to steer"].each { phrase =>
     assert(message: "missing chief instruction: " + phrase) { prompt.contains(phrase) }
   }
   let docs = web.tools.split("## ")
@@ -151,6 +155,10 @@ let checkChiefSkills(source: Workspace!, svc: Service!): Void {
     ["writeNote", "exact copy, examples and checks", "Keep owner edits"],
     ["startWorkstream", "Preserve supplied wording verbatim", "checks in the brief itself"],
     ["steer", "Relay supplied wording verbatim", "precise delta to the current brief"],
+    ["steer", "propose or show the", "pass its exact version"],
+    ["proposeSteer", "NOT a send", "keep owner edits"],
+    ["steerProposals", "whether the owner edited it", "isn't a chat message"],
+    ["withdrawSteerProposal", "sends nothing", "respect owner edits"],
     ["answerQuestion", "offered option verbatim as the first line", "supersedes and preserves"],
   ].each { row =>
     let tool = row[0]!
@@ -313,6 +321,132 @@ let checkChiefMove(source: Workspace!): Void {
   assert(message: late.text) { late.errored and late.text.contains("proposal changed") }
   let current: {{baseCitation: String!, text: String!}}! = JSON.decode(invoke("noteProposals", JSON.encode({{id: pending.to}})))
   assert { current.baseCitation == stored.baseCitation and current.text == "Examples" }
+  svc.stop
+  null
+}
+
+# An API review steer, proposed and refined through recorded chief turns and
+# sent from the review endpoints. What the owner reviewed must be the event,
+# and the real factory's brief. The rename exception, his edit, the table and
+# the private image all have to survive.
+let checkChiefSteer(source: Workspace!): Void {
+  let svc = demoServer(source, "1h", false, Random.string, null).start
+  let client = container.from("alpine:3.22").withExec(["apk", "add", "--no-cache", "curl"]).withServiceBinding("fab", svc)
+  let request(path: String!, args: [String!]!): String! {
+    client.withEnvVariable("NONCE", Random.string).withExec(["curl", "-fsS"] + args + ["http://fab:7070/v1/" + path]).stdout
+  }
+  let post(path: String!, body: String!): String! { request(path, ["--json", body]) }
+  let ws = "atlas/api"
+  let brief = "Review the API names on the existing pull request."
+  ["atlas/api", "atlas/docs"].each { path => post("workstreams", JSON.encode({{path: path, title: "API review", repo: "sample/atlas", brief: brief}})) }
+  let pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+  let ask = "Adopt the renames except keep `messages(includeCompacted:)`; align `transcript` with it. Update this PR in place. Propose the steer first."
+  let thread: {{conversation: {{id: String!}}!, messages: [{{images: [{{id: String!, type: String!, caption: String!}}!]}}!]!}}! =
+    JSON.decode(post("conversations", JSON.encode({{text: ask, uploads: [{{type: "image/png", data: pixel, caption: "Review"}}]}})))
+  let id = thread.conversation.id
+  let image = thread.messages[0]!.images![0]!
+  let path = "conversations/" + id
+  post(path + "/pause", "{}")
+  let history = JSON.encode([{{role: "USER", blocks: [{{kind: "TEXT", text: ask}}]}}])
+  let seed = agent(Dagger.factory(ws: source, fab: svc).chief(history: history, model: "recording/W10=", conversation: id, turn: 1)).seed
+  let try(tool: String!, args: String!): {{kind: LLMContentBlockKind!, text: String!, errored: Boolean!}}! {
+    let result = lastResult(chiefCall(seed, tool, args))
+    print(tool + " → " + result.text)
+    result
+  }
+  let invoke(tool: String!, args: String!): String! {
+    let result = try(tool, args)
+    assert(message: result.text) { !result.errored }
+    result.text
+  }
+  let latest(target: String!): {{version: String!, state: String!, phase: String!, text: String, event: Int, ownerEdit: Boolean}}! {
+    JSON.decode(invoke("steerProposals", JSON.encode({{workstream: target}})))
+  }
+  let sent(target: String!): [{{seq: Int!, body: {{text: String!, images: [{{id: String!, type: String!, caption: String!}}!]}}!}}!]! {
+    let page: {{events: [{{data: {{seq: Int!, body: {{text: String!, images: [{{id: String!, type: String!, caption: String!}}!]}}!}}!}}!]!}}! =
+      JSON.decode(request("workstreams/" + target.replace("/", "%2F") + "/events?kind=steer", []))
+    page.events.map { e => e.data }
+  }
+  # Not the phase or agents, which the demo's own steps update meanwhile.
+  let snapshot: String! {
+    let list: {{workstreams: [{{id: String!, title: String!, brief: String!, stages: [String!]!}}!]!}}! =
+      JSON.decode(request("workstreams?scope=atlas", []))
+    request("notes?scope=atlas", []) + "\n" + JSON.encode(list)
+  }
+  let before = snapshot
+
+  let text = '''
+    Adopt the renames, except keep `messages(includeCompacted:)`.
+
+    ```graphql
+    type LLM { transcript(includeCompacted: Boolean = false): String! }
+    ```
+
+    | Argument | Compacted turns |
+    | --- | --- |
+    | omitted | hidden |
+
+    - [ ] Regression: both fields agree on the default.
+  '''
+  assert { latest(ws).state == "none" }
+  let receipt = invoke("proposeSteer", JSON.encode({{workstream: "/" + ws, text: text, imageIds: [image.id], captions: ["Names under review"]}}))
+  # discussion.go places the draft by this receipt.
+  assert(message: receipt) { receipt.hasPrefix("Pending owner review, not sent: atlas/api · version ") }
+  let draft = latest(ws)
+  assert { receipt.hasSuffix(" · version " + draft.version) and draft.text == text and draft.state == "pending" }
+  let edited = text + "\nKeep everything in this one PR.\n"
+  post(path + "/steers/edit", JSON.encode({{version: draft.version, workstream: ws, text: edited}}))
+  let stale = try("proposeSteer", JSON.encode({{workstream: ws, version: draft.version, text: "Stale"}}))
+  assert(message: stale.text) { stale.errored and stale.text.contains("proposal changed") }
+  let owned = latest(ws)
+  assert { owned.ownerEdit == true and owned.text == edited }
+  invoke("proposeSteer", JSON.encode({{workstream: ws, version: owned.version, edits: [["both fields agree", "both fields agree, on both LLM and Agent,"]]}}))
+  let final = latest(ws)
+  let reviewed = edited.replace("both fields agree", "both fields agree, on both LLM and Agent,")
+  assert(message: final.text ?? "") { final.text == reviewed }
+
+  [["proposeSteer", JSON.encode({{workstream: "atlas/missing", text: "x"}}), "not found"],
+    ["proposeSteer", JSON.encode({{workstream: ws}}), "either the complete text or edits"],
+    ["proposeSteer", JSON.encode({{workstream: ws, version: final.version, text: "x", imageIds: ["missing"]}}), "image"],
+    ["steer", JSON.encode({{workstream: ws}}), "either text or a proposal"],
+    ["steer", JSON.encode({{workstream: ws, proposal: final.version, text: "Fresh"}}), "either text or a proposal"],
+    ["steer", JSON.encode({{workstream: ws, proposal: owned.version}}), "proposal changed"]].each { row =>
+    let refused = try(row[0]!, row[1]!)
+    assert(message: refused.text) { refused.errored and refused.text.contains(row[2]!) }
+  }
+  # Nothing so far is a send, a TASK or a revision of one.
+  assert { snapshot == before and sent(ws).isEmpty }
+
+  let saved: {{steer: {{event: Int!}}!}}! = JSON.decode(post(path + "/steers/send", JSON.encode({{version: final.version, workstream: ws}})))
+  let events = sent(ws)
+  assert { events.length == 1 and events[0]!.seq == saved.steer.event and latest(ws).state == "sent" }
+  let body = events[0]!.body
+  assert { body.text == reviewed and body.images!.length == 1 and body.images![0]!.id == image.id and body.images![0]!.caption == "Names under review" }
+  let state = JSON.encode({{
+    privateRepo: false, agents: [{{role: "builder", handle: builderH}}],
+    workstream: {{id: ws, title: "API review", brief: brief, repo: "sample/atlas", phase: "build"}},
+  }})
+  let event = JSON.encode({{kind: "steer", text: body.text, images: body.images}})
+  let step = parsed(stepOf(factory(ws: source), state, event, none))
+  assert(message: step.state.workstream.brief) { step.state.workstream.brief == brief + "\n\nSteer from the owner: " + reviewed.trimSpace }
+  # The builder's message quotes it whole.
+  let quoted = step.sends[0]!.message.split("\n").map { l => l.trimPrefix(">").trimPrefix(" ") }.join("\n")
+  assert(message: quoted) { step.sends.length == 1 and quoted.contains(reviewed.trimSpace) }
+
+  # A later steer is a new draft. In chat, the exact version sends it once.
+  invoke("proposeSteer", JSON.encode({{workstream: ws, version: latest(ws).version, text: "Also update the changelog.", imageIds: []}}))
+  let next = JSON.encode({{workstream: ws, proposal: latest(ws).version}})
+  let steered = invoke("steer", next)
+  assert(message: steered) { steered.contains(`steered ${ws} with the proposed steer (event ${latest(ws).event!})`) and invoke("steer", next) == steered }
+  assert { sent(ws).length == 2 and sent(ws)[1]!.body.text == "Also update the changelog." }
+  # Another target is independent, and withdrawing sends nothing.
+  invoke("proposeSteer", JSON.encode({{workstream: "atlas/docs", text: "Document the names."}}))
+  let withdrawn = invoke("withdrawSteerProposal", JSON.encode({{workstream: "atlas/docs", version: latest("atlas/docs").version, reason: "Covered by the API review"}}))
+  assert(message: withdrawn) { withdrawn.hasPrefix("Withdrawn atlas/docs: Covered by the API review · version ") }
+  assert { latest("atlas/docs").state == "withdrawn" and sent("atlas/docs").isEmpty }
+  # Direct steering is unchanged.
+  invoke("steer", JSON.encode({{workstream: "atlas/docs", text: "Use CSV."}}))
+  assert { sent("atlas/docs")[0]!.body.text == "Use CSV." }
   svc.stop
   null
 }

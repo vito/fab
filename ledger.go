@@ -598,8 +598,17 @@ func (s *Store) queueEvent(ctx context.Context, ws string, body map[string]any, 
 			return Event{}, err
 		}
 	}
+	ev, err := queueEventTx(ctx, tx, ws, body)
+	if err != nil {
+		return Event{}, err
+	}
+	return ev, tx.Commit()
+}
+
+// queueEventTx also runs inside the transaction consuming a reviewed steer.
+func queueEventTx(ctx context.Context, tx *sql.Tx, ws string, body map[string]any) (Event, error) {
 	var phase string
-	err = tx.QueryRowContext(ctx, `SELECT phase FROM workstreams WHERE id = ?`, ws).Scan(&phase)
+	err := tx.QueryRowContext(ctx, `SELECT phase FROM workstreams WHERE id = ?`, ws).Scan(&phase)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Event{}, ErrNotFound
 	} else if err != nil {
@@ -608,11 +617,7 @@ func (s *Store) queueEvent(ctx context.Context, ws string, body map[string]any, 
 	if phase == "abandoned" {
 		return Event{}, errAbandoned
 	}
-	ev, err := appendEvent(ctx, tx, ws, body)
-	if err != nil {
-		return Event{}, err
-	}
-	return ev, tx.Commit()
+	return appendEvent(ctx, tx, ws, body)
 }
 
 func appendEvent(ctx context.Context, tx *sql.Tx, ws string, body map[string]any) (Event, error) {

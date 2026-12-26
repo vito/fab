@@ -329,6 +329,10 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .draft-review details { margin-block: 12px; }
 .draft-review summary { width: fit-content; color: var(--fg-muted); }
 .chat-document .draft-changes { font: 13px/1.6 var(--mono); }
+/* Exactly what is sent, set apart from what surrounds it. */
+.steer-message { margin-block: 12px; padding-left: 14px; border-left: 3px solid var(--border); }
+.steer-target > a { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.steer-effect { margin-top: 10px; }
 .proposal-diff { margin: 12px 0; white-space: pre-wrap; }
 .proposal-diff :is(ins, del) { display: block; padding-inline: 6px; text-decoration: none; }
 .proposal-diff ins { background: color-mix(in srgb, var(--green) 16%, transparent); }

@@ -50,7 +50,8 @@ CREATE VIEW referenced_images AS
  UNION ALL SELECT i.value ->> 'id' FROM events e, json_each(e.body,'$.images') i WHERE e.kind='steer'
  UNION ALL SELECT i.value ->> 'id' FROM workstreams w, json_each(w.state,'$.workstream.images') i
  UNION ALL SELECT i.value ->> 'id' FROM conversation_proposals p, json_each(p.record,'$.note.images') i
- UNION ALL SELECT i.value ->> 'id' FROM conversation_proposals p, json_each(p.record,'$.base.images') i;
+ UNION ALL SELECT i.value ->> 'id' FROM conversation_proposals p, json_each(p.record,'$.base.images') i
+ UNION ALL SELECT i.value ->> 'id' FROM conversation_proposals p, json_each(p.record,'$.steer.images') i;
 CREATE TRIGGER IF NOT EXISTS collect_turn_images AFTER DELETE ON conversation_turns WHEN old.images != '[]' BEGIN
  DELETE FROM private_images WHERE id IN (SELECT value ->> 'id' FROM json_each(old.images)) AND id NOT IN referenced_images;
 END;

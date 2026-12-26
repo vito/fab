@@ -35,6 +35,19 @@ func TestProposalPlacement(t *testing.T) {
 	if a := move.block.Activity; a == nil || a.Proposal != "corrected" {
 		t.Fatal("missing inline move after owner correction")
 	}
+	// The saved steer goes where its receipt is, never on a failed attempt
+	// or on arguments alone. A version with no receipt stays unplaced.
+	steers := []proposal{
+		{Turns: []int{2}, Version: "sent", ChiefAnchor: "drafted", AcceptedFrom: "drafted", State: "sent", Operation: steerOperation, Steer: &steerDraft{Workstream: "x"}},
+		{Turns: []int{2}, Version: "uncheckpointed", State: "pending", Operation: steerOperation, Steer: &steerDraft{Workstream: "y"}},
+	}
+	drafted, refused := attempt("steer", "drafted", false), attempt("refused", "uncheckpointed", true)
+	drafted.block.ToolName, refused.block.ToolName = "proposeSteer", "proposeSteer"
+	drafted.results[0].Text = "Pending owner review, not sent: x · version drafted"
+	placeProposals(2, []*toolCall{refused, drafted}, steers)
+	if a := drafted.block.Activity; a == nil || a.Proposal != "sent" || refused.block.Activity != nil {
+		t.Fatal("misplaced steer", a, refused.block.Activity)
+	}
 	for i, c := range calls {
 		if i == 1 {
 			if a := c.block.Activity; a == nil || a.Proposal != "settled" {

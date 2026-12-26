@@ -182,7 +182,7 @@ identity, e.g. `GET /findings?ref=atlas%2Fexport%401%3A2` for
 - `GET /conversations/search?q=…` searches literal text, case-insensitive.
   Add `activity=true` for tools and reasoning, or use `path` instead of
   `q` for related turns. Page with `offset`. Chief clients must use
-  `recall=true` (owner input, chief prose and accepted proposal links only).
+  `recall=true` (owner input, chief prose, and accepted or sent proposal links only).
   Fetch context with `GET /conversations/excerpt?id=…&turn=…&offset=…`;
   follow `next` until zero. Opening messages can include private images.
 
@@ -212,6 +212,23 @@ exact list as `rejected`. For moves and deletions include the stored
 `operation` on acceptance; deletion also requires the preview `token`
 below. On 409, read and review again, never substitute a newer version
 blindly. If the base note changed, dismiss and propose again.
+
+## Review proposed steers
+
+Proposed steers appear among a conversation's `proposals` with a `steer`
+object (`workstream`, `text`, `images`, and `event` once sent). They change
+nothing in the workstream until sent. POST to `/conversations/{id}/steers/`
+plus `edit` (with the full new `text`), `send` or `dismiss`:
+
+```json
+{"version":"…","workstream":"atlas/export"}
+```
+
+`send` records the draft exactly as stored and returns its `event`, as
+`/steer` does. That isn't delivery to a builder. Repeating it for the same
+version returns the original receipt, so check a lost response by resending
+that version. If the workstream is done, `send` returns 409 unless you add
+`"reopen":true`. On other 409s, read and review again.
 
 ## Move or delete records
 

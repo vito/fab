@@ -232,6 +232,14 @@ func (x turn) references(paths formerPaths, ps []proposal, calls []*toolCall) ma
 			refs[path] = ref
 		}
 	}
+	for _, p := range ps {
+		if p.State == "sent" && slices.Contains(p.Turns, x.Number) {
+			path := paths.current(p.Steer.Workstream)
+			ref := refs[path]
+			ref.relation = "Steered workstream"
+			refs[path] = ref
+		}
+	}
 	for _, call := range calls {
 		path, relation := call.Path, call.Verb
 		if call.Read != "" {
@@ -327,7 +335,8 @@ func placeProposals(turn int, calls []*toolCall, ps []proposal) {
 			continue
 		}
 		switch c.block.ToolName {
-		case "proposeNote", "proposeNoteMove", "editNoteProposal", "withdrawNoteProposal", "moveNoteProposal":
+		case "proposeNote", "proposeNoteMove", "editNoteProposal", "withdrawNoteProposal", "moveNoteProposal",
+			"proposeSteer", "withdrawSteerProposal":
 			const marker = " · version "
 			receipt := c.results[0].Text
 			if i := strings.LastIndex(receipt, marker); i >= 0 {

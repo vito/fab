@@ -13,6 +13,7 @@ import Images
 import NoteIndex
 import NoteReader
 import NoteRef
+import Prose
 import Related
 import Set exposing (Set)
 import Ui
@@ -27,6 +28,8 @@ type alias Model =
     , previews : Dict String Api.DeletePreview
     , starts : Starts
     , readiness : Dict String String
+    , targets : Dict String Api.SteerTarget
+    , finished : Dict Int Bool -- the owner has seen that this steer reopens done work
     , cursor : String
     , polling : Maybe Int
     }
@@ -64,7 +67,7 @@ type Start
 
 init : Model
 init =
-    Model Set.empty Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty "" Nothing
+    Model Set.empty Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty Dict.empty "" Nothing
 
 
 type Msg
@@ -81,7 +84,7 @@ type Msg
     | StartResult String Proposal (Result Api.Error Api.Workstream)
     | PollReadiness
     | RefreshReadiness
-    | Readiness Int (Result Api.Error (Maybe ( String, Dict String String )))
+    | Readiness Int (Result Api.Error (Maybe Api.Readiness))
     | CheckAcceptance
 
 
@@ -128,6 +131,43 @@ reviewed m p =
     Dict.get p.slot m.seen == Just p.version
 
 
+-- Finishing changes what an approval means. If that happens in front of the
+-- owner, the button under the pointer must not become a reopening one.
+finishedSince : Model -> Proposal -> Bool
+finishedSince m p =
+    isDone m p && Dict.get p.slot m.finished /= Just True
+
+
+isDone : Model -> Proposal -> Bool
+isDone m p =
+    (Dict.get p.version m.targets |> Maybe.map .phase) == Just "done"
+
+
+pendingSteer : Proposal -> Bool
+pendingSteer p =
+    case p.operation of
+        SteerWorkstream _ ->
+            p.state == "pending"
+
+        _ ->
+            False
+
+
+-- The first phase we show sets the baseline. A workstream that starts again
+-- needs a fresh review if it finishes once more.
+observe : List Proposal -> Model -> Model
+observe proposals m =
+    let
+        baseline p acc =
+            if pendingSteer p && Dict.member p.version m.targets then
+                Dict.update p.slot (Maybe.map ((&&) (isDone m p)) >> Maybe.withDefault (isDone m p) >> Just) acc
+
+            else
+                acc
+    in
+    { m | finished = List.foldl baseline m.finished proposals }
+
+
 detail : Int -> String -> Maybe (List Proposal) -> List Proposal -> Model -> ( Model, Cmd Msg )
 detail serial thread previous proposals oldModel =
     let
@@ -140,6 +180,8 @@ detail serial thread previous proposals oldModel =
         ( m, Cmd.none )
 
 
+-- Keep targets: they belong to a draft version, and sending rechecks the
+-- workstream anyway. Clearing them would only make Send flicker.
 invalidate : Model -> Model
 invalidate m =
     { m | polling = Nothing, cursor = "", readiness = Dict.empty }
@@ -158,7 +200,13 @@ update serial thread proposals msg m =
             ( { m | folded = (if folded then Set.insert else Set.remove) slot m.folded }, Cmd.none )
 
         ReviewUpdate p ->
-            ( { m | seen = Dict.insert p.slot p.version m.seen }, Cmd.none )
+            ( { m
+                | seen = Dict.insert p.slot p.version m.seen
+                , finished = Dict.insert p.slot (isDone m p) m.finished
+                , errors = if pendingSteer p then Dict.remove p.slot m.errors else m.errors -- why this review was needed
+              }
+            , Cmd.none
+            )
 
         RefreshReadiness ->
             update serial thread proposals PollReadiness (invalidate m)
@@ -168,10 +216,16 @@ update serial thread proposals msg m =
                 candidates =
                     List.filter .startCandidate proposals
 
+                steers =
+                    List.filter pendingSteer proposals
+
+                known values =
+                    List.all (\p -> Dict.member p.version values)
+
                 cursor =
-                    if List.all (\p -> Dict.member p.version m.readiness) candidates then m.cursor else ""
+                    if known m.readiness candidates && known m.targets steers then m.cursor else ""
             in
-            if m.polling == Nothing && not (List.isEmpty candidates) then
+            if m.polling == Nothing && not (List.isEmpty candidates && List.isEmpty steers) then
                 ( { m | polling = Just serial }, Api.proposalReadiness thread cursor (Readiness serial) )
 
             else
@@ -183,8 +237,8 @@ update serial thread proposals msg m =
 
             else
                 case result of
-                    Ok (Just ( seq, reasons )) ->
-                        ( { m | readiness = reasons, cursor = seq, polling = Nothing }, Cmd.none )
+                    Ok (Just ready) ->
+                        ( observe proposals { m | readiness = ready.reasons, targets = ready.targets, cursor = ready.cursor, polling = Nothing }, Cmd.none )
 
                     Ok Nothing ->
                         ( { m | polling = Nothing }, Cmd.none )
@@ -292,7 +346,17 @@ update serial thread proposals msg m =
                         ( { done | starts = Dict.insert p.slot ( p, Unconfirmed ) m.starts }, Cmd.none )
 
                     else if current then
-                        ( { done | errors = Dict.insert p.slot e.message m.errors, previews = Dict.remove p.version m.previews }, Cmd.none )
+                        let
+                            -- The parent fetches detail now. If the send did
+                            -- land, its receipt replaces this.
+                            message =
+                                if pendingSteer p && (e.status < 400 || e.status >= 500) then
+                                    "Not confirmed: " ++ e.message ++ ". Checking. Sending this draft again can’t send it twice."
+
+                                else
+                                    e.message
+                        in
+                        ( { done | errors = Dict.insert p.slot message m.errors, previews = Dict.remove p.version m.previews }, Cmd.none )
 
                     else
                         ( m, Cmd.none )
@@ -314,12 +378,17 @@ submit serial thread proposals m start action p =
 
         token =
             Dict.get p.version m.previews |> Maybe.map .token |> Maybe.withDefault ""
+
+        receive =
+            Saved thread serial p start
     in
     if not (canSubmit m p && List.any current proposals) then
         ( m, Cmd.none )
     else
         ( { m | busy = Dict.insert p.slot serial m.busy, errors = Dict.remove p.slot m.errors, starts = starts }
-        , Api.reviewProposal thread action p token (Saved thread serial p start)
+        , case p.operation of
+            SteerWorkstream s -> Api.reviewSteer thread action p s receive
+            _ -> Api.reviewProposal thread action p token receive
         )
 
 
@@ -358,6 +427,11 @@ proposalLabel p =
         Draft -> source
         MoveNote to _ _ -> span [] [ text (moveVerb n.id to ++ " "), source, text (" → /" ++ to) ]
         DeleteNoteProposal -> span [] [ text "Delete ", source ]
+        SteerWorkstream s ->
+            span []
+                [ text (if p.state == "pending" then "Proposed steer · " else "Steer · ")
+                , span [ class "mono" ] [ text ("/" ++ s.workstream) ]
+                ]
 
 
 navigator : (Int -> msg) -> Model -> List Proposal -> Html msg
@@ -394,6 +468,7 @@ state : Proposal -> String
 state p =
     case p.state of
         "accepted" -> "Accepted"
+        "sent" -> "Sent"
         "withdrawn" -> "Withdrawn by chief"
         "pending" -> "Proposed"
         _ -> "Dismissed"
@@ -401,12 +476,20 @@ state p =
 
 revision : Proposal -> String
 revision p =
-    if p.operation /= Draft || p.state == "accepted" then
-        "r" ++ String.fromInt p.note.rev
-    else
-        case p.base of
-            Just b -> "Revision of r" ++ String.fromInt b.rev
-            Nothing -> if p.previous /= Nothing || List.length p.turns > 1 then "Updated draft" else "New"
+    let
+        updated changed = if changed || List.length p.turns > 1 then "Updated draft" else "New"
+    in
+    case p.operation of
+        SteerWorkstream s ->
+            if p.state == "pending" then updated (s.previous /= Nothing) else ""
+
+        _ ->
+            if p.operation /= Draft || p.state == "accepted" then
+                "r" ++ String.fromInt p.note.rev
+            else
+                case p.base of
+                    Just b -> "Revision of r" ++ String.fromInt b.rev
+                    Nothing -> updated (p.previous /= Nothing)
 
 
 -- A start receipt can arrive before the detail read catches up.
@@ -424,7 +507,13 @@ document send m original answer extra =
     let
         p = withReceipt m original
         folded = Set.member p.slot m.folded
-        changed = p.state == "pending" && not (reviewed m p)
+        replaced = p.state == "pending" && not (reviewed m p)
+        changed = replaced || p.state == "pending" && finishedSince m p
+        slotName =
+            case p.operation of
+                SteerWorkstream s -> "steer:" ++ s.workstream
+                _ -> p.note.id
+        about = List.filter ((/=) "") [ revision p, if p.ownerEdit then "Edited by owner" else "" ]
         edit = Dict.get p.slot m.edits
         toggle = onClick (send (Fold p.slot (not folded)))
         review =
@@ -450,7 +539,7 @@ document send m original answer extra =
     in
     -- Adjacent tool calls can lose their anchors independently. Never let
     -- the DOM reuse one slot's focused form or buttons for another slot.
-    Keyed.node "section" [ class "chat-document", attribute "data-draft" p.note.id, attribute "data-version" p.version ]
+    Keyed.node "section" [ class "chat-document", attribute "data-draft" slotName, attribute "data-version" p.version ]
         [ ( target p.slot
           , div []
             [ Html.button
@@ -458,10 +547,10 @@ document send m original answer extra =
                 , attribute "aria-expanded" (if folded then "false" else "true")
                 ]
                 [ Ui.icon Icon.chevronRight, proposalLabel p
-                , span [ class "small" ] [ text (state p) ]
-                , span [ class "small muted" ] [ text (revision p ++ (if p.ownerEdit then " · Edited by owner" else "")) ]
+                , Ui.when (not (pendingSteer p)) (span [ class "small" ] [ text (state p) ])
+                , span [ class "small muted" ] [ text (String.join " · " about) ]
                 , Ui.when (folded && edit /= Nothing) (span [ class "small" ] [ text "Unsaved edits" ])
-                , Ui.when changed (span [ class "draft-changed small" ] [ text "Draft changed" ])
+                , Ui.when changed (span [ class "draft-changed small" ] [ text (if replaced then "Draft changed" else "Workstream finished") ])
                 ]
             , if folded then
                 Ui.none
@@ -490,6 +579,7 @@ receipt m p =
                         [ text (moveVerb n.id to ++ (if revisesText p then "d and revised /" else "d /") ++ n.id ++ " → ")
                         , NoteRef.pair n.kind ("/" ++ to)
                         ]
+                SteerWorkstream _ -> Ui.none
                 Draft ->
                     div [ class "row" ]
                         [ NoteRef.read n.id [] [ text "Accepted ", proposalLabel p ]
@@ -498,9 +588,16 @@ receipt m p =
                         ]
     in
     div [ class "proposal-receipt small", attribute "role" "status" ]
-        [ case p.state of
-            "accepted" -> saved
-            "withdrawn" -> text p.withdrawal
+        [ case ( p.state, p.operation ) of
+            ( "sent", SteerWorkstream s ) ->
+                -- Enqueued is all we know here, not read or acted on.
+                div [ class "row" ]
+                    [ text ("Sent to the factory · event " ++ String.fromInt s.event)
+                    , receiptLink (not (Dict.isEmpty m.edits)) (Api.wsHref s.workstream) "Open workstream →"
+                    ]
+            ( "withdrawn", _ ) -> text p.withdrawal
+            ( _, SteerWorkstream _ ) -> text "Dismissed. Nothing was sent."
+            ( "accepted", _ ) -> saved
             _ -> text ("Dismissed /" ++ n.id)
         ]
 
@@ -538,7 +635,72 @@ reviewBody : Model -> Proposal -> Html msg
 reviewBody m p =
     case p.operation of
         Draft -> Lazy.lazy draftBody p
+        SteerWorkstream s ->
+            div []
+                [ steerTarget (not (Dict.isEmpty m.edits)) (Dict.get p.version m.targets) s
+                , Lazy.lazy steerBody s
+                ]
         _ -> operationBody m p
+
+
+-- Name the work, not only its path: two targets can sit side by side.
+steerTarget : Bool -> Maybe Api.SteerTarget -> Api.Steer -> Html msg
+steerTarget editing current s =
+    let
+        path =
+            Maybe.map .path current |> Maybe.withDefault s.workstream
+
+        title =
+            Maybe.map .title current |> Maybe.withDefault ""
+    in
+    div [ class "row small steer-target" ]
+        [ text "To"
+        , a (href (Api.wsHref path) :: Related.protect editing) [ Ui.icon Icon.gitBranch, text (if title == "" then "/" ++ path else title) ]
+        , Maybe.map .phase current |> Maybe.andThen (\phase -> if phase == "" then Nothing else Just (Ui.phasePill phase)) |> Maybe.withDefault Ui.none
+        ]
+
+
+steerBody : Api.Steer -> Html msg
+steerBody s =
+    let
+        numbered =
+            List.indexedMap (\i img -> String.fromInt (i + 1) ++ ". " ++ img.caption ++ " · " ++ img.id)
+
+        changed old =
+            div [ class "proposal-diff small" ]
+                [ Html.strong [] [ text "Changes from previous draft" ]
+                , div [ class "draft-changes" ] (textDiff (String.lines old.text) (String.lines s.text))
+                , Ui.when (old.images /= s.images)
+                    (div [ class "draft-changes" ] (text "Images\n" :: textDiff (numbered old.images) (numbered s.images)))
+                ]
+
+        previous old =
+            Html.details [] [ Html.summary [] [ text "Previous draft" ], Ui.textLines old.text, Images.gallery old.images ]
+    in
+    div []
+        [ Maybe.map changed s.previous |> Maybe.withDefault Ui.none
+        , div [ class "steer-message proposal-text" ] [ Prose.markdown s.text, Images.gallery s.images ]
+        , Html.details [ class "draft-details small" ]
+            [ Html.summary [] [ text "Details" ]
+            , Maybe.map previous s.previous |> Maybe.withDefault Ui.none
+            , Html.details [ class "proposal-source" ] [ Html.summary [] [ text "Source" ], Ui.textLines s.text ]
+            ]
+        ]
+
+
+-- What Send does now, and whether it can.
+consequence : Maybe Api.SteerTarget -> ( Bool, String )
+consequence current =
+    case Maybe.map (\t -> ( t.phase, t.waiting )) current of
+        Nothing -> ( False, "Checking workstream…" )
+        Just ( "", _ ) -> ( False, "This workstream no longer exists. This can’t be sent." )
+        Just ( "abandoned", _ ) -> ( False, "This workstream was abandoned and can’t be restarted. This can’t be sent." )
+        Just ( "intake", _ ) -> ( True, "Send adds this to the brief before the builder starts." )
+        Just ( "build", True ) -> ( True, "Send adds this to the brief. The builder is waiting on a blocking question and gets it when work resumes." )
+        Just ( "build", False ) -> ( True, "Send adds this to the brief and passes it to the builder." )
+        Just ( "failed", _ ) -> ( True, "Send adds this to the brief and resumes Build." )
+        Just ( "done", _ ) -> ( True, "This workstream is done. Sending adds this to the brief and reopens it in Build." )
+        Just ( phase, _ ) -> ( True, "Send adds this to the brief and returns the work from " ++ Ui.phaseLabel phase ++ " to Build." )
 
 
 moveScope : String -> String -> List String -> List String -> Html msg
@@ -581,7 +743,7 @@ operationBody m p =
 
                         Nothing -> Html.del [] [ text "Delete this note and all revisions. Descendants stay." ]
 
-                Draft -> Ui.none
+                _ -> Ui.none
     in
     div []
         [ div [ class "proposal-text" ] [ text p.reason ]
@@ -656,15 +818,22 @@ editForm : Model -> Proposal -> Proposal -> Html Msg
 editForm m p draft =
     let
         busy = Dict.member p.slot m.busy
+        stale = not busy && draft.version /= p.version
+        ( steering, blank ) =
+            case draft.operation of
+                SteerWorkstream s -> ( True, String.trim s.text == "" )
+                _ -> ( False, False )
     in
     if p.state /= "pending" then
         div [] [ reviewBody m p, receipt m p, recoverDraft busy p draft ]
     else
         div []
-            [ editor busy draft
-            , Ui.when (not busy && draft.version /= p.version) (problem "The draft changed. Copy your edits and cancel to review the new version.")
+            [ Ui.when steering (div [ class "small muted" ] [ text "Your edits aren’t saved yet. Save, then review and send." ])
+            , editor busy draft
+            , Ui.when stale (problem "The draft changed. Copy your edits and cancel to review the new version.")
+            , Ui.when (stale && steering) (div [] [ Html.strong [ class "small" ] [ text "Latest saved draft" ], reviewBody m p ])
             , div [ class "row" ]
-                [ Ui.btn "primary" [ disabled (busy || draft.version /= p.version), onClick (Submit "edit" draft) ] [ text "Save draft" ]
+                [ Ui.btn "primary" [ disabled (busy || blank || draft.version /= p.version), onClick (Submit "edit" draft) ] [ text "Save draft" ]
                 , Ui.btn "ghost" [ disabled busy, onClick (Cancel p) ] [ text "Cancel" ]
                 ]
             ]
@@ -676,6 +845,7 @@ actions answering m p =
         n = p.note
         additions = List.filter (\l -> not (List.member l (inheritedLabels p))) n.labels
         reason = Dict.get p.version m.readiness |> Maybe.withDefault "Checking readiness…"
+        ( sendable, effect ) = consequence (Dict.get p.version m.targets)
         busy = busySlot m p
         confirm style msg name = Ui.btn style [ disabled busy, onClick msg ] [ text name ]
         acceptLabel =
@@ -699,6 +869,13 @@ actions answering m p =
                         ]
                     else
                         [ confirm "" (Preview p) "Preview deletion" ]
+                SteerWorkstream _ ->
+                    -- The request carries what this button said, never the
+                    -- phase as it is by the time of the click.
+                    [ Ui.btn "primary" [ disabled (busy || not sendable), onClick (Submit (if isDone m p then "reopen" else "send") p) ]
+                        [ text (if isDone m p then "Reopen and steer" else "Send steer") ]
+                    , confirm "" (Edit p) "Edit"
+                    ]
                 Draft ->
                     [ Ui.when (not answering)
                         (Ui.btn "primary" [ disabled (busy || p.prerequisite /= ""), onClick (Submit "accept" p) ] [ text acceptLabel ])
@@ -719,6 +896,8 @@ actions answering m p =
                             ])
                 , Ui.when p.startCandidate (div [] [ text ("Accept saves only. Start launches on main · " ++ String.join ", " (List.filter (String.startsWith "repo:") n.labels)) ])
                 ]
+          else if pendingSteer p then
+            div [ class "small steer-effect" ] [ text effect ]
           else Ui.none
         , Ui.when (p.suggested /= [])
             (div [ class "hint" ]
@@ -736,7 +915,11 @@ recoverDraft : Bool -> Proposal -> Proposal -> Html Msg
 recoverDraft busy p draft =
     div []
         [ problem
-            ((if p.state == "withdrawn" then state p else "This proposal was reviewed elsewhere.")
+            ((case p.state of
+                "withdrawn" -> state p ++ "."
+                "sent" -> "This steer was sent without your unsaved edits."
+                _ -> "This proposal was reviewed elsewhere."
+             )
                 ++ " Copy any unsaved edits before discarding them."
             )
         , editor busy draft
@@ -924,16 +1107,43 @@ editor busy p =
             Html.label [] [ Html.input [ type_ "checkbox", checked current, disabled busy, onCheck (apply >> set) ] [], text label ]
 
         body = field "Note text" 6 n.text (\s -> { n | text = s })
+
+        removals images apply =
+            div [ class "row" ]
+                (List.indexedMap
+                    (\i _ ->
+                        Ui.btn "" [ disabled busy, onClick (apply (List.take i images ++ List.drop (i + 1) images)) ]
+                            [ text ("Remove image " ++ String.fromInt (i + 1)) ]
+                    )
+                    images
+                )
     in
-    if p.operation /= Draft then
+    case p.operation of
+      SteerWorkstream s ->
+        let
+            steer next =
+                Edit { p | operation = SteerWorkstream next }
+        in
+        div [ class "proposal-editor small" ]
+            [ Html.label []
+                [ text "Message"
+                , Ui.growingTextarea s.text [ class "input", disabled busy, rows 8, onInput (\body_ -> steer { s | text = body_ }) ] []
+                ]
+            , Images.gallery s.images
+            , removals s.images (\images -> steer { s | images = images })
+            ]
+
+      MoveNote _ _ _ ->
         div [ class "proposal-editor small" ] [ Images.gallery n.images, body ]
-    else
+
+      DeleteNoteProposal ->
+        div [ class "proposal-editor small" ] [ Images.gallery n.images, body ]
+
+      Draft ->
         div [ class "proposal-editor small" ]
         [ Ui.when (p.snapshot /= "") (div [ class "hint" ] [ text "Saving refreshes the review history and evidence. Review them before accepting." ])
         , Images.gallery n.images
-        , div [ class "row" ] (List.indexedMap (\i _ ->
-            Ui.btn "" [ disabled busy, onClick (set { n | images = List.take i n.images ++ List.drop (i + 1) n.images }) ]
-                [ text ("Remove image " ++ String.fromInt (i + 1)) ]) n.images)
+        , removals n.images (\images -> set { n | images = images })
         , body
         , div [ class "row" ]
             [ choice "By" [ "AGENT", "USER" ] n.by (\s -> { n | by = s })

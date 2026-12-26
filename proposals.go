@@ -29,6 +29,7 @@ type proposal struct {
 	Reason       string       `json:"reason,omitempty"`
 	Withdrawal   string       `json:"withdrawal,omitempty"` // distinct from the operation's rationale
 	Move         *movePreview `json:"move,omitempty"`
+	Steer        *steerDraft  `json:"steer,omitempty"`        // set with operation "steer", with no Note
 	Prerequisite string       `json:"prerequisite,omitempty"` // derived on read
 	ParentTask   string       `json:"parentTask,omitempty"`   // existing owner of a new question
 	ParentSince  string       `json:"parentSince,omitempty"`  // distinguish a recreated TASK
@@ -260,17 +261,12 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 		return p, err
 	}
 	defer tx.Rollback()
-	var turn int
-	var state string
-	err = tx.QueryRowContext(ctx, `SELECT turn,state FROM conversation_turns WHERE id=? ORDER BY turn DESC LIMIT 1`, id).Scan(&turn, &state)
-	if errors.Is(err, sql.ErrNoRows) {
-		return p, ErrNotFound
-	}
+	turn, active, err := latestTurn(ctx, tx, id)
 	if err != nil {
 		return p, err
 	}
 	if action == "propose" || action == "withdraw" || action == "move" {
-		if req.Turn != turn || !(threadSummary{State: state}).active() {
+		if req.Turn != turn || !active {
 			return p, errBusy
 		}
 	}
@@ -283,12 +279,26 @@ func (r *Runner) changeProposal(ctx context.Context, id, action string, req prop
 	if err != nil {
 		return p, err
 	}
-	// A refinement changes neither pending count nor transcript. Invalidate
-	// the idle detail cache in other tabs without publishing a note event.
-	if _, err = tx.ExecContext(ctx, `UPDATE conversation_turns SET updated_at=? WHERE id=? AND turn=?`, now(), id, turn); err != nil {
+	if err := touchTurn(ctx, tx, id, turn); err != nil {
 		return p, err
 	}
 	return p, tx.Commit()
+}
+
+func latestTurn(ctx context.Context, tx *sql.Tx, id string) (turn int, active bool, err error) {
+	var state string
+	err = tx.QueryRowContext(ctx, `SELECT turn,state FROM conversation_turns WHERE id=? ORDER BY turn DESC LIMIT 1`, id).Scan(&turn, &state)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return turn, threadSummary{State: state}.active(), err
+}
+
+// A refinement changes neither pending count nor transcript. Invalidate
+// the idle detail cache in other tabs without publishing a note event.
+func touchTurn(ctx context.Context, tx *sql.Tx, id string, turn int) error {
+	_, err := tx.ExecContext(ctx, `UPDATE conversation_turns SET updated_at=? WHERE id=? AND turn=?`, now(), id, turn)
+	return err
 }
 
 func latestProposal(ctx context.Context, tx *sql.Tx, id, target string) (proposal, error) {
@@ -597,9 +607,9 @@ func saveDraft(ctx context.Context, tx *sql.Tx, id, target string, p proposal, f
 		return p, err
 	}
 	if fresh {
-		_, err = tx.ExecContext(ctx, `INSERT INTO conversation_proposals(conversation,target,pending,record) VALUES(?,?,1,?)`, id, target, string(data))
+		_, err = tx.ExecContext(ctx, `INSERT INTO conversation_proposals(conversation,target,pending,record) VALUES(?,?,1,?)`, id, p.slot(), string(data))
 	} else {
-		_, err = tx.ExecContext(ctx, `UPDATE conversation_proposals SET target=?,pending=?,record=? WHERE conversation=? AND target=? AND pending`, p.Note.ID, p.State == "pending", string(data), id, target)
+		_, err = tx.ExecContext(ctx, `UPDATE conversation_proposals SET target=?,pending=?,record=? WHERE conversation=? AND target=? AND pending`, p.slot(), p.State == "pending", string(data), id, target)
 	}
 	return p, err
 }
@@ -623,6 +633,7 @@ func (s *server) listProposals(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
+	ps = noteDrafts(ps)
 	setMoveVersions(ps)
 	for i := range ps {
 		ps[i].Previous = nil // comparison is for the conversation reader only

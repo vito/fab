@@ -23,7 +23,13 @@ module Api exposing
     , Related
     , Proposal
     , Operation(..)
+    , Steer
+    , SteerContent
+    , SteerTarget
+    , Readiness
+    , proposalPath
     , reviewProposal
+    , reviewSteer
     , revisesText
     , proposalReadiness
     , ConversationAction(..)
@@ -1117,6 +1123,33 @@ type Operation
     = Draft
     | MoveNote String (List String) (List String)
     | DeleteNoteProposal
+    | SteerWorkstream Steer
+
+
+-- A message for an existing workstream, not a note: its proposal has an
+-- empty note.
+type alias Steer =
+    { workstream : String, text : String, images : List Images.Image, event : Int, previous : Maybe SteerContent }
+
+
+type alias SteerContent =
+    { text : String, images : List Images.Image }
+
+
+steerDraft : Decoder Steer
+steerDraft =
+    D.map5 Steer (D.field "workstream" D.string) (D.field "text" D.string) (D.field "images" Images.decoder) (int "event")
+        (opt "previous" (D.map Just (D.map2 SteerContent (D.field "text" D.string) (D.field "images" Images.decoder))) Nothing)
+
+
+proposalPath : Proposal -> String
+proposalPath p =
+    case p.operation of
+        SteerWorkstream s ->
+            s.workstream
+
+        _ ->
+            p.note.id
 
 
 type alias Proposal =
@@ -1142,6 +1175,9 @@ operation =
                     "deletion" ->
                         D.succeed DeleteNoteProposal
 
+                    "steer" ->
+                        D.map SteerWorkstream (D.field "steer" steerDraft)
+
                     _ ->
                         D.fail "Unknown proposal operation"
             )
@@ -1164,10 +1200,26 @@ proposal =
         |> andMap (str "parentSince")
 
 
-proposalReadiness : String -> String -> (Result Error (Maybe ( String, Dict String String )) -> msg) -> Cmd msg
+type alias Readiness =
+    { cursor : String, reasons : Dict String String, targets : Dict String SteerTarget }
+
+
+-- The workstream a pending steer was drafted for, as it is now. No phase
+-- if it's gone, even if another has taken its path.
+type alias SteerTarget =
+    { path : String, title : String, phase : String, waiting : Bool }
+
+
+proposalReadiness : String -> String -> (Result Error (Maybe Readiness) -> msg) -> Cmd msg
 proposalReadiness thread cursor =
     conversationRequest ("/" ++ escape thread ++ "/proposals?readiness=" ++ escape cursor) Nothing
-        (D.nullable (D.map2 Tuple.pair (D.field "cursor" D.string) (D.field "reasons" (D.dict D.string))))
+        (D.nullable
+            (D.map3 Readiness
+                (D.field "cursor" D.string)
+                (D.field "reasons" (D.dict D.string))
+                (opt "targets" (D.dict (D.map4 SteerTarget (str "path") (str "title") (str "phase") (bool "waiting"))) Dict.empty)
+            )
+        )
 
 
 startAccepted : Proposal -> (Result Error Workstream -> msg) -> Cmd msg
@@ -1225,6 +1277,9 @@ reviewProposal thread action p token =
                 DeleteNoteProposal ->
                     [ ( "operation", E.string "deletion" ), ( "token", E.string token ) ]
 
+                SteerWorkstream _ ->
+                    []
+
         payload =
             E.object
                 ([ ( "version", E.string p.version )
@@ -1234,6 +1289,27 @@ reviewProposal thread action p token =
                 )
     in
     conversationRequest ("/" ++ escape thread ++ "/proposals/" ++ action) (Just payload) proposal
+
+
+-- Send names the reviewed version, never replacement text. Repeating it is
+-- safe: the server returns the original receipt.
+reviewSteer : String -> String -> Proposal -> Steer -> (Result Error Proposal -> msg) -> Cmd msg
+reviewSteer thread action p s =
+    let
+        ( path, fields ) =
+            case action of
+                "edit" ->
+                    ( "edit", [ ( "text", E.string s.text ), ( "images", E.list Images.encode s.images ) ] )
+
+                "reopen" ->
+                    ( "send", [ ( "reopen", E.bool True ) ] )
+
+                _ ->
+                    ( action, [] )
+    in
+    conversationRequest ("/" ++ escape thread ++ "/steers/" ++ path)
+        (Just (E.object ([ ( "version", E.string p.version ), ( "workstream", E.string s.workstream ) ] ++ fields)))
+        proposal
 
 
 type alias Related =
