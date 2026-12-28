@@ -231,11 +231,12 @@ type Notes {
   }
 
   """
-  Read one full note as JSON, current by default. Pass an evidence citation
-  unchanged as id to follow its exact revision and optional image, even after
-  a move. Copy the citation field into evidence to preserve the selection,
-  even when reading with images: []. Files are metadata only. Use noteFile
-  with the revision citation (without :image:N) and one-based file number.
+  Read one full note, current by default: its fields a line each, a blank
+  line, then its Markdown as written. Pass an evidence citation unchanged as
+  id to follow its exact revision and optional image, even after a move. Copy
+  the citation line's value into evidence to preserve the selection, even
+  when reading with images: []. Files are metadata only. Use noteFile with
+  the revision citation (without :image:N) and one-based file number.
   """
   readNote(
     """
@@ -255,8 +256,7 @@ type Notes {
       return llmContent.withText(`Cannot read /${nid}: this session has no fab to read notes from.`)
     }
     let res = getNote(f, nid, rev)
-    let view: {{note: Decoded!}}! = JSON.decode(res)
-    callback.noteContent(fab: f, body: res, text: JSON.encode(view.note), images: images, rev: rev, cited: cited)
+    callback.noteContent(fab: f, body: res, text: noteText(res), images: images, rev: rev, cited: cited)
   }
 
   """
@@ -441,6 +441,80 @@ let guide: String! = """
   slugs inside it. Only decisions guide future work. Only a TASK takes DONE,
   with evidence.
 """
+
+# The selected revision as an agent reads it. Dagger cuts any line of a tool
+# result at 2,000 bytes, so keep the note's own line breaks and give each list
+# entry a line. Paths are absolute, as readNote takes them from any scope. The
+# text comes last, after the first blank line, exactly as written.
+let noteText(body: String!): String! {
+  let view: {{pinned: Boolean, note: {{
+    id: String!, rev: Int!, kind: String!, by: String!, status: String!, text: String!, updatedAt: String!,
+    citation: String, scope: String, agent: String, answeredQuestion: String, recommended: String,
+    design: Boolean, blocking: Boolean, workstream: Boolean, ready: Boolean, blocked: Boolean, leverage: Int,
+    options: [String!], evidence: [String!], labels: [String!],
+    blockedBy: [String!], blockedOn: [String!], blocks: [String!], context: [String!],
+    links: [{{ref: String!, id: String!, kind: String, rev: Int!}}!],
+    images: [{{caption: String}}!],
+    files: [{{name: String!, size: Int!, type: String!, caption: String}}!],
+  }}!}}! = JSON.decode(body)
+  let n = view.note
+  let pinned = view.pinned ?? false
+  let tags = [`${n.kind} ${n.status}`]
+    + (if (n.kind != "QUESTION") { [] } else {
+      [if (n.design ?? false) { "the owner's to answer" } else { "engineering" },
+       if (n.blocking ?? false) { "blocking" } else { "not blocking" }]
+    })
+    + (if (n.workstream ?? false) { ["a workstream"] } else { [] })
+    + (if (n.ready ?? false) { ["ready"] } else { [] })
+    + (if (n.blocked ?? false) { ["BLOCKED"] } else { [] })
+    + [`rev ${n.rev} by ${n.by}`, n.updatedAt.truncate(16).replace("T", " ") + " UTC"]
+  # Apart from the evidence, whose entries are for copying whole.
+  let links = (n.links ?? []).map { l =>
+    l.ref + " → " + (if (l.id == "") { "unavailable" } else { `/${l.id} (${l.kind ?? "note"} rev ${l.rev})` })
+  }
+  let question = n.answeredQuestion ?? ""
+  ([`NOTE /${n.id} · ` + tags.join(" · ")]
+    + field("citation", n.citation)
+    + (if (pinned) { ["pinned revision, as recorded: not today's blocking state"] } else { [] })
+    + (if ((n.scope ?? "") == "") { [] } else { ["scope: /" + n.scope!] })
+    + (if (pinned) { [] } else { [`leverage: ${n.leverage ?? 0}`] })
+    + listed("blocks", paths(n.blocks))
+    + listed("blocked on", paths(n.blockedOn))
+    + listed("blocked by", paths(n.blockedBy))
+    + listed("context", paths(n.context))
+    + listed("evidence", n.evidence ?? [])
+    + listed("links", links)
+    + listed("labels", n.labels ?? [])
+    + field("agent", n.agent)
+    + listed("options", n.options ?? [])
+    + field("recommended", n.recommended)
+    + numbered("images", (n.images ?? []).map { ref => if ((ref.caption ?? "") == "") { "(no caption)" } else { ref.caption! } })
+    + numbered("files", (n.files ?? []).map { ref =>
+      `${ref.name} · ${ref.size} bytes · ${ref.type}` + (if ((ref.caption ?? "") == "") { "" } else { " · " + ref.caption! })
+    })
+    + [""]
+    + (if (question == "") { [] } else { ["Question:", question, "", "Answer:"] })
+    + [n.text]
+  ).join("\n")
+}
+
+# "name: value", or nothing. A value's further lines are indented, so that
+# none is blank: the first blank line starts the note's text.
+let field(name: String!, value: String): [String!]! {
+  if ((value ?? "") == "") { [] } else { [name + ": " + value!.replace("\n", "\n  ")] }
+}
+
+let listed(name: String!, xs: [String!]!): [String!]! {
+  if (xs.isEmpty) { [] } else { [name + ":"] + xs.map { x => "- " + x.replace("\n", "\n  ") } }
+}
+
+let numbered(name: String!, xs: [String!]!): [String!]! {
+  if (xs.isEmpty) { [] } else { [name + ":"] + xs.map { x, i => `${i + 1}. ` + x.replace("\n", "\n  ") } }
+}
+
+let paths(ids: [String!]): [String!]! {
+  (ids ?? []).map { id => "/" + id }
+}
 
 let inScope(id: String!, scope: String!): Boolean! {
   scope == "" or id == scope or id.hasPrefix(scope + "/")
