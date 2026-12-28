@@ -90,6 +90,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("POST /v1/workstreams/{ws}/upgrade", s.needRunner(s.upgrade))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/preflight", s.needRunner(s.preflight))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/provenance", s.needRunner(s.provenance))
+	mux.HandleFunc("GET /v1/workstreams/{ws}/neighbors", s.needRunner(s.neighbors))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/attachments", s.callback(s.putAttachment))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/attachments", s.needRunner(s.getAttachment))
 	mux.HandleFunc("GET /v1/questions", s.needRunner(s.listQuestions))
@@ -386,6 +387,7 @@ type WorkstreamSummary struct {
 	HasGateWork   bool              `json:"hasGateWork"`
 	Gates         []GateSummary     `json:"gates"`
 	Publication   string            `json:"publication,omitempty"`
+	Stack         string            `json:"stack,omitempty"` // state.stack, verbatim
 	// Blocked: its TASK note is held up (derived: an open blocking
 	// question in its scope, or an unresolved blockedBy); BlockedOn says
 	// by what.
@@ -445,6 +447,7 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 			GateWork    *struct{}         `json:"gateWork"`
 			Gates       []GateSummary     `json:"gates"`
 			Publication string            `json:"publication"`
+			Stack       string            `json:"stack"`
 		}
 		json.Unmarshal(states[ws.ID], &st)
 		if st.Gates == nil {
@@ -457,7 +460,7 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 			st.Round = json.RawMessage("{}")
 		}
 		out[i] = WorkstreamSummary{Workstream: ws, Agents: []AgentRow{}, PRs: st.PRs, Round: st.Round,
-			HasGateWork: st.GateWork != nil, Gates: st.Gates, Publication: st.Publication,
+			HasGateWork: st.GateWork != nil, Gates: st.Gates, Publication: st.Publication, Stack: st.Stack,
 			Blocked: x.Blocked(ws.ID), BlockedOn: x.Blockers(ws.ID), ScopeLinks: scopeLinks[ws.ID]}
 		for _, a := range agents {
 			if a.WS == ws.ID {
@@ -759,6 +762,22 @@ func (s *server) provenance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, p)
+}
+
+// neighbors lists the pull requests other workstreams record from ?branch=,
+// for the factory: which to link and what a merge explains is its to say.
+func (s *server) neighbors(w http.ResponseWriter, r *http.Request) {
+	branch := r.URL.Query().Get("branch")
+	if branch == "" {
+		httpError(w, http.StatusBadRequest, errors.New("name the branch: ?branch="))
+		return
+	}
+	found, err := s.st.neighbors(r.Context(), r.PathValue("ws"), branch)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, append([]neighbor{}, found...))
 }
 
 // preflight asks the factory what a step on the workstream's state would

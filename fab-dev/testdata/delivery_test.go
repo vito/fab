@@ -107,6 +107,28 @@ func TestPRSettlement(t *testing.T) {
 	}
 }
 
+// The workstream below layer/2, on a branch whose name needs escaping.
+func TestSeedStack(t *testing.T) {
+	st, err := OpenStore("/tmp/fab.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for id, prs := range map[string]string{
+		"layer/1": `[{"repo":"vito/fab","headRepo":"vito/fab","branch":"layer-1+a&b#c%25;d","base":"main","number":1,"url":"https://github.com/vito/fab/pull/1","head":"h1","state":"OPEN","createdHere":true}]`,
+		"layer/2": `[]`,
+	} {
+		_, ev, err := st.CreateWorkstream(t.Context(), Workstream{ID: id, Title: id, Repo: "vito/fab"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := `{"workstream":{"phase":"deliver","id":"` + id + `","repo":"vito/fab"},"round":{"build":1,"gate":1},"prs":` + prs + `}`
+		if err := st.ApplyStep(t.Context(), ev, []byte(`{}`), StepResult{State: State(state)}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // Known grants for the real delivery tools, no live agents or transcripts.
 func TestSeedDelivery(t *testing.T) {
 	st, err := OpenStore("/tmp/fab.db")

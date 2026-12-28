@@ -131,6 +131,8 @@ type Pull {
   """
   head: String! = ""
   baseOid: String! = ""
+  # Its target is the repository's default branch, as last read.
+  onDefault: Boolean! = false
   author: String! = ""
   createdHere: Boolean! = false
   rewritten: Boolean! = false
@@ -195,8 +197,8 @@ type Question {
   qid: String! @JSON.field(name: "id")
   """
   "failed", "dispatch-lost", "changed", "gate-cap", "gate-incomplete",
-  "pr-closed": what answering it does. "dispatch-lost" and "changed" take
-  only their options, verbatim.
+  "pr-closed", "unlinked": what answering it does. "dispatch-lost" and
+  "changed" take only their options, verbatim.
   """
   kind: String!
   text: String!
@@ -321,6 +323,40 @@ type WriteReceipt {
 type BranchUpdate {
   ref: String!
   sha: String!
+}
+
+# A pull request as a workstream records it. That workstream's createdHere
+# and assigned decide what linking may touch; nothing here adopts it.
+type Neighbor {
+  ws: String!
+  phase: String! = ""
+  stages: [String!]! = ["build", "gate", "deliver"]
+  pr: Pull!
+}
+
+"""
+Whether GitHub links a chain of pull requests as a native stack.
+"""
+type StackLink {
+  """
+  "linked", "unsupported" or "unlinked", as State.stack. From the delivery
+  tools also "changed" (a PR moved before linking) or "unread".
+  """
+  status: String!
+  """
+  GitHub's stack number, once linked.
+  """
+  number: Int = null
+  """
+  Why it is unlinked.
+  """
+  why: String! = ""
+  """
+  The pull requests that belong in one stack, bottom first, and the branch
+  the bottom one targets.
+  """
+  chain: [Int!]! = []
+  base: String! = ""
 }
 
 # What became of one publication write: the PR as it is now; or no write,
@@ -474,11 +510,18 @@ type State {
   """
   publishing: Boolean! = false
   """
-  How the stack's pull requests are linked: "linked" (gh stack link),
-  "unsupported" (stacks are not enabled on the repository: each body above
-  the bottom says "Depends on #N"), or "" (not linked yet, or one PR).
+  How the stack's pull requests are linked: "linked" (GitHub lists them as
+  one stack), "unsupported" (the repository has no stacks) or "unlinked"
+  (the owner chose to deliver without one): then each managed body above
+  the bottom says "Depends on #N"; or "" (not settled yet, or one PR on a
+  branch that isn't another PR's). A new review settles it again.
   """
   stack: String! = ""
+  """
+  What the last look at the stack found, including PRs of other
+  workstreams below this one's. Private: its reasons stay out of PRs.
+  """
+  stackLink: StackLink = null
   unresolvedOpens: [String!]! = []
   """
   The final report (report.html), once a reporter has been asked for it.
@@ -727,11 +770,15 @@ type Observed {
   """
   pulls: [Pull!]! = []
   """
-  What `gh stack link` said, when the step opened pull requests of a stack:
-  "linked", "unsupported" (exit 9: then the bodies above the bottom were
-  given "Depends on #N"), or an error, noted.
+  PRs below those, from any workstream, that may explain a changed target.
+  Evidence only: never tracked, reviewed or written to.
   """
-  stackLink: String = null
+  parents: [Pull!]! = []
+  """
+  What GitHub says about the stack these pull requests belong in, when the
+  step looked.
+  """
+  stackLink: StackLink = null
   """
   A merge poll could not read the tracked pull requests (gh failed): what
   went wrong. Unlike `error`, deliver does not fail at once.

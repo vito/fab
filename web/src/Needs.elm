@@ -774,6 +774,7 @@ retires q answer =
         "dispatch-lost" -> option == "abandon"
         "changed" -> option == "abandon"
         "pr-closed" -> List.member option [ "b", "abandon" ]
+        "unlinked" -> List.member option [ "c", "abandon" ]
         "gate-cap" ->
             let
                 letters =

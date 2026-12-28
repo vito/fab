@@ -67,6 +67,8 @@ type Remote {
   branch: String!
   base: String! = ""
   baseOid: String! = ""
+  # It targets the repository's default branch, so no PR is below it.
+  onDefault: Boolean! = false
   number: Int = null
   url: String = null
   head: String! = ""
@@ -89,7 +91,7 @@ let matches(p: Remote!, selector: String!): Boolean! {
 let readMetadata(c: Container!, expected: Remote!, requireOpen: Boolean!): Remote! {
   let actual: Remote! = JSON.decode(run(c.withEnvVariable("NUM", toString(expected.number!)), readScript))
   if (actual.number != expected.number or actual.repo.toLower != expected.repo.toLower or actual.branch != expected.branch or actual.headRepo.toLower != expected.headRepo.toLower) {
-    raise "PR identity changed; verify assignment"
+    raise `PR identity changed on ${expected.repo}#${expected.number!}; verify assignment`
   }
   if (requireOpen and (actual.base != expected.base or actual.state != "OPEN")) {
     raise `PR drift on ${expected.branch}: expected OPEN against ${expected.base}, observed ${actual.state} against ${actual.base}`
@@ -161,7 +163,7 @@ let readPR(c: Container!, expected: Remote!, exact: Boolean! = true): Remote! {
 }
 
 let readScript = '''
-  gh api "repos/$REPO/pulls/$NUM" --jq '{repo:.base.repo.full_name,headRepo:(.head.repo.full_name // ""),number,url:.html_url,branch:.head.ref,head:.head.sha,base:.base.ref,baseOid:.base.sha,draft,author:(.user.login // ""),title,body:(.body // ""),state:(if .merged then "MERGED" else (.state|ascii_upcase) end)}'
+  gh api "repos/$REPO/pulls/$NUM" --jq '{repo:.base.repo.full_name,headRepo:(.head.repo.full_name // ""),number,url:.html_url,branch:.head.ref,head:.head.sha,base:.base.ref,baseOid:.base.sha,onDefault:(.base.ref == .base.repo.default_branch),draft,author:(.user.login // ""),title,body:(.body // ""),state:(if .merged then "MERGED" else (.state|ascii_upcase) end)}'
 '''
 
 let resolveRefs(c: Container!, p: Remote!): Remote! {
@@ -374,23 +376,5 @@ let editScript = '''
     if [ -n "$TITLE" ]; then set -- "$@" --title "$TITLE"; fi
     if [ -f /body ]; then set -- "$@" --body-file /body; fi
     if [ "$#" -gt 0 ]; then gh pr edit "$NUM" --repo "$REPO" "$@"; fi
-  fi
-'''
-
-let linkScript: String! = '''
-  GH_TOKEN=$(printf '%s' "$GH_TOKEN" | tr -d '[:space:]')
-  export GH_TOKEN
-  export GH_REPO="$REPO"
-  cd "$(mktemp -d)"
-  gh extension install github/gh-stack >/dev/null 2>&1 || true
-  set +e
-  out=$(gh stack link --base "$BASE" $URLS 2>&1)
-  code=$?
-  if [ "$code" -eq 0 ]; then
-    echo linked
-  elif [ "$code" -eq 9 ]; then
-    echo unsupported
-  else
-    printf 'exit %s: %s\n' "$code" "$out" | tr '\n' ' ' | cut -c1-300
   fi
 '''

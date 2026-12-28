@@ -114,7 +114,7 @@ func TestSkippedDeliverySummary(t *testing.T) {
 	if _, _, err := st.CreateWorkstream(t.Context(), Workstream{ID: "rename", Title: "Rename", Repo: "sample/atlas"}); err != nil {
 		t.Fatal(err)
 	}
-	const state = `{"round":{"gate":1},"gates":[{"round":1,"verdict":"PASS"}],"publication":"No code changes"}`
+	const state = `{"round":{"gate":1},"gates":[{"round":1,"verdict":"PASS"}],"publication":"No code changes","stack":"unlinked"}`
 	if _, err := st.db.Exec(`UPDATE workstreams SET phase='deliver',state=? WHERE id='rename'`, state); err != nil {
 		t.Fatal(err)
 	}
@@ -123,8 +123,8 @@ func TestSkippedDeliverySummary(t *testing.T) {
 	var list struct{ Workstreams []WorkstreamSummary }
 	call(t, srv, "GET", "/v1/workstreams", nil, 200, &list)
 	w := list.Workstreams[0]
-	if w.Publication != "No code changes" || len(w.Gates) != 1 || w.Gates[0] != (GateSummary{Round: 1, Verdict: "PASS"}) {
-		t.Fatalf("missing skip marker or prior verdict: %+v", w)
+	if w.Publication != "No code changes" || w.Stack != "unlinked" || len(w.Gates) != 1 || w.Gates[0] != (GateSummary{Round: 1, Verdict: "PASS"}) {
+		t.Fatalf("missing skip marker, stack or prior verdict: %+v", w)
 	}
 }
 

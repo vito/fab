@@ -42,10 +42,11 @@ let withPulls(s: State!, pulls: [Pull!]!): State! {
 
 # A PR which is no longer what was handed off: another head or target, or
 # not open. The target's own tip is not compared: the outside branch moves
-# whenever anyone merges, and integration is the owner's.
-let changedPull(s: State!, live: [Pull!]!): Pull {
-  let known = withMerged(s, live)
-  known.find { p =>
+# whenever anyone merges, and integration is the owner's. `parents`, as
+# observeMerges read them, only explain a target.
+let changedPull(s: State!, live: [Pull!]!, parents: [Pull!]! = []): Pull {
+  let known = withMerged(s, live) + parents
+  withMerged(s, live).find { p =>
     let old = s.prs.find { x => x.number == p.number }
     if (old == null) { false } else if (p.state == "MERGED") {
       old.pushedHead != "" and old.pushedHead != p.head
@@ -61,11 +62,32 @@ let withMerged(s: State!, live: [Pull!]!): [Pull!]! {
 }
 
 # GitHub retargets a PR to its parent's target when the parent merges and
-# its branch goes. That is the same stack, not a new destination.
+# its branch goes. That is the same stack, not a new destination. Which
+# workstream has the parent makes no difference.
 let followsMerge(from: String!, repo: String!, to: String!, known: [Pull!]!): Boolean! {
-  let parent = known.find { x => x.state == "MERGED" and x.branch == from and x.headRepo.toLower == repo.toLower }
+  let parent = mergedOn(from, repo, known)
   if (parent == null) { return false }
   parent.base == to or followsMerge(parent.base, repo, to, known.reject { x => x.number == parent.number })
+}
+
+# The PR whose merge ended this branch. Null while one is open from it, or
+# if two merged: then the merge doesn't say where a PR on it belongs.
+let mergedOn(branch: String!, repo: String!, known: [Pull!]!): Pull {
+  let on = known.filter { x => x.branch == branch and x.headRepo.toLower == repo.toLower and x.state != "CLOSED" }
+  if (on.length == 1 and on[0]!.state == "MERGED") { on[0] } else { null }
+}
+
+# The targets a live PR had when it was last accounted for, if it has
+# another one now: at review in Deliver, before that on record.
+let formerTargets(s: State!, p: Pull!): [String!]! {
+  let deliver = s.workstream.phase == "deliver"
+  if (p.state != "OPEN" or (deliver and (s.synced >= s.round.gate or s.mergedBefore != ""))) { return [] }
+  let bases = if (deliver and s.publication != "No code changes") {
+    (s.lastGate.snapshot ?? []).filter { l => l.number == p.number }.map { l => l.base }
+  } else {
+    s.prs.filter { x => x.number == p.number }.map { x => x.base }
+  }
+  bases.filter { b => b != "" and b != p.base }
 }
 
 # What changed about one PR, for the owner; "" if nothing that matters. A
@@ -92,7 +114,7 @@ type Drift {
 # Null while the reviewed facts hold: each PR's identity, head and target,
 # and the PRs below it. Once published, ordinary merge polls must tolerate
 # owner changes.
-let publicationDrift(s: State!, live: [Pull!]!): Drift {
+let publicationDrift(s: State!, live: [Pull!]!, parents: [Pull!]! = []): Drift {
   if (s.synced >= s.round.gate or s.mergedBefore != "") { return null }
   let g = s.lastGate
   # A handoff without new code has no verdict to publish. Only confirm the
@@ -116,7 +138,7 @@ let publicationDrift(s: State!, live: [Pull!]!): Drift {
     let p = known.find { x => x.number == l.number }!
     let target = targetChange(p, l.base)
     changes += [headChange(p, l.head)]
-    if (target != "" and followsMerge(l.base, l.repo, p.base, known)) { follows += [target + " (the PR below it merged)"] } else {
+    if (target != "" and followsMerge(l.base, l.repo, p.base, known + parents)) { follows += [target + " (the PR below it merged)"] } else {
       changes += [target]
       # Only a branch whose PR already merged can move under an open one.
       if (p.state == "OPEN" and target == "" and l.layer > 1 and p.baseOid != l.baseOid and !live.any { x => x.state == "OPEN" and x.branch == l.base }) {
@@ -280,6 +302,26 @@ let stackError(ls: [Layer!]!): String! {
     child.repo.toLower != parent.headRepo.toLower or child.baseOid != parent.head
   }
   if (broken == null) { "" } else { `Restack ${broken.branch}: its base must identify the preceding PR's head repository and commit.` }
+}
+
+# The recorded PRs whose head is this branch of the repository, not a fork's
+# branch of that name, whichever workstream recorded them. Candidates only:
+# which are open is GitHub's to say. A PR is authorized (createdHere or
+# assigned) only if a workstream which still stands behind it, and may edit
+# it, is.
+let recordedOn(repo: String!, branch: String!, known: [Neighbor!]!, except: [Pull!]!): [Pull!]! {
+  let mine = known.filter { n =>
+    n.pr.number != null and n.pr.branch == branch and n.pr.repo.toLower == repo.toLower and n.pr.headRepo.toLower == repo.toLower and
+      !except.any { p => p.number == n.pr.number }
+  }
+  mine.map { n => n.pr.number! }.uniq.map { number =>
+    let same = mine.filter { n => n.pr.number == number }
+    let live = same.filter { n => n.phase != "abandoned" and !n.pr.retired }
+    let p = same[0]!.pr
+    Pull(repo: p.repo, headRepo: p.headRepo, branch: p.branch, number: number, url: p.url,
+      createdHere: live.any { n => n.pr.createdHere },
+      assigned: live.any { n => n.pr.assigned == true and n.stages.contains("build") })
+  }
 }
 
 # Top PR in topological order (for builder/reporter checkout & branchOf).

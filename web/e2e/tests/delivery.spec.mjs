@@ -97,6 +97,34 @@ test('Gate activity shows the checkpointed attempt, history only recorded rounds
   await check('Opening PRs', 0, 0);
 });
 
+test('a chain GitHub has not stacked is named before anyone merges it', async ({ browser, fab }) => {
+  const page = await browser.newPage({ baseURL: fab });
+  const d = await (await page.request.get('/v1/workstreams/charts')).json();
+  const w = (await (await page.request.get('/v1/workstreams')).json()).workstreams.find(w => w.id === 'charts');
+  await page.route('**/v1/workstreams', route => route.fulfill({ json: { workstreams: [w] } }));
+  await page.route('**/v1/workstreams/charts', route => route.fulfill({ json: d }));
+  const prs = [{ repo: 'sample/atlas', branch: 'charts', base: 'totals', number: 32, state: 'OPEN', url: 'https://github.com/sample/atlas/pull/32' }];
+  d.state.prs = w.prs = prs;
+  d.workstream.phase = w.phase = 'deliver';
+  d.state.stackLink = { status: 'unlinked', chain: [31, 32], base: 'main', why: '#31 is already in another stack.' };
+  const notice = page.locator('.unstacked');
+  const open = async stack => {
+    d.state.stack = w.stack = stack;
+    await page.goto('/ws/charts');
+    await page.locator('.rail a.chip').first().waitFor();
+  };
+  await open('linked');
+  await expect(notice).toHaveCount(0);
+  await open('unlinked');
+  await expect(notice).toContainText('#31 → #32 on main');
+  await expect(notice).toContainText('#31 is already in another stack.');
+  await open('unsupported');
+  await expect(notice).toContainText('This repository has no GitHub stacks.');
+  await page.goto('/');
+  await page.locator('[data-queue="Deliver"]').click();
+  await expect(page.locator('[data-ws="charts"]')).toContainText('Not stacked');
+});
+
 test('live delivery submissions and a demo stack through draft creation', async ({ browser, fab, clock, screens }) => {
   const page = await browser.newPage({ baseURL: fab, timezoneId: 'UTC', viewport: { width: 1320, height: 960 } });
   const visit = path => page.goto(path, {waitUntil:'domcontentloaded'});
