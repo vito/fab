@@ -284,7 +284,7 @@ let runChiefCase(source: Workspace!, name: String!): Void {
     # A steer drafted, refined and sent: one event, and the factory's brief.
     "propose-steer" => checkChiefSteer(source)
     # List and read skills through recorded web and CLI chief turns.
-    "skills" => checkChiefSkills(source, inertService)
+    "skills" => checkChiefSkills(source, seedService("skills", "skills"))
     # gh through a recorded web chief turn without a GitHub login or API call.
     "github" => checkChiefGithub
     # readPage on a fixture page, then the browsing skill to a read-only Usage drill-down.

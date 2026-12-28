@@ -88,15 +88,18 @@ type Factory {
   let submitted: Submissions! = Submissions()
 
   """
-  Seed one chief turn without starting it. Only the runner supplies the
-  service; neither the role nor its management tools go to builders.
+  Seed one chief turn without starting it, from the dialogue the runner has
+  for the start of that turn. Only the runner supplies the service; neither
+  the role nor its management tools go to builders.
   """
   chief(
-    history: String!, model: String!, conversation: String! = "", turn: Int! = 0,
+    conversation: String!, turn: Int!, model: String!,
     provider: String! = "", effort: String! = "",
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let f = fabSvc
     if (f == null) { raise "chief needs a service" }
+    # Fetched, since an argument is stored and traced with every call after it.
+    let history = callback.request(fab: f, path: `/v1/conversations/${conversation}/turns/${turn}/seed`)
     let initial = configuredLLM(model, provider, effort)
     # Name the route in the seed. An inferred one would be resolved again
     # before every step, so a config change could switch models mid-turn.
@@ -106,7 +109,7 @@ type Factory {
     let chief = Dagger.fab(fab: f, githubToken: token, persistent: true, conversation: conversation, turn: turn)
       .agent(base: base.withWorkspace(directory.asWorkspace))
       .withSystemPrompt(chiefContinuation)
-    replayChief(chief, history, f).spawn(name: "chief").handle
+    replayChief(chief, history.contents, f).spawn(name: "chief").handle
   }
 
   # All three stages' GitHub tools (contributor's read-only role), with this

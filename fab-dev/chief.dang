@@ -98,12 +98,12 @@ let checkChiefSurface(source: Workspace!, svc: Service!): Void {
   # a Host.service tunnel can present before the first request.
   let tunnel = svc.withTcpPort(svc.endpoints[0]!, 0)
   let runner = Dagger.factory(ws: source, fab: tunnel)
-  let history = `[{"role":"USER","blocks":[{"kind":"TEXT","text":"overview"}]}]`
+  let asked = chiefThread(svc, "overview")
   # Inspect routes without running a hosted model. The name alone would
   # choose a different provider; "none" must not become an omitted override.
-  let routed = agent(runner.chief(history: history, model: "gpt-5", provider: "openrouter", effort: "none")).seed
+  let routed = agent(runner.chief(conversation: asked, turn: 1, model: "gpt-5", provider: "openrouter", effort: "none")).seed
   assert { routed.provider == "openrouter" and routed.model == "gpt-5" and routed.reasoningEffort == "none" }
-  let seed = agent(runner.chief(history: history, model: "recording/W10=")).seed
+  let seed = agent(runner.chief(conversation: asked, turn: 1, model: "recording/W10=")).seed
   let overview = chiefToolResults(seed, [{{kind: "TOOL_CALL", callId: "overview", toolName: "overview", arguments: "{}"}}])[0]!
   assert(message: overview.text) { !overview.errored and overview.text.contains("WORKSTREAMS · ") }
 
@@ -125,10 +125,9 @@ let checkChiefSurface(source: Workspace!, svc: Service!): Void {
 
 # Exercise the built-in tools, not just the module's source directory.
 let checkChiefSkills(source: Workspace!, svc: Service!): Void {
-  let history = `[{"role":"USER","blocks":[{"kind":"TEXT","text":"skills"}]}]`
   let f = Dagger.factory(ws: source, fab: svc)
   # Bind a conversation turn so the web chief gets the proposal tools.
-  let web = agent(f.chief(history: history, model: "recording/W10=", conversation: "skills", turn: 1)).seed
+  let web = agent(f.chief(model: "recording/W10=", conversation: "skills", turn: 1)).seed
   assert { web.workspace.directory("/").entries.isEmpty }
   let prompt = web.messages.{{role, content.{{text}}}}
     .filter { m => m.role == LLMMessageRole.SYSTEM }
@@ -225,6 +224,20 @@ let checkChiefSkills(source: Workspace!, svc: Service!): Void {
   null
 }
 
+# A conversation on a demo fab. A chief can be seeded from its first turn.
+let chiefThread(svc: Service!, text: String!): String! {
+  let body = directory.withNewFile("body", JSON.encode({{text: text}})).file("body")
+  let thread: {{conversation: {{id: String!}}!}}! = JSON.decode(callback.request(fab: svc, path: "/v1/conversations", body: body).contents)
+  thread.conversation.id
+}
+
+# One turn's seed, for a chief that needs nothing else of fab.
+let seedService(conversation: String!, text: String!): Service! {
+  container.from("busybox:1.37")
+    .withNewFile(`/www/v1/conversations/${conversation}/turns/1/seed`, JSON.encode([{{role: "USER", blocks: [{{kind: "TEXT", text: text}}]}}]))
+    .withExposedPort(7070).asService(args: ["busybox", "httpd", "-f", "-p", "7070", "-h", "/www"])
+}
+
 let chiefToolResults(
   seed: LLM!, calls: [{{kind: String!, callId: String!, toolName: String!, arguments: String!}}!]!,
 ): [{{callId: String!, kind: LLMContentBlockKind!, text: String!, errored: Boolean!}}!]! {
@@ -237,7 +250,7 @@ let chiefToolResults(
 
 # One recorded assistant message making these calls, after the chat so far.
 let chiefStep(chat: LLM!, calls: [{{kind: String!, callId: String!, toolName: String!, arguments: String!}}!]!): LLM! {
-  let prefix = JSON.encode(chat.messages.{{role, content.{{kind, text}}}})
+  let prefix = JSON.encode(chat.messages.{{role, content.{{kind, text, mimeType, data}}}})
   let recording = prefix.trimSuffix("]") + "," + JSON.encode({{role: "ASSISTANT", content: calls}}) + "]"
   chat.withModel("recording/" + recording.toBase64).step
 }
@@ -268,8 +281,7 @@ let checkChiefMove(source: Workspace!): Void {
   let id = thread.conversation.id
   let path = "conversations/" + id
   post(path + "/pause", "{}")
-  let history = `[{"role":"USER","blocks":[{"kind":"TEXT","text":"Share the rule"}]}]`
-  let seed = agent(Dagger.factory(ws: source, fab: svc).chief(history: history, model: "recording/W10=", conversation: id, turn: 1)).seed
+  let seed = agent(Dagger.factory(ws: source, fab: svc).chief(model: "recording/W10=", conversation: id, turn: 1)).seed
   let invoke(tool: String!, args: String!): String! {
     let step = chiefCall(seed, tool, args)
     let result = lastResult(step)
@@ -347,8 +359,7 @@ let checkChiefSteer(source: Workspace!): Void {
   let image = thread.messages[0]!.images![0]!
   let path = "conversations/" + id
   post(path + "/pause", "{}")
-  let history = JSON.encode([{{role: "USER", blocks: [{{kind: "TEXT", text: ask}}]}}])
-  let seed = agent(Dagger.factory(ws: source, fab: svc).chief(history: history, model: "recording/W10=", conversation: id, turn: 1)).seed
+  let seed = agent(Dagger.factory(ws: source, fab: svc).chief(model: "recording/W10=", conversation: id, turn: 1)).seed
   let try(tool: String!, args: String!): {{kind: LLMContentBlockKind!, text: String!, errored: Boolean!}}! {
     let result = lastResult(chiefCall(seed, tool, args))
     print(tool + " → " + result.text)
@@ -473,8 +484,7 @@ let checkChiefPresent(source: Workspace!): Void {
   }
   let before = snapshot
 
-  let history = `[{"role":"USER","blocks":[{"kind":"TEXT","text":"What can I settle?"}]}]`
-  let seed = agent(Dagger.factory(ws: source, fab: svc).chief(history: history, model: "recording/W10=", conversation: id, turn: 1)).seed
+  let seed = agent(Dagger.factory(ws: source, fab: svc).chief(model: "recording/W10=", conversation: id, turn: 1)).seed
   let present(path: String!): {{kind: LLMContentBlockKind!, text: String!, errored: Boolean!}}! {
     lastResult(chiefCall(seed, "presentQuestion", JSON.encode({{id: path}})))
   }
@@ -495,10 +505,9 @@ let checkChiefPresent(source: Workspace!): Void {
 # internet: Conversations' readPage on an isolated page, then the browsing
 # skill as written, a read-only Usage drill-down on the demo.
 let checkChiefBrowser(source: Workspace!, demo: Service!): String! {
-  let history = `[{"role":"USER","blocks":[{"kind":"TEXT","text":"browse"}]}]`
   # The dynamic port a runner's Host.service tunnel can present.
   let tunnel = demo.withTcpPort(demo.endpoints[0]!, 0)
-  let seed = agent(Dagger.factory(ws: source, fab: tunnel).chief(history: history, model: "recording/W10=", conversation: "browse", turn: 1)).seed
+  let seed = agent(Dagger.factory(ws: source, fab: tunnel).chief(model: "recording/W10=", conversation: chiefThread(demo, "browse"), turn: 1)).seed
   assert { seed.workspace.directory("/").entries.isEmpty }
   let heads = toolHeads(seed)
   assert(message: heads.join(", ")) { heads.contains("## readPage") and heads.contains("## readOnlyUi") and heads.contains("## overview") }
@@ -604,12 +613,11 @@ let checkChiefBrowser(source: Workspace!, demo: Service!): String! {
 # Start at the runner's factory entry point. Let the engine supply the
 # workspace to the actual bound gh tool, not a checkout from the test.
 let checkChiefGithub(): Void {
-  let svc = container.from("alpine:3.22").withExposedPort(7070).asService(args: ["sleep", "60"])
-  let history = `[{"role":"USER","blocks":[{"kind":"TEXT","text":"inspect PRs"}]}]`
+  let svc = seedService("github", "inspect PRs")
   let fake = setSecret("chief-github-test", "not-a-token")
   let runner = directory.withNewFile("reviewer/example", "runner").withNewFile("jev/example", "runner").asWorkspace
   let f = Dagger.factory(ws: runner, fab: svc, githubToken: fake)
-  let seed = agent(f.chief(history: history, model: "recording/W10=")).seed
+  let seed = agent(f.chief(model: "recording/W10=", conversation: "github", turn: 1)).seed
   assert { seed.workspace.directory("/").entries.isEmpty }
   let head = seed.workspace.git.head.commitSha rescue { e: Error! => e.message }
   assert(message: head) { head.hasPrefix("workspace is not in a git repository") }

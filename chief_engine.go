@@ -2,7 +2,6 @@ package fab
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -70,16 +69,13 @@ func (e EngineChief) open(ctx context.Context, t thread, attach bool) (chiefTurn
 	if err != nil {
 		return nil, none, err
 	}
-	history, err := json.Marshal(seed)
-	if err != nil {
-		return nil, none, err
-	}
+	// Name the turn, not its history: the factory fetches that (turnSeed).
 	var data struct{ Factory struct{ Chief string } }
-	query := fmt.Sprintf(`query($fab:ID!, $history:String!, $model:String!, $provider:String!, $effort:String!, $conversation:String!, $turn:Int!) {
-		factory: %s(fab:$fab) { chief(history:$history, model:$model, provider:$provider, effort:$effort, conversation:$conversation, turn:$turn) }
+	query := fmt.Sprintf(`query($fab:ID!, $model:String!, $provider:String!, $effort:String!, $conversation:String!, $turn:Int!) {
+		factory: %s(fab:$fab) { chief(model:$model, provider:$provider, effort:$effort, conversation:$conversation, turn:$turn) }
 	}`, f.field())
 	if err := client.Query(ctx, query, map[string]any{
-		"fab": api, "history": string(history), "conversation": x.ID, "turn": x.Number,
+		"fab": api, "conversation": x.ID, "turn": x.Number,
 		"model": x.Model, "provider": x.Provider, "effort": x.Effort,
 	}, &data); err != nil {
 		return nil, none, err
@@ -162,6 +158,17 @@ func (t thread) replay() []AgentMessage {
 		}
 	}
 	return history
+}
+
+// seed is the replay a turn started with, however far the thread has got
+// since. Earlier turns are settled, and a turn's own opening never changes.
+func (t thread) seed(number int) ([]AgentMessage, error) {
+	i := slices.IndexFunc(t, func(x turn) bool { return x.Number == number })
+	if i < 0 {
+		return nil, ErrNotFound
+	}
+	opening := turn{threadSummary: threadSummary{State: "running"}, Input: t[i].Input, Images: t[i].Images}
+	return append(slices.Clone(t[:i]), opening).replay(), nil
 }
 
 const summaryRole = "SUMMARY"
