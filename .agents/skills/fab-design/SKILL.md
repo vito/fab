@@ -207,10 +207,14 @@ The sandbox permits inline styles and data images, not scripts or requests.
   External-only assignments finish after verification. Created and adopted
   drafts become ready on PASS; only the owner merges.
 - **Stacks:** only GitHub's Stacks API proves a link, never a branch chain
-  or `gh`'s exit code. Read it before and after linking. The runner passes
-  other workstreams' PRs as `neighbors`; their own `createdHere`/`assigned`
-  decide what linking may touch. A chain that can't be linked asks
-  (`unlinked`) before anything is published.
+  or a write's response. Read it before and after linking. Link with its
+  create and add endpoints, not `gh stack link`, which also retargets PRs.
+  PRs get the same treatment in one workstream or several. The factory asks
+  fab for the PRs recorded on one branch (`/neighbors?branch=`) only to walk
+  below a chain or explain a changed target. Their own
+  `createdHere`/`assigned` decide what linking may touch; a merged one is
+  evidence, never tracked. A chain that can't be linked asks (`unlinked`)
+  before anything is published.
 - **Footer:** On managed PRs only, isolated inside `fab:footer:start..end`:
   Cloud trace links, then each gate round's findings folded, each with how
   it was handled (`answerFinding`: fixed in commit X, declined, deferred),
