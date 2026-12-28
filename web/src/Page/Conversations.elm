@@ -175,6 +175,17 @@ type alias Questions =
     }
 
 
+-- Where to start again after leaving unsaved input, with the settled
+-- proposals that were still on screen.
+type alias Place =
+    { omit : Maybe Int, slots : List Int }
+
+
+-- The links of turns left out of the detail, once the panel asks for them.
+type alias AllRelated =
+    { links : Maybe (List Api.Related), loading : Bool, error : String }
+
+
 type alias Model =
     { cards : Needs.Model
     , prompts : ChiefPrompts.Model
@@ -205,7 +216,12 @@ type alias Model =
     , review : Proposals.Model
     , reviewSerial : Int
     , parkedStarts : Dict String Proposals.Starts
-    , parkedInputs : Dict String { drafts : Dict ReplyKey Answer, interrupted : Dict String Recorded, edits : Dict Int Api.Proposal, seen : Dict Int String }
+    , parkedInputs : Dict String { drafts : Dict ReplyKey Answer, interrupted : Dict String Recorded, edits : Dict Int Api.Proposal, seen : Dict Int String, place : Place }
+    , place : Place
+    , pinned : Bool -- earlier messages stay until Latest
+    , loadingEarlier : Bool
+    , pendingHit : Bool
+    , allRelated : AllRelated
     , detail : Maybe ConversationDetail
     , detailError : String
     , generation : Int
@@ -216,6 +232,16 @@ type alias Model =
     , atEnd : Bool
     , reviewing : Bool
     }
+
+
+noPlace : Place
+noPlace =
+    Place Nothing []
+
+
+noRelated : AllRelated
+noRelated =
+    AllRelated Nothing False ""
 
 
 draftsDecoder : D.Decoder (Dict String Draft)
@@ -240,7 +266,7 @@ init flags =
     , documentId = D.decodeValue (D.field "documentId" D.string) flags |> Result.withDefault ""
     , paths = Paths.init, search = Search.init, archived = False, organizing = Dict.empty, choosing = Dict.empty
     , sequence = 0, sending = Dict.empty, errors = Dict.empty, models = [], modelSearch = Nothing, threads = Nothing, listError = ""
-    , review = Proposals.init, reviewSerial = 0, parkedStarts = Dict.empty, parkedInputs = Dict.empty, preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, streamGeneration = 0, loadingList = False, loadingDetail = False, reviewing = False, atEnd = True, pendingTurn = 0
+    , review = Proposals.init, reviewSerial = 0, parkedStarts = Dict.empty, parkedInputs = Dict.empty, place = noPlace, pinned = False, loadingEarlier = False, pendingHit = False, allRelated = noRelated, preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, streamGeneration = 0, loadingList = False, loadingDetail = False, reviewing = False, atEnd = True, pendingTurn = 0
     }
 
 
@@ -306,7 +332,9 @@ type Msg
     | Search Search.Msg
     | BackToResults
     | Latest String
+    | ShowEarlier String
     | RelatedOpened String
+    | GotRelated String (Result Api.Error (List Api.Related))
     | NoOp
 
 
@@ -379,7 +407,8 @@ reset : Model -> Model
 reset m =
     let
         cleared =
-            invalidate { m | active = Nothing, prompts = ChiefPrompts.clear m.prompts, questionSerial = m.questionSerial + 1, recorded = Dict.empty, answers = Dict.empty, savingAnswer = Nothing, modelSearch = Nothing, paths = Paths.close m.paths, review = Proposals.init, detail = Nothing, detailError = "", pendingTurn = 0, reviewing = False, atEnd = True }
+            invalidate { m | active = Nothing, prompts = ChiefPrompts.clear m.prompts, questionSerial = m.questionSerial + 1, recorded = Dict.empty, answers = Dict.empty, savingAnswer = Nothing, modelSearch = Nothing, paths = Paths.close m.paths, review = Proposals.init, detail = Nothing, detailError = "", pendingTurn = 0, reviewing = False, atEnd = True
+                            , place = noPlace, pinned = False, loadingEarlier = False, pendingHit = False, allRelated = noRelated }
     in
     case m.active of
         Just (Thread name) ->
@@ -408,7 +437,7 @@ reset m =
                 interrupted = Dict.foldl preserve Dict.empty m.recorded
                 parked =
                     if Dict.isEmpty answers && Dict.isEmpty interrupted && Dict.isEmpty m.review.edits then Dict.remove name m.parkedInputs
-                    else Dict.insert name { drafts = answers, interrupted = interrupted, edits = m.review.edits, seen = m.review.seen } m.parkedInputs
+                    else Dict.insert name { drafts = answers, interrupted = interrupted, edits = m.review.edits, seen = m.review.seen, place = Place (startsAt m) (heldSlots m) } m.parkedInputs
             in
             park name m.review.starts { cleared | parkedInputs = parked }
 
@@ -441,15 +470,16 @@ enterThread target turn old =
             else
                 let
                     next =
-                        { old | pendingTurn = 0, atEnd = False }
+                        { old | pendingTurn = 0, pendingHit = False, atEnd = False }
                 in
                 if turn > 0 then
-                    if turn <= turnNumber d then
+                    if showsTurn turn d then
                         ( next, focusTurn name turn )
 
                     else
-                        -- Search saw a turn before this tab's next poll. Fence
-                        -- any detail request that predates the search result.
+                        -- It's before what we show, or search saw it before
+                        -- this tab's next poll. Fence any detail request that
+                        -- predates the search result.
                         fetch name (invalidateReads { next | pendingTurn = turn })
 
                 else
@@ -459,10 +489,10 @@ enterThread target turn old =
                                 ( next, revealChat "chat-match" )
 
                             else
-                                fetch name next
+                                fetch name (invalidateReads { next | pendingHit = True })
 
                         Nothing ->
-                            ( { next | reviewing = False, atEnd = True }, latest name )
+                            showLatest name old
 
         _ ->
             openTarget target turn old
@@ -482,8 +512,10 @@ openTarget target turn old =
                             , parkedStarts = Dict.remove name m.parkedStarts
                             , answers = Dict.get name m.parkedInputs |> Maybe.map .drafts |> Maybe.withDefault Dict.empty
                             , recorded = Dict.get name m.parkedInputs |> Maybe.map .interrupted |> Maybe.withDefault Dict.empty
+                            , place = Dict.get name m.parkedInputs |> Maybe.map .place |> Maybe.withDefault noPlace
                             , parkedInputs = Dict.remove name m.parkedInputs
-                            , pendingTurn = turn, atEnd = turn <= 0 && selection name m == Nothing
+                            , pendingTurn = turn, pendingHit = turn <= 0 && phraseSelection name m /= Nothing
+                            , atEnd = turn <= 0 && selection name m == Nothing
                         }
                         |> withCmd (if List.isEmpty m.models then Api.getModels GotModels else Cmd.none)
 
@@ -513,7 +545,88 @@ fetch name m =
         ( m, Cmd.none )
 
     else
-        ( { m | loadingDetail = True }, Api.getConversation name (GotDetail m.generation name) )
+        ( { m | loadingDetail = True }, Api.getConversation name (window m) (GotDetail m.generation name) )
+
+
+-- Choose what to show, never derive it from what happens to be loaded: a
+-- compaction can land at any time. Reading the end follows the default
+-- start. Anything else keeps the current one, so nothing disappears.
+window : Model -> Api.ConversationView
+window m =
+    { omit = if following m then Nothing else startsAt m
+    , turn = m.pendingTurn
+    , hit = if m.pendingHit then Maybe.andThen (\c -> phraseSelection c m) (threadName m) else Nothing
+    , slots = heldSlots m
+    }
+
+
+startsAt : Model -> Maybe Int
+startsAt m =
+    case m.detail of
+        Just d ->
+            Just (if m.loadingEarlier then max 0 (d.omitted.committed - 1) else d.omitted.committed)
+
+        Nothing ->
+            m.place.omit
+
+
+following : Model -> Bool
+following m =
+    m.atEnd && not (m.pinned || m.loadingEarlier || m.pendingHit || m.pendingTurn > 0 || unsavedInput m)
+
+
+-- Typed or chosen in a card. The composer isn't part of the history.
+unsavedInput : Model -> Bool
+unsavedInput m =
+    let
+        unanswered entry =
+            entry.interrupted /= Nothing || Maybe.map (Needs.unsentAnswer m.cards) entry.question == Just True
+    in
+    not (Dict.isEmpty m.review.edits)
+        || m.savingAnswer /= Nothing
+        || List.any (answerBody >> (/=) "") (Dict.values m.answers)
+        || List.any unanswered (Dict.values m.recorded)
+
+
+-- Keep these once they're settled, even if their messages aren't shown:
+-- unfinished edits, starts and answers, and a card whose receipt we show.
+heldSlots : Model -> List Int
+heldSlots m =
+    Proposals.held m.review
+        ++ List.map .slot (Dict.values m.answers)
+        ++ (Maybe.map .proposals m.detail |> Maybe.withDefault [] |> List.filter .earlier |> List.map .slot)
+        ++ m.place.slots
+        |> Set.fromList
+        |> Set.toList
+
+
+threadName : Model -> Maybe String
+threadName m =
+    case m.active of
+        Just (Thread name) ->
+            Just name
+
+        _ ->
+            Nothing
+
+
+-- Whether messages from before the last compaction are here.
+showsEarlier : ConversationDetail -> Bool
+showsEarlier d =
+    List.any (\item -> item.role == "SUMMARY") (List.drop 2 d.messages)
+
+
+showLatest : String -> Model -> ( Model, Cmd Msg )
+showLatest name m =
+    let
+        next =
+            { m | pendingTurn = 0, pendingHit = False, loadingEarlier = False, pinned = False, reviewing = False, atEnd = True }
+    in
+    if m.loadingEarlier || (following next && Maybe.map showsEarlier m.detail == Just True) then
+        fetch name (invalidateReads next) |> withCmd (latest name)
+
+    else
+        ( next, latest name )
 
 
 update : Shared -> Msg -> Model -> ( Model, Cmd Msg )
@@ -618,14 +731,19 @@ update shared msg m =
             else
                 case result of
                     Ok d ->
-                        if d.conversation.id == name then
+                        if d.conversation.id == name && not (following m) && Maybe.map (\old -> old.omitted.committed < d.omitted.committed) m.detail == Just True then
+                            -- The start moved, but since asking he has
+                            -- scrolled away or begun to edit.
+                            fetch name { m | loadingDetail = False }
+
+                        else if d.conversation.id == name then
                             show d { m | loadingDetail = False, review = Proposals.reconcile d.proposals m.review }
 
                         else
                             ( { m | loadingDetail = False, detailError = "Received a different conversation." }, Cmd.none )
 
                     Err e ->
-                        ( { m | loadingDetail = False, detailError = e.message, outgoing = Nothing, modelSearch = Nothing }, Cmd.none )
+                        ( { m | loadingDetail = False, loadingEarlier = False, detailError = e.message, outgoing = Nothing, modelSearch = Nothing }, Cmd.none )
 
         GotModels result ->
             ( { m | models = Result.withDefault m.models result }, Cmd.none )
@@ -864,7 +982,7 @@ update shared msg m =
             update shared (Review (Proposals.Fold slot False)) m
 
         JumpToQuestion path ->
-            ( { m | atEnd = False, reviewing = True, pendingTurn = 0 }, revealChat (questionId path) )
+            ( { m | atEnd = False, reviewing = True, pendingTurn = 0, pendingHit = False }, revealChat (questionId path) )
 
         -- Two inputs can arrive before the next animation frame. Merge
         -- against the model, not a selection captured by the old view.
@@ -998,7 +1116,7 @@ update shared msg m =
             in
             case action of
                 Proposals.Fold slot _ ->
-                    ( { next | atEnd = False, reviewing = True, pendingTurn = 0 }, revealChat (Proposals.target slot) )
+                    ( { next | atEnd = False, reviewing = True, pendingTurn = 0, pendingHit = False }, revealChat (Proposals.target slot) )
 
                 Proposals.ReviewUpdate p ->
                     update shared (JumpToDraft p.slot) next
@@ -1059,18 +1177,41 @@ update shared msg m =
                             )
 
         BackToResults ->
-            ( { m | pendingTurn = 0 }, revealChat "chat-result" )
+            ( { m | pendingTurn = 0, pendingHit = False }, revealChat "chat-result" )
 
         Latest name ->
-            ( { m | pendingTurn = 0, reviewing = False, atEnd = True }, latest name )
+            showLatest name m
+
+        ShowEarlier name ->
+            if m.active /= Just (Thread name) || m.loadingEarlier || Dict.member (url (Thread name)) m.sending then
+                stay
+
+            else
+                refresh (fetch name (invalidateReads { m | loadingEarlier = True, pendingTurn = 0, pendingHit = False, reviewing = False, atEnd = False }))
 
         RelatedOpened name ->
             -- Moving or deleting a note doesn't change the thread summary.
             if m.active == Just (Thread name) then
-                fetch name m
+                fetch name m |> loadRelated
 
             else
                 stay
+
+        GotRelated name result ->
+            if m.active /= Just (Thread name) then
+                stay
+
+            else
+                let
+                    all =
+                        m.allRelated
+                in
+                case result of
+                    Ok links ->
+                        ( { m | allRelated = AllRelated (Just links) False "" }, Cmd.none )
+
+                    Err e ->
+                        ( { m | allRelated = { all | loading = False, error = e.message } }, Cmd.none )
 
         Prompts event ->
             let
@@ -1135,7 +1276,28 @@ updateSummary name change m =
 
 turnNumber : ConversationDetail -> Int
 turnNumber d =
-    List.length (List.filter (\item -> item.turnState /= "") d.messages)
+    d.omitted.turns + List.length (List.filter (\item -> item.turnState /= "") d.messages)
+
+
+-- All of it, not just the input above a compaction.
+showsTurn : Int -> ConversationDetail -> Bool
+showsTurn turn d =
+    turn <= turnNumber d && (turn > d.omitted.turns + 1 || (turn == d.omitted.turns + 1 && d.omitted.gap == 0))
+
+
+loadRelated : ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
+loadRelated ( m, cmd ) =
+    case ( threadName m, m.detail ) of
+        ( Just name, Just d ) ->
+            if d.omitted.related == 0 || m.allRelated.loading then
+                ( m, cmd )
+
+            else
+                ( { m | allRelated = AllRelated m.allRelated.links True "" }, Api.getRelated name (GotRelated name) )
+                    |> withCmd cmd
+
+        _ ->
+            ( m, cmd )
 
 
 editTitle : String -> Model -> (TitleEdit -> ( Model, Cmd Msg )) -> ( Model, Cmd Msg )
@@ -1169,14 +1331,25 @@ phraseSelection name m =
 
 hasHit : Api.ConversationHit -> Maybe ConversationDetail -> Bool
 hasHit hit detail =
-    Maybe.andThen (\d -> locateHit d.messages hit) detail /= Nothing
+    Maybe.andThen (\d -> locateHit d hit) detail /= Nothing
 
 
+-- The hit's position in the messages we have, if it's among them.
 -- A saved step can land before a receipt after the search snapshot.
 -- Count sends in order, including uncertain attempts without a ref.
-locateHit : List Api.Transcript -> Api.ConversationHit -> Maybe Api.ConversationHit
-locateHit messages hit =
+locateHit : ConversationDetail -> Api.ConversationHit -> Maybe Api.ConversationHit
+locateHit { messages, omitted } hit =
     let
+        position =
+            if hit.message > omitted.messages || omitted.messages == 0 then
+                hit.message - omitted.messages
+
+            else if hit.message == omitted.messages - omitted.gap then
+                0
+
+            else
+                -1
+
         find i remaining items =
             case items of
                 [] ->
@@ -1192,11 +1365,17 @@ locateHit messages hit =
                     else
                         find (i + 1) (remaining - 1) rest
     in
-    if hit.followup > 0 then
-        find 0 hit.followup messages
+    if hit.followup > omitted.followups then
+        find 0 (hit.followup - omitted.followups) messages
 
-    else if hit.message < 0 || (List.drop hit.message messages |> List.head |> Maybe.map .sendState) == Just "" then
-        Just hit
+    else if hit.followup > 0 then
+        Nothing
+
+    else if hit.message < 0 then
+        Just hit -- in the title
+
+    else if position >= 0 && (List.drop position messages |> List.head |> Maybe.map .sendState) == Just "" then
+        Just { hit | message = position }
 
     else
         Nothing
@@ -1218,7 +1397,14 @@ showDetail : ConversationDetail -> Model -> ( Model, Cmd Msg )
 showDetail d m =
     let
         jump =
-            m.pendingTurn > 0 && m.pendingTurn <= turnNumber d
+            m.pendingTurn > 0 && showsTurn m.pendingTurn d
+
+        found =
+            m.pendingHit && Maybe.map (\hit -> hasHit hit (Just d)) (phraseSelection d.conversation.id m) == Just True
+
+        -- Then <chat-history> holds what is being read, or follows the end.
+        moved =
+            Maybe.map (.omitted >> .messages) m.detail /= Just d.omitted.messages
 
         watch =
             if d.conversation.state == "running" then
@@ -1228,7 +1414,7 @@ showDetail d m =
                 watchReply Nothing
     in
     if m.detail == Just d then
-        ( { m | detailError = "", outgoing = Nothing }, watch )
+        ( { m | detailError = "", outgoing = Nothing, loadingEarlier = False }, watch )
 
     else
         let
@@ -1243,6 +1429,9 @@ showDetail d m =
               , modelSearch = if inTurn d.conversation then Nothing else m.modelSearch
               , review = review, reviewSerial = serial
               , pendingTurn = if jump then 0 else m.pendingTurn
+              , pendingHit = m.pendingHit && not found
+              , loadingEarlier = False
+              , pinned = if jump || found || m.loadingEarlier then showsEarlier d else m.pinned
           }
         , Cmd.batch
             [ watch
@@ -1250,13 +1439,13 @@ showDetail d m =
             , if jump then
                 focusTurn d.conversation.id m.pendingTurn
 
-              else if Maybe.map (\h -> not (hasHit h m.detail) && hasHit h (Just d)) (phraseSelection d.conversation.id m) == Just True then
+              else if found then
                 revealChat "chat-match"
 
               else if m.atEnd && m.detail == Nothing then
                 latest d.conversation.id
 
-              else if m.atEnd then
+              else if m.atEnd && not moved then
                 followChat d.conversation.id
 
               else
@@ -1264,6 +1453,8 @@ showDetail d m =
             ]
         )
             |> loadQuestions
+            -- The turns it now leaves out may not be in the list we have.
+            |> (if m.allRelated.links /= Nothing && Maybe.map (\old -> old.omitted.turns < d.omitted.turns) m.detail == Just True then loadRelated else identity)
 
 
 visiblePreview : ConversationDetail -> Model -> Maybe Preview
@@ -1279,7 +1470,7 @@ visiblePreview d m =
 -- The live cursor counts only committed messages, not pending receipts.
 committedLength : ConversationDetail -> Int
 committedLength d =
-    List.length (List.filter (\item -> item.sendState == "" || item.sendState == "confirmed") d.messages)
+    d.omitted.committed + List.length (List.filter (\item -> item.sendState == "" || item.sendState == "confirmed") d.messages)
 
 
 matchingPreview : ConversationDetail -> Maybe Preview -> Maybe Preview
@@ -1420,6 +1611,9 @@ submit target action m =
 
         pending =
             { draft | submission = submission }
+
+        wanted =
+            window m
     in
     if Dict.member key m.sending then
         ( m, Cmd.none )
@@ -1434,7 +1628,8 @@ submit target action m =
             , drafts = if submission == "" then m.drafts else Dict.insert key pending m.drafts
           }
         , Cmd.batch
-            [ Api.actOnConversation (if submission == "" then [] else imagesFor target m) action (Receipt target submission)
+            -- A receipt keeps the current start. The next read can move it.
+            [ Api.actOnConversation { wanted | omit = startsAt m } (if submission == "" then [] else imagesFor target m) action (Receipt target submission)
             , if submission /= "" then
                 saveDraft ( key, Just { pending | uncertain = True }, "" )
 
@@ -1811,10 +2006,17 @@ threadView shared target m =
                         , Ui.when (hit /= Nothing) (Ui.btn "ghost" [ onClick BackToResults ] [ text "Back to results" ])
                         , Ui.btn "ghost" [ onClick (Latest c.id) ] [ text "Latest ↓" ]
                         ]
-                    , Lazy.lazy3 related c.id d.related (not (Dict.isEmpty m.review.edits))
+                    , Lazy.lazy3 related d m.allRelated (not (Dict.isEmpty m.review.edits))
                     ]
-                , Lazy.lazy8 history d (replyPreview d m) hit m.review
-                    m.answers m.recorded m.cards (answerAvailability m)
+                , Html.node "chat-history"
+                    [ class "chat-history", id ("history-" ++ c.id), attribute "tabindex" "0", Html.Events.on "scroll" (reading c.id)
+                    , attribute "data-start" (c.id ++ "/" ++ String.fromInt d.omitted.messages)
+                    , attribute "data-follow" (if m.atEnd then "true" else "false")
+                    ]
+                    [ Ui.when (d.omitted.messages > 0) (earlierButton c.id m.loadingEarlier (Dict.member (url target) m.sending))
+                    , Lazy.lazy8 history d (replyPreview d m) hit m.review
+                        m.answers m.recorded m.cards (answerAvailability m)
+                    ]
                 , div [ class "chat-foot" ]
                     [ Ui.when (m.detailError /= "") (warning ("Showing last update. Refresh failed: " ++ m.detailError))
                     , Html.map Prompts (ChiefPrompts.view shared.clock c.id (c.state == "waiting") m.prompts)
@@ -1828,9 +2030,47 @@ threadView shared target m =
                 ]
 
 
-related : String -> List Api.Related -> Bool -> Html Msg
-related name links editing =
-    Related.view (url (Thread name)) (RelatedOpened name) editing links
+related : ConversationDetail -> AllRelated -> Bool -> Html Msg
+related d all editing =
+    let
+        name =
+            d.conversation.id
+
+        before =
+            List.filter (\ref -> ref.turn <= d.omitted.turns) (Maybe.withDefault [] all.links)
+
+        missing =
+            if d.omitted.related == 0 then
+                Related.Complete
+
+            else if all.error /= "" then
+                Related.Failed all.error
+
+            else if all.links == Nothing then
+                Related.Loading
+
+            else
+                Related.Complete
+    in
+    Related.view (url (Thread name)) (RelatedOpened name) editing missing (before ++ d.related)
+
+
+earlierButton : String -> Bool -> Bool -> Html Msg
+earlierButton name loading busy =
+    div [ class "chat-earlier" ]
+        -- Not disabled, which would drop the focus of whoever pressed it.
+        [ Ui.btn "ghost" [ attribute "aria-disabled" (if loading || busy then "true" else "false"), onClick (ShowEarlier name) ]
+            [ text (if loading then "Loading earlier messages…" else "Show earlier messages") ]
+        ]
+
+
+reading : String -> D.Decoder Msg
+reading name =
+    D.field "target" <|
+        D.map3 (\top height total -> Reading name (top + height >= total - 24))
+            (D.field "scrollTop" D.float)
+            (D.field "clientHeight" D.float)
+            (D.field "scrollHeight" D.float)
 
 
 progress : Bool -> Maybe Compaction -> String -> ConversationDetail -> Html Msg
@@ -2315,19 +2555,15 @@ history d preview selected review answers recorded cards availability =
         name = d.conversation.id
         messages = d.messages
         hit =
-            Maybe.andThen (locateHit messages) selected
+            Maybe.andThen (locateHit d) selected
 
         ( saved, receipts ) =
             if preview == Nothing then ( messages, [] ) else splitReceipts messages
 
-        scroll =
-            D.field "target" <|
-                D.map3 (\top height total -> Reading name (top + height >= total - 24))
-                    (D.field "scrollTop" D.float)
-                    (D.field "clientHeight" D.float)
-                    (D.field "scrollHeight" D.float)
+        omitted =
+            d.omitted
     in
-    div [ class "chat-history", id ("history-" ++ name), attribute "tabindex" "0", Html.Events.on "scroll" scroll ]
+    div [ class "chat-transcript" ]
         [ Lazy.lazy8 committed d saved hit review answers recorded cards availability
         , case preview of
             Just frame ->
@@ -2337,7 +2573,7 @@ history d preview selected review answers recorded cards availability =
                             (div [ class "small muted" ] [ text (count frame.tools "tool call") ])
                 in
                 div [ class "chat-preview chat-message" ]
-                    (Html.strong [] [ text "Chief" ] :: reply (always Nothing) name editing (Related.index []) (List.map (Located Nothing) frame.blocks) ++ [ tools ])
+                    (Html.strong [] [ text "Chief" ] :: List.map Tuple.second (reply (always Nothing) name editing (Related.index []) (List.map (Located Nothing "") frame.blocks)) ++ [ tools ])
 
             Nothing ->
                 Ui.none
@@ -2346,7 +2582,7 @@ history d preview selected review answers recorded cards availability =
 
           else
             -- Search positions count the entire detail, not the live preview.
-            committed { d | proposals = [], related = [] } receipts
+            committed { d | proposals = [], related = [], omitted = { omitted | followups = omitted.followups + List.length (List.filter (.sendState >> (/=) "") saved) } } receipts
                 (Maybe.map (\h -> { h | message = h.message - List.length saved }) hit) review answers recorded cards availability
         ]
 
@@ -2503,11 +2739,36 @@ committed d messages hit review answers current cards availability =
             else
                 Just (card p)
 
+        -- Keys outlive a change of start: rows before these come and go
+        -- without disturbing an open editor or disclosure.
+        slotKey p =
+            "draft-" ++ String.fromInt p.slot
+
         refs turn =
-            List.filterMap (fallback turn) proposals
+            if turn <= d.omitted.turns then
+                []
+
+            else
+                List.filter (not << .earlier) proposals
+                    |> List.filterMap (\p -> fallback turn p |> Maybe.map (Tuple.pair (slotKey p ++ "-" ++ String.fromInt turn)))
+
+        -- Pending, from messages we don't have. One just settled stays too.
+        carried =
+            case List.filter .earlier proposals of
+                [] ->
+                    []
+
+                earlier ->
+                    [ ( "earlier"
+                      , Keyed.node "div" [ class "chat-carried" ]
+                            (( "label", div [ class "small muted" ] [ text "From earlier messages" ] )
+                                :: List.map (\p -> ( slotKey p, card p )) earlier
+                            )
+                      )
+                    ]
 
         -- Anchor even when a tool result never made it to the transcript.
-        append row ( turn, acc ) =
+        append row { turn, sends, rows } =
             case row of
                 Input state body images ->
                     let
@@ -2518,11 +2779,11 @@ committed d messages hit review answers current cards availability =
                             Html.article [ id (turnId name (turn + 1)), class "chat-message mine chat-source", attribute "tabindex" "-1" ]
                                 [ Html.strong [] [ text label ], dialogue editing paths body, Images.gallery images ]
                     in
-                    ( turn + 1, owner :: List.reverse (refs turn) ++ acc )
+                    { turn = turn + 1, sends = sends, rows = ( turnId name (turn + 1), owner ) :: List.reverse (refs turn) ++ rows }
 
                 -- Follow-ups do not advance proposal or source turn numbers.
                 Followup item located ->
-                    ( turn, followup item located :: acc )
+                    { turn = turn, sends = sends + 1, rows = ( "send-" ++ String.fromInt (sends + 1), followup item located ) :: rows }
 
                 Reply blocks ->
                     let
@@ -2530,19 +2791,24 @@ committed d messages hit review answers current cards availability =
                             leadingSummaries blocks
 
                         dividers =
-                            List.map (always compactedDivider) before
-                    in
-                    ( turn
-                    , if List.isEmpty rest then
-                        dividers ++ acc
-                      else
-                        article False "Chief" (reply atCall name editing paths rest) :: dividers ++ acc
-                    )
+                            List.map (\b -> ( "summary-" ++ b.at, compactedDivider )) before
 
-        ( last, reversed ) =
-            List.foldl append ( 0, [] ) (List.foldr (collect hit) [] (List.indexedMap Tuple.pair messages))
+                        key =
+                            "reply-" ++ String.fromInt turn ++ "-" ++ String.fromInt sends
+
+                        chief =
+                            Keyed.node "article" [ class "chat-message" ]
+                                (( "label", Html.strong [] [ text "Chief" ] ) :: reply atCall name editing paths rest)
+                    in
+                    { turn = turn, sends = sends
+                    , rows = if List.isEmpty rest then dividers ++ rows else ( key, chief ) :: dividers ++ rows
+                    }
+
+        shown =
+            List.foldl append { turn = d.omitted.turns, sends = d.omitted.followups, rows = [] }
+                (List.foldr (collect d.omitted.messages hit) [] (List.indexedMap Tuple.pair messages))
     in
-    div [] (List.reverse reversed ++ refs last)
+    Keyed.node "div" [] (carried ++ List.reverse shown.rows ++ refs shown.turn)
 
 
 -- One before the chief has said anything isn't part of what it said.
@@ -2571,8 +2837,9 @@ article mine label content =
         (Html.strong [] [ text label ] :: content)
 
 
+-- at is the block's position in the whole conversation, as a key.
 type alias Located =
-    { hit : Maybe Api.ConversationHit, content : Api.Block }
+    { hit : Maybe Api.ConversationHit, at : String, content : Api.Block }
 
 
 dialogue : Bool -> Related.Index -> Located -> Html Msg
@@ -2594,8 +2861,8 @@ type Row
 {-| A turn starts with the owner's input. Subsequent USER messages carrying
 results are part of the same reply, as are all the assistant steps.
 -}
-collect : Maybe Api.ConversationHit -> ( Int, Api.Transcript ) -> List Row -> List Row
-collect selected ( i, item ) rows =
+collect : Int -> Maybe Api.ConversationHit -> ( Int, Api.Transcript ) -> List Row -> List Row
+collect omitted selected ( i, item ) rows =
     let
         role =
             String.toUpper item.role
@@ -2606,7 +2873,7 @@ collect selected ( i, item ) rows =
                     selected |> Maybe.andThen (\h -> if h.message == i && h.block == j then Just h else Nothing)
 
                 located =
-                    Located hit b
+                    Located hit (String.fromInt (omitted + i) ++ "." ++ String.fromInt j) b
             in
             if role == "USER" && b.kind == "TEXT" then
                 if item.sendState /= "" then
@@ -2654,7 +2921,7 @@ proposalVersion activityInfo =
 an actual call, not just its name: results can arrive out of order. Unmatched
 blocks stay visible and don't invent calls.
 -}
-reply : (Api.Block -> Maybe (Html Msg)) -> String -> Bool -> Related.Index -> List Located -> List (Html Msg)
+reply : (Api.Block -> Maybe (Html Msg)) -> String -> Bool -> Related.Index -> List Located -> List ( String, Html Msg )
 reply atCall name editing paths blocks =
     let
         pair ( i, located ) ( calls, matches, entries ) =
@@ -2683,21 +2950,26 @@ reply atCall name editing paths blocks =
             List.foldl pair ( Dict.empty, Dict.empty, [] ) (List.indexedMap Tuple.pair blocks)
 
         flush pending rows =
-            if List.isEmpty pending then rows else activity name editing paths pending ++ rows
+            case pending of
+                [] ->
+                    rows
+
+                { block } :: _ ->
+                    List.indexedMap (\i row -> ( "work-" ++ block.at ++ "-" ++ String.fromInt i, row )) (activity name editing paths pending) ++ rows
 
         render ( i, b ) ( pending, rows ) =
             if b.content.kind == "TEXT" then
-                ( [], dialogue editing paths b :: flush pending rows )
+                ( [], ( b.at, dialogue editing paths b ) :: flush pending rows )
 
             else if b.content.kind == "SUMMARY" then
-                ( [], compactedDivider :: flush pending rows )
+                ( [], ( b.at, compactedDivider ) :: flush pending rows )
 
             else
                 let
                     entry = Entry b (Dict.get i results |> Maybe.withDefault [] |> List.reverse)
                 in
                 case atCall b.content of
-                    Just doc -> ( [ entry ], doc :: flush pending rows )
+                    Just doc -> ( [ entry ], ( b.at, doc ) :: flush pending rows )
                     Nothing -> ( entry :: pending, rows )
 
         ( first, rest ) =

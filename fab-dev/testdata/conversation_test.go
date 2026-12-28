@@ -162,6 +162,96 @@ func TestSeedCompaction(t *testing.T) {
 	}
 }
 
+// Each turn has a compaction, with replies taller than a viewport between
+// them and something to find or review in the first. Then a failed turn.
+func TestSeedWindow(t *testing.T) {
+	ctx := t.Context()
+	st, err := OpenStore("/tmp/fab.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	r := &Runner{Store: st}
+	for _, n := range []NoteInput{
+		{ID: "atlas/manifest", Kind: "TASK", Text: "Check the manifest"},
+		{ID: "atlas/quarter", Kind: "TASK", Text: "Compare quarters"},
+	} {
+		if _, err := st.PutNote(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	compacted := AgentMessage{Role: summaryRole, Blocks: []MessageBlock{{Kind: "TEXT", Text: "PRIVATE HANDOFF"}}}
+	say := func(text string) AgentMessage { return textMessage("ASSISTANT", text) }
+	long := func(text, line string) AgentMessage {
+		for i := range 30 {
+			text += fmt.Sprintf("\n\n%s, part %d.", line, i+1)
+		}
+		return say(text)
+	}
+	step := func(key, tool, args, result string) []AgentMessage {
+		return []AgentMessage{
+			{Role: "ASSISTANT", Blocks: []MessageBlock{{Kind: "TOOL_CALL", ToolName: tool, CallID: key, Arguments: json.RawMessage(args)}}},
+			{Role: "USER", Blocks: []MessageBlock{{Kind: "TOOL_RESULT", CallID: key, Text: result}}},
+		}
+	}
+	id := ""
+	seed := func(input string, output func(x *turn) []AgentMessage) {
+		if id, err = st.accept(ctx, id, input, "", true); err != nil {
+			t.Fatal(err)
+		}
+		history, err := st.thread(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		x := history.latest()
+		x.State = "idle"
+		x.Output = output(&x)
+		if err := st.checkpoint(ctx, x); err != nil {
+			t.Fatal(err)
+		}
+	}
+	propose := func(n NoteInput) []AgentMessage {
+		p, err := r.changeProposal(ctx, id, "propose", proposalRequest{Turn: 1, Note: n})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n.Kind == "DECISION" {
+			if _, err := r.changeProposal(ctx, id, "dismiss", proposalRequest{Version: p.Version, Note: n}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return step(n.ID, "proposeNote", `{}`, "Pending owner review, not written: "+n.ID+" · version "+p.Version)
+	}
+
+	seed("Audit the quarterly export.", func(x *turn) []AgentMessage {
+		x.Followups = []followup{{Text: "Skip the sandbox accounts.", Ref: "#1"}}
+		sent := textMessage("USER", "Skip the sandbox accounts.")
+		sent.Ref, sent.SendIndex, sent.SendState = "#1", 1, "confirmed"
+		return slices.Concat(
+			[]AgentMessage{long("Reconcile the ledger first, as /atlas/manifest says.", "First pass")},
+			step("a", "events", `{"workstream":"atlas/export"}`, "The cobalt manifest lists 40 files."),
+			[]AgentMessage{sent},
+			propose(NoteInput{ID: "atlas/archive", Kind: "TASK", Text: "Archive the quarterly export\n\nKeep it for a year."}),
+			propose(NoteInput{ID: "atlas/ledger", Kind: "DECISION", Text: "Reconcile the ledger by hand."}),
+			[]AgentMessage{say("The first pass is finished.")})
+	})
+	seed("Compare it with last quarter.", func(*turn) []AgentMessage {
+		return []AgentMessage{compacted, long("Last quarter was smaller.", "Second pass"), compacted, long("The second pass is finished.", "Third pass")}
+	})
+	seed("What is left?", func(*turn) []AgentMessage {
+		return []AgentMessage{say("Checking the archive."), compacted, long("Only the archive is left, for /atlas/quarter.", "Last pass")}
+	})
+
+	id = ""
+	seed("Fix the nightly upload.", func(*turn) []AgentMessage {
+		return []AgentMessage{say("Reading the upload log."), compacted, say("The bucket was renamed.")}
+	})
+	seed("Upload it again.", func(x *turn) []AgentMessage {
+		x.State, x.Failure = "failed", "provider connection reset"
+		return []AgentMessage{say("Starting the upload.")}
+	})
+}
+
 // Installed only in the browser check's disposable build. DemoChief replies
 // with text, so save one synthetic engine turn through the normal projection
 // and store before starting the demo. No custom HTTP responses or routes.

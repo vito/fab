@@ -163,11 +163,11 @@ test('a newer jump retires the one still loading', async ({ chat, clock }) => {
   await postJSON(`/v1${jumpURL}/messages`, { text: 'Third look at /jump/here' });
   await search.press('Enter');
   await turnHit(3).waitFor();
-  await page.route(`/v1${jumpURL}`, async route => {
+  await page.route(`/v1${jumpURL}*`, async route => {
     await releaseDetail.promise;
     await route.continue();
   }, { times: 1 });
-  const requested = page.waitForRequest(`/v1${jumpURL}`);
+  const requested = page.waitForRequest(`/v1${jumpURL}*`);
   await turnHit(3).click();
   await requested;
   await turnHit(1).click();

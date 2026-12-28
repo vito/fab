@@ -67,18 +67,18 @@ test('tool calls that acted link to what they changed', async ({ chat }) => {
   // use the stored reply, including the server's per-call recognition.
   await postJSON('/v1/workstreams', { path: 'shipping/csv-2', title: 'Download CSV', brief: 'Export shipping rules', repo: 'sample/atlas' });
   const shipping = await idOf('Review the shipping');
-  const endpoint = `${api}/${shipping}`;
+  const endpoint = `${api}/${shipping}`, reads = endpoint + '*';
   const pendingCalls = await getJSON(endpoint);
   assert.doesNotMatch(JSON.stringify(pendingCalls), /private-key|private reply|private receipt/);
   pendingCalls.conversation.state = pendingCalls.messages[0].turnState = 'running';
   pendingCalls.messages.length = 3;
   for (const block of pendingCalls.messages[2].blocks) delete block.activity;
-  await page.route(endpoint, route => route.fulfill({ json: pendingCalls }));
+  await page.route(reads, route => route.fulfill({ json: pendingCalls }));
   await visit(`/conversations/${shipping}`);
   const actions = history.locator('.chat-action');
   await history.getByText('Worked through 40 tool calls').waitFor();
   await expect(actions).toHaveCount(0);
-  await page.unroute(endpoint);
+  await page.unroute(reads);
   const checkActions = async () => {
     await history.getByText('Read 32 notes, 1 note list · 4 other tool calls · 1 error').waitFor();
     assert.deepEqual(await actions.allTextContents(), [

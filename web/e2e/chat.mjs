@@ -53,7 +53,7 @@ async function open(browser, fab, screens) {
     if (r.method() === 'GET') return;
     posts.push(new URL(r.url()).pathname);
     if (!r.url().includes(api)) otherWrites.push(r.url());
-    if (r.url().endsWith('/messages')) messagesSent.push(r.postDataJSON().text);
+    if (posts.at(-1).endsWith('/messages')) messagesSent.push(r.postDataJSON().text);
   });
 
   const visit = path => page.goto(path, { waitUntil: 'domcontentloaded' });
@@ -63,7 +63,7 @@ async function open(browser, fab, screens) {
   const shot = async name => {
     await page.evaluate(() => document.fonts.ready);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `overflow: ${name}`);
-    await page.screenshot({ path: `${screens}/${name}.png` });
+    await page.screenshot({ path: `${screens}/${name}.png`, animations: 'disabled' });
   };
   const focused = selector => page.waitForSelector(`${selector}:focus`);
   const history = page.locator('.chat-history');

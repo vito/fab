@@ -87,7 +87,7 @@ test('a lost acceptance waits for an explicit start', async ({ chat, fab }) => {
   const { page, otherWrites, button, history, acceptStart, probe, holdRequest } = chat;
   const startsURL = `${fab}/v1/workstreams`;
   const lostPath = (await probe([{ ...startDraft, id: 'orders/receipt' }])).replace('/proposals', '');
-  const reconcile = await holdRequest('**' + lostPath);
+  const reconcile = await holdRequest('**' + lostPath + '*');
   await page.route('**/proposals/accept', async route => {
     assert.equal((await route.fetch()).status(), 200);
     await route.abort();

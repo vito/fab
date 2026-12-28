@@ -151,10 +151,26 @@ identity, e.g. `GET /findings?ref=atlas%2Fexport%401%3A2` for
   `GET /conversations/{id}` for `conversation`, `messages`, `proposals`,
   `related` and optional `error`. While running, waiting or paused, messages
   go to the active turn. Only `confirmed` follow-ups count as dialogue.
-  Include `pausedTurn` (turn opener count) to target a specific pause;
-  refresh on 409. POST `{}` to `/conversations/{id}/pause` or `/resume`.
-  Failed or interrupted doesn't mean nothing happened. A failed turn's
-  `error` is the raw launch or engine error when available; treat it as private.
+  Include `pausedTurn` (`omitted.turns` plus the messages with a
+  `turnState`) to target a specific pause; refresh on 409. POST `{}` to
+  `/conversations/{id}/pause` or `/resume`. Failed or interrupted doesn't
+  mean nothing happened. A failed turn's `error` is the raw launch or engine
+  error when available; treat it as private.
+- Every response with a detail starts at the last context compaction (a
+  `SUMMARY` message, without its text), below the input of the turn it
+  happened in. `omitted` counts what came before in the whole conversation:
+  `turns`, `messages` (rows), `followups` (rows with a `sendState`),
+  `committed` (rows that count toward a live `base`), `related` links and
+  `gap` (rows between that input and the compaction). Add `omit=N` to leave
+  out at most N `committed` messages: `committed - 1` of the previous
+  response goes back one compaction, `omit=0` returns everything. `turn=N`,
+  or `message=N` and `followup=N` from a search hit, go back far enough to
+  include that place. These work on POST requests too.
+- `proposals` always includes `pending` ones. `earlier` marks those drafted
+  before the messages returned; settled ones are left out unless requested
+  with `slots=0,4`. A `slot` is a proposal's position in the whole
+  conversation. `related` covers the turns returned. Fetch every turn's from
+  `GET /conversations/{id}/related`.
 - `POST /conversations/{id}/model` with e.g. `{"model":"gpt-5.4","effort":"high"}`
   changes what the next turn runs with and returns the saved choice. Send
   the complete choice: omitting `effort` resets it to the engine's setting.
@@ -173,8 +189,9 @@ identity, e.g. `GET /findings?ref=atlas%2Fexport%401%3A2` for
   aren't resent. After a lost response, refresh rather than resending.
 - `GET /conversations/{id}/live` is optional SSE (204 if unavailable).
   Replace the preview with each `{base,blocks,tools}` only at exactly `base`
-  committed messages. On changed base or `null`, refresh detail. Discard
-  previews on disconnect.
+  committed messages: `omitted.committed` plus those returned without a
+  `sendState` or with a `confirmed` one. On changed base or `null`, refresh
+  detail. Discard previews on disconnect.
 - `GET /conversations/{id}/prompts` returns the live prompts the latest
   `turn` waits on, for the owner's UI only. `restoring` means some can't be
   answered until the session supplies them again. Answer each at

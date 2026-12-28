@@ -17,7 +17,7 @@ test('follow-ups queue while paused, and count once confirmed', async ({ chat, c
   await button('Interrupt').click();
   await button('Resume').waitFor();
   const id = new URL(page.url()).pathname.split('/').pop();
-  const queued = page.waitForRequest(r => r.url().endsWith(`/${id}/messages`) && r.method() === 'POST');
+  const queued = page.waitForRequest(r => new URL(r.url()).pathname.endsWith(`/${id}/messages`) && r.method() === 'POST');
   await box.fill('Focus on the export.');
   await expect(send).toBeEnabled();
   await box.press('Control+Enter');
@@ -218,7 +218,7 @@ test('a refused, lost or failed turn keeps the draft', async ({ chat }) => {
   assert.equal(writes.length, 3);
   mock.hold = Promise.withResolvers();
   const failedAt = a.conversation.updatedAt;
-  const retrying = page.waitForRequest(r => r.url().endsWith('/a-1/retry'));
+  const retrying = page.waitForRequest(r => new URL(r.url()).pathname.endsWith('/a-1/retry'));
   await retry.click();
   assert.deepEqual((await retrying).postDataJSON(), { failedAt });
   await page.locator('.chat-composer textarea:disabled').waitFor();

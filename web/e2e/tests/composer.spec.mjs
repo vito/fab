@@ -481,7 +481,7 @@ test('a late receipt leaves the next draft alone', async ({ chat }) => {
   await visit('/conversations/a-1?first');
   await box.fill('Slow send');
   mock.hold = Promise.withResolvers();
-  const started = page.waitForRequest(r => r.url().endsWith('/a-1/messages') && r.method() === 'POST');
+  const started = page.waitForRequest(r => new URL(r.url()).pathname.endsWith('/a-1/messages') && r.method() === 'POST');
   await send.click();
   await started;
   await visit('/conversations/a-1');

@@ -20,6 +20,7 @@ module Api exposing
     , Cloud
     , Conversation
     , ConversationDetail
+    , ConversationView
     , Related
     , Proposal
     , Operation(..)
@@ -38,6 +39,7 @@ module Api exposing
     , SearchResults
     , searchConversations
     , getConversation
+    , getRelated
     , renameConversation
     , chooseConversationModel
     , Organization(..)
@@ -1157,6 +1159,7 @@ type alias Proposal =
     , operation : Operation, reason : String, withdrawal : String, suggested : List String, snapshot : String, startCandidate : Bool, acceptedFrom : String
     , draftMoves : List ( String, String ), previous : Maybe Note, ownerEdit : Bool
     , parentTask : String, parentSince : String
+    , earlier : Bool -- drafted before the messages we have
     }
 
 
@@ -1198,6 +1201,7 @@ proposal =
         |> andMap (bool "ownerEdit")
         |> andMap (str "parentTask")
         |> andMap (str "parentSince")
+        |> andMap (bool "earlier")
 
 
 type alias Readiness =
@@ -1323,20 +1327,52 @@ related =
 
 
 type alias ConversationDetail =
-    { conversation : Conversation, messages : List Transcript, error : String, proposals : List Proposal, related : List Related, revision : String }
+    { conversation : Conversation, messages : List Transcript, error : String, proposals : List Proposal, related : List Related, revision : String
+    , omitted : Omitted
+    }
+
+
+-- What the server left out before the messages it returned, to turn a
+-- position in them into one in the whole conversation and back.
+type alias Omitted =
+    { turns : Int, messages : Int, gap : Int, followups : Int, committed : Int, related : Int }
 
 
 conversationDetail : Decoder ConversationDetail
 conversationDetail =
-    D.map6 ConversationDetail (D.field "conversation" conversation) (D.field "messages" (D.list transcript)) (str "error")
+    D.map7 ConversationDetail (D.field "conversation" conversation) (D.field "messages" (D.list transcript)) (str "error")
         -- Append-only history: a slot stays with the proposal through
-        -- revisions and settlement, even if the path is proposed again.
-        (opt "proposals" (D.list proposal) []
-            |> D.map (List.indexedMap (\i p -> { p | slot = i }))
+        -- revisions and settlement, even if the path is proposed again. It
+        -- counts those left out too.
+        (opt "proposals" (D.list (D.map2 (\slot p -> { p | slot = slot }) (opt "slot" D.int -1) proposal)) []
+            |> D.map (List.indexedMap (\i p -> if p.slot < 0 then { p | slot = i } else p))
         )
         (opt "related" (D.list related) [])
         -- Retry must target the exact failure, without rounding the timestamp.
         (D.at [ "conversation", "updatedAt" ] D.string)
+        (opt "omitted" (D.map6 Omitted (int "turns") (int "messages") (int "gap") (int "followups") (int "committed") (int "related")) (Omitted 0 0 0 0 0 0))
+
+
+{-| What the page needs of a conversation. Otherwise it starts at the last
+compaction. omit is the most committed messages to leave out.
+-}
+type alias ConversationView =
+    { omit : Maybe Int, turn : Int, hit : Maybe ConversationHit, slots : List Int }
+
+
+viewQuery : ConversationView -> String
+viewQuery v =
+    let
+        positive n =
+            if n > 0 then String.fromInt n else ""
+    in
+    query
+        [ ( "omit", Maybe.map String.fromInt v.omit |> Maybe.withDefault "" )
+        , ( "turn", positive v.turn )
+        , ( "message", Maybe.map (.message >> String.fromInt) v.hit |> Maybe.withDefault "" )
+        , ( "followup", Maybe.map (.followup >> positive) v.hit |> Maybe.withDefault "" )
+        , ( "slots", String.join "," (List.map String.fromInt v.slots) )
+        ]
 
 
 conversationRequest : String -> Maybe E.Value -> Decoder a -> (Result Error a -> msg) -> Cmd msg
@@ -1384,9 +1420,16 @@ searchConversations term path activity offset =
         (D.map2 SearchResults (D.field "hits" (D.list hit)) (D.field "more" D.bool))
 
 
-getConversation : String -> (Result Error ConversationDetail -> msg) -> Cmd msg
-getConversation id =
-    conversationRequest ("/" ++ escape id) Nothing conversationDetail
+getConversation : String -> ConversationView -> (Result Error ConversationDetail -> msg) -> Cmd msg
+getConversation id window =
+    conversationRequest ("/" ++ escape id ++ viewQuery window) Nothing conversationDetail
+
+
+{-| Every turn's links. The detail has those of the turns it returns.
+-}
+getRelated : String -> (Result Error (List Related) -> msg) -> Cmd msg
+getRelated id =
+    conversationRequest ("/" ++ escape id ++ "/related") Nothing (D.field "related" (D.list related))
 
 
 renameConversation : String -> String -> (Result Error String -> msg) -> Cmd msg
@@ -1426,8 +1469,8 @@ type ConversationAction
     | Retry String String
 
 
-actOnConversation : List String -> ConversationAction -> (Result Error ConversationDetail -> msg) -> Cmd msg
-actOnConversation uploads action =
+actOnConversation : ConversationView -> List String -> ConversationAction -> (Result Error ConversationDetail -> msg) -> Cmd msg
+actOnConversation window uploads action =
     let
         imageFields =
             if List.isEmpty uploads then
@@ -1440,7 +1483,7 @@ actOnConversation uploads action =
     in
     let
         send path fields =
-            conversationRequest path (Just (E.object fields)) conversationDetail
+            conversationRequest (path ++ viewQuery window) (Just (E.object fields)) conversationDetail
     in
     case action of
         Create text route ->

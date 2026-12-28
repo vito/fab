@@ -142,7 +142,7 @@ def check(shown, usage, report):
 def settled(url, frames):
     """The conversation once its turn is over, collecting what it streamed meanwhile."""
     for _ in range(180):
-        d = call(url)
+        d = call(url + '?omit=0')  # not only from the last compaction
         if d['conversation']['state'] != 'running':
             break
         with urlopen(url + '/live', timeout=65) as r:
@@ -249,7 +249,11 @@ assert kept == shown
 check(kept, usage, report)
 print('Released and restarted: same transcript, count and totals')
 
-assert call(chat)['messages'] == said
+assert call(chat + '?omit=0')['messages'] == said
+# By default it starts at the last compaction, under the question.
+d = call(chat)
+start = max((i for i, (role, _) in enumerate(want) if role == 'SUMMARY'), default=1)
+assert d['messages'] == said[:1] + said[start:] and d['omitted']['messages'] == start - 1, d['omitted']
 call(chat + '/messages', dict(text='and then?'))
 assert [(m['role'], m['text']) for m in settled(chat, [])] == want + [('USER', 'and then?'), ('ASSISTANT', NEXT[0])]
 calls, _ = requests(SCRIPT)

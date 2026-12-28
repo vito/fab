@@ -94,7 +94,7 @@ test.describe('while the builder works', () => {
     let first;
     // The transcript a chief would leave: advice, then the confirmed call.
     let checkpointed = true;
-    await page.route('**' + path, async route => {
+    await page.route('**' + path + '*', async route => {
       const response = await route.fetch();
       const json = await response.json();
       if (checkpointed && json.proposals.length > 0) {

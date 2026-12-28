@@ -84,7 +84,7 @@ test('a presented question is live beside its reason, then moves to the latest r
   // the first request as moved only once there is a later one.
   let full = false;
   const cut = 'Ask me again.';
-  await page.route('**' + path, async route => {
+  await page.route('**' + path + '*', async route => {
     const response = await route.fetch();
     const json = await response.json();
     if (!full) {
@@ -155,7 +155,7 @@ test('a presented question is live beside its reason, then moves to the latest r
   const route = await delivery.promise;
   const response = await route.fetch();
   assert.deepEqual((await response.json()).ready, ['export']);
-  const fresh = page.waitForResponse(r => r.url().endsWith(path));
+  const fresh = page.waitForResponse(r => new URL(r.url()).pathname === path);
   await page.locator('.chat-related > summary').click();
   assert((await (await fresh).json()).related.some(r => r.path === q && r.kind === 'DECISION'));
   await card(q).getByText('Sending…').waitFor();
