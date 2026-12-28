@@ -210,7 +210,7 @@ test('a read from before a saved step does not replace its reply', async ({ brow
     // A poll reads the conversation, the step is saved and the next begins,
     // and only then does the poll answer.
     const polling = Promise.withResolvers();
-    await tab.route('**/v1/conversations/stream', route => polling.resolve(route), { times: 1 });
+    await tab.route('**/v1/conversations/stream*', route => polling.resolve(route), { times: 1 });
     const poll = await polling.promise;
     const before = await poll.fetch();
     messages.push({ role: 'ASSISTANT', text });

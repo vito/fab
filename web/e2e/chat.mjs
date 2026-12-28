@@ -53,7 +53,7 @@ async function open(browser, fab, screens) {
     if (r.method() === 'GET') return;
     posts.push(new URL(r.url()).pathname);
     if (!r.url().includes(api)) otherWrites.push(r.url());
-    if (r.url().endsWith('/messages')) messagesSent.push(r.postDataJSON().text);
+    if (posts.at(-1).endsWith('/messages')) messagesSent.push(r.postDataJSON().text);
   });
 
   const visit = path => page.goto(path, { waitUntil: 'domcontentloaded' });

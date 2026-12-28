@@ -639,21 +639,53 @@ document.addEventListener('keydown', e => {
       // Don't scroll an approval out from under a pointer or a keyboard
       // reviewer. Check on both sides of the paint: a live update can move
       // or disable the control, and focus can arrive after the request.
+      function reviewing(history) {
+        if (history.querySelector('.chat-document :is(button, input, select, textarea, summary, a[href], label):hover')) return true;
+        const focus = document.activeElement;
+        if (!history.contains(focus) || !focus.closest('.chat-document')) return false;
+        if (!focus.matches('.draft-heading')) return true;
+        // A reference jump focuses the heading. Once the reader scrolls
+        // back to Latest it may still have focus far above the viewport.
+        const heading = focus.getBoundingClientRect(), view = history.getBoundingClientRect();
+        return heading.bottom > view.top && heading.top < view.bottom;
+      }
       app.ports.followChat.subscribe(function (name) {
         const history = document.getElementById('history-' + name);
-        const reviewing = () => {
-          if (history.querySelector('.chat-document :is(button, input, select, textarea, summary, a[href], label):hover')) return true;
-          const focus = document.activeElement;
-          if (!history.contains(focus) || !focus.closest('.chat-document')) return false;
-          if (!focus.matches('.draft-heading')) return true;
-          // A reference jump focuses the heading. Once the reader scrolls
-          // back to Latest it may still have focus far above the viewport.
-          const heading = focus.getBoundingClientRect(), view = history.getBoundingClientRect();
-          return heading.bottom > view.top && heading.top < view.bottom;
-        };
-        if (!history || reviewing()) return;
+        if (!history || reviewing(history)) return;
         requestAnimationFrame(() => {
-          if (history.isConnected && !reviewing()) history.scrollTop = history.scrollHeight;
+          if (history.isConnected && !reviewing(history)) history.scrollTop = history.scrollHeight;
+        });
+      });
+
+      // Earlier messages were added above what's being read, or left out.
+      // Measure before Elm paints. Put the first row that survives back
+      // where it was: not the opener at the top or a reply's name, which
+      // stay above the messages that come and go.
+      app.ports.keepChat.subscribe(function ([name, follow]) {
+        const history = document.getElementById('history-' + name);
+        if (!history) return;
+        const stay = follow && reviewing(history);
+        const view = history.getBoundingClientRect().top;
+        const rows = [];
+        for (const el of history.querySelectorAll('.chat-transcript .chat-message:not(.chat-source:first-of-type) > :not(strong), .chat-document')) {
+          const box = el.getBoundingClientRect();
+          if (box.height && box.bottom > view && !el.closest('.chat-carried')) rows.push([el, box.top]);
+        }
+        const below = history.scrollHeight - history.scrollTop;
+        const focus = history.contains(document.activeElement) ? document.activeElement : null;
+        // The browser would hold on to the opener too.
+        history.style.overflowAnchor = 'none';
+        requestAnimationFrame(() => {
+          history.style.overflowAnchor = '';
+          if (!history.isConnected) return;
+          const kept = rows.find(([el]) => history.contains(el));
+          if (follow && !stay) history.scrollTop = history.scrollHeight;
+          else if (kept) history.scrollTop += kept[0].getBoundingClientRect().top - kept[1];
+          else history.scrollTop = history.scrollHeight - below;
+          // Moving a row, or removing the last button, drops its focus.
+          if (focus && document.activeElement === document.body) {
+            (focus.isConnected ? focus : history).focus({ preventScroll: true });
+          }
         });
       });
 

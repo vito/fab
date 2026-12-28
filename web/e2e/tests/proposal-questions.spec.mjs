@@ -296,7 +296,7 @@ test('a conflicting revision is shown before another answer', async ({ chat, fab
   const beforeSave = await getJSON(detailPath);
   let beforeRevision = true;
   const holdDetail = route => beforeRevision ? route.fulfill({ json: beforeSave }) : route.continue();
-  await page.route('**' + detailPath, holdDetail);
+  await page.route('**' + detailPath + '*', holdDetail);
   const gate = await holdRequest('**/proposals/accept');
   await price.getByText('Save answer', { exact: true }).click();
   const accept = await gate.held;

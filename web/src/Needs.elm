@@ -23,6 +23,7 @@ module Needs exposing
     , inlineAnswer
     , showingAnswer
     , sendingAnswer
+    , unsentAnswer
     , answerAccepted
     , failedAnswer
     , confirmedAnswer
@@ -982,6 +983,19 @@ sendingAnswer model n =
         Dict.get (noteKey n) model.sent |> Maybe.map (Tuple.pair n.createdAtRaw)
     else
         Nothing
+
+
+-- An answer that is only on this page so far: a choice or text, even for a
+-- revision since replaced, or one on its way.
+unsentAnswer : Model -> Note -> Bool
+unsentAnswer model n =
+    let
+        held key value =
+            String.startsWith ("n:" ++ n.id ++ "@" ++ n.createdAtRaw ++ ":") key
+                && not (Dict.member key model.sent) && String.trim value /= ""
+    in
+    Set.member (noteKey n) model.sending
+        || List.any (Dict.filter held >> Dict.isEmpty >> not) [ model.picks, model.drafts ]
 
 
 showingAnswer : Model -> Note -> Bool

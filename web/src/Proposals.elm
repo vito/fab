@@ -1,4 +1,4 @@
-module Proposals exposing (Model, Msg(..), Starts, detail, document, init, invalidate, navigator, reconcile, resume, canSubmit, target, uncertain, update)
+module Proposals exposing (Model, Msg(..), Starts, detail, document, held, init, invalidate, navigator, reconcile, resume, canSubmit, target, uncertain, update)
 
 import Api exposing (Note, Operation(..), Proposal, revisesText)
 import Delete
@@ -91,6 +91,12 @@ type Msg
 uncertain : Model -> Bool
 uncertain m =
     List.any (Tuple.second >> (==) Unconfirmed) (Dict.values m.starts)
+
+
+-- Settled or not, these still have something to finish here.
+held : Model -> List Int
+held m =
+    Dict.keys m.edits ++ Dict.keys (Dict.filter (\_ ( _, status ) -> status /= Started) m.starts)
 
 
 -- Only a GET fenced after the lost reply can unlock the draft. A send

@@ -20,7 +20,7 @@ test('keyboard focus cannot transfer to another proposal on live revision', asyn
   }
   // Only the transcript is synthetic. The original call loses its current
   // anchor when the chief replaces its draft; the other call stays put.
-  await page.route('**' + path, async route => {
+  await page.route('**' + path + '*', async route => {
     const response = await route.fetch();
     const detail = await response.json();
     detail.messages.push({role:'ASSISTANT', blocks:initial.map(({version}, i) => ({

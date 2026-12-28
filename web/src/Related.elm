@@ -1,4 +1,4 @@
-module Related exposing (Index, actionLink, index, inline, protect, view)
+module Related exposing (Earlier(..), Index, actionLink, index, inline, protect, view)
 
 import Api exposing (Related)
 import Dict exposing (Dict)
@@ -144,8 +144,15 @@ group links =
         |> List.sortBy (\obj -> -obj.primary.turn)
 
 
-view : String -> msg -> Bool -> List Related -> Html msg
-view thread opened editing links =
+-- Links from turns that aren't shown arrive once the panel is open.
+type Earlier
+    = Complete
+    | Loading
+    | Failed String
+
+
+view : String -> msg -> Bool -> Earlier -> List Related -> Html msg
+view thread opened editing earlier links =
     let
         ( inspected, rest ) =
             List.partition (\obj -> obj.primary.relation == "Inspected") (group links)
@@ -190,12 +197,31 @@ view thread opened editing links =
         referenced =
             List.length mentioned + List.length inspected
 
+        -- Don't count what we know is only a part.
         labelText =
-            "Related"
-                ++ (if count == 0 then "" else " · " ++ String.fromInt count ++ (if count == 1 then " outcome" else " outcomes"))
-                ++ (if referenced == 0 then "" else " · " ++ String.fromInt referenced ++ " referenced")
+            if earlier /= Complete then
+                "Related"
+
+            else
+                "Related"
+                    ++ (if count == 0 then "" else " · " ++ String.fromInt count ++ (if count == 1 then " outcome" else " outcomes"))
+                    ++ (if referenced == 0 then "" else " · " ++ String.fromInt referenced ++ " referenced")
+
+        progress =
+            case earlier of
+                Complete ->
+                    Ui.none
+
+                Loading ->
+                    div [ class "muted" ] [ text "Loading earlier turns…" ]
+
+                Failed message ->
+                    div [ class "row" ]
+                        [ span [ class "chat-warning", attribute "role" "alert" ] [ text ("Can’t load earlier turns: " ++ message) ]
+                        , Ui.btn "" [ Html.Events.onClick opened ] [ text "Try again" ]
+                        ]
     in
-    if List.isEmpty links then
+    if List.isEmpty links && earlier == Complete then
         Ui.none
 
     else
@@ -204,5 +230,5 @@ view thread opened editing links =
             , Html.Events.on "toggle" (D.at [ "target", "open" ] D.bool |> D.andThen (\open -> if open then D.succeed opened else D.fail "closed"))
             ]
             [ Html.summary [] [ text labelText ]
-            , div [] (List.map item outcomes ++ [ section "Mentions" mentioned, section "Inspections" inspected ])
+            , div [] (List.map item outcomes ++ [ section "Mentions" mentioned, section "Inspections" inspected, progress ])
             ]
