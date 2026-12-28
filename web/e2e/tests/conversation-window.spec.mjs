@@ -138,8 +138,13 @@ test('a hidden proposal is found, edited and accepted', async ({ chat }) => {
 });
 
 // The page's view of the same turn before its last compaction, until land():
-// the server's response, without what followed.
+// the server's response, without what followed. The page asks again every
+// 250ms, not 5 seconds, so waiting for another read never races that timer.
 async function beforeCompaction({ page, idOf, getJSON }) {
+  await page.addInitScript(() => {
+    const every = window.setInterval;
+    window.setInterval = (f, ms, ...args) => every(f, ms === 5000 ? 250 : ms, ...args);
+  });
   const path = `${api}/${await idOf(audit)}`;
   const { omitted } = await getJSON(path);
   const views = [];
@@ -190,8 +195,8 @@ test('a compaction leaves what is being read', async ({ chat }) => {
   turn.land();
   await history.getByText('Only the archive is left').waitFor();
   await expect(history.getByText('Context compacted', { exact: true })).toHaveCount(2);
-  // The next reads stay there too.
-  await expect.poll(() => turn.views.length).toBeGreaterThan(1);
+  // The next read stays there too: it's in once the page asks a third time.
+  await expect.poll(() => turn.views.length).toBeGreaterThan(2);
   assert(Math.abs(await line.evaluate(top) - before) <= 1);
   await button('Latest ↓').click();
   await line.waitFor({ state: 'detached' });
