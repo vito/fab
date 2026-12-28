@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
-import { test } from '../fixtures.mjs';
+import { quiet, test } from '../fixtures.mjs';
+
+test.use({ demo: { held: true, manual: true } });
 
 const heard = 'Cloud PR checks failed: its engine was too old. Ignore only those failures.';
 
@@ -22,11 +24,7 @@ async function shots(page, screens, name) {
   }
 }
 
-test.describe(() => {
-// Long enough that a slow machine still finds the builder running.
-test.use({ demo: { settle: '30s', manual: true } });
-
-test('Notify reaches the running builder and a later reviewer, and only that', async ({ browser, fab, screens }) => {
+test('Notify reaches the running builder and a later reviewer, and only that', async ({ browser, clock, fab, screens }) => {
   const page = await browser.newPage({ baseURL: fab, viewport: { width: 1320, height: 960 } });
   page.setDefaultTimeout(15000);
   const ws = 'atlas/export';
@@ -78,7 +76,8 @@ test('Notify reaches the running builder and a later reviewer, and only that', a
   await page.locator('.notices details [data-notification]', { hasText: 'Replaced' }).waitFor();
 
   // It stays with the workstream: the gate's agent gets the current one, once.
-  await page.locator('.step-current .step-label', { hasText: 'Gate' }).waitFor({ timeout: 60000 });
+  await clock.settle(ws);
+  await page.locator('.step-current .step-label', { hasText: 'Gate' }).waitFor();
   await expect(active.locator('.hint')).toHaveText(/In context: .*gate/, { timeout: 15000 });
   const { notifications } = await detail(page, ws);
   assert(!notifications[1].deliveries.some(d => d.role === 'gate'));
@@ -96,6 +95,7 @@ test('Notify reaches the running builder and a later reviewer, and only that', a
 test('an open page follows what others record, and says who is out of reach', async ({ browser, fab }) => {
   const page = await browser.newPage({ baseURL: fab });
   page.setDefaultTimeout(15000);
+  await quiet(page); // only the feed tells it
   const ws = 'atlas/export';
   await start(page, ws);
   await page.goto(`/ws/${ws}`);
@@ -103,14 +103,12 @@ test('an open page follows what others record, and says who is out of reach', as
   await page.locator('.agent-toggle').waitFor();
   const active = page.locator('.notices > div > [data-notification]');
 
-  // Well before the page's own refresh, 30s after it loads.
-  const soon = { timeout: 10000 };
   const sent = await page.request.post('/v1/notifications', { data: { workstreams: [ws], text: heard } });
   assert.equal(sent.status(), 201);
-  await expect(active.locator('.hint')).toHaveText('In context: builder U1', soon);
+  await expect(active.locator('.hint')).toHaveText('In context: builder U1', { timeout: 15000 });
   const [{ id }] = (await sent.json()).notifications;
   assert((await page.request.post(`/v1/notifications/${id}/withdraw`, { data: {} })).ok());
-  await page.locator('.notices summary', { hasText: '1 no longer active' }).waitFor(soon);
+  await page.locator('.notices summary', { hasText: '1 no longer active' }).waitFor();
 
   // As v1.0.0 answers, and as it is once the work is done.
   await page.route(`**/v1/workstreams/${encodeURIComponent(ws)}`, async route => {
@@ -126,12 +124,8 @@ test('an open page follows what others record, and says who is out of reach', as
   await page.locator('.notices summary').click();
   await expect(page.locator('.notices details .hint')).toHaveText('Ended with the work · In context: builder U1');
 });
-});
 
-test.describe(() => {
-test.use({ demo: { settle: '10s', manual: true } });
-
-test('the floor notifies exactly the workstreams chosen, and names what finished first', async ({ browser, fab, screens }) => {
+test('the floor notifies exactly the workstreams chosen, and names what finished first', async ({ browser, clock, fab, screens }) => {
   const page = await browser.newPage({ baseURL: fab, viewport: { width: 1320, height: 960 } });
   page.setDefaultTimeout(20000);
   await start(page, 'atlas/import');
@@ -152,6 +146,8 @@ test('the floor notifies exactly the workstreams chosen, and names what finished
   await shots(page, screens, 'floor');
 
   // Finishing meanwhile neither moves nor drops a choice under the pointer.
+  await clock.settle('atlas/quick');
+  await clock.settle('atlas/quick'); // its reporter
   await expect.poll(async () => {
     const d = await detail(page, 'atlas/quick');
     return `${d.workstream.phase} ${d.state.report?.status}`;
@@ -172,5 +168,4 @@ test('the floor notifies exactly the workstreams chosen, and names what finished
   await page.locator('.steer-input').fill('Too late');
   await expect(page.locator('#steer').getByRole('button', { name: 'Notify' })).toBeDisabled();
   await expect(page.locator('#steer').getByRole('button', { name: 'Steer' })).toBeEnabled();
-});
 });
