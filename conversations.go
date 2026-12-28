@@ -141,10 +141,21 @@ func textMessage(role, text string) AgentMessage {
 
 type threadDetail struct {
 	Conversation threadSummary    `json:"conversation"`
+	Omitted      omittedCounts    `json:"omitted"`
 	Messages     []AgentMessage   `json:"messages"`
-	Proposals    []proposal       `json:"proposals"`
+	Proposals    []threadProposal `json:"proposals"`
 	Related      []discussionLink `json:"related"`
 	Error        string           `json:"error,omitempty"`
+
+	openers []int // the row each turn starts at
+}
+
+// Slot is a proposal's position among all the conversation's, so it stays
+// the same whichever of them are returned.
+type threadProposal struct {
+	proposal
+	Slot    int  `json:"slot"`
+	Earlier bool `json:"earlier,omitempty"` // drafted before the messages returned
 }
 
 func (t thread) detail() threadDetail {
@@ -182,6 +193,7 @@ func (t thread) project(paths formerPaths, objects map[string]discussionLink, ps
 		input := textMessage("USER", x.Input)
 		input.Images = x.Images
 		input.TurnState = x.State
+		d.openers = append(d.openers, len(d.Messages))
 		d.Messages = append(d.Messages, input)
 		pending := x.outstanding()
 		for _, msg := range x.Output {

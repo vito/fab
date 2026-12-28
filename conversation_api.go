@@ -1,6 +1,7 @@
 package fab
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -111,26 +112,55 @@ func (s *server) conversationPrompts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, cards)
 }
 
-func (s *server) writeThread(w http.ResponseWriter, r *http.Request, status int, t thread) {
-	ps, err := s.st.proposals(r.Context(), t.latest().ID)
+// conversationRelated lists every turn's links. A conversation's detail has
+// only those of the turns it returns.
+func (s *server) conversationRelated(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !s.r.ownsThread(id) {
+		storeError(w, ErrNotFound)
+		return
+	}
+	t, err := s.st.thread(r.Context(), id)
 	if err != nil {
 		storeError(w, err)
 		return
 	}
+	d, err := s.st.fullThread(r.Context(), t)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"related": d.Related})
+}
+
+func (s *Store) fullThread(ctx context.Context, t thread) (*threadDetail, error) {
+	ps, err := s.proposals(ctx, t.latest().ID)
+	if err != nil {
+		return nil, err
+	}
+	d, err := s.discussion(ctx, t, ps)
+	if err != nil {
+		return nil, err
+	}
+	d.Proposals = make([]threadProposal, len(ps))
 	for i, p := range ps {
-		ps[i].StartCandidate = p.startCandidate()
-	}
-	d, err := s.st.discussion(r.Context(), t, ps)
-	if err != nil {
-		storeError(w, err)
-		return
-	}
-	d.Proposals = ps
-	for _, p := range ps {
+		p.StartCandidate = p.startCandidate()
+		d.Proposals[i] = threadProposal{proposal: p, Slot: i}
 		if p.State == "pending" {
 			d.Conversation.Pending++
 		}
 	}
+	return d, nil
+}
+
+// Every response with a conversation's detail starts where its request asks.
+func (s *server) writeThread(w http.ResponseWriter, r *http.Request, status int, t thread) {
+	d, err := s.st.fullThread(r.Context(), t)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	d.window(parseThreadView(r.URL.Query()))
 	writeJSON(w, status, d)
 }
 

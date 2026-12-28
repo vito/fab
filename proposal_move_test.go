@@ -94,13 +94,13 @@ func TestMoveDraftTree(t *testing.T) {
 		call(t, srv, "POST", path+"/accept", proposalRequest{Version: p.Version, Note: NoteInput{ID: p.Note.ID}}, status, nil)
 	}
 	accept(mid[0], 409) // same path, stale evidence
-	accept(ps[1], 400)
-	accept(ps[2], 400)
+	accept(ps[1].proposal, 400)
+	accept(ps[2].proposal, 400)
 	if x, err := s.NoteIndex(ctx); err != nil || len(x.Notes) != 1 || len(x.WS) != 0 || x.Notes[prior.ID].Rev != prior.Rev {
 		t.Fatal(x, err)
 	}
 	for _, p := range ps[:4] {
-		accept(p, 200)
+		accept(p.proposal, 200)
 	}
 	x, err := s.NoteIndex(ctx)
 	if err != nil || len(x.WS) != 0 || len(x.Notes) != 5 || !x.Blocked(to) || !x.Blocked("atlas/ship") || !slices.Equal(x.Notes[move.To].Images, images) {
