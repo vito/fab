@@ -382,6 +382,7 @@ type WorkstreamSummary struct {
 	HasGateWork   bool              `json:"hasGateWork"`
 	Gates         []GateSummary     `json:"gates"`
 	Publication   string            `json:"publication,omitempty"`
+	Stack         string            `json:"stack,omitempty"` // state.stack, verbatim
 	// Blocked: its TASK note is held up (derived: an open blocking
 	// question in its scope, or an unresolved blockedBy); BlockedOn says
 	// by what.
@@ -441,6 +442,7 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 			GateWork    *struct{}         `json:"gateWork"`
 			Gates       []GateSummary     `json:"gates"`
 			Publication string            `json:"publication"`
+			Stack       string            `json:"stack"`
 		}
 		json.Unmarshal(states[ws.ID], &st)
 		if st.Gates == nil {
@@ -453,7 +455,7 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 			st.Round = json.RawMessage("{}")
 		}
 		out[i] = WorkstreamSummary{Workstream: ws, Agents: []AgentRow{}, PRs: st.PRs, Round: st.Round,
-			HasGateWork: st.GateWork != nil, Gates: st.Gates, Publication: st.Publication,
+			HasGateWork: st.GateWork != nil, Gates: st.Gates, Publication: st.Publication, Stack: st.Stack,
 			Blocked: x.Blocked(ws.ID), BlockedOn: x.Blockers(ws.ID), ScopeLinks: scopeLinks[ws.ID]}
 		for _, a := range agents {
 			if a.WS == ws.ID {

@@ -571,6 +571,7 @@ type alias Summary =
     , round : Rounds
     , verdicts : Dict Int String
     , publication : String
+    , stack : String
     , blocked : Bool
     , blockedOn : List String
     , scopeLinks : List ScopeLink
@@ -588,6 +589,7 @@ summary =
         |> andMap rounds
         |> andMap (opt "gates" (D.list (D.map2 Tuple.pair (int "round") (str "verdict"))) [] |> D.map Dict.fromList)
         |> andMap (str "publication")
+        |> andMap (str "stack")
         |> andMap (bool "blocked")
         |> andMap (strs "blockedOn")
         |> andMap (opt "scopeLinks" (D.list scopeLink) [])

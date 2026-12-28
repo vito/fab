@@ -1419,6 +1419,11 @@ workDetail shared w =
 
                       else
                         Ui.none
+                    , if openDelivery && List.member w.stack [ "unsupported", "unlinked" ] then
+                        Ui.pill Orange [ title "These pull requests build on each other without a GitHub stack. Open the workstream before merging." ] [ Ui.icon Icon.triangleAlert, text "Not stacked" ]
+
+                      else
+                        Ui.none
                     , case running of
                         [] ->
                             Ui.none

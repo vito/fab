@@ -839,7 +839,13 @@ type alias State =
     , resultEvidence : List String
     , publication : String
     , failedAt : String
+    , unstacked : Maybe Unstacked
     }
+
+
+{-| Pull requests that belong in one stack, bottom first, but aren't linked. -}
+type alias Unstacked =
+    { status : String, chain : List Int, base : String, why : String }
 
 
 stateOf : D.Value -> State
@@ -877,6 +883,21 @@ stateOf v =
                 (D.oneOf [ D.at [ "review", "findings" ] (D.list (str "section")), D.succeed [] ] |> D.map (List.filter ((==) "IMPORTANT") >> List.length))
 
         dec =
+            D.map2 (<|) delivered unstacked
+
+        -- While Needs you still asks about the link, it says the same.
+        unstacked =
+            str "stack"
+                |> D.andThen
+                    (\stack ->
+                        if List.member stack [ "unsupported", "unlinked" ] then
+                            D.maybe (D.field "stackLink" (D.map3 (Unstacked stack) (listOf "chain" D.int) (str "base") (str "why")))
+
+                        else
+                            D.succeed Nothing
+                    )
+
+        delivered =
             D.map8 State
                 (listOf "prs" pullDec |> D.map (List.filter (\pr -> pr.number > 0)))
                 Api.rounds
@@ -887,7 +908,7 @@ stateOf v =
                 (str "publication")
                 (D.oneOf [ D.field "failure" (str "phase"), D.succeed "" ])
     in
-    D.decodeValue dec v |> Result.withDefault { prs = [], round = { build = 0, gate = 0, hasGateWork = False }, gates = [], answers = [], report = "", resultEvidence = [], publication = "", failedAt = "" }
+    D.decodeValue dec v |> Result.withDefault { prs = [], round = { build = 0, gate = 0, hasGateWork = False }, gates = [], answers = [], report = "", resultEvidence = [], publication = "", failedAt = "", unstacked = Nothing }
 
 
 
@@ -2386,11 +2407,42 @@ delivery d st =
 
         rows =
             List.map pullRow (List.filter (\pr -> pr.number > 0) other)
+
+        unstacked =
+            if d.ws.phase == "deliver" then
+                st.unstacked
+
+            else
+                Nothing
     in
-    Ui.when (rows /= [])
+    Ui.when (rows /= [] || unstacked /= Nothing)
         (Ui.section { icon = Icon.gitPullRequest, title = if cited == [] then "Delivery" else "Other pull requests", count = Nothing, aside = [] }
-            [ Ui.when (List.member d.ws.phase [ "build", "gate" ] && List.member "gate" d.ws.stages) (Ui.pill Orange [] [ text "Review pending" ]), div [ class "list" ] rows ]
+            [ Ui.when (List.member d.ws.phase [ "build", "gate" ] && List.member "gate" d.ws.stages) (Ui.pill Orange [] [ text "Review pending" ])
+            , Maybe.map unstackedNotice unstacked |> Maybe.withDefault Ui.none
+            , div [ class "list" ] rows
+            ]
         )
+
+
+unstackedNotice : Unstacked -> Html msg
+unstackedNotice link =
+    div [ class "banner banner-warn unstacked" ]
+        [ Ui.icon Icon.triangleAlert
+        , div []
+            [ b [] [ text "Not a GitHub stack" ]
+            , p [] [ text (String.join " → " (List.map (\n -> "#" ++ String.fromInt n) link.chain) ++ " on "), Ui.mono link.base ]
+            , p []
+                [ text
+                    (if link.status == "unsupported" then
+                        "This repository has no GitHub stacks."
+
+                     else
+                        link.why
+                    )
+                ]
+            , p [] [ text "Merge from the bottom, and check each target first: commits merged into a branch that already merged stay there." ]
+            ]
+        ]
 
 
 pullRow : Api.Pull -> Html msg

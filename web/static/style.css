@@ -603,6 +603,10 @@ textarea.secret { -webkit-text-security: disc; text-security: disc; }
 .empty > .icon { font-size: 22px; }
 .banner { display: flex; gap: 10px; align-items: flex-start; padding: 11px 14px; border-radius: var(--radius); font-size: 13px; }
 .banner > .icon { font-size: 16px; margin-top: 1px; }
+.banner-warn { background: color-mix(in srgb, var(--orange) 8%, transparent); border: 1px solid color-mix(in srgb, var(--orange) 30%, transparent); }
+.banner-warn > .icon { color: var(--orange); flex: none; }
+.banner-warn > div { min-width: 0; overflow-wrap: anywhere; }
+.banner-warn p { margin: 4px 0 0; }
 .banner-error { color: var(--red); background: color-mix(in srgb, var(--red) 10%, transparent); border: 1px solid color-mix(in srgb, var(--red) 25%, transparent); }
 
 .chip, a.chip {
