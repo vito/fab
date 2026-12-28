@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -60,6 +61,34 @@ func (s *server) conversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeThread(w, r, http.StatusOK, t)
+}
+
+// turnSeed serves Factory.chief the dialogue to seed a turn with. Unlike the
+// thread's detail it has reasoning signatures and what a compaction kept, so
+// the chief's own tools can't read it.
+func (s *server) turnSeed(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if r.Header.Get("X-Fab-Persistent") != "" || r.Header.Get("X-Fab-Client") == "chief" || !s.r.ownsThread(id) {
+		storeError(w, ErrNotFound)
+		return
+	}
+	number, err := strconv.Atoi(r.PathValue("turn"))
+	if err != nil {
+		httpError(w, http.StatusBadRequest, errors.New("turn must be a number"))
+		return
+	}
+	t, err := s.st.thread(r.Context(), id)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	seed, err := t.seed(number)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	privateHeaders(w)
+	writeJSON(w, http.StatusOK, seed)
 }
 
 // conversationPrompts serves the owner's UI the live prompts of the latest

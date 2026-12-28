@@ -31,6 +31,7 @@ func TestRecordedChief(t *testing.T) {
 	t.Run("interrupt", func(t *testing.T) { runRecordedChief(t, true) })
 	t.Run("replay", func(t *testing.T) { runRecordedChief(t, false) })
 	t.Run("route", testChiefRoute)
+	t.Run("seed", testChiefSeed)
 }
 
 // Seed real chiefs, but never start one: the routes are to hosted models.
@@ -66,7 +67,7 @@ func testChiefRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	api := httptest.NewServer(http.NotFoundHandler())
+	api := httptest.NewServer(Handler(st, &Runner{Store: st}))
 	defer api.Close()
 	sessions := &configuredSessions{t: t}
 	f := &EngineFactory{Sessions: sessions, FabPort: api.Listener.Addr().(*net.TCPAddr).Port, FabHost: "127.0.0.1"}
@@ -146,7 +147,7 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 	var calls atomic.Int32
 	started, release := make(chan struct{}), make(chan struct{})
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/v1/images/") || r.URL.Path == "/v1/brief" || strings.HasSuffix(r.URL.Path, "/proposals") || strings.HasSuffix(r.URL.Path, "/proposals/withdraw") || strings.HasSuffix(r.URL.Path, "/proposals/move") {
+		if strings.HasPrefix(r.URL.Path, "/v1/images/") || strings.HasSuffix(r.URL.Path, "/seed") || r.URL.Path == "/v1/brief" || strings.HasSuffix(r.URL.Path, "/proposals") || strings.HasSuffix(r.URL.Path, "/proposals/withdraw") || strings.HasSuffix(r.URL.Path, "/proposals/move") {
 			st := drafts.Load()
 			Handler(st, &Runner{Store: st}).ServeHTTP(w, r)
 			return
