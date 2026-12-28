@@ -434,7 +434,7 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 				note("pull requests " + strings.Join(opened, ", ") + " are ready: waiting on you to merge")
 				if len(layers()) > 1 {
 					s.Stack = "linked"
-					note("linked the pull requests as a stack (gh stack link)")
+					note("linked the pull requests as a GitHub stack")
 				}
 			}
 			// A delivered round without a final report gets one (the first

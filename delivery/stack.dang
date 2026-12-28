@@ -20,7 +20,7 @@ type Stack {
 # - linked: GitHub lists exactly this chain, on its base, in stack `number`.
 # - unsupported: the repository has no Stacks API.
 # - unlinked: it isn't linked, and `why` needs the owner.
-# - changed: a PR is no longer as the caller read it. Nothing was written.
+# - changed: a PR is no longer as the caller read it, and nothing was linked.
 # - unread: GitHub couldn't be read, or didn't confirm a write. Look again.
 type Link {
   status: String!
@@ -87,27 +87,23 @@ let stacksScript = '''
   fi
 '''
 
-# What gh-stack says when trying again can't help.
-let refusal: Regexp! = `(?i)cannot (create|update|add to) stack|cannot be added to a stack|belongs? to .*stack|HTTP 4(0[0-7]|09|1[0-9]|2[0-8])`
+# Client errors, which trying again can't help. Not timeouts or throttling.
+let refusal: Regexp! = `HTTP 4(0[0-7]|09|1[0-9]|2[0-8]|[3-9][0-9])`
 
-# With STACK, add URLS to the top of that stack: it leaves the PRs already
-# there alone. Otherwise create one of URLS on BASE. Both name every PR, and
-# the chain was just read, so gh has no base to correct.
+# Create a stack of these PRs, or add them to the top of one. Not `gh stack
+# link`: that first retargets any PR whose base it finds wrong, and one can
+# merge or move after our read. These endpoints only link. GitHub documents
+# that they reject PRs whose branches don't form a chain.
 let linkScript: String! = '''
-  GH_TOKEN=$(printf '%s' "$GH_TOKEN" | tr -d '[:space:]')
-  export GH_TOKEN
-  export GH_REPO="$REPO"
-  cd "$(mktemp -d)"
-  gh extension install github/gh-stack >/dev/null 2>&1 || true
-  if [ -n "$STACK" ]; then set -- "$STACK"; else set -- --base "$BASE"; fi
-  set +e
-  out=$(gh stack link "$@" $URLS 2>&1)
-  code=$?
-  if [ "$code" -eq 0 ]; then
-    echo linked
-  elif [ "$code" -eq 9 ]; then
-    echo unsupported
-  else
-    printf 'exit %s: %s\n' "$code" "$out" | tr '\n' ' ' | cut -c1-600
-  fi
+  gh api "repos/$REPO/$TARGET" --method POST --input /stack.json > /dev/null
 '''
+
+let linking(c: Container!, place: Link!, adding: [Remote!]!): Container! {
+  c.withEnvVariable("TARGET", if (place.status == "extend") { `stacks/${place.number!}/add` } else { "stacks" })
+    .withNewFile("/stack.json", JSON.encode({{pull_requests: adding.map { p => p.number! }}}))
+}
+
+let stillAsRead(c: Container!, prs: [Remote!]!): Boolean! {
+  let live = readChain(c, prs)
+  prs.all { p => live.any { x => x.number == p.number and x.state == "OPEN" and x.head == p.head and x.base == p.base } }
+}

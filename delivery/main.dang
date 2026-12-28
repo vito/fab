@@ -345,21 +345,28 @@ type Delivery {
       ""
     } rescue { err: Error! => err.message }
     if (refused != "") { return said("unlinked", `linking ${numbered(prs)} was not authorized: ${refused}`) }
-    let live = readChain(c, prs) rescue { err: Error! => return said("unread", err.message) }
-    if (!prs.all { p => live.any { x => x.number == p.number and x.state == "OPEN" and x.head == p.head and x.base == p.base } }) { return said("changed", "") }
-    let extending = place.status == "extend"
+    let ready = stillAsRead(c, prs) rescue { err: Error! => return said("unread", err.message) }
+    if (!ready) { return said("changed", "") }
     let present = before.flatMap { x => x.members.map { m => m.number } }
-    let adding = if (extending) { prs.filter { p => !present.contains(p.number!) } } else { prs }
-    let wrote = run(c.withEnvVariable("STACK", if (extending) { toString(place.number!) } else { "" })
-      .withEnvVariable("BASE", prs[0]!.base).withEnvVariable("URLS", adding.map { p => p.url! }.join(" ")), linkScript) rescue { err: Error! => err.message }
-    if (wrote == "unsupported") { return said("unsupported", "") }
-    # Only GitHub's own list proves the link, however the command ended.
-    let after = readStacks(c, prs) rescue { err: Error! => return said("unread", `linking ${numbered(prs)} is unconfirmed: ` + (if (wrote == "linked") { "" } else { wrote + "; " }) + err.message) }
+    let failed = {
+      run(linking(c, place, prs.filter { p => !present.contains(p.number!) }), linkScript)
+      ""
+    } rescue { err: Error! => err.message.trimPrefix("GitHub: ") }
+    # Only GitHub's own list proves the link, however the call ended.
+    let unconfirmed = `linking ${numbered(prs)} is unconfirmed: ` + (if (failed == "") { "" } else { failed + "; " })
+    let after = readStacks(c, prs) rescue { err: Error! => return said("unread", unconfirmed + err.message) }
     if (after == null) { return said("unsupported", "") }
     let result = placeIn(after, prs)
-    if (["linked", "unlinked"].contains(result.status)) { return JSON.encode(result) }
-    if (wrote.containsMatch(refusal)) { return said("unlinked", "GitHub refused to link " + numbered(prs) + ": " + wrote) }
-    said("unread", if (wrote == "linked") { `gh stack link succeeded, but GitHub does not list ${numbered(prs)} as a stack yet` } else { "gh stack link: " + wrote })
+    if (result.status == "linked") { return JSON.encode(result) }
+    # It failed on facts we no longer have, or someone else linked part of
+    # the chain first: start over from what is there now.
+    let same = stillAsRead(c, prs) rescue { err: Error! => return said("unread", unconfirmed + err.message) }
+    if (!same) { return said("changed", "") }
+    if (result.status == "unlinked") { return JSON.encode(result) }
+    if (JSON.encode(after) != JSON.encode(before)) { return said("unread", `GitHub's stacks changed while linking ${numbered(prs)}; looking again`) }
+    if (failed == "") { return said("unread", `GitHub accepted the link but does not list ${numbered(prs)} as a stack yet`) }
+    if (failed.containsMatch(refusal) and !failed.toLower.contains("rate limit")) { return said("unlinked", `GitHub refused to link ${numbered(prs)}: ${failed}`) }
+    said("unread", `linking ${numbered(prs)}: ${failed}`)
   }
 
   # Publication effects on the last PR of a chain, given with the PRs below
