@@ -88,6 +88,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("POST /v1/workstreams/{ws}/upgrade", s.needRunner(s.upgrade))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/preflight", s.needRunner(s.preflight))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/provenance", s.needRunner(s.provenance))
+	mux.HandleFunc("GET /v1/workstreams/{ws}/neighbors", s.needRunner(s.neighbors))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/attachments", s.callback(s.putAttachment))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/attachments", s.needRunner(s.getAttachment))
 	mux.HandleFunc("GET /v1/questions", s.needRunner(s.listQuestions))
@@ -750,6 +751,22 @@ func (s *server) provenance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, p)
+}
+
+// neighbors lists the pull requests other workstreams record from ?branch=,
+// for the factory: which to link and what a merge explains is its to say.
+func (s *server) neighbors(w http.ResponseWriter, r *http.Request) {
+	branch := r.URL.Query().Get("branch")
+	if branch == "" {
+		httpError(w, http.StatusBadRequest, errors.New("name the branch: ?branch="))
+		return
+	}
+	found, err := s.st.neighbors(r.Context(), r.PathValue("ws"), branch)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, append([]neighbor{}, found...))
 }
 
 // preflight asks the factory what a step on the workstream's state would

@@ -325,9 +325,8 @@ type BranchUpdate {
   sha: String!
 }
 
-# A pull request another workstream records in this repository. Its own
-# workstream's createdHere and assigned decide what linking may touch;
-# nothing here adopts it.
+# A pull request as a workstream records it. That workstream's createdHere
+# and assigned decide what linking may touch; nothing here adopts it.
 type Neighbor {
   ws: String!
   phase: String! = ""
@@ -556,8 +555,6 @@ type Event {
   delivery: Submissions = null
   # Snapshot from the runner, not part of the stored event.
   waitingOn: [String!]! = []
-  # In Deliver, other workstreams' PRs. A snapshot, as waitingOn is.
-  neighbors: [Neighbor!]! = []
   environments: Environments! = Environments()
   handle: String = null
   question: String = null
@@ -772,6 +769,11 @@ type Observed {
   read, one per layer it acted on, bottom first.
   """
   pulls: [Pull!]! = []
+  """
+  PRs below those, from any workstream, that may explain a changed target.
+  Evidence only: never tracked, reviewed or written to.
+  """
+  parents: [Pull!]! = []
   """
   What GitHub says about the stack these pull requests belong in, when the
   step looked.

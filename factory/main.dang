@@ -86,7 +86,9 @@ type Factory {
   let fabSvc: Service = null
   let writer: String! = ""
   let submitted: Submissions! = Submissions()
-  let neighbors: [Neighbor!]! = []
+  # What the checks' seams have fab answer. Null asks it.
+  let neighbors: String = null
+  let known(said: String): String { said ?? (if (fabSvc == null) { "[]" } else { null }) }
 
   """
   Seed one chief turn without starting it. Only the runner supplies the
@@ -212,10 +214,10 @@ type Factory {
   agent wait. Ticks do nothing. Save partial steers in state.pendingSteers
   until the last answer resumes the builder or starts a replacement.
 
-  In deliver the runner includes neighbors: the PRs other workstreams record
-  in the same repository, [{"ws", "phase", "stages", "pr": Pull}]. They say
-  which open PR a target branch belongs to and who may edit it; GitHub says
-  the rest. They are never adopted, retargeted, pushed or described here.
+  A PR's target can be the branch of a PR in any workstream. When that
+  matters (before linking a stack, or to explain a changed target) the step
+  asks fab which PRs others record on that one branch, and GitHub for the
+  rest. They are never adopted, retargeted, pushed or described here.
 
   provenance (optional; an old runner passes none, and anything missing or
   unreadable means no trace links): where the work ran, for the pull
@@ -276,9 +278,10 @@ type Factory {
   - tick in deliver: verify the whole reviewed chain once, then make one
     write a step, checking its PR and the heads below it. The target's own
     tip may move. First have GitHub list the chain as one native stack,
-    down through the PRs of other workstreams it targets, and read that
-    back; one that can't be linked asks ("unlinked"), naming the PRs, before
-    anything else is published. Update managed footers without changing human text. Mark
+    down through the PRs it targets in this or any workstream, and read that
+    back; one that can't be linked, or that targets the branch of a merged
+    or closed PR, asks ("unlinked"), naming the PRs, before anything else is
+    published. Update managed footers without changing human text. Mark
     eligible drafts ready on PASS or explicit override. Wait only for owned
     merges. A retarget because the PR below merged, or an adopted PR without
     a review -> gate. Another head or target -> failed, with a "changed"
@@ -338,7 +341,6 @@ type Factory {
     }
     self.writer = e.writer
     self.submitted = e.delivery ?? Submissions()
-    self.neighbors = e.neighbors
     let prov = provenanceOf(provenance)
     let canned = observed
     if (canned != null) {
@@ -379,7 +381,9 @@ type Factory {
       let changed: Observed = null
       if (!handoff and submitted.finish == null and (["builder", "kickback", "liveness"].contains(w) or beforeGate)) {
         let latest = readPulls(s)
-        if (["gate", "kickback"].contains(w) and changedPull(s, latest) != null) { changed = Observed(pulls: latest, changed: true) } else { s = refreshed(s, latest) }
+        let compares = ["gate", "kickback"].contains(w)
+        let parents = if (compares or s.workstream.phase == "intake") { observeMerges(s, latest, null) } else { [] }
+        if (compares and changedPull(s, latest, parents) != null) { changed = Observed(pulls: latest, parents: parents, changed: true) } else { s = refreshed(s, latest, parents) }
       }
       let observation = changed ?? observe(s, e, prov)
       if (handoff) { observeHandoff(s, observation) } else { observation }
@@ -518,13 +522,14 @@ type Factory {
   """
   Preview the operation-aware gate scope for the current state as JSON.
   With gh, on the PRs as they would be at launch; with repo, narrowed only
-  by commits that history still has.
+  by commits that history still has. neighbors as in deliverWith.
   """
-  gateScope(state: String!, gh: Container = null, repo: GitRepository = null): String! @cache(policy: FunctionCachePolicy.NEVER) {
+  gateScope(state: String!, gh: Container = null, repo: GitRepository = null, neighbors: String = null): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let s = decodeState(state)
+    self.neighbors = known(neighbors)
     if (gh != null and s.gateWork == null) {
       let latest = readPulls(s, gh)
-      let p = changedPull(s, latest)
+      let p = changedPull(s, latest, observeMerges(s, latest, gh))
       if (p != null) { raise `${p.branch} changed since Gate handoff` }
       s = withPulls(s, latest)
     }
@@ -557,22 +562,27 @@ type Factory {
   }
 
   let observeHandoff(s: State!, o: Observed!, gh: Container = null): Observed! {
-    if (o.builderState == "IDLE") { o.pulls = readPulls(s, gh) }
+    if (o.builderState == "IDLE") {
+      o.pulls = readPulls(s, gh)
+      o.parents = observeMerges(s, o.pulls, gh)
+    }
     o
   }
 
   # Settle an idle builder against a disposable gh fixture.
-  settleWith(state: String!, gh: Container!, handoff: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+  settleWith(state: String!, gh: Container!, handoff: String!, neighbors: String = null): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let s = decodeState(state)
+    self.neighbors = known(neighbors)
     let o = observeHandoff(s, Observed(builderState: "IDLE"), gh) rescue { err: Error! => Observed(error: plain(err.message)) }
     JSON.encode(building(Step(state: s), o, handoff: handoff))
   }
 
-  # Run a single publication checkpoint against a disposable gh fixture,
-  # with an event's neighbors.
-  deliverWith(state: String!, gh: Container!, provenance: String = null, neighbors: String! = "[]"): String! @cache(policy: FunctionCachePolicy.NEVER) {
+  # Run a single publication checkpoint against a disposable gh fixture.
+  # neighbors is every PR of the other workstreams, as fab records them.
+  # Without it, ask fab if there is one.
+  deliverWith(state: String!, gh: Container!, provenance: String = null, neighbors: String = null): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let s = decodeState(state)
-    self.neighbors = JSON.decode(neighbors)
+    self.neighbors = known(neighbors)
     let o = observeDeliver(s, provenanceOf(provenance), gh) rescue { err: Error! => Observed(error: plain(err.message)) }
     JSON.encode(delivering(Step(state: s), o))
   }
@@ -971,8 +981,8 @@ type Factory {
     {{state: s, problem}}
   }
 
-  let refreshed(s: State!, latest: [Pull!]!): State! {
-    let moved = if (s.workstream.phase == "intake") { changedPull(s, latest) } else { null }
+  let refreshed(s: State!, latest: [Pull!]!, parents: [Pull!]!): State! {
+    let moved = if (s.workstream.phase == "intake") { changedPull(s, latest, parents) } else { null }
     if (moved != null) { raise `${moved.branch} moved since intake. Steer to inspect the new head.` }
     withPulls(s, latest)
   }
@@ -982,6 +992,49 @@ type Factory {
     let tracked = s.prs.filter { p => !p.retired and p.state != "MERGED" and (!polling or isOwnedPull(p)) }
     if (tracked.isEmpty) { return [] }
     JSON.decode(github(s, gh).observe(JSON.encode(tracked)))
+  }
+
+  # The PRs recorded on a branch of `repo`, by this workstream or another,
+  # as GitHub has them now; not those in `except`.
+  let observeOn(s: State!, repo: String!, branch: String!, except: [Pull!]!, gh: Container): [Pull!]! {
+    let own = s.prs.map { p => Neighbor(ws: s.workstream.wsid, phase: s.workstream.phase, stages: s.workstream.stages, pr: p) }
+    let found = recordedOn(repo, branch, own + recordedElsewhere(s, branch), except)
+    if (found.isEmpty) { return [] }
+    JSON.decode(github(s, gh).observe(JSON.encode(found)))
+  }
+
+  # Asked at the moment it matters, so it includes a PR another build has
+  # just opened. A failure raises: it never means there are none.
+  let recordedElsewhere(s: State!, branch: String!): [Neighbor!]! {
+    let said = neighbors
+    if (said != null) { return JSON.decode(said) }
+    let f = fabSvc
+    if (f == null) { raise "cannot ask fab about other workstreams' pull requests without its tunnel" }
+    # What a branch name can hold and a query value can't.
+    let query = branch.replace("%", "%25").replace("&", "%26").replace("+", "%2B").replace("#", "%23").replace(";", "%3B")
+    let id = s.workstream.wsid.replace("/", "%2F")
+    JSON.decode(callback.request(fab: f, path: `/v1/workstreams/${id}/neighbors?branch=${query}`).contents)
+  }
+
+  # The PRs that may explain a changed target: from the old one down, as
+  # long as each branch ended in a merge. Reads nothing unless one changed.
+  let observeMerges(s: State!, live: [Pull!]!, gh: Container): [Pull!]! {
+    let found: [Pull!]! = []
+    live.each { p =>
+      formerTargets(s, p).each { from =>
+        let at = from
+        let left = 20
+        loop {
+          if (at == p.base or left == 0) { break }
+          found += observeOn(s, p.repo, at, withMerged(s, live) + found, gh)
+          let parent = mergedOn(at, p.repo, withMerged(s, live) + found)
+          if (parent == null) { break }
+          at = parent.base
+          left = left - 1
+        }
+      }
+    }
+    found
   }
 
   # Old commits narrow a review; they never permit or prevent one. If one
@@ -1002,16 +1055,41 @@ type Factory {
   # PR, and the heads below it. If those moved, read the chain again and
   # let the rules decide.
   let observeDeliver(s: State!, prov: Provenance!, gh: Container = null): Observed! {
-    let next = if (s.publishing) { publishNext(s, activeOpenPulls(s), prov, gh) } else { null }
+    let known = activeOpenPulls(s)
+    let next = if (s.publishing and publicationDrift(s, known) == null) { publishNext(s, known, prov, gh) } else { null }
     if (next != null) { return next }
     let live = readPulls(s, gh) rescue { err: Error! => return Observed(pollError: plain(err.message)) }
-    publishNext(s, live, prov, gh) ?? Observed(pollError: "the pull requests changed while fab was about to publish; nothing was written")
+    let parents = observeMerges(s, live, gh) rescue { err: Error! => return Observed(pollError: plain(err.message)) }
+    if (publicationDrift(s, live, parents) != null or live.any { p => p.state == "CLOSED" }) { return Observed(pulls: live, parents: parents) }
+    observeStack(s, live, gh) ?? publishNext(s, live, prov, gh) ?? Observed(pollError: "the pull requests changed while fab was about to publish; nothing was written")
+  }
+
+  # Settle how GitHub links the chain, on the inventory just read and before
+  # anything is published. Null if that needs nothing. The effects after it
+  # don't look again, unless the chain has to be read again.
+  let observeStack(s: State!, live: [Pull!]!, gh: Container): Observed {
+    let view = withPulls(s, live)
+    let open = orderedActivePulls(view)
+    if (s.stack != "" or s.publication == "No code changes" or s.mergedBefore != "" or s.synced >= s.round.gate or s.lastGate == null or open.isEmpty) { return null }
+    # Someone else's PRs, here only for review, are not ours to link.
+    let edits = open.any { p => p.createdHere } or runs(s, "build")
+    if (!edits or open.any { p => !p.createdHere and p.assigned != true }) { return null }
+    let below = observeBelow(s, open[0]!, gh) rescue { err: Error! => return Observed(pollError: plain(err.message)) }
+    let chain = below.prs + open
+    if (below.why == "" and chain.length == 1) { return null }
+    let link = StackLink(status: "unlinked", why: below.why)
+    if (below.why == "") { link = JSON.decode(github(s, gh).linkStack(JSON.encode(chain))) }
+    if (link.status == "changed") { return Observed(pollError: "the pull requests changed while fab was linking them; looking again") }
+    if (link.status == "unread") { return Observed(pollError: plain(link.why)) }
+    link.why = plain(link.why)
+    link.chain = chain.map { p => p.number! }
+    link.base = chain[0]!.base
+    Observed(pulls: live, stackLink: link, more: link.status != "unlinked")
   }
 
   # The next publication effect on this inventory, or none left. Null if
   # its PR, or one below it, is no longer as the inventory has it.
   let publishNext(s: State!, live: [Pull!]!, prov: Provenance!, gh: Container): Observed {
-    if (publicationDrift(s, live) != null or live.any { p => p.state == "CLOSED" }) { return Observed(pulls: live) }
     let view = withPulls(s, live)
     let open = orderedActivePulls(view)
     let gate = s.lastGate
@@ -1030,22 +1108,6 @@ type Factory {
     if (s.publication != "No code changes" and s.mergedBefore == "" and s.synced < s.round.gate and gate != null and !open.isEmpty) {
       let eligible = open.filter { p => publicationTarget(p) }
       let upTo(p: Pull!): String! { JSON.encode(open.takeWhile { x => x.number != p.number } + [p]) }
-      # Someone else's PRs, here only for review, are not ours to link.
-      let edits = open.any { p => p.createdHere } or runs(s, "build")
-      if (s.stack == "" and edits and open.all { p => p.createdHere or p.assigned == true }) {
-        let below = observeBelow(s, open[0]!, gh) rescue { err: Error! => return Observed(pollError: plain(err.message)) }
-        let chain = below.prs + open
-        if (below.why != "" or !below.prs.isEmpty or (chain.length > 1 and chain.any { p => p.createdHere })) {
-          let link = StackLink(status: "unlinked", why: below.why)
-          if (below.why == "") { link = JSON.decode(github(s, gh).linkStack(JSON.encode(chain))) }
-          if (link.status == "changed") { return null }
-          if (link.status == "unread") { return Observed(pollError: plain(link.why)) }
-          link.why = plain(link.why)
-          link.chain = chain.map { p => p.number! }
-          link.base = chain[0]!.base
-          return Observed(pulls: live, stackLink: link, more: link.status != "unlinked")
-        }
-      }
       let managed = eligible.find { p =>
         let previous = p.lastSyncedRound ?? 0
         p.descriptionPolicy == "managed" and previous < gate.round and (previous == 0 or p.lastSyncedHead != p.head or gate.branches.contains(p.branch))
@@ -1073,17 +1135,16 @@ type Factory {
     o
   }
 
-  # The open PRs of other workstreams under `at`, bottom first, following
-  # live targets down; `why` if that leads nowhere. A target no other
-  # workstream has a PR for is where the chain ends, whatever its name, so
-  # a PR on its own costs no reads.
+  # The open PRs under `at`, bottom first, following live targets down;
+  # `why` if that leads nowhere. A target nobody has recorded a PR for is
+  # where the chain ends, whatever its name.
   let observeBelow(s: State!, at: Pull!, gh: Container): {{prs: [Pull!]!, why: String!}}! {
     let below: [Pull!]! = []
     let why = ""
     loop {
-      let candidates = parentsOf(at, neighbors, below)
-      if (candidates.isEmpty) { break }
-      let live: [Pull!]! = JSON.decode(github(s, gh).observe(JSON.encode(candidates)))
+      if (at.onDefault) { break }
+      let live = observeOn(s, at.repo, at.base, [at] + below, gh)
+      if (live.isEmpty) { break }
       let open = live.filter { p => p.state == "OPEN" }
       if (open.length != 1) {
         let last = live.find { p => p.state == "MERGED" } ?? live[0]!

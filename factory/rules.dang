@@ -647,7 +647,7 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = [], handoff: String
   r.state.answers = mergeAnswers(r.state.answers, o.answers)
   if (!waitingOn.isEmpty) { return r.park(waitingOn) }
   if (reply == "") { return r.fail("build", "Missing handoff: complete the assignment and call submit, even when no edit was needed.") }
-  let moved = changedPull(r.state, o.pulls)
+  let moved = changedPull(r.state, o.pulls, o.parents)
   if (moved != null and moved.state == "MERGED") { return r.fail("build", missedMerge(r.state, moved)) }
   if (moved != null) {
     return r.fail("build", `PR snapshot changed: ${moved.branch} is now ${moved.state} at ${moved.head} against ${moved.base}. Inspect before submitting again.`)
@@ -730,7 +730,7 @@ let gating(d: Step!, o: Observed!): Step! {
   if (err != null) {
     return d.fail("gate", err)
   }
-  if (o.changed) { return changedInGate(d, o.pulls, "Review the current change") }
+  if (o.changed) { return changedInGate(d, o, "Review the current change") }
   # A Gate retry can discover the final merge, even at an owner-updated
   # head. Record it without inventing a review or advancing its baseline.
   if (completedStack(d.state)) {
@@ -809,10 +809,11 @@ let gating(d: Step!, o: Observed!): Step! {
 
 # The PRs aren't what was handed to Gate, found before a review or repair
 # started. Not a verdict, and nothing was launched.
-let changedInGate(d: Step!, live: [Pull!]!, action: String!): Step! {
+let changedInGate(d: Step!, o: Observed!, action: String!): Step! {
+  let live = o.pulls
   let closed = live.find { p => p.state == "CLOSED" }
   if (closed != null) { return d.fail("gate", `${pullLabel(closed)} (${closed.branch}) closed without merging. Reopen it on GitHub before Retry, or steer.`) }
-  let first = changedPull(d.state, live)!
+  let first = changedPull(d.state, live, o.parents)!
   if (first.state == "MERGED") { return d.fail("gate", missedMerge(d.state, first)) }
   # Accepting takes on every PR as it is now, so name each change.
   let changes = live.flatMap { p =>
@@ -897,7 +898,7 @@ let kickBack(d: Step!, o: Observed!, reason: String!): Step! {
     }
     return d.fail("gate", err)
   }
-  if (o.changed) { return changedInGate(d, o.pulls, "Repair the current change") }
+  if (o.changed) { return changedInGate(d, o, "Repair the current change") }
   let r = d
   let preempted = repairPreempted(r.state)
   r.state.pendingKickback = false
@@ -932,14 +933,18 @@ let delivering(d: Step!, o: Observed!, prov: Provenance! = Provenance()): Step! 
     return d.note(o.pollError!)
   }
   d.state.pollErrors = 0
-  let drift = publicationDrift(d.state, o.pulls)
+  let drift = publicationDrift(d.state, o.pulls, o.parents)
   if (drift != null and drift.next == "fail") { return d.fail("deliver", drift.why) }
   let view = withPulls(d.state, o.pulls)
-  if (view.prs.any { p => !p.retired and p.state == "CLOSED" and (isOwnedPull(p) or view.synced < view.round.gate) }) {
+  let closed = view.prs.filter { p => !p.retired and p.state == "CLOSED" and (isOwnedPull(p) or view.synced < view.round.gate) }
+  if (!closed.isEmpty) {
     # Until verification succeeds the skipped handoff's inventory is its
     # snapshot. A temporary close must not remove a layer from Retry.
     if (d.state.synced >= 0) { d.state = view }
-    return d.ask("pr-closed", "A tracked PR closed without merging. Reopen on GitHub and retry, steer, or abandon.", ["Retry", "Abandon"], "Retry", true)
+    let named = closed.map { p => `${pullLabel(p)} (${p.branch})` }.join(", ")
+    let stranded = activeOpenPulls(view).filter { p => closed.any { c => c.branch == p.base and c.headRepo.toLower == p.repo.toLower } }
+    let above = stranded.map { p => ` ${pullLabel(p)} still targets ${p.base}.` }.join("")
+    return d.ask("pr-closed", `${named} closed without merging.${above} Reopen on GitHub and retry, steer, or abandon.`, ["Retry", "Abandon"], "Retry", true)
   }
   # After the closed question: reviewing without that PR is not what this
   # one would say it accepts.
@@ -986,14 +991,14 @@ let askUnlinked(d: Step!, link: StackLink!): Step! {
   )
 }
 
-# The PR below a layer whose dependency only its description can show:
-# another workstream's under the bottom layer, or the layer below.
+# The open PR directly below a layer, in whichever workstream, when only the
+# description can show that. A merged, closed or ambiguous parent is not in
+# the chain: that is for the owner's notice, not the PR.
 let dependsOn(s: State!, layer: Layer!): Int {
   if (s.stack != "unsupported" and s.stack != "unlinked") { return null }
   let chain = s.stackLink.chain ?? []
   let i = chain.indexOf(layer.number ?? 0) ?? 0
-  if (i > 0) { return chain[i - 1] }
-  if (layer.layer > 1) { s.lastGate.snapshot[layer.layer - 2].number } else { null }
+  if (i > 0) { chain[i - 1] } else { null }
 }
 
 # A reporter spawned by this step: recorded, and waited on. One that could

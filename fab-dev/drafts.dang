@@ -18,8 +18,7 @@ let githubFixture: String! = '''
     'api repos/vito/fab/pulls/43') cat upper ;;
     'api repos/vito/fab/git/matching-refs/heads/top')
       jq --arg head "$(cat top-ref)" '[{ref:"refs/heads/top",object:{sha:$head}}]' upper ;;
-    'extension install') : ;;
-    'stack link') echo link >> writes ;;
+    'api repos/vito/fab/stacks') jq -e '.pull_requests == [42,43]' "$6" >/dev/null; echo link >> writes ;;
     'api repos/vito/fab/stacks?pull_request='*)
       if grep -q '^link$' writes; then
         jq -s '[{number:9,open:true,base:{ref:"main"},pull_requests:map({number,merged_at:null,head:{ref:.branch}})}]' pr upper
@@ -367,7 +366,10 @@ let checkDrafts(source: Workspace!): Void {
   let updated = nextState(stepOf(f, adoptedStack, change, submittedPR("changed upper", "u2")))
   assert(message: f.gateScope(updated)) { f.gateScope(updated).contains(`"mode":"full"`) }
   let approved = nextState(stepOf(f, updated, ev("tick"), gateSaid("u2", "PASS")))
-  let promoted = nextState(f.deliverWith(nextState(f.deliverWith(approved, remote)), remote))
+  # Adopted PRs are linked like created ones.
+  let joined = nextState(f.deliverWith(approved, remote))
+  assert { inspect("tail -1 writes") == "link" }
+  let promoted = nextState(f.deliverWith(nextState(f.deliverWith(joined, remote)), remote))
   assert { inspect("tail -2 writes") == "ready 42\nready 43" and parsed(f.deliverWith(promoted, remote)).state.synced == 1 }
   inspect(`for p in pr upper; do jq '.draft=true' "$p" > next; mv next "$p"; done`)
   let second = nextState(stepOf(f, back, receiptEvent("push", upper, repaired, "u2"), submittedPR("fixed", "u2")))

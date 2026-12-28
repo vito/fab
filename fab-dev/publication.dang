@@ -9,8 +9,9 @@
 # blind-<event> also hides the readback, as if GitHub went away.
 #
 # stacks holds the native stacks ([{number, base, prs}]), read as the Stacks
-# API shows them. stacks-404 is a repository without any; stacks-says answers
-# one read with other text, failing if it starts with "gh:".
+# API shows them. Creating one or adding to it follows GitHub's documented
+# rules, and never edits a PR. stacks-404 is a repository without any;
+# stacks-says answers one read with other text, failing if it starts "gh:".
 let chainGh: String! = '''
   #!/bin/sh
   set -eu
@@ -23,16 +24,17 @@ let chainGh: String! = '''
   refused() { if [ -e "deny-$1" ]; then cat "deny-$1" >&2; rm "deny-$1"; echo "$1 refused" >&2; exit 1; fi; }
   if [ -z "${QUIET:-}" ]; then
     case "$1 $2" in
-      'extension install') exit 0 ;;
-      'pr ready'|'pr edit'|'stack link') echo "write $1 $2 $3" >> calls ;;
+      'pr ready'|'pr edit') echo "write $1 $2 $3" >> calls ;;
+      'api repos/vito/fab/stacks') echo "write stack create" >> calls ;;
+      'api repos/vito/fab/stacks/'*/add) n=${2%/add}; echo "write stack add ${n##*/}" >> calls ;;
       *) echo "read gh $2" >> calls ;;
     esac
     if [ -e down ]; then rm down; echo 'GitHub unavailable' >&2; exit 1; fi
   fi
   case "$1 $2" in
     'api user') act user; echo owner ;;
-    'api repos/vito/fab/pulls/'*) cat "prs/${2##*/}" ;;
-    'api repos/vito/fab/git/matching-refs/heads/'*)
+    'api repos/vito/fab/pulls/'*) jq '.onDefault = (.base == "main")' "prs/${2##*/}" ;;
+    'api repos/'*/fab/git/matching-refs/heads/*)
       b=${2#*matching-refs/heads/}
       if [ -e "refs/$b" ]; then jq -n --arg ref "refs/heads/$b" --rawfile sha "refs/$b" '[{ref:$ref,object:{sha:($sha|rtrimstr("\n"))}}]'; else echo '[]'; fi ;;
     'api repos/vito/fab/stacks?pull_request='*)
@@ -44,15 +46,21 @@ let chainGh: String! = '''
       fi
       jq -s --argjson n "${2##*=}" 'INDEX(.[1:][]; .number) as $prs | [.[0][] | select(.prs | index($n)) | {number, open: true, base: {ref: .base},
         pull_requests: [.prs[] | $prs[tostring] | {number, draft, merged_at: (if .state == "MERGED" then "2025-01-01T00:00:00Z" else null end), head: {ref: .branch, sha: .head}}]}]' stacks prs/* ;;
-    'stack link')
+    'api repos/vito/fab/stacks'|'api repos/vito/fab/stacks/'*/add)
+      test "$3 $4 $5" = '--method POST --input'
       act link; refused link
-      shift 2
-      stack=0; base=
-      if [ "$1" = --base ]; then base=$2; shift 2; else stack=$1; shift; fi
-      new=$(printf '%s\n' "$@" | sed 's:.*/::' | jq -sc .)
-      if jq -e --argjson new "$new" 'any(.[].prs[]; . as $p | $new | index($p))' stacks >/dev/null; then echo 'already belongs to a stack' >&2; exit 5; fi
-      jq --argjson new "$new" --argjson stack "$stack" --arg base "$base" 'if $stack == 0 then . + [{number: (100 + length), base: $base, prs: $new}]
-        else map(if .number == $stack then .prs += $new else . end) end' stacks > next; mv next stacks
+      stack=0
+      case "$2" in */add) stack=${2%/add}; stack=${stack##*/} ;; esac
+      jq -s --slurpfile new "$6" --argjson stack "$stack" 'INDEX(.[1:][]; .number) as $prs | .[0] as $stacks
+        | $new[0].pull_requests as $add | ($stacks | map(select(.number == $stack).prs[])) as $have
+        | ($add | map($prs[tostring])) as $new | (if $stack == 0 then $new[0].base else $prs[$have[-1] | tostring].branch end) as $on
+        | if any($new[]; .state != "OPEN") then {error: "Pull requests must be open"}
+          elif any($stacks[].prs[]; . as $p | $add | index($p)) then {error: "Pull requests are already part of a stack"}
+          elif [$new[].base] != ([$on] + [$new[:-1][].branch]) then {error: "Pull requests must form a stack, where each pull request targets the head of the one below"}
+          elif $stack == 0 then $stacks + [{number: (100 + ($stacks | length)), base: $on, prs: $add}]
+          else $stacks | map(if .number == $stack then .prs += $add else . end) end' stacks prs/* > next
+      if jq -e 'type == "object"' next > /dev/null; then echo "gh: $(jq -r .error next) (HTTP 422)" >&2; exit 1; fi
+      mv next stacks
       written link ;;
     'pr edit')
       act edit; refused edit
@@ -134,7 +142,7 @@ type Published {
 }
 
 # Tick until the factory has nothing more to do at once.
-let publishChain(f: Dagger.Factory!, c: Chain!, state: String!, neighbors: String! = "[]"): Published! {
+let publishChain(f: Dagger.Factory!, c: Chain!, state: String!, neighbors: String = "[]"): Published! {
   let out = ""
   let steps = 0
   loop {
@@ -201,7 +209,7 @@ let checkAdvance(f: Dagger.Factory!): Void {
   }
   let s: {{synced: Int!, gates: [{{snapshot: [{{baseOid: String!}}!]!}}!]!}}! = JSON.decode(state)
   assert(message: state) { s.synced == 1 and s.gates.length == 1 and s.gates[0]!.snapshot.map { l => l.baseOid } == ["b0", "h1"] }
-  assert { c.writes == ["stack link --base", "pr edit 1", "pr edit 2", "pr ready 1", "pr ready 2"] }
+  assert { c.writes == ["stack create", "pr edit 1", "pr edit 2", "pr ready 1", "pr ready 2"] }
 }
 
 # People edit PRs while fab publishes them.
@@ -262,7 +270,7 @@ let checkLostResponses(f: Dagger.Factory!): Void {
     state = nextState(again)
     if (!parsed(again).again) { break }
   }
-  assert(message: replayed.sh("cat calls")) { replayed.writes == ["stack link --base", "pr edit 1", "pr edit 2", "pr ready 1", "pr ready 2"] }
+  assert(message: replayed.sh("cat calls")) { replayed.writes == ["stack create", "pr edit 1", "pr edit 2", "pr ready 1", "pr ready 2"] }
   # The write worked, but neither its response nor the PR can be read. Say
   # so once; Retry looks instead of writing again.
   let blind = chainOf(1)

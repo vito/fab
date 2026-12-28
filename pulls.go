@@ -96,98 +96,110 @@ func (t trackedPull) isCreatedBranch(ws string) bool {
 }
 
 // neighbor is a pull request another workstream records, as the factory's
-// Neighbor: enough to recognise the PR under a stack's bottom layer and who
-// may edit it. GitHub has the rest.
+// Neighbor: enough to recognise the PR a branch belongs to and who may edit
+// it. GitHub has the rest.
 type neighbor struct {
 	WS     string          `json:"ws"`
 	Phase  string          `json:"phase"`
-	Stages []string        `json:"stages,omitempty"`
-	PR     json.RawMessage `json:"pr"`
+	Stages json.RawMessage `json:"stages,omitempty"`
+	PR     neighborPull    `json:"pr"`
 }
 
-// neighbors lists the pull requests in repo that workstreams other than ws
-// record, including those a build confirmed since its last step.
-func (s *Store) neighbors(ctx context.Context, ws, repo string) ([]neighbor, error) {
-	type pull struct {
-		Repo        string `json:"repo"`
-		HeadRepo    string `json:"headRepo"`
-		Branch      string `json:"branch"`
-		Number      *int   `json:"number"`
-		URL         string `json:"url"`
-		CreatedHere bool   `json:"createdHere"`
-		Assigned    *bool  `json:"assigned"`
-		Retired     bool   `json:"retired"`
+type neighborPull struct {
+	Repo        string `json:"repo"`
+	HeadRepo    string `json:"headRepo"`
+	Branch      string `json:"branch"`
+	Number      int    `json:"number"`
+	URL         string `json:"url"`
+	CreatedHere bool   `json:"createdHere"`
+	Assigned    *bool  `json:"assigned"`
+	Retired     bool   `json:"retired"`
+}
+
+// neighbors lists the pull requests from branch that workstreams of ws's
+// repository, other than ws, record: including those a build confirmed since
+// its last step, and from forks, as the factory tells them apart.
+func (s *Store) neighbors(ctx context.Context, ws, branch string) ([]neighbor, error) {
+	w, _, err := s.Workstream(ctx, ws)
+	if err != nil {
+		return nil, err
 	}
-	type saved struct {
-		id, phase  string
-		Workstream struct {
-			Repo   string
-			Stages []string
-		}
-		PRs        []pull
-		ReceiptSeq int64
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,phase,state FROM workstreams WHERE id<>? ORDER BY id`, ws)
+	repo := deliveryRepo(w.Repo)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,repo FROM workstreams WHERE id<>?`, ws)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var all []saved
+	ids := []string{}
 	for rows.Next() {
-		var w saved
-		var raw []byte
-		if err := rows.Scan(&w.id, &w.phase, &raw); err != nil {
+		var id, other string
+		if err := rows.Scan(&id, &other); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(raw, &w); err != nil {
-			return nil, fmt.Errorf("%s: %w", w.id, err)
-		}
-		if strings.EqualFold(deliveryRepo(w.Workstream.Repo), deliveryRepo(repo)) {
-			all = append(all, w)
+		if strings.EqualFold(deliveryRepo(other), repo) {
+			ids = append(ids, id)
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	rows.Close()
-	out := []neighbor{}
-	for _, w := range all {
-		receipts, _, err := readReceipts(ctx, s.db, w.id, w.ReceiptSeq, false)
+	in, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	read := func(query string) ([]neighbor, error) {
+		rows, err := s.db.QueryContext(ctx, query, string(in), branch)
 		if err != nil {
 			return nil, err
 		}
-		for _, raw := range receipts {
-			var r struct{ Observed pull }
-			if err := json.Unmarshal(raw, &r); err != nil {
-				return nil, fmt.Errorf("%s: %w", w.id, err)
-			}
-			if r.Observed.Number == nil {
-				continue
-			}
-			i := slices.IndexFunc(w.PRs, func(p pull) bool { return p.Number != nil && *p.Number == *r.Observed.Number })
-			if i < 0 {
-				w.PRs = append(w.PRs, r.Observed)
-			} else if r.Observed.Retired {
-				w.PRs[i].Retired = true
-			}
-		}
-		for _, p := range w.PRs {
-			if p.Number == nil {
-				continue
-			}
-			p.Repo = cmp.Or(deliveryRepo(p.Repo), deliveryRepo(w.Workstream.Repo))
-			p.HeadRepo = cmp.Or(deliveryRepo(p.HeadRepo), p.Repo)
-			pr, err := json.Marshal(p)
-			if err != nil {
+		defer rows.Close()
+		var out []neighbor
+		for rows.Next() {
+			var n neighbor
+			var stages, pr []byte
+			if err := rows.Scan(&n.WS, &n.Phase, &stages, &pr); err != nil {
 				return nil, err
 			}
-			out = append(out, neighbor{WS: w.id, Phase: w.phase, Stages: w.Workstream.Stages, PR: pr})
+			if err := json.Unmarshal(pr, &n.PR); err != nil {
+				return nil, fmt.Errorf("%s: %w", n.WS, err)
+			}
+			n.Stages = stages
+			n.PR.Repo = cmp.Or(deliveryRepo(n.PR.Repo), repo)
+			n.PR.HeadRepo = cmp.Or(deliveryRepo(n.PR.HeadRepo), n.PR.Repo)
+			out = append(out, n)
+		}
+		return out, rows.Err()
+	}
+	// Receipts first: a step that settles one meanwhile puts it in the state.
+	recent, err := read(`SELECT w.id,w.phase,json_extract(w.state,'$.workstream.stages'),json_extract(s.payload,'$.observed')
+ FROM submissions s JOIN workstreams w ON w.id=s.ws
+ WHERE s.ws IN (SELECT value FROM json_each(?1)) AND s.slot LIKE 'receipt:%'
+ AND s.seq>coalesce(json_extract(w.state,'$.receiptSeq'),0)
+ AND NOT EXISTS (SELECT 1 FROM submissions n WHERE n.ws=s.ws AND n.slot=s.slot AND n.seq>s.seq)
+ AND json_extract(s.payload,'$.observed.branch')=?2 AND json_extract(s.payload,'$.observed.number') IS NOT NULL
+ ORDER BY s.seq`)
+	if err != nil {
+		return nil, err
+	}
+	out, err := read(`SELECT w.id,w.phase,json_extract(w.state,'$.workstream.stages'),p.value
+ FROM workstreams w, json_each(w.state,'$.prs') p
+ WHERE w.id IN (SELECT value FROM json_each(?1))
+ AND json_extract(p.value,'$.branch')=?2 AND json_extract(p.value,'$.number') IS NOT NULL
+ ORDER BY w.id,p.key`)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range recent {
+		i := slices.IndexFunc(out, func(n neighbor) bool { return n.WS == r.WS && n.PR.Number == r.PR.Number })
+		if i < 0 {
+			out = append(out, r)
+		} else if r.PR.Retired {
+			out[i].PR.Retired = true
 		}
 	}
 	return out, nil
-}
-
-// mergePollUnchanged reports whether a merge-poll tick of ws (in deliver,
+}// mergePollUnchanged reports whether a merge-poll tick of ws (in deliver,
 // needing no session) would only find what the state already says: every
 // pull request it tracks still open on GitHub, as read by r.Pulls. Then the
 // tick is skipped, and no session opens for it. Anything else (a merge, a

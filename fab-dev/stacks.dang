@@ -3,17 +3,30 @@
 # Against publication.dang's GitHub, which keeps native stacks apart from
 # branch targets.
 
-# PR n's own workstream, reviewed and about to be published.
-let layerPass(f: Dagger.Factory!, c: Chain!, n: Int!): String! {
-  let pr = c.sh(`jq -c '.createdHere=true' prs/${n}`)
-  let ws = ws0.replace(`"id":"typo"`, `"id":"layer/${n}"`)
-  let build = nextState(stepOf(f, ws.trimSuffix("}") + `,"prs":[${pr}]}`, ev("created"), JSON.encode({{spawned: builderH}})))
-  let settled = f.settleWith(build, c.gh, "opened the PR")
-  assert(message: settled) { phaseOf(nextState(settled)) == "gate" }
-  nextState(stepOf(f, nextState(settled), ev("tick"), gateSaid(`h${n}`, passReport)))
+# A workstream with these PRs as GitHub has them, changed by a jq `filter`.
+let layerBuild(f: Dagger.Factory!, c: Chain!, mine: [Int!]!, filter: String! = "."): String! {
+  let numbers = mine.map { n => toString(n) }.join(",")
+  let prs = c.sh(`jq -sc 'sort_by(.number) | map(select(.number | IN(${numbers})) | .createdHere=true | ${filter})' prs/*`)
+  let ws = ws0.replace(`"id":"typo"`, `"id":"layer/${mine.takeLast[0]!}"`)
+  nextState(stepOf(f, ws.trimSuffix("}") + `,"prs":${prs}}`, ev("created"), JSON.encode({{spawned: builderH}})))
 }
 
-# What the runner tells each about the others.
+let layerGate(f: Dagger.Factory!, c: Chain!, build: String!): String! {
+  let settled = f.settleWith(build, c.gh, "opened the PRs")
+  assert(message: settled) { phaseOf(nextState(settled)) == "gate" }
+  nextState(settled)
+}
+
+let passed(f: Dagger.Factory!, gate: String!, top: Int!): String! {
+  nextState(stepOf(f, gate, ev("tick"), gateSaid(`h${top}`, passReport)))
+}
+
+# PR n's own workstream, reviewed and about to be published.
+let layerPass(f: Dagger.Factory!, c: Chain!, n: Int!): String! {
+  passed(f, layerGate(f, c, layerBuild(f, c, [n])), n)
+}
+
+# What fab records of the others.
 let neighborsOf(states: [String!]!): String! {
   "[" + states.flatMap { raw =>
     let s: {{workstream: {{id: String!, phase: String!, stages: [String!]!}}!, prs: [Map[Decoded!]!]!}}! = JSON.decode(raw)
@@ -59,7 +72,7 @@ let checkStackSequence(f: Dagger.Factory!): Void {
   let second = publishChain(f, c, states[1]!, neighborsOf([first.state, states[2]!]))
   assert(message: second.out) { parsed(second.out).state.synced == 1 and stackOf(second.out).stack == "linked" and stackOf(second.out).stackLink.chain == [1, 2] and stackOf(second.out).stackLink.number == 100 }
   # The other workstream's PR is linked and otherwise left alone.
-  assert(message: c.sh("cat calls")) { c.writes == ["stack link --base", "pr edit 2", "pr ready 2"] and onStacks(c) == `[{"number":100,"base":"main","prs":[1,2]}]` }
+  assert(message: c.sh("cat calls")) { c.writes == ["stack create", "pr edit 2", "pr ready 2"] and onStacks(c) == `[{"number":100,"base":"main","prs":[1,2]}]` }
   assert { !c.sh("jq -r .body prs/2").contains("Depends on") }
   c.forget
 
@@ -69,10 +82,10 @@ let checkStackSequence(f: Dagger.Factory!): Void {
   c.sh("touch blind-link")
   let blind = f.deliverWith(states[2]!, c.gh, neighbors: around)
   assert(message: blind) { stackOf(blind).stack == "" and phaseOf(nextState(blind)) == "deliver" and parsed(blind).questions.isEmpty and parsed(blind).notes.any { x => x.contains("connection lost") and x.contains("unconfirmed") } }
-  assert(message: c.sh("cat calls")) { c.writes == ["stack link 100"] }
+  assert(message: c.sh("cat calls")) { c.writes == ["stack add 100"] }
   let third = publishChain(f, c, nextState(blind), around)
   assert(message: third.out) { parsed(third.out).state.synced == 1 and stackOf(third.out).stack == "linked" and stackOf(third.out).stackLink.chain == [1, 2, 3] }
-  assert(message: c.sh("cat calls")) { c.writes == ["stack link 100", "pr edit 3", "pr ready 3"] and onStacks(c) == `[{"number":100,"base":"main","prs":[1,2,3]}]` }
+  assert(message: c.sh("cat calls")) { c.writes == ["stack add 100", "pr edit 3", "pr ready 3"] and onStacks(c) == `[{"number":100,"base":"main","prs":[1,2,3]}]` }
 
   # A target no workstream has a PR for is where a stack starts.
   let alone = chainOf(2)
@@ -93,7 +106,7 @@ let checkStackMerged(f: Dagger.Factory!): Void {
   c.forget
   let out = f.deliverWith(layerPass(f, c, 3), c.gh, neighbors: neighborsOf(below))
   assert(message: out) { stackOf(out).stack == "linked" and stackOf(out).stackLink.chain == [2, 3] and stackOf(out).stackLink.base == "main" }
-  assert { c.writes == ["stack link 100"] and onStacks(c) == `[{"number":100,"base":"main","prs":[1,2,3]}]` }
+  assert { c.writes == ["stack add 100"] and onStacks(c) == `[{"number":100,"base":"main","prs":[1,2,3]}]` }
 
   # It merged and nothing retargeted this one: merging it would leave its
   # commits on a dead branch, which is what happened.
@@ -109,6 +122,8 @@ let checkStackMerged(f: Dagger.Factory!): Void {
   let anyway = publishChain(f, stale, nextState(stepOf(f, nextState(again), answerEv(second, "Deliver without a stack"), none)), around)
   assert(message: anyway.out) { parsed(anyway.out).state.synced == 1 and stackOf(anyway.out).stack == "unlinked" and stale.writes == ["pr edit 2", "pr ready 2"] }
   assert { f.reportTask(anyway.state).contains("not linked as a GitHub stack. #2 still targets layer-1") }
+  # A merged PR is nothing to merge first.
+  assert { !stale.sh("jq -r .body prs/2").contains("Depends on") }
   # The next review looks again.
   let was = stale.sh("jq -c . prs/2")
   let now = stale.sh(`printf h9 > refs/layer-2; jq -c '.head="h9"' prs/2`)
@@ -123,9 +138,9 @@ let checkStackMerged(f: Dagger.Factory!): Void {
   let upper = layerPass(f, moving, 2)
   moving.sh(`printf r0 > refs/release; echo "jq '.base=\"release\"' prs/1 > next; mv next prs/1" > on-user`)
   let interrupted = f.deliverWith(upper, moving.gh, neighbors: lower)
-  assert(message: interrupted) { moving.writes.isEmpty and parsed(interrupted).notes.any { x => x.contains("nothing was written") } }
+  assert(message: interrupted) { moving.writes.isEmpty and parsed(interrupted).notes.any { x => x.contains("looking again") } }
   let changed = f.deliverWith(nextState(interrupted), moving.gh, neighbors: lower)
-  assert(message: changed) { moving.writes == ["stack link --base"] and onStacks(moving) == `[{"number":100,"base":"release","prs":[1,2]}]` and stackOf(changed).stackLink.base == "release" }
+  assert(message: changed) { moving.writes == ["stack create"] and onStacks(moving) == `[{"number":100,"base":"release","prs":[1,2]}]` and stackOf(changed).stackLink.base == "release" }
   # Linked on main, then moved: not the stack it was.
   let drifted = chainOf(2)
   let parent = neighborsOf([layerPass(f, drifted, 1)])
@@ -187,13 +202,13 @@ let checkStackAuthority(f: Dagger.Factory!): Void {
   # An assignment to build on it is enough.
   c.sh("echo '[]' > stacks")
   let adopted = f.deliverWith(top, c.gh, neighbors: `[{"ws":"a","phase":"build","pr":${assigned}}]`)
-  assert(message: adopted) { stackOf(adopted).stack == "linked" and c.writes == ["stack link --base"] }
+  assert(message: adopted) { stackOf(adopted).stack == "linked" and c.writes == ["stack create"] }
   # Both assigned to build on, neither created here: still linked.
   c.sh("echo '[]' > stacks")
   c.forget
   let mine = top.replace(`"createdHere":true`, `"createdHere":false`).replace(`"assigned":null`, `"assigned":true`)
   let both = f.deliverWith(mine, c.gh, neighbors: `[{"ws":"a","phase":"build","pr":${assigned}}]`)
-  assert(message: both) { stackOf(both).stack == "linked" and c.writes == ["stack link --base"] }
+  assert(message: both) { stackOf(both).stack == "linked" and c.writes == ["stack create"] }
   # Here only for review: no link, no question and no look at stacks.
   c.sh("echo '[]' > stacks")
   c.forget
@@ -215,7 +230,7 @@ let checkStackReads(f: Dagger.Factory!): Void {
     let expected = if (said.hasPrefix("gh:")) { said } else { "unexpected stacks response" }
     assert(message: unread) { stackOf(unread).stack == "" and parsed(unread).questions.isEmpty and parsed(unread).notes.any { x => x.contains(expected) } and c.writes.isEmpty }
   }
-  c.sh("echo 'Cannot create stack: Pull requests must form a stack' > deny-link")
+  c.sh("echo 'gh: Cannot create stack: Pull requests must form a stack (HTTP 422)' > deny-link")
   let refused = f.deliverWith(top, c.gh, neighbors: around)
   assert(message: refused) { parsed(refused).questions[0]!.text.contains("GitHub refused to link #1, #2") and parsed(refused).questions[0]!.text.contains("must form a stack") and onStacks(c) == "[]" }
   c.forget
