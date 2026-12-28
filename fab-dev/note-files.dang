@@ -58,7 +58,7 @@ let profileScript: String! = '''
     replacement=$(gql '{file(name:"heap.pprof", contents:"replacement"){id}}' | jq -er .file.id)
     attach "$replacement" | grep 'rev 2'
   else
-    pin=$(gql 'query($fab:ID!){notes(fab:$fab){readNote(id:"/profile", rev:1){blocks{text}}}}' "$vars" | jq -er '.notes.readNote.blocks[0].text | fromjson | select(.files[0].name=="heap.pprof" and .files[0].caption=="Heap") | .citation')
+    pin=$(gql 'query($fab:ID!){notes(fab:$fab){readNote(id:"/profile", rev:1){blocks{text}}}}' "$vars" | jq -er '.notes.readNote.blocks[0].text | select(test("\nfiles:\n1\\. heap\\.pprof · [0-9]+ bytes · [^\n]+ · Heap\n")) | capture("\ncitation: (?<pin>[^\n]+)\n").pin')
     head=$(curl -fsS "$api/notes/profile" | jq -er '.note | select(.rev==2 and .files[0].name=="heap.pprof") | .citation')
     test "$(curl -fsS "$api/note-files/$head/1")" = replacement
     mkdir /download

@@ -11,6 +11,24 @@ let notesFab(source: Workspace!): Service! {
     .asService(args: ["fab", "serve", "--demo", "--demo-settle", "1h", "--listen", "0.0.0.0:7070"])
 }
 
+# The parts of a builder's readNote: a "name: value" line, the entries under
+# "name:", and the note's own text after the first blank line.
+let noteField(text: String!, name: String!): String! {
+  let line = text.split("\n\n")[0]!.split("\n").find { l => l.hasPrefix(name + ": ") }
+  assert(message: `no ${name} in ` + text) { line != null }
+  line!.trimPrefix(name + ": ")
+}
+
+let noteList(text: String!, name: String!): [String!]! {
+  let listed = text.split("\n\n")[0]!.split("\n" + name + ":\n")[1] ?? ""
+  let entry: Regexp! = `^(- |[0-9]+\. )`
+  listed.split("\n").takeWhile { l => l.containsMatch(entry) }.map { l => l.replaceMatches(entry, "") }
+}
+
+let noteBody(text: String!): String! {
+  text.split("\n\n").dropFirst.join("\n\n")
+}
+
 let checkDirectNoteImages(api: Service!): Void {
   # Synthetic trace screenshots, uploaded in the opposite order to the note.
   let pngs = container.from("alpine:3.22").withExec(["apk", "add", "--no-cache", "py3-pillow"])
@@ -63,26 +81,28 @@ let checkDirectNoteImages(api: Service!): Void {
   ["One", "Two", "Compare"].each { text, i =>
     assert { chief.writeNote(id: result, kind: FabKind.RESULT, text: text, imageIds: ids, captions: captions).contains(`rev ${i + 1}`) }
   }
-  let ref: {{citation: String!}}! = JSON.decode(builder.readNote(id: "trace/check", images: []).blocks.{{text}}[0]!.text)
-  let selection = ref.citation + ":image:2"
+  let checked = builder.readNote(id: "trace/check", images: []).blocks.{{text}}[0]!.text
+  assert(message: checked) { noteList(checked, "images") == captions }
+  let ref = noteField(checked, "citation")
+  let selection = ref + ":image:2"
   assert { chief.writeNote(id: "docs/view", kind: FabKind.DECISION, text: "Show tooltip", evidence: [selection]).contains("rev 1") }
-  let decision: {{citation: String!}}! = JSON.decode(builder.readNote(id: "/docs/view").blocks.{{text}}[0]!.text)
-  assert { chief.writeNote(id: id, kind: FabKind.TASK, text: "Reviewed", status: FabStatus.DONE, evidence: [decision.citation]).contains("DONE") }
+  let decision = noteField(builder.readNote(id: "/docs/view").blocks.{{text}}[0]!.text, "citation")
+  assert { chief.writeNote(id: id, kind: FabKind.TASK, text: "Reviewed", status: FabStatus.DONE, evidence: [decision]).contains("DONE") }
   assert { chief.writeNote(id: result, kind: FabKind.RESULT, text: "Changed", imageIds: ids.takeFirst, captions: ["New trace"]).contains("rev 4") }
   let move = file(name: "move.json", contents: JSON.encode({{to: "archive/run"}}))
   assert { callback.request(fab: api, path: "/v1/scopes/t%2Ftrace/move", body: move).contents.contains("archive/run") }
   let fresh = Dagger.notes(fab: api, scope: "docs")
-  let task: {{evidence: [String!]!}}! = JSON.decode(fresh.readNote(id: "/archive/run").blocks.{{text}}[0]!.text)
-  let picked: {{evidence: [String!]!}}! = JSON.decode(fresh.readNote(id: task.evidence[0]!).blocks.{{text}}[0]!.text)
-  let target = picked.evidence[0]!
+  let task = fresh.readNote(id: "/archive/run").blocks.{{text}}[0]!.text
+  let picked = fresh.readNote(id: noteList(task, "evidence")[0]!).blocks.{{text}}[0]!.text
+  let target = noteList(picked, "evidence")[0]!
+  assert(message: picked) { target == selection and noteList(picked, "links") == [selection + " → /archive/run/check (RESULT rev 3)"] }
   let read = fresh.readNote(id: target).blocks.{{text, data, mimeType}}
   assert { read.length == 3 and read[0]!.text.contains("archive/run/check") and read[0]!.text.contains("Compare") }
   assert { read[1]!.text == "Image 2: Waiting tooltip" and read[2]!.mimeType == "image/png" and toString(read[2]!.data) == pngs[1] }
   let byPath = fresh.readNote(id: "/archive/run/check", rev: 3, images: [2]).blocks.{{text, data, mimeType}}
-  assert { byPath.dropFirst == read.dropFirst and byPath[0]!.text.contains(ref.citation) }
+  assert { byPath.dropFirst == read.dropFirst and noteField(byPath[0]!.text, "citation") == ref }
   let textOnly = fresh.readNote(id: target, images: []).blocks.{{text}}
-  let selected: {{citation: String!}}! = JSON.decode(textOnly[0]!.text)
-  assert { textOnly.length == 1 and textOnly[0]!.text == read[0]!.text and selected.citation == selection }
+  assert { textOnly.length == 1 and textOnly[0]!.text == read[0]!.text and noteField(textOnly[0]!.text, "citation") == selection }
   assert { fresh.readNote(id: "/archive/run/check").blocks.{{text}}[1]!.text == "Image 1: New trace" }
   let owner = Dagger.fab(fab: api)
   let ownerRead = owner.readNote(id: target).blocks.{{text, data, mimeType}}
@@ -92,6 +112,60 @@ let checkDirectNoteImages(api: Service!): Void {
   assert { owner.readNote(id: "archive/run/check", rev: 3, images: [2]).blocks.{{text}}[0]!.text.contains("Pinned revision") }
   let absent = fresh.readNote(id: "/archive/run/check", rev: 5).blocks.{{text}}[0]!.text rescue { e: Error! => e.message }
   assert(message: absent) { absent.contains("revision unavailable") }
+  null
+}
+
+# What the model gets: Dagger cuts any line of a tool result at 2,000 bytes,
+# which reading blocks directly never shows. n is scoped to t, child and its
+# agent seed to t/ui/export; result is some note's citation, for evidence.
+let checkDeliveredNotes(n: Notes!, child: Notes!, seed: LLM!, result: String!): Void {
+  let steps = ["Orders", "Refunds", "Invoices", "Receipts", "Payouts", "Credits", "Transfers", "Fees", "Taxes", "Balances"].map { name, i =>
+    `### ${i + 1}. ${name}` + "\n\n"
+      + `Reconcile *${name.toLower}* with the café ledger before retrying “${name}”.` + "\n"
+      + "Keep the receipt from the first attempt — a second write may already have landed.\n\n"
+      + "- Compare totals in €, rounded to the cent.\n"
+      + "    - Leave unmatched rows alone, e.g. `status = \"held\"`.  \n"
+      + "- Stop if the count differs. 数を確認 ✅"
+  }
+  let middle = "Never replay a transfer whose outcome is unknown."
+  let last = "Finish by reading the ledger back and recording its checksum."
+  let text = (["Recover an interrupted ledger export in this order."] + steps.takeFirst(4) + [middle] + steps.dropFirst(4) + [last]).join("\n\n")
+  assert { JSON.encode(text).bytes.length > 3000 and text.split("\n").all { l => l.bytes.length < 200 } }
+  let evidence = [result + ":image:1", "check 456"]
+  let written = n.writeNote(ws: directory.asWorkspace, id: "ui/recovery", kind: NotesKind.DECISION, text: text, evidence: evidence)
+  assert(message: written) { written.contains("noted t/ui/recovery (rev 1): DECISION OPEN") }
+  let clipped = child.brief
+  assert(message: clipped) { clipped.contains("! /t/ui/recovery  Recover an interrupted") and !clipped.contains(middle) and !clipped.contains(last) }
+
+  # A question's many short options must not add up to one long line either.
+  let options = "abcdefghijklmnop".split("").map { c => `${c}: ` + "".padRight(150).replace(" ", c) }
+  let asked = child.writeNote(ws: directory.asWorkspace, id: "/t/ui/pick", kind: NotesKind.QUESTION, text: "Which order?\n\nEither works.", options: options, recommended: options[1], blocking: true, context: ["/peer/work"])
+  assert(message: asked) { asked.contains("QUESTION OPEN") }
+  let pin = noteField(n.readNote(id: "ui/recovery").blocks.{{text}}[0]!.text, "citation")
+  # readNote returns native content, nested in the message's tool result.
+  let results = chiefStep(seed, ["/t/ui/recovery", pin, "/t/ui/pick", "/u/later"].map { id =>
+    {{kind: "TOOL_CALL", callId: id, toolName: "readNote", arguments: JSON.encode({{id: id}})}}
+  }).messages.{{content.{{callId, errored, text, content.{{text}}}}}}.flatMap { m => m.content }
+  let got(id: String!): String! {
+    let r = results.find { b => b.callId == id and !b.content.isEmpty }
+    assert(message: `${id}: ${toString(results)}`) { r != null and !r.errored and r.content.length == 1 }
+    let text = r!.content[0]!.text
+    assert(message: text) { !text.contains("truncated") }
+    text
+  }
+  ["/t/ui/recovery", pin].each { id =>
+    let read = got(id)
+    assert(message: read) { read.contains("\n" + middle + "\n") and read.hasSuffix("\n" + last) and noteBody(read) == text }
+    assert(message: read) { read.hasPrefix("NOTE /t/ui/recovery · DECISION OPEN · rev 1 by AGENT · ") and noteField(read, "citation") == pin }
+    assert(message: read) { noteList(read, "evidence") == evidence and noteList(read, "links") == [evidence[0]! + " → /t/model-a (RESULT rev 2)"] }
+    assert(message: read) { read.contains("pinned revision") == (id == pin) }
+  }
+  let question = got("/t/ui/pick")
+  assert(message: question) { question.hasPrefix("NOTE /t/ui/pick · QUESTION OPEN · the owner's to answer · blocking · rev 1 by AGENT · ") }
+  assert(message: question) { noteList(question, "options") == options and noteField(question, "recommended") == options[1]! }
+  assert(message: question) { noteList(question, "context") == ["/peer/work"] and noteBody(question) == "Which order?\n\nEither works." }
+  let task = got("/u/later")
+  assert(message: task) { task.contains(" · TASK OPEN · BLOCKED · ") and noteList(task, "blocked by") == ["/t/shape"] and noteList(task, "blocked on") == ["/t/shape"] }
   null
 }
 
@@ -240,11 +314,12 @@ let checkNotes(source: Workspace!): String! {
   assert { result[0]!.text.contains("RESULT · knowledge") and result[0]!.text.contains("run:2") and result[0]!.text.contains("80%") }
   assert { result[1]!.text == "Image 1: Score" and result[2]!.kind == LLMContentBlockKind.IMAGE }
   assert { n.readNote(id: "model-a", images: []).blocks.{{text}}[0]!.text.contains("82%") }
-  let metadata: {{citation: String!, files: [{{caption: String!}}!]!}}! = JSON.decode(n.readNote(id: "model-a", images: []).blocks.{{text}}[0]!.text)
-  assert { metadata.files[1]!.caption == "Second" }
-  assert { child.noteFile(citation: metadata.citation, index: 2).name == "two.bin" }
+  let metadata = n.readNote(id: "model-a", images: []).blocks.{{text}}[0]!.text
+  assert(message: metadata) { metadata.contains("\n" + `2. two.bin · ${pixel.size} bytes · image/png · Second` + "\n") }
+  let citation = noteField(metadata, "citation")
+  assert { child.noteFile(citation: citation, index: 2).name == "two.bin" }
   let seed = child.agent(base: llm(model: "recording/W10=").withPrompt("Retrieve the second file"))
-  let args = JSON.encode({{citation: metadata.citation, index: 2}})
+  let args = JSON.encode({{citation: citation, index: 2}})
   let tool = chiefToolResults(seed, [{{kind: "TOOL_CALL", callId: "get", toolName: "noteFile", arguments: args}}])[0]!
   assert(message: tool.text.truncate(250)) { !tool.errored and tool.text.contains("two.bin") }
   let handle: {{id: ID!}}! = JSON.decode(tool.text)
@@ -252,7 +327,7 @@ let checkNotes(source: Workspace!): String! {
   let mounted = container.from("alpine:3.22").withMountedFile("/data", retrieved).withExec(["wc", "-c", "/data"]).stdout
   assert(message: mounted) { retrieved.name == "two.bin" and mounted.trimSpace == `${pixel.size} /data` }
   assert { n.writeNote(ws: screenshots, id: "model-a", kind: NotesKind.RESULT, text: "83%", files: []).contains("rev 3") }
-  let pinned = chief.readNote(id: metadata.citation, images: []).blocks.{{text}}[0]!.text
+  let pinned = chief.readNote(id: citation, images: []).blocks.{{text}}[0]!.text
   let files = `File 1: raw.bin · ${pixel.size} bytes · image/png · First` + "\n" + `File 2: two.bin · ${pixel.size} bytes · image/png · Second`
   assert(message: pinned) { result[0]!.text.contains(files) and pinned.contains(files) and pinned.contains("Pinned revision") }
   let found = chief.notes(scope: "t", kind: FabKind.RESULT)
@@ -266,9 +341,11 @@ let checkNotes(source: Workspace!): String! {
   assert { reviewer.readNote(id: "t/preview", images: []).blocks.{{kind}}.length == 1 }
   assert { n.readNote(id: "preview", images: [3]).blocks.{{text}}[1]!.text == "Image 3: c" }
   assert { reviewer.answerNote(id: "t/preview", answer: "third").contains("answered") }
-  let current: {{id: String!, rev: Int!, text: String!, kind: String!, by: String!, status: String!, evidence: [String!]!, scope: String!}}! = JSON.decode(full)
-  assert(message: full) { current.id == "t/ui/format" and current.rev == 2 and current.text == text and current.scope == "t/ui" }
-  assert(message: full) { current.kind == "DECISION" and current.by == "USER" and current.status == "OPEN" and current.evidence.contains("check 123") }
+  let settled = n.readNote(id: "preview", images: []).blocks.{{text}}[0]!.text
+  assert(message: settled) { settled.hasPrefix("NOTE /t/preview · DECISION OPEN · rev 2 by USER · ") and settled.hasSuffix("\n\nQuestion:\nWhich preview?\n\nAnswer:\nthird") }
+  assert(message: full) { full.hasPrefix("NOTE /t/ui/format · DECISION OPEN · rev 2 by USER · ") and noteBody(full) == text }
+  assert(message: full) { noteField(full, "scope") == "/t/ui" and noteList(full, "evidence") == ["check 123"] }
+  checkDeliveredNotes(n, child, seed, citation)
   checkDirectNoteImages(api)
   api.stop
   `notes: rules hold offline; through fab: ${q}` + "\n" + b
@@ -334,7 +411,7 @@ let notesTunnelScript: String! = '''
   echo "✔ writeNote(): $N"
   Q='query($fab: ID!) { notes(fab: $fab, scope: "t") { readNote(id: "tunnel") { blocks { text } } } }'
   R=$(gql "$(jq -n --arg q "$Q" --arg id "$ID" '{query: $q, variables: {fab: $id}}')")
-  printf '%s' "$R" | jq -e '.data.notes.readNote.blocks[0].text | fromjson | .id == "t/tunnel" and .rev == 1 and .options == ["yes", "no"]' >/dev/null || fail "readNote() through the tunnel: $R"
+  printf '%s' "$R" | jq -e '.data.notes.readNote.blocks[0].text | startswith("NOTE /t/tunnel · QUESTION OPEN · ") and contains(" · rev 1 by AGENT · ") and contains("\noptions:\n- yes\n- no\n") and endswith("\n\nThrough a host tunnel?")' >/dev/null || fail "readNote() through the tunnel: $R"
   echo "✔ readNote() reads the question and options"
   Q='query($fab: ID!) { notes(fab: $fab, scope: "t") { brief } }'
   R=$(gql "$(jq -n --arg q "$Q" --arg id "$ID" '{query: $q, variables: {fab: $id}}')")
