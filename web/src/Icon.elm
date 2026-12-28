@@ -6,6 +6,7 @@ module Icon exposing
     , arrowLeft
     , arrowRight
     , ban
+    , bell
     , bot
     , brain
     , check
@@ -124,6 +125,11 @@ arrowRight =
 ban : Icon
 ban =
     L.banIcon
+
+
+bell : Icon
+bell =
+    L.bellIcon
 
 
 bot : Icon

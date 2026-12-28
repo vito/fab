@@ -19,6 +19,14 @@ type Agents interface {
 	// Send enqueues once. An accepted send is never an error just because
 	// reading its receipt failed.
 	Send(ctx context.Context, handle, text string) (MessageReceipt, error)
+	// SendPassive offers text to the turn in flight and returns the
+	// message's ref. It joins the next model step only if there is one
+	// anyway: it never wakes an agent, extends a turn or queues past a
+	// pause. errNoPassiveSend: nothing was sent, the engine can't.
+	SendPassive(ctx context.Context, handle, text string) (string, error)
+	// Delivery blocks until the passive message ref is STEERED (in a model
+	// step) or EXPIRED (its turn ended or paused first).
+	Delivery(ctx context.Context, handle, ref string) (string, error)
 	// Pause interrupts the turn and suspends mailbox draining.
 	Pause(ctx context.Context, handle string) error
 	// Resume also retries FAILED and relaunches STOPPED agents at the
@@ -249,6 +257,45 @@ func (a *EngineAgents) Send(ctx context.Context, handle, text string) (MessageRe
 		log.Printf("message to %s accepted but receipt unavailable: %v", handle, err)
 	}
 	return m.Node, nil
+}
+
+// errNoPassiveSend: v1.0.0 has only sends that wake.
+var errNoPassiveSend = errors.New("this engine has no passive Agent.send; agents spawned later still start with the notification")
+
+func (a *EngineAgents) SendPassive(ctx context.Context, handle, text string) (string, error) {
+	c, err := a.client(ctx, handle)
+	if err != nil {
+		return "", err
+	}
+	var d struct{ Agent struct{ Send string } }
+	if err := c.Query(ctx, `query($h: String!, $m: String!) { agent(handle: $h) { send(message: $m, passive: true) } }`,
+		map[string]any{"h": handle, "m": text}, &d); err != nil {
+		if strings.Contains(err.Error(), `Unknown argument "passive"`) {
+			return "", errNoPassiveSend
+		}
+		return "", err
+	}
+	// Its delivery may wait for a step boundary; its ref doesn't.
+	var m struct{ Node struct{ Ref string } }
+	if err := c.Query(ctx, `query($id: ID!) { node(id: $id) { ... on AgentMessage { ref } } }`, map[string]any{"id": d.Agent.Send}, &m); err != nil {
+		return "", err
+	}
+	if m.Node.Ref == "" {
+		return "", errors.New("agent.send returned no message ref")
+	}
+	return m.Node.Ref, nil
+}
+
+func (a *EngineAgents) Delivery(ctx context.Context, handle, ref string) (string, error) {
+	c, err := a.client(ctx, handle)
+	if err != nil {
+		return "", err
+	}
+	var d struct {
+		Agent struct{ Message struct{ Delivery string } }
+	}
+	err = c.Query(ctx, `query($h: String!, $ref: String!) { agent(handle: $h) { message(ref: $ref) { delivery } } }`, map[string]any{"h": handle, "ref": ref}, &d)
+	return d.Agent.Message.Delivery, err
 }
 
 const (

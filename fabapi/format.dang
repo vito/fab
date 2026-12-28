@@ -408,6 +408,13 @@ let workstreamText(body: String!, promptsBody: String!, events: Int!): String! {
       `  ${agentLabel(a)} · ${str(a, "handle")}` + (if (err != "") { " · error: " + firstLine(err, 160) } else { "" })
     }
   }
+  # Withdrawn ones stay in the events.
+  let noticeLines = objs(top, "notifications").filter { n => str(n, "withdrawnAt") == "" }.map { n =>
+    let got = objs(n, "deliveries").map { a => if (str(a, "name") != "") { str(a, "name") } else { str(a, "role") } }
+    `  ${toString(num(n, "id"))} · ${when(str(n, "createdAt"))} · ` + (if (got.isEmpty) { "no agent has it yet" } else { "in context: " + got.join(", ") })
+      + "\n" + indent(str(n, "text"), "    ")
+  }
+  let notices = if (noticeLines.isEmpty) { "" } else { "ACTIVE NOTIFICATIONS\n" + noticeLines.join("\n") }
   let qs = objs(top, "questions")
   let open = qs.filter { q => q["answer"] == null and str(q, "closedAt") == "" }
   let qLines = if (qs.isEmpty) { [] } else {
@@ -442,7 +449,7 @@ let workstreamText(body: String!, promptsBody: String!, events: Int!): String! {
   let evLines = if (log.isEmpty) { [] } else {
     [`RECENT EVENTS · newest first`] + log.map { e => `  ${when(str(e, "at"))} ${str(e, "type")}: ${eventText(e)}` }
   }
-  [head.join("\n"), brief.join("\n"), prLines.join("\n"), agentLines.join("\n"), qLines.join("\n"), pLines.join("\n"), rLines.join("\n"), traceLines.join("\n"), evLines.join("\n")]
+  [head.join("\n"), brief.join("\n"), prLines.join("\n"), agentLines.join("\n"), notices, qLines.join("\n"), pLines.join("\n"), rLines.join("\n"), traceLines.join("\n"), evLines.join("\n")]
     .filter { s => s != "" }
     .join("\n\n")
 }
@@ -483,6 +490,15 @@ let eventText(e: Map[Decoded!]!, summary: Boolean! = true): String! {
   } else if (t == "note.recorded" or t == "note.answered") {
     let text = str(d, "text")
     `${str(d, "id")} ${str(d, "kind")} ${str(d, "status")} by ${str(d, "by")}: ` + (if (summary) { firstLine(text, 100) } else { text })
+  } else if (t == "notification.recorded") {
+    toString(num(d, "id")) + (if (num(d, "replaces") == 0) { "" } else { ` replacing ${toString(num(d, "replaces"))}` }) + ": " + str(d, "text")
+  } else if (t == "notification.delivered") {
+    (if (flag(d, "withdrawal")) { "withdrawal of " } else { "" }) + `${toString(num(d, "id"))} to ${str(d, "role")} ${str(d, "handle")}`
+      + (if (flag(d, "opening")) { " in its opening task" } else { "" })
+  } else if (t == "notification.withdrawn") {
+    toString(num(d, "id"))
+  } else if (t == "notification.refused") {
+    `${str(d, "role")} ${str(d, "handle")} can't get notifications mid-turn: its Dagger has no passive sends`
   } else if (t.hasPrefix("question.")) {
     [str(d, "key"), str(d, "text"), str(d, "answer")].filter { s => s != "" }.join(": ")
   } else {
@@ -492,7 +508,7 @@ let eventText(e: Map[Decoded!]!, summary: Boolean! = true): String! {
       str(d, key) rescue { err: Error! => "" }
     }.filter { s => s != "" }.join(" · ")
   }
-  if (!summary and (t == "event" or t == "agent.sent" or t == "note.recorded" or t == "note.answered" or t.hasPrefix("question."))) {
+  if (!summary and (t == "event" or t == "agent.sent" or t == "note.recorded" or t == "note.answered" or t == "notification.recorded" or t.hasPrefix("question."))) {
     return line
   }
   clip(line.replace("\n", " "), 200)

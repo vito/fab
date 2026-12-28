@@ -154,6 +154,7 @@ func TestConversationActivity(t *testing.T) {
 		call("question", "answerQuestion", `{"id":"atlas/export-2:Q-2"}`),
 		call("prompt", "answerPrompt", `{"prompt":"atlas/export-2:private-id","text":"private reply"}`),
 		call("steer", "steer", `{"workstream":"atlas/export-2"}`),
+		call("notify", "notify", `{"workstreams":["/atlas/export-2"]}`),
 		call("tick", "tick", `{"workstream":"atlas/export-2"}`),
 		call("read", "readNote", `{"id":"atlas/export-2"}`),
 		call("list", "notes", `{"limit":32}`),
@@ -171,7 +172,7 @@ func TestConversationActivity(t *testing.T) {
 		result("question", "ok"), result("answer", "ok"), result("tick", "ok"), result("steer", "ok"),
 		result("prompt", "private receipt"), result("read", "note"), result("list", "32 notes"),
 		result("gone", "ok"), failed, result("bad", "not started"), result("draft", "ok"), result("unknown", "ok"), result("", "ok"),
-		result("shared", "private receipt")}
+		result("shared", "private receipt"), result("notify", "ok")}
 	history := thread{
 		{Number: 1, Output: []AgentMessage{{Role: "ASSISTANT", Blocks: calls}, {Role: "USER", Blocks: results}}},
 		{Number: 2, Output: []AgentMessage{{Role: "USER", Blocks: []MessageBlock{result("missing", "ok")}}}},
@@ -187,6 +188,7 @@ func TestConversationActivity(t *testing.T) {
 		{Verb: "Answered question", Path: path, Target: "workstream"},
 		{Verb: "Answered prompt", Path: path, Target: "workstream"},
 		{Verb: "Steered workstream", Path: path, Target: "workstream"},
+		{Verb: "Notified workstream", Path: path, Target: "workstream"},
 		{Verb: "Ticked workstream", Path: path, Target: "workstream"},
 		{Read: "note"}, {Read: "note list"}, {Verb: "Wrote note", Path: "atlas/gone"},
 	}

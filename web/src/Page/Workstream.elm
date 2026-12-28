@@ -19,6 +19,7 @@ import Html.Keyed as Keyed
 import Icon
 import NoteRef
 import NoteView
+import Notifications
 import Page.Findings as Findings
 import NoteReader
 import Page.Results as Results
@@ -93,6 +94,7 @@ type alias Model =
     , confirmStop : Maybe String
     , steer : String
     , steerStatus : SteerStatus
+    , notifications : Notifications.Model
     , raw : Bool
     , menu : Bool
     , notice : String
@@ -155,8 +157,10 @@ type Msg
     | Verbed Agent String (Result Api.Error String)
     | SetSteer String
     | SendSteer
+    | SendNotify
     | DismissSteerStatus
-    | Steered Int (Result Api.Error ())
+    | Steered Int String (Result Api.Error ())
+    | NotificationsMsg Notifications.Msg
     | ToggleRaw
     | ToggleMenu
     | Tick
@@ -202,6 +206,7 @@ init _ wsId agent editing =
             , confirmStop = Nothing
             , steer = ""
             , steerStatus = Idle
+            , notifications = Notifications.init
             , raw = False
             , menu = False
             , notice = ""
@@ -579,19 +584,26 @@ update shared msg model =
             ( { model | steerStatus = Idle }, Cmd.none )
 
         SendSteer ->
-            if not (hasTarget model) || String.trim model.steer == "" then
-                ( model, Cmd.none )
+            sendInstruction model (\s next -> Api.steer model.id s (Steered next "Sent to the factory."))
 
-            else
-                let
-                    next =
-                        model.steerRequest + 1
-                in
-                ( { model | steerStatus = Sending, steerRequest = next, steerEditedSinceSend = False }
-                , Api.steer model.id (String.trim model.steer) (Steered next)
+        SendNotify ->
+            sendInstruction model
+                (\s next ->
+                    Api.notify { workstreams = [ model.id ], text = s, replaces = 0 }
+                        (Result.map (always ()) >> Steered next "Notification recorded.")
                 )
 
-        Steered request result ->
+        NotificationsMsg m ->
+            let
+                ( notifications, cmd, changed ) =
+                    Notifications.update model.id m model.notifications
+
+                updated =
+                    { model | notifications = notifications }
+            in
+            (if changed then reload updated else ( updated, Cmd.none )) |> withCmd (Cmd.map NotificationsMsg cmd)
+
+        Steered request receipt result ->
             if request /= model.steerRequest then
                 ( model, Cmd.none )
 
@@ -601,7 +613,7 @@ update shared msg model =
                         reload
                             { model
                                 | steer = if model.steerEditedSinceSend then model.steer else ""
-                                , steerStatus = Receipt "Sent to the factory."
+                                , steerStatus = Receipt receipt
                             }
 
                     Err e ->
@@ -932,6 +944,10 @@ page shared model d =
         st =
             withSubmissions d.delivery (stateOf d.state)
 
+        -- A done workstream's reporter may still be to finish.
+        finished =
+            d.ws.phase == "abandoned" || (d.ws.phase == "done" && not (List.member st.report [ "due", "writing" ]))
+
         ( results, context ) =
             Results.splitNotes model.id model.notes
 
@@ -956,7 +972,9 @@ page shared model d =
         , div [ class "layout" ]
             [ div [ class "main" ]
                 [ Ui.when (d.ws.error /= "") (Ui.errorBanner d.ws.error)
-                , Ui.when (d.ws.phase /= "abandoned") (steerBox model)
+                , Ui.when (d.ws.phase /= "abandoned") (steerBox finished model)
+                , Html.map NotificationsMsg
+                    (Notifications.view { clock = shared.clock, agents = d.agents, refused = d.notifyRefused } d.notifications model.notifications)
                 , Html.map ResultMsg (Results.view model.results d st.report results)
                 , agentsSection shared model d
                 , activity shared model d
@@ -1597,11 +1615,28 @@ stepper w st =
         )
 
 
-steerBox : Model -> Html Msg
-steerBox model =
+-- One draft, two verbs. Enter steers, as it always has. A draft on its way
+-- is sent once (a double-click); a new one needn't wait for it.
+sendInstruction : Model -> (String -> Int -> Cmd Msg) -> ( Model, Cmd Msg )
+sendInstruction model send =
+    if not (hasTarget model) || String.trim model.steer == "" || (model.steerStatus == Sending && not model.steerEditedSinceSend) then
+        ( model, Cmd.none )
+
+    else
+        let
+            next =
+                model.steerRequest + 1
+        in
+        ( { model | steerStatus = Sending, steerRequest = next, steerEditedSinceSend = False }
+        , send (String.trim model.steer) next
+        )
+
+
+steerBox : Bool -> Model -> Html Msg
+steerBox finished model =
     Html.form [ class "steer", onSubmit SendSteer, attribute "autocomplete" "off", id "steer" ]
         [ Ui.icon Icon.navigation
-        , input [ class "steer-input", placeholder "Steer this workstream: it goes into the brief and to the builder…", value model.steer, onInput SetSteer, attribute "aria-label" "steer" ] []
+        , input [ class "steer-input", placeholder "Steer the work, or notify its agents…", value model.steer, onInput SetSteer, attribute "aria-label" "steer" ] []
         , case model.steerStatus of
             Idle ->
                 Ui.none
@@ -1614,7 +1649,21 @@ steerBox model =
                     [ span [ attribute "role" "status" ] [ text receipt ]
                     , Ui.btn "ghost" [ class "btn-icon btn-sm", onClick DismissSteerStatus, attribute "aria-label" "Dismiss Steer status" ] [ Ui.icon Icon.x ]
                     ]
-        , Ui.btn "primary" [ type_ "submit", disabled (String.trim model.steer == "") ] [ Ui.icon Icon.send, text "Steer" ]
+        , div [ class "steer-verbs" ]
+            [ Ui.btn ""
+                [ onClick SendNotify
+                , disabled (finished || String.trim model.steer == "")
+                , title
+                    (if finished then
+                        "This workstream is finished: no agent is left to notify."
+
+                     else
+                        "Context for its agents, now and until it’s done. Wakes nobody; the brief and phase stay as they are."
+                    )
+                ]
+                [ Ui.icon Icon.bell, text "Notify" ]
+            , Ui.btn "primary" [ type_ "submit", disabled (String.trim model.steer == ""), title "Changes the work: added to the brief and sent to the builder. Can return it to Build." ] [ Ui.icon Icon.send, text "Steer" ]
+            ]
         ]
 
 
@@ -1924,12 +1973,15 @@ activity shared model d =
         questions =
             Dict.fromList (List.map (\q -> ( q.key, q )) d.questions)
 
+        notices =
+            Dict.fromList (List.map (\n -> ( n.id, n.text )) d.notifications)
+
         rows =
             if model.raw then
                 List.map (\e -> ( e, rawLine e )) d.log
 
             else
-                List.filterMap (\e -> story roles questions e |> Maybe.map (Tuple.pair e)) d.log
+                List.filterMap (\e -> story roles questions notices e |> Maybe.map (Tuple.pair e)) d.log
     in
     Ui.section
         { icon = Icon.activity
@@ -2036,8 +2088,8 @@ quote n s =
 the inputs and step bookkeeping that duplicate them are left out, and
 agents are named by role.
 -}
-story : Dict String String -> Dict String Api.Question -> FeedEntry -> Maybe ( Icon.Icon, String, List (Html msg) )
-story roles questions e =
+story : Dict String String -> Dict String Api.Question -> Dict Int String -> FeedEntry -> Maybe ( Icon.Icon, String, List (Html msg) )
+story roles questions notices e =
     let
         d =
             e.data
@@ -2049,6 +2101,9 @@ story roles questions e =
 
                 Nothing ->
                     span [ class "mono" ] [ text (Api.short h) ]
+
+        notice k =
+            quote 80 (Dict.get (fieldInt k d) notices |> Maybe.withDefault "")
     in
     case e.type_ of
         "workstream.created" ->
@@ -2124,6 +2179,38 @@ story roles questions e =
                   , text ": ", quote 200 (fieldStr "text" d)
                   ]
                 )
+
+        "notification.recorded" ->
+            Just
+                ( Icon.bell
+                , "tone-blue"
+                , [ text (if fieldInt "replaces" d /= 0 then "You replaced a notification: " else "You notified: "), quote 400 (fieldStr "text" d) ]
+                )
+
+        "notification.delivered" ->
+            Just
+                ( Icon.bell
+                , "tone-muted"
+                , [ who (fieldStr "handle" d)
+                  , text
+                        (if fieldBool "withdrawal" d then
+                            " was told this no longer applies: "
+
+                         else if fieldBool "opening" d then
+                            " started with your notification: "
+
+                         else
+                            " got your notification: "
+                        )
+                  , notice "id"
+                  ]
+                )
+
+        "notification.withdrawn" ->
+            Just ( Icon.bell, "tone-muted", [ text "You withdrew a notification: ", notice "id" ] )
+
+        "notification.refused" ->
+            Just ( Icon.bell, "tone-muted", [ who (fieldStr "handle" d), text " can’t get notifications while it runs: its Dagger has no passive sends" ] )
 
         "agent.resumed" ->
             Just ( Icon.play, "tone-green", [ text "You resumed ", who (fieldStr "handle" d) ] )
