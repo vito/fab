@@ -44,6 +44,32 @@ If the PRs change after review, Fab publishes nothing on the old verdict:
 - **You steered before a PASS was published, and nothing changed:** that
   PASS is still the review of these PRs, and Deliver finishes with it.
 
+## Stacks across workstreams
+
+When a PR targets the branch of a PR in its own or another workstream,
+Deliver has GitHub list them all as one native stack and reads that back
+before it publishes anything. A target Fab knows no PR for is taken as the
+stack's base. Each PR keeps its own workstream, review and merge: linking
+never adopts, retargets, pushes to or describes someone else's. A PR by
+another author still needs your approval, and one no live workstream created
+or was assigned to edit is never touched. A third PR delivered later extends
+the same stack.
+
+If the PRs can't be linked, Needs you names them, in order, and why: the PR
+below already merged or closed, its branch has several open PRs, GitHub
+already stacks them differently, or linking needs authority Fab doesn't have.
+
+- **Check again** once you've fixed the link or target on GitHub.
+- **Deliver without a stack** goes on. Managed PRs say `Depends on #N`, and
+  the workstream shows **Not a GitHub stack**, as it does on repositories
+  without stacks. Before merging one of these, check what it targets: commits
+  merged into a branch that already merged stay there, though the PR says
+  Merged.
+
+If GitHub can't be read, Deliver retries, then fails with Retry. Fab never
+takes that for "no stack". Workstreams without Deliver, or only reviewing
+someone else's PRs, don't check or link.
+
 ## Operation-aware gate scoping
 
 Gate reviews code, not PR metadata. After a delivery, on an explicit handoff

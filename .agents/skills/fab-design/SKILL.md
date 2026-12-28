@@ -206,6 +206,11 @@ The sandbox permits inline styles and data images, not scripts or requests.
   layers are a read-only projection. Preserve each verdict's snapshot.
   External-only assignments finish after verification. Created and adopted
   drafts become ready on PASS; only the owner merges.
+- **Stacks:** only GitHub's Stacks API proves a link, never a branch chain
+  or `gh`'s exit code. Read it before and after linking. The runner passes
+  other workstreams' PRs as `neighbors`; their own `createdHere`/`assigned`
+  decide what linking may touch. A chain that can't be linked asks
+  (`unlinked`) before anything is published.
 - **Footer:** On managed PRs only, isolated inside `fab:footer:start..end`:
   Cloud trace links, then each gate round's findings folded, each with how
   it was handled (`answerFinding`: fixed in commit X, declined, deferred),

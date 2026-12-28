@@ -322,17 +322,44 @@ type Delivery {
     JSON.encode(readChain(cli, JSON.decode(targets)))
   }
 
-  # Linking touches every PR in the stack, so check every one. "" if this
-  # is no longer the chain that was reviewed.
+  # Make GitHub list this chain (bottom first, on the first PR's base) as one
+  # stack, whoever's PRs it holds: see Link. Reads before writing, so an
+  # already linked chain needs no authority and a lost response is settled
+  # without linking again. Linking touches every PR, so check every one.
   linkStack(chain: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let prs: [Remote!]! = JSON.decode(chain)
     let c = cli
-    let actor = currentActor(c)
+    let said(status: String!, why: String!): String! { JSON.encode(Link(status: status, why: why)) }
+    let before = readStacks(c, prs) rescue { err: Error! => return said("unread", err.message) }
+    if (before == null) { return said("unsupported", "") }
+    let place = placeIn(before, prs)
+    if (["linked", "unlinked"].contains(place.status)) { return JSON.encode(place) }
+    let forked = prs.filter { p => p.headRepo.toLower != p.repo.toLower }
+    if (!forked.isEmpty) { return said("unlinked", `${numbered(forked)} comes from a fork, and a GitHub stack holds branches of one repository`) }
+    let foreign = prs.filter { p => !p.createdHere and p.assigned != true }
+    if (!foreign.isEmpty) { return said("unlinked", `linking would also touch ${numbered(foreign)}, which no live workstream created or was assigned to edit`) }
+    let actor = currentActor(c) rescue { err: Error! => return said("unread", err.message) }
     let urls = prs.map { p => p.url! }.join(" ")
-    prs.each { p => authorize(p, actor, "link in stack", Random.string, urls) }
-    let live = readChain(c, prs)
-    if (!prs.all { p => live.any { x => x.number == p.number and x.state == "OPEN" and x.head == p.head and x.base == p.base } }) { return "" }
-    run(c.withEnvVariable("BASE", prs[0]!.base).withEnvVariable("URLS", urls), linkScript)
+    let refused = {
+      prs.each { p => authorize(p, actor, "link in stack", Random.string, urls) }
+      ""
+    } rescue { err: Error! => err.message }
+    if (refused != "") { return said("unlinked", `linking ${numbered(prs)} was not authorized: ${refused}`) }
+    let live = readChain(c, prs) rescue { err: Error! => return said("unread", err.message) }
+    if (!prs.all { p => live.any { x => x.number == p.number and x.state == "OPEN" and x.head == p.head and x.base == p.base } }) { return said("changed", "") }
+    let extending = place.status == "extend"
+    let present = before.flatMap { x => x.members.map { m => m.number } }
+    let adding = if (extending) { prs.filter { p => !present.contains(p.number!) } } else { prs }
+    let wrote = run(c.withEnvVariable("STACK", if (extending) { toString(place.number!) } else { "" })
+      .withEnvVariable("BASE", prs[0]!.base).withEnvVariable("URLS", adding.map { p => p.url! }.join(" ")), linkScript) rescue { err: Error! => err.message }
+    if (wrote == "unsupported") { return said("unsupported", "") }
+    # Only GitHub's own list proves the link, however the command ended.
+    let after = readStacks(c, prs) rescue { err: Error! => return said("unread", `linking ${numbered(prs)} is unconfirmed: ` + (if (wrote == "linked") { "" } else { wrote + "; " }) + err.message) }
+    if (after == null) { return said("unsupported", "") }
+    let result = placeIn(after, prs)
+    if (["linked", "unlinked"].contains(result.status)) { return JSON.encode(result) }
+    if (wrote.containsMatch(refusal)) { return said("unlinked", "GitHub refused to link " + numbered(prs) + ": " + wrote) }
+    said("unread", if (wrote == "linked") { `gh stack link succeeded, but GitHub does not list ${numbered(prs)} as a stack yet` } else { "gh stack link: " + wrote })
   }
 
   # Publication effects on the last PR of a chain, given with the PRs below

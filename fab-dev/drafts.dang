@@ -20,6 +20,10 @@ let githubFixture: String! = '''
       jq --arg head "$(cat top-ref)" '[{ref:"refs/heads/top",object:{sha:$head}}]' upper ;;
     'extension install') : ;;
     'stack link') echo link >> writes ;;
+    'api repos/vito/fab/stacks?pull_request='*)
+      if grep -q '^link$' writes; then
+        jq -s '[{number:9,open:true,base:{ref:"main"},pull_requests:map({number,merged_at:null,head:{ref:.branch}})}]' pr upper
+      else echo '[]'; fi ;;
     'pr create')
       if [ -e reject ]; then echo 'GraphQL: Base ref must be a branch (createPullRequest)' >&2; exit 1; fi
       test ! -e pr && test "$3" = --draft || exit 1

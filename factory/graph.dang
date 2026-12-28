@@ -282,6 +282,26 @@ let stackError(ls: [Layer!]!): String! {
   if (broken == null) { "" } else { `Restack ${broken.branch}: its base must identify the preceding PR's head repository and commit.` }
 }
 
+# Other workstreams' PRs whose head is the very branch `at` targets: in the
+# same repository, not a fork with that branch name. Candidates only: which
+# are open is GitHub's to say. A PR is authorized (createdHere or assigned)
+# only if a workstream which still stands behind it, and may edit it, is.
+let parentsOf(at: Pull!, known: [Neighbor!]!, below: [Pull!]!): [Pull!]! {
+  if (at.onDefault) { return [] }
+  let mine = known.filter { n =>
+    n.pr.number != null and n.pr.branch == at.base and n.pr.repo.toLower == at.repo.toLower and n.pr.headRepo.toLower == at.repo.toLower and
+      !(below + [at]).any { p => p.number == n.pr.number }
+  }
+  mine.map { n => n.pr.number! }.uniq.map { number =>
+    let same = mine.filter { n => n.pr.number == number }
+    let live = same.filter { n => n.phase != "abandoned" and !n.pr.retired }
+    let p = same[0]!.pr
+    Pull(repo: p.repo, headRepo: p.headRepo, branch: p.branch, number: number, url: p.url,
+      createdHere: live.any { n => n.pr.createdHere },
+      assigned: live.any { n => n.pr.assigned == true and n.stages.contains("build") })
+  }
+}
+
 # Top PR in topological order (for builder/reporter checkout & branchOf).
 let tipPull(s: State!): Pull {
   let ordered = orderedActivePulls(s)

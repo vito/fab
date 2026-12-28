@@ -4,9 +4,13 @@
 # a check can count reads and writes as well as compare outcomes.
 #
 # on-<event> scripts run just before a call answers: user (authorization),
-# edit, ready. lose-<event> applies the write, then fails its response;
-# deny-<event> fails without applying it. blind-<event> also hides the
-# readback, as if GitHub went away.
+# edit, ready, link. lose-<event> applies the write, then fails its response;
+# deny-<event> fails without applying it, saying what it holds.
+# blind-<event> also hides the readback, as if GitHub went away.
+#
+# stacks holds the native stacks ([{number, base, prs}]), read as the Stacks
+# API shows them. stacks-404 is a repository without any; stacks-says answers
+# one read with other text, failing if it starts with "gh:".
 let chainGh: String! = '''
   #!/bin/sh
   set -eu
@@ -16,7 +20,7 @@ let chainGh: String! = '''
     if [ -e "blind-$1" ]; then mv "blind-$1" down; echo 'connection lost' >&2; exit 1; fi
     if [ -e "lose-$1" ]; then rm "lose-$1"; echo "lost $1 response" >&2; exit 1; fi
   }
-  refused() { if [ -e "deny-$1" ]; then rm "deny-$1"; echo "$1 refused" >&2; exit 1; fi; }
+  refused() { if [ -e "deny-$1" ]; then cat "deny-$1" >&2; rm "deny-$1"; echo "$1 refused" >&2; exit 1; fi; }
   if [ -z "${QUIET:-}" ]; then
     case "$1 $2" in
       'extension install') exit 0 ;;
@@ -31,7 +35,25 @@ let chainGh: String! = '''
     'api repos/vito/fab/git/matching-refs/heads/'*)
       b=${2#*matching-refs/heads/}
       if [ -e "refs/$b" ]; then jq -n --arg ref "refs/heads/$b" --rawfile sha "refs/$b" '[{ref:$ref,object:{sha:($sha|rtrimstr("\n"))}}]'; else echo '[]'; fi ;;
-    'stack link') : ;;
+    'api repos/vito/fab/stacks?pull_request='*)
+      if [ -e stacks-404 ]; then echo '{"message":"Not Found"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1; fi
+      if [ -e stacks-says ]; then
+        mv stacks-says said
+        if grep -q '^gh:' said; then cat said >&2; exit 1; fi
+        cat said; exit 0
+      fi
+      jq -s --argjson n "${2##*=}" 'INDEX(.[1:][]; .number) as $prs | [.[0][] | select(.prs | index($n)) | {number, open: true, base: {ref: .base},
+        pull_requests: [.prs[] | $prs[tostring] | {number, draft, merged_at: (if .state == "MERGED" then "2025-01-01T00:00:00Z" else null end), head: {ref: .branch, sha: .head}}]}]' stacks prs/* ;;
+    'stack link')
+      act link; refused link
+      shift 2
+      stack=0; base=
+      if [ "$1" = --base ]; then base=$2; shift 2; else stack=$1; shift; fi
+      new=$(printf '%s\n' "$@" | sed 's:.*/::' | jq -sc .)
+      if jq -e --argjson new "$new" 'any(.[].prs[]; . as $p | $new | index($p))' stacks >/dev/null; then echo 'already belongs to a stack' >&2; exit 5; fi
+      jq --argjson new "$new" --argjson stack "$stack" --arg base "$base" 'if $stack == 0 then . + [{number: (100 + length), base: $base, prs: $new}]
+        else map(if .number == $stack then .prs += $new else . end) end' stacks > next; mv next stacks
+      written link ;;
     'pr edit')
       act edit; refused edit
       jq --rawfile b /body '.body=$b' "prs/$3" > next; mv next "prs/$3"
@@ -76,7 +98,7 @@ type Chain {
 
 let chainOf(count: Int!): Chain! {
   let numbers = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].takeFirst(count)
-  let files = directory.withNewFile("refs/main", "b0").withNewFile("calls", "")
+  let files = directory.withNewFile("refs/main", "b0").withNewFile("calls", "").withNewFile("stacks", "[]")
   numbers.each { n, i =>
     files = files.withNewFile(`refs/layer-${n}`, "h" + toString(n))
       .withNewFile(`prs/${n}`, JSON.encode({{repo: "vito/fab", headRepo: "vito/fab", number: n, url: `https://github.com/vito/fab/pull/${n}`,
@@ -112,11 +134,11 @@ type Published {
 }
 
 # Tick until the factory has nothing more to do at once.
-let publishChain(f: Dagger.Factory!, c: Chain!, state: String!): Published! {
+let publishChain(f: Dagger.Factory!, c: Chain!, state: String!, neighbors: String! = "[]"): Published! {
   let out = ""
   let steps = 0
   loop {
-    out = f.deliverWith(state, c.gh)
+    out = f.deliverWith(state, c.gh, neighbors: neighbors)
     state = nextState(out)
     steps += 1
     if (!parsed(out).again or phaseOf(state) != "deliver" or steps > 40) { break }
@@ -136,9 +158,10 @@ let checkPublication(source: Workspace!): String! {
   counts.join("; ")
 }
 
-# One read of the chain, one for linking it, then a constant number per
-# effect however long the chain is. Before, every effect read it all twice:
-# 23 reads for one PR and 1640 for eleven.
+# One read of the chain, one for linking it (with each PR's native stack
+# before, and the result after), then a constant number per effect however
+# long the chain is. Before, every effect read it all twice: 23 reads for one
+# PR and 1640 for eleven.
 let checkCalls(f: Dagger.Factory!, count: Int!): String! {
   let c = chainOf(count)
   let pass = chainPass(f, c, count)
@@ -147,9 +170,10 @@ let checkCalls(f: Dagger.Factory!, count: Int!): String! {
   assert(message: done.out) { parsed(done.out).state.synced == 1 and phaseOf(done.state) == "deliver" }
   let effects = 2 * count + (if (count > 1) { 1 } else { 0 })
   let chainReads = (count + 1) * (if (count > 1) { 2 } else { 1 })
-  let linkActor = if (count > 1) { 1 } else { 0 }
+  # The actor, every PR's stack, and the new stack.
+  let linking = if (count > 1) { 1 + count + 1 } else { 0 }
   let reads = c.calls("read")
-  assert(message: c.sh("cat calls")) { reads == chainReads + linkActor + 4 * 2 * count }
+  assert(message: c.sh("cat calls")) { reads == chainReads + linking + 4 * 2 * count }
   assert(message: c.sh("cat calls")) { c.writes.length == effects and c.writes.uniq.length == effects and !c.sh("cat calls").contains("compare") }
   assert { c.sh("jq -s 'all(.draft == false and (.body | startswith(\"Prose\") and contains(\"round 1: PASS\")))' prs/*") == "true" }
   # The next poll finds nothing to do.
@@ -238,8 +262,7 @@ let checkLostResponses(f: Dagger.Factory!): Void {
     state = nextState(again)
     if (!parsed(again).again) { break }
   }
-  # Linking has no readback and is safe to repeat. The others happen once.
-  assert(message: replayed.sh("cat calls")) { replayed.writes.filter { w => w.hasPrefix("pr ") } == ["pr edit 1", "pr edit 2", "pr ready 1", "pr ready 2"] }
+  assert(message: replayed.sh("cat calls")) { replayed.writes == ["stack link --base", "pr edit 1", "pr edit 2", "pr ready 1", "pr ready 2"] }
   # The write worked, but neither its response nor the PR can be read. Say
   # so once; Retry looks instead of writing again.
   let blind = chainOf(1)

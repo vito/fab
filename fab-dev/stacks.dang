@@ -1,0 +1,237 @@
+# Three workstreams, one PR each, every PR on the one below: the shape that
+# once merged into its own former parents because nobody had linked it.
+# Against publication.dang's GitHub, which keeps native stacks apart from
+# branch targets.
+
+# PR n's own workstream, reviewed and about to be published.
+let layerPass(f: Dagger.Factory!, c: Chain!, n: Int!): String! {
+  let pr = c.sh(`jq -c '.createdHere=true' prs/${n}`)
+  let ws = ws0.replace(`"id":"typo"`, `"id":"layer/${n}"`)
+  let build = nextState(stepOf(f, ws.trimSuffix("}") + `,"prs":[${pr}]}`, ev("created"), JSON.encode({{spawned: builderH}})))
+  let settled = f.settleWith(build, c.gh, "opened the PR")
+  assert(message: settled) { phaseOf(nextState(settled)) == "gate" }
+  nextState(stepOf(f, nextState(settled), ev("tick"), gateSaid(`h${n}`, passReport)))
+}
+
+# What the runner tells each about the others.
+let neighborsOf(states: [String!]!): String! {
+  "[" + states.flatMap { raw =>
+    let s: {{workstream: {{id: String!, phase: String!, stages: [String!]!}}!, prs: [Map[Decoded!]!]!}}! = JSON.decode(raw)
+    s.prs.map { pr => JSON.encode({{ws: s.workstream.id, phase: s.workstream.phase, stages: s.workstream.stages, pr: pr}}) }
+  }.join(",") + "]"
+}
+
+let stackOf(out: String!): {{stack: String!, stackLink: {{status: String!, number: Int, why: String!, chain: [Int!]!, base: String!}}}}! {
+  JSON.decode(nextState(out))
+}
+
+let onStacks(c: Chain!): String! { c.sh("jq -c . stacks") }
+let edited(c: Chain!, n: Int!, filter: String!): String! { c.sh(`jq '${filter}' prs/${n} > next; mv next prs/${n}`) }
+
+# Nothing reached GitHub, and the owner is asked by name.
+let assertAsked(c: Chain!, out: String!, says: [String!]!): String! {
+  let q = parsed(out).questions[0]
+  assert(message: out) { q.kind == "unlinked" and q.options == ["Check again", "Deliver without a stack", "Abandon"] and !parsed(out).again and stackOf(out).stack == "" }
+  says.each { text => assert(message: `${q!.text} should say ${text}`) { q!.text.contains(text) } }
+  assert(message: c.sh("cat calls")) { c.writes.isEmpty }
+  q!.id
+}
+
+let checkStacks(source: Workspace!): Void {
+  let f = factory(ws: source)
+  checkStackSequence(f)
+  checkStackMerged(f)
+  checkStackIdentity(f)
+  checkStackAuthority(f)
+  checkStackReads(f)
+}
+
+# Each arrives after the one below was delivered.
+let checkStackSequence(f: Dagger.Factory!): Void {
+  let c = chainOf(3)
+  let states = [1, 2, 3].map { n => layerPass(f, c, n) }
+  c.forget
+  # A PR on its own costs nothing, even with PRs above it.
+  let first = publishChain(f, c, states[0]!, neighborsOf(states.dropFirst))
+  assert(message: first.out) { parsed(first.out).state.synced == 1 and stackOf(first.out).stack == "" and c.writes == ["pr edit 1", "pr ready 1"] and !c.sh("cat calls").contains("stacks") }
+  c.forget
+
+  let second = publishChain(f, c, states[1]!, neighborsOf([first.state, states[2]!]))
+  assert(message: second.out) { parsed(second.out).state.synced == 1 and stackOf(second.out).stack == "linked" and stackOf(second.out).stackLink.chain == [1, 2] and stackOf(second.out).stackLink.number == 100 }
+  # The other workstream's PR is linked and otherwise left alone.
+  assert(message: c.sh("cat calls")) { c.writes == ["stack link --base", "pr edit 2", "pr ready 2"] and onStacks(c) == `[{"number":100,"base":"main","prs":[1,2]}]` }
+  assert { !c.sh("jq -r .body prs/2").contains("Depends on") }
+  c.forget
+
+  # The third is added to that stack. Neither the response nor the readback
+  # arrives: say so, then find it linked instead of linking again.
+  let around = neighborsOf([first.state, second.state])
+  c.sh("touch blind-link")
+  let blind = f.deliverWith(states[2]!, c.gh, neighbors: around)
+  assert(message: blind) { stackOf(blind).stack == "" and phaseOf(nextState(blind)) == "deliver" and parsed(blind).questions.isEmpty and parsed(blind).notes.any { x => x.contains("connection lost") and x.contains("unconfirmed") } }
+  assert(message: c.sh("cat calls")) { c.writes == ["stack link 100"] }
+  let third = publishChain(f, c, nextState(blind), around)
+  assert(message: third.out) { parsed(third.out).state.synced == 1 and stackOf(third.out).stack == "linked" and stackOf(third.out).stackLink.chain == [1, 2, 3] }
+  assert(message: c.sh("cat calls")) { c.writes == ["stack link 100", "pr edit 3", "pr ready 3"] and onStacks(c) == `[{"number":100,"base":"main","prs":[1,2,3]}]` }
+
+  # A target no workstream has a PR for is where a stack starts.
+  let alone = chainOf(2)
+  let root = publishChain(f, alone, layerPass(f, alone, 2))
+  assert(message: root.out) { parsed(root.out).state.synced == 1 and onStacks(alone) == "[]" and !alone.sh("cat calls").contains("stacks") }
+  null
+}
+
+# The PR below merged, or changed target.
+let checkStackMerged(f: Dagger.Factory!): Void {
+  # GitHub retargeted the second onto main, as it does within a stack. The
+  # third extends what is left of it.
+  let c = chainOf(3)
+  c.sh(`echo '[{"number":100,"base":"main","prs":[1,2]}]' > stacks`)
+  let below = [1, 2].map { n => layerPass(f, c, n) }
+  edited(c, 1, `.state="MERGED"`)
+  edited(c, 2, `.base="main"`)
+  c.forget
+  let out = f.deliverWith(layerPass(f, c, 3), c.gh, neighbors: neighborsOf(below))
+  assert(message: out) { stackOf(out).stack == "linked" and stackOf(out).stackLink.chain == [2, 3] and stackOf(out).stackLink.base == "main" }
+  assert { c.writes == ["stack link 100"] and onStacks(c) == `[{"number":100,"base":"main","prs":[1,2,3]}]` }
+
+  # It merged and nothing retargeted this one: merging it would leave its
+  # commits on a dead branch, which is what happened.
+  let stale = chainOf(2)
+  let around = neighborsOf([layerPass(f, stale, 1)])
+  let top = layerPass(f, stale, 2)
+  edited(stale, 1, `.state="MERGED"`)
+  let asked = f.deliverWith(top, stale.gh, neighbors: around)
+  let q = assertAsked(stale, asked, ["#2 still targets layer-1, the branch of #1, which already merged into main"])
+  # The same facts ask again; a choice to go on is not a claim of a stack.
+  let again = f.deliverWith(nextState(stepOf(f, nextState(asked), answerEv(q, "Check again"), none)), stale.gh, neighbors: around)
+  let second = assertAsked(stale, again, ["#2 still targets layer-1"])
+  let anyway = publishChain(f, stale, nextState(stepOf(f, nextState(again), answerEv(second, "Deliver without a stack"), none)), around)
+  assert(message: anyway.out) { parsed(anyway.out).state.synced == 1 and stackOf(anyway.out).stack == "unlinked" and stale.writes == ["pr edit 2", "pr ready 2"] }
+  assert { f.reportTask(anyway.state).contains("not linked as a GitHub stack. #2 still targets layer-1") }
+  # The next review looks again.
+  let was = stale.sh("jq -c . prs/2")
+  let now = stale.sh(`printf h9 > refs/layer-2; jq -c '.head="h9"' prs/2`)
+  let reopened = nextState(stepOf(f, anyway.state, steerEv("Change it"), none))
+  let regate = stepOf(f, reopened, receiptEvent("push", was, now, "h9"), `{"builderState":"IDLE","handoff":"changed","pulls":[${now}]}`)
+  assert(message: regate) { phaseOf(nextState(regate)) == "gate" and stackOf(regate).stack == "" and stackOf(regate).stackLink == null }
+
+  # The lower PR is retargeted while this one waits its turn. Nothing is
+  # linked on the old root, then all of it on the new one.
+  let moving = chainOf(2)
+  let lower = neighborsOf([layerPass(f, moving, 1)])
+  let upper = layerPass(f, moving, 2)
+  moving.sh(`printf r0 > refs/release; echo "jq '.base=\"release\"' prs/1 > next; mv next prs/1" > on-user`)
+  let interrupted = f.deliverWith(upper, moving.gh, neighbors: lower)
+  assert(message: interrupted) { moving.writes.isEmpty and parsed(interrupted).notes.any { x => x.contains("nothing was written") } }
+  let changed = f.deliverWith(nextState(interrupted), moving.gh, neighbors: lower)
+  assert(message: changed) { moving.writes == ["stack link --base"] and onStacks(moving) == `[{"number":100,"base":"release","prs":[1,2]}]` and stackOf(changed).stackLink.base == "release" }
+  # Linked on main, then moved: not the stack it was.
+  let drifted = chainOf(2)
+  let parent = neighborsOf([layerPass(f, drifted, 1)])
+  let child = layerPass(f, drifted, 2)
+  drifted.sh(`printf r0 > refs/release; echo '[{"number":100,"base":"main","prs":[1,2]}]' > stacks`)
+  edited(drifted, 1, `.base="release"`)
+  assertAsked(drifted, f.deliverWith(child, drifted.gh, neighbors: parent), ["#1 → #2 on release", "GitHub stack 100 already holds", "main ← #1 ← #2"])
+  null
+}
+
+# Which PR a branch name belongs to.
+let checkStackIdentity(f: Dagger.Factory!): Void {
+  # A fork has a branch of that name too. It is not what #2 targets.
+  let c = chainOf(2)
+  edited(c, 1, `.headRepo="fork/fab"`)
+  let fork = c.sh("jq -c '.createdHere=true' prs/1")
+  let around = `[{"ws":"layer/1","phase":"deliver","pr":${fork}}]`
+  let out = publishChain(f, c, layerPass(f, c, 2), around)
+  assert(message: out.out) { parsed(out.out).state.synced == 1 and stackOf(out.out).stack == "" and onStacks(c) == "[]" and !c.sh("cat calls").contains("stacks") }
+
+  # Two open PRs from the branch: fab doesn't pick one.
+  let two = chainOf(2)
+  let top = layerPass(f, two, 2)
+  let one = two.sh("jq -c '.createdHere=true' prs/1")
+  two.sh(`jq '.number=4 | .base="release" | .url="https://github.com/vito/fab/pull/4"' prs/1 > prs/4; printf r0 > refs/release`)
+  let other = two.sh("jq -c '.createdHere=true' prs/4")
+  assertAsked(two, f.deliverWith(top, two.gh, neighbors: `[{"ws":"a","pr":${one}},{"ws":"b","pr":${other}}]`), ["more than one open pull request: #1, #4"])
+
+  # GitHub already has them in some other order.
+  let mixed = chainOf(3)
+  mixed.sh(`echo '[{"number":100,"base":"main","prs":[1,3]}]' > stacks`)
+  let first = layerPass(f, mixed, 1)
+  assertAsked(mixed, f.deliverWith(layerPass(f, mixed, 2), mixed.gh, neighbors: neighborsOf([first])), ["#1 → #2 on main", "main ← #1 ← #3"])
+  null
+}
+
+# Linking touches the PR below, so its own workstream must stand behind it.
+let checkStackAuthority(f: Dagger.Factory!): Void {
+  let c = chainOf(2)
+  let top = layerPass(f, c, 2)
+  let pr = c.sh("jq -c . prs/1")
+  let created = pr.trimSuffix("}") + `,"createdHere":true}`
+  let assigned = pr.trimSuffix("}") + `,"assigned":true}`
+  let refused = [
+    `{"ws":"a","phase":"deliver","pr":${pr}}`,
+    `{"ws":"a","phase":"abandoned","pr":${created}}`,
+    `{"ws":"a","phase":"deliver","pr":${created.trimSuffix("}")},"retired":true}}`,
+    # Assigned for review only.
+    `{"ws":"a","phase":"done","stages":["gate"],"pr":${assigned}}`,
+  ]
+  refused.each { n => assertAsked(c, f.deliverWith(top, c.gh, neighbors: `[${n}]`), ["#1 → #2 on main", "would also touch #1"]) }
+  # Another author's needs the owner's approval of that PR, as any write does.
+  let tool = Dagger.delivery(workstream: "a")
+  assert { tool.confirmation(created.replace(`"author":"owner"`, `"author":"someone"`), "owner", "link in stack") and !tool.confirmation(created, "owner", "link in stack") }
+  # Once linked by someone who may, confirming it takes no authority.
+  c.sh(`echo '[{"number":100,"base":"main","prs":[1,2]}]' > stacks`)
+  let linked = f.deliverWith(top, c.gh, neighbors: `[${refused[0]!}]`)
+  assert(message: linked) { stackOf(linked).stack == "linked" and stackOf(linked).stackLink.number == 100 and c.writes.isEmpty }
+  # An assignment to build on it is enough.
+  c.sh("echo '[]' > stacks")
+  let adopted = f.deliverWith(top, c.gh, neighbors: `[{"ws":"a","phase":"build","pr":${assigned}}]`)
+  assert(message: adopted) { stackOf(adopted).stack == "linked" and c.writes == ["stack link --base"] }
+  # Both assigned to build on, neither created here: still linked.
+  c.sh("echo '[]' > stacks")
+  c.forget
+  let mine = top.replace(`"createdHere":true`, `"createdHere":false`).replace(`"assigned":null`, `"assigned":true`)
+  let both = f.deliverWith(mine, c.gh, neighbors: `[{"ws":"a","phase":"build","pr":${assigned}}]`)
+  assert(message: both) { stackOf(both).stack == "linked" and c.writes == ["stack link --base"] }
+  # Here only for review: no link, no question and no look at stacks.
+  c.sh("echo '[]' > stacks")
+  c.forget
+  let reviewOnly = mine.replace(`"stages":["build","gate","deliver"]`, `"stages":["gate","deliver"]`)
+  assert(message: mine) { reviewOnly != mine and mine != top }
+  let review = f.deliverWith(reviewOnly, c.gh, neighbors: `[{"ws":"a","phase":"deliver","pr":${created}}]`)
+  assert(message: review) { parsed(review).questions.isEmpty and !c.sh("cat calls").contains("stack") }
+  null
+}
+
+# No API, no answer, no stack and a refusal are four different things.
+let checkStackReads(f: Dagger.Factory!): Void {
+  let c = chainOf(2)
+  let around = neighborsOf([layerPass(f, c, 1)])
+  let top = layerPass(f, c, 2)
+  ["gh: Server Error (HTTP 502)", "gh: Resource not accessible (HTTP 403)", `{"message":"odd"}`].each { said =>
+    c.sh(`echo '${said}' > stacks-says`)
+    let unread = f.deliverWith(top, c.gh, neighbors: around)
+    let expected = if (said.hasPrefix("gh:")) { said } else { "unexpected stacks response" }
+    assert(message: unread) { stackOf(unread).stack == "" and parsed(unread).questions.isEmpty and parsed(unread).notes.any { x => x.contains(expected) } and c.writes.isEmpty }
+  }
+  c.sh("echo 'Cannot create stack: Pull requests must form a stack' > deny-link")
+  let refused = f.deliverWith(top, c.gh, neighbors: around)
+  assert(message: refused) { parsed(refused).questions[0]!.text.contains("GitHub refused to link #1, #2") and parsed(refused).questions[0]!.text.contains("must form a stack") and onStacks(c) == "[]" }
+  c.forget
+  c.sh("touch stacks-404")
+  let unsupported = publishChain(f, c, nextState(stepOf(f, nextState(refused), answerEv(parsed(refused).questions[0]!.id, "Check again"), none)), around)
+  assert(message: unsupported.out) { parsed(unsupported.out).state.synced == 1 and stackOf(unsupported.out).stack == "unsupported" and stackOf(unsupported.out).stackLink.chain == [1, 2] and c.writes == ["pr edit 2", "pr ready 2"] }
+  assert { c.sh("jq -r .body prs/2").contains("Depends on #1") and f.reportTask(unsupported.state).contains("#1 → #2 on main: not linked, because the repository has no GitHub stacks") }
+
+  # The owner's choice says what it depends on, not why it isn't linked.
+  let anyway = chainOf(2)
+  let state = layerPass(f, anyway, 2)
+  let foreign = `[{"ws":"a","pr":${anyway.sh("jq -c . prs/1")}}]`
+  let asked = f.deliverWith(state, anyway.gh, neighbors: foreign)
+  let q = assertAsked(anyway, asked, ["would also touch #1"])
+  let done = publishChain(f, anyway, nextState(stepOf(f, nextState(asked), answerEv(q, "B"), none)), foreign)
+  let body = anyway.sh("jq -r .body prs/2")
+  assert(message: body) { parsed(done.out).state.synced == 1 and body.contains("Depends on #1") and !body.contains("workstream") and !anyway.writes.any { w => w.hasPrefix("stack") } }
+  null
+}
