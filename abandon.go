@@ -29,7 +29,7 @@ func abandons(q Question, answer string) bool {
 		return a == "Abandon"
 	case "failed":
 		return strings.EqualFold(a, "b") || strings.EqualFold(a, "Abandon")
-	case "pr-closed", "gate-cap":
+	case "pr-closed", "gate-cap", "unlinked":
 		if strings.EqualFold(a, "Abandon") || strings.EqualFold(a, "Stop") {
 			return true
 		}
