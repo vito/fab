@@ -759,6 +759,8 @@ pre.code {
   .instruction-body { padding: 14px; }
 }
 .page-title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+/* The menu opens leftward, so keep its button at the right even on a wrapped line. */
+.page-title-row > .menu-wrap { margin-left: auto; }
 .page-title { overflow-wrap: anywhere; font-size: 26px; line-height: 1.2; letter-spacing: -0.02em; }
 .page-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; color: var(--fg-muted); font-size: 13px; }
 .page-sub > span, .page-sub > a { display: inline-flex; align-items: center; gap: 6px; }
