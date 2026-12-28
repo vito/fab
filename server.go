@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -163,7 +164,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	}
 
 	webHandlers(mux, webDist, st.LastFeedSeq)
-	return sameOrigin(mux)
+	return compress(sameOrigin(mux))
 }
 
 // webHandlers serves the UI from web: one Elm application, so every page
@@ -202,6 +203,11 @@ func webHandlers(mux *http.ServeMux, web fs.FS, cursor func(context.Context) (in
 	mux.Handle("GET /static/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The assets keep their names across builds: revalidate them.
 		w.Header().Set("Cache-Control", "no-cache")
+		// By content, as embedded files have no modification time. Weak,
+		// since the same tag covers the gzipped and the plain bytes.
+		if b, err := fs.ReadFile(web, strings.TrimPrefix(r.URL.Path, "/static/")); err == nil {
+			w.Header().Set("ETag", fmt.Sprintf(`W/"%x"`, sha256.Sum256(b)))
+		}
 		static.ServeHTTP(w, r)
 	}))
 }
