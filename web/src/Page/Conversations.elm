@@ -84,10 +84,6 @@ port revealChat : String -> Cmd msg
 port followChat : String -> Cmd msg
 
 
--- The first message changed: hold what is being read, or follow the end.
-port keepChat : ( String, Bool ) -> Cmd msg
-
-
 port watchReply : Maybe ( String, Int, Int ) -> Cmd msg
 
 
@@ -1406,6 +1402,7 @@ showDetail d m =
         found =
             m.pendingHit && Maybe.map (\hit -> hasHit hit (Just d)) (phraseSelection d.conversation.id m) == Just True
 
+        -- Then <chat-history> holds what is being read, or follows the end.
         moved =
             Maybe.map (.omitted >> .messages) m.detail /= Just d.omitted.messages
 
@@ -1448,10 +1445,7 @@ showDetail d m =
               else if m.atEnd && m.detail == Nothing then
                 latest d.conversation.id
 
-              else if m.detail /= Nothing && moved then
-                keepChat ( d.conversation.id, m.atEnd )
-
-              else if m.atEnd then
+              else if m.atEnd && not moved then
                 followChat d.conversation.id
 
               else
@@ -2014,7 +2008,11 @@ threadView shared target m =
                         ]
                     , Lazy.lazy3 related d m.allRelated (not (Dict.isEmpty m.review.edits))
                     ]
-                , div [ class "chat-history", id ("history-" ++ c.id), attribute "tabindex" "0", Html.Events.on "scroll" (reading c.id) ]
+                , Html.node "chat-history"
+                    [ class "chat-history", id ("history-" ++ c.id), attribute "tabindex" "0", Html.Events.on "scroll" (reading c.id)
+                    , attribute "data-start" (c.id ++ "/" ++ String.fromInt d.omitted.messages)
+                    , attribute "data-follow" (if m.atEnd then "true" else "false")
+                    ]
                     [ Ui.when (d.omitted.messages > 0) (earlierButton c.id m.loadingEarlier (Dict.member (url target) m.sending))
                     , Lazy.lazy8 history d (replyPreview d m) hit m.review
                         m.answers m.recorded m.cards (answerAvailability m)

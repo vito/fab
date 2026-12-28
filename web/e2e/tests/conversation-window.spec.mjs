@@ -82,6 +82,27 @@ for (const [device, viewport] of Object.entries({ desktop: { width: 1280, height
   });
 }
 
+// On a slow device, the page's timers and the commands that wait for them come
+// after the paint. Holding the place must not.
+test('a late command does not lose what is being read', async ({ chat }) => {
+  const { page, history } = chat;
+  await page.addInitScript(() => {
+    const later = window.setTimeout;
+    window.setTimeout = (f, ms, ...args) => later(f, ms || 200, ...args);
+  });
+  const { said, earlier, atEnd } = await open(chat);
+  await atEnd();
+  await history.evaluate(h => { h.scrollTop = 0; });
+  const line = said('Only the archive is left');
+  const before = await line.evaluate(top);
+  await earlier.click();
+  await said('The second pass is finished.').waitFor();
+  assert(Math.abs(await line.evaluate(top) - before) <= 1);
+  // Nor does a late one move it.
+  await page.evaluate(() => new Promise(done => setTimeout(done, 500)));
+  assert(Math.abs(await line.evaluate(top) - before) <= 1);
+});
+
 test('a hidden proposal is found, edited and accepted', async ({ chat }) => {
   const { page, history, documents, draftCard, reference, pendingRefs, button, noteText, reload, getJSON, shot } = chat;
   const { id, atDefault, settled, path } = await open(chat);
