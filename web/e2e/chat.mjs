@@ -63,7 +63,7 @@ async function open(browser, fab, screens) {
   const shot = async name => {
     await page.evaluate(() => document.fonts.ready);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `overflow: ${name}`);
-    await page.screenshot({ path: `${screens}/${name}.png` });
+    await page.screenshot({ path: `${screens}/${name}.png`, animations: 'disabled' });
   };
   const focused = selector => page.waitForSelector(`${selector}:focus`);
   const history = page.locator('.chat-history');
