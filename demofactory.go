@@ -157,11 +157,11 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 		return nil, err
 	}
 	var ev struct {
-		Kind, Handle, State, Question, Answer, Text string
-		Retired                                     []DeletePull
-		WaitingOn                                   []string
-		Images                                      []ImageRef
-		Stages                                      []string
+		Kind, Handle, State, Question, Answer, Text, By string
+		Retired                                         []DeletePull
+		WaitingOn                                       []string
+		Images                                          []ImageRef
+		Stages                                          []string
 	}
 	if err := json.Unmarshal(event, &ev); err != nil {
 		return nil, err
@@ -526,7 +526,7 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 			break
 		}
 		from := "the owner"
-		if strings.HasPrefix(ev.Text, chiefMark) {
+		if ev.By == "chief" {
 			from = "the owner's chief"
 		}
 		s.Workstream.Brief = strings.TrimSpace(s.Workstream.Brief + "\n\nSteer from " + from + ": " + ev.Text)

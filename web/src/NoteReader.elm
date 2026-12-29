@@ -123,7 +123,7 @@ priorRevisions : Api.NoteHistory -> List Note
 priorRevisions h =
     let
         contextual r prev =
-            if r.kind == "DECISION" && r.by == "USER" && Needs.openQuestion prev
+            if r.kind == "DECISION" && Needs.openQuestion prev
                 && prev.id == r.id && prev.createdAtRaw == r.createdAtRaw && prev.rev + 1 == r.rev then
                 { r | answeredQuestion = prev.text }
             else

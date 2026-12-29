@@ -1460,14 +1460,11 @@ instructions d =
             D.decodeValue (D.at [ "workstream", "brief" ] D.string) d.state |> Result.toMaybe |> Maybe.map String.trim
 
         steers =
-            List.map String.trim d.steers |> List.filter ((/=) "")
-
-        combined =
-            String.trim (d.ws.brief ++ String.concat (List.map (\s -> "\n\n" ++ (if byChief s then "Steer from the owner's chief: " else "Steer from the owner: ") ++ s) steers))
+            List.map (\s -> { s | text = String.trim s.text }) d.steers |> List.filter (\s -> s.text /= "")
 
         -- As in factory/rules.dang (steerEntry).
-        byChief =
-            String.startsWith "[From the owner's chief under Keep going, not from the owner."
+        combined =
+            String.trim (d.ws.brief ++ String.concat (List.map (\s -> "\n\n" ++ (if s.byChief then "Steer from the owner's chief: " else "Steer from the owner: ") ++ s.text) steers))
 
         section label content =
             div [ class "instruction" ]
@@ -1478,7 +1475,7 @@ instructions d =
                 section "Original request · title only" (span [ class "muted" ] [ text "No additional instructions." ])
 
             else
-                section (if D.decodeValue (D.at [ "workstream", "by" ] D.string) d.state == Ok "chief" then "Original request · by the chief" else "Original request") (Prose.markdown original)
+                section (if D.decodeValue (D.at [ "workstream", "by" ] D.string) d.state == Ok "chief" then "Original request · by an agent" else "Original request") (Prose.markdown original)
 
         -- The answer relay stores a single string, not typed fields. When
         -- either delimiter is ambiguous keep the entire instruction literal.
@@ -1517,7 +1514,7 @@ instructions d =
 
                     else if brief == combined then
                         ( Ui.plural (List.length steers) "steer"
-                        , request :: List.indexedMap (\i body -> section ("Steer " ++ String.fromInt (i + 1) ++ (if byChief body then " · by the chief" else "")) (steer body)) steers
+                        , request :: List.indexedMap (\i s -> section ("Steer " ++ String.fromInt (i + 1) ++ (if s.byChief then " · by the chief" else "")) (steer s.text)) steers
                         )
 
                     else
@@ -2191,7 +2188,7 @@ story roles questions notices e =
                             "fab"
 
                         _ ->
-                            "You"
+                            decider d
 
                 outcome =
                     fieldStr "delivery" d
@@ -2210,7 +2207,7 @@ story roles questions notices e =
             Just
                 ( Icon.bell
                 , "tone-blue"
-                , [ text (if fieldInt "replaces" d /= 0 then "You replaced a notification: " else "You notified: "), quote 400 (fieldStr "text" d) ]
+                , [ text (decider d ++ (if fieldInt "replaces" d /= 0 then " replaced a notification: " else " notified: ")), quote 400 (fieldStr "text" d) ]
                 )
 
         "notification.delivered" ->
@@ -2223,17 +2220,17 @@ story roles questions notices e =
                             " was told this no longer applies: "
 
                          else if fieldBool "opening" d then
-                            " started with your notification: "
+                            " started with a notification: "
 
                          else
-                            " got your notification: "
+                            " got a notification: "
                         )
                   , notice "id"
                   ]
                 )
 
         "notification.withdrawn" ->
-            Just ( Icon.bell, "tone-muted", [ text "You withdrew a notification: ", notice "id" ] )
+            Just ( Icon.bell, "tone-muted", [ text (decider d ++ " withdrew a notification: "), notice "id" ] )
 
         "notification.refused" ->
             Just ( Icon.bell, "tone-muted", [ who (fieldStr "handle" d), text " can’t get notifications while it runs: its Dagger has no passive sends" ] )
@@ -2323,10 +2320,10 @@ story roles questions notices e =
             Just ( Icon.check, "tone-green", [ text (if fieldStr "by" d == "AGENT" then "The chief decided " else "You decided "), NoteRef.link "DECISION" (fieldStr "id" d), text ": ", quote 200 (fieldStr "text" d) ] )
 
         "note.ready" ->
-            Just ( Icon.rocket, "tone-green", [ NoteRef.link "TASK" (fieldStr "id" d), text " is ready to start, unblocked by your answer" ] )
+            Just ( Icon.rocket, "tone-green", [ NoteRef.link "TASK" (fieldStr "id" d), text (" is ready to start, unblocked by " ++ (if fieldStr "decidedBy" d == "AGENT" then "the chief’s answer" else "your answer")) ] )
 
         "note.relay-failed" ->
-            Just ( Icon.circleAlert, "tone-red", [ text ("Your answer to " ++ fieldStr "note" d ++ " didn't reach " ++ Api.short (fieldStr "handle" d) ++ ": " ++ fieldStr "error" d) ] )
+            Just ( Icon.circleAlert, "tone-red", [ text ((if fieldStr "by" d == "chief" then "The chief’s" else "Your") ++ " answer to " ++ fieldStr "note" d ++ " didn't reach " ++ Api.short (fieldStr "handle" d) ++ ": " ++ fieldStr "error" d) ] )
 
         "prompt.added" ->
             Just ( Icon.circleQuestionMark, "tone-orange", [ whoAsks who d, text " asks: ", span [ class "muted" ] [ text (clip 160 (firstNonEmpty [ fieldStr "subject" d, fieldStr "title" d, fieldStr "message" d ])) ] ] )

@@ -219,6 +219,15 @@ func ownDecision(ctx context.Context) string {
 	return a.reason
 }
 
+// decidedBy adds who decided ctx's write to what a feed entry says of it:
+// "by":"chief" for its own decision, else nothing, as for the owner.
+func decidedBy(ctx context.Context, data map[string]any) map[string]any {
+	if ownDecision(ctx) != "" {
+		data["by"] = "chief"
+	}
+	return data
+}
+
 // errNotAllowed refuses a chief's write: whose authority it lacks.
 type errNotAllowed struct{ why string }
 

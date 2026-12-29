@@ -141,7 +141,7 @@ func (s *Store) AddNotification(ctx context.Context, wss []string, text string, 
 			return nil, nil, err
 		}
 		added = append(added, Notification{ID: id, WS: ws, Text: text, CreatedAt: parseT(t), Deliveries: []NotificationDelivery{}})
-		data := map[string]any{"id": id, "text": text}
+		data := decidedBy(ctx, map[string]any{"id": id, "text": text})
 		if replaces != 0 {
 			data["replaces"] = replaces
 		}
@@ -194,7 +194,7 @@ func (s *Store) WithdrawNotification(ctx context.Context, id int64) (string, err
 	if err := withdrawNotification(ctx, tx, ws, id, 0); err != nil {
 		return "", err
 	}
-	if err := addFeed(ctx, tx, ws, "notification.withdrawn", map[string]any{"id": id}); err != nil {
+	if err := addFeed(ctx, tx, ws, "notification.withdrawn", decidedBy(ctx, map[string]any{"id": id})); err != nil {
 		return "", err
 	}
 	return ws, tx.Commit()

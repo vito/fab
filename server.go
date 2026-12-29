@@ -663,12 +663,16 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 	}
 	// Give the reader exact steer boundaries, independent of the feed's
 	// window. The state brief, not this list, determines what's in effect.
-	steers, err := s.st.strings(ctx, `SELECT json_extract(e.body, '$.text') FROM events e
+	said, err := s.st.strings(ctx, `SELECT json_object('text', e.body->>'$.text', 'by', coalesce(e.body->>'$.by', '')) FROM events e
 		JOIN steps s ON s.event_seq = e.seq WHERE e.ws = ? AND e.kind = 'steer'
 		AND s.error = '' AND json_type(e.body, '$.text') = 'text' ORDER BY e.seq`, id)
 	if err != nil {
 		storeError(w, err)
 		return
+	}
+	steers := []json.RawMessage{} // {text, by: "chief" or ""}
+	for _, one := range said {
+		steers = append(steers, json.RawMessage(one))
 	}
 	// A steer (even during Build) or a return to Build can supersede
 	// earlier results. Look beyond the recent activity window.

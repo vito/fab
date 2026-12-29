@@ -694,9 +694,9 @@ type Factory {
     if (b == null) {
       if (startsBuild(s)) {
         s.workstream = withSteerImages(s.workstream, e)
-        let guidance = steerGuidance(e.text ?? "")
+        let guidance = steerGuidance([steerOf(e)])
         if (s.failure != null) {
-          guidance = steerGuidance(batchText(steerBatch(s, e)))
+          guidance = steerGuidance(steerBatch(s, e))
           s = beforeBatch(s)
         }
         s = forSteer(withBuild(s))
@@ -711,10 +711,10 @@ type Factory {
     # Observation precedes steered(): a replacement needs the new images
     # alongside the task's and earlier steers' in its one opening message.
     s.workstream = withSteerImages(s.workstream, e)
-    let guidance = steerGuidance(e.text ?? "")
+    let guidance = steerGuidance([steerOf(e)])
     if (s.failure != null) {
       # Classify Retry guidance before forSteer clears the old repair.
-      guidance = steerGuidance(batchText(steerBatch(s, e)))
+      guidance = steerGuidance(steerBatch(s, e))
       s = beforeBatch(s)
     }
     let inBuild = s.workstream.phase == "build"

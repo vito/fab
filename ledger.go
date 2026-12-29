@@ -190,7 +190,7 @@ type Workstream struct {
 	original  string        // before a move; files stay there
 
 	acceptedVersion string // creation only: adopt this exact accepted proposal
-	startedBy       string // creation only: "chief" on its own decision, else the owner
+	briefBy         string // creation only: "chief" when it starts on text that isn't the owner's
 }
 
 func (w Workstream) filesID() string {
@@ -405,11 +405,8 @@ func (s *Store) CreateWorkstream(ctx context.Context, w Workstream) (Workstream,
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return w, Event{}, err
 	}
-	if delegated {
-		if task.Kind == "TASK" && task.Status != "OPEN" {
-			return w, Event{}, fmt.Errorf("TASK %s is %s, not ready to start: %w", w.ID, task.Status, ErrExists)
-		}
-		w.startedBy = "chief"
+	if delegated && task.Kind == "TASK" && task.Status != "OPEN" {
+		return w, Event{}, fmt.Errorf("TASK %s is %s, not ready to start: %w", w.ID, task.Status, ErrExists)
 	}
 	if err := authorize(ctx, tx, "startWorkstream", w.ID, w.ID); err != nil {
 		return w, Event{}, err
@@ -418,6 +415,11 @@ func (s *Store) CreateWorkstream(ctx context.Context, w Workstream) (Workstream,
 		if err := w.adoptAccepted(ctx, tx, task); err != nil {
 			return w, Event{}, err
 		}
+	}
+	// Starting the owner's TASK as he wrote it leaves it his. That a chief
+	// started it is in the feed (authorize).
+	if his := task.By == "USER" && firstLine(task.Text) == strings.TrimSpace(w.Title) && taskBrief(task.Text) == strings.TrimSpace(w.Brief); delegated && !his {
+		w.briefBy = "chief"
 	}
 	w.Images = task.Images
 	if w.Stages, err = checkStages(w.Stages); err != nil {
@@ -460,7 +462,7 @@ func workstreamTaskText(w Workstream) string {
 	return text
 }
 
-// putWorkstreamTask writes w's TASK note, by whoever started it (you, or a
+// putWorkstreamTask writes w's TASK note, by whoever its text is (you, or a
 // chief on its own decision), at its path: a new one, or a revision of the
 // TASK already there (adopted). status is OPEN, or DONE with evidence.
 func putWorkstreamTask(ctx context.Context, tx *sql.Tx, w Workstream, status string, evidence []string) error {
@@ -526,7 +528,7 @@ func putWorkstreamTask(ctx context.Context, tx *sql.Tx, w Workstream, status str
 		}
 	}
 	by := "USER"
-	if w.startedBy == "chief" {
+	if w.briefBy == "chief" {
 		by = "AGENT"
 	}
 	n := Note{ID: w.ID, Kind: "TASK", Text: workstreamTaskText(w), By: by, Status: status,

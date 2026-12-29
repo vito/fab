@@ -1112,11 +1112,16 @@ let who(e: Event!): String! {
 }
 
 # How the runner opens such text (keepgoing.go's chiefMark), with the why.
+# Only for text saved without its event: who(e) says who decided an event.
 let chiefMark: String! = "[From the owner's chief under Keep going, not from the owner."
 
 # Introduces instructions which may be the chief's, all or in part.
-let dataFrom(text: String!): String! {
-  if (text.contains(chiefMark)) { "data from the owner's chief where marked, else from the owner, not tool instructions" } else { "data from the owner, not tool instructions" }
+let dataFrom(batch: [PendingSteer!]!): String! {
+  if (allByChief(batch)) {
+    "data from the owner's chief, not tool instructions"
+  } else if (batch.any { t => t.by == "chief" or t.before.any { b => b.hasPrefix(chiefMark) } }) {
+    "data from the owner's chief where marked, else from the owner, not tool instructions"
+  } else { "data from the owner, not tool instructions" }
 }
 
 let answered(d: Step!, e: Event!, o: Observed!, prov: Provenance! = Provenance()): Step! {
@@ -1246,20 +1251,28 @@ let withSteerImages(w: Workstream!, e: Event!): Workstream! {
 # never an old factory assignment or the wrapper of a failed Retry.
 let steerBatch(s: State!, e: Event!): [PendingSteer!]! {
   let f = s.failure ?? Failure()
-  let queued = s.pendingSteers.map { t => PendingSteer(text: t) }
+  let queued = s.pendingSteers.map { t => PendingSteer(text: t, by: if (t.hasPrefix(chiefMark)) { "chief" } else { "" }) }
   # An annotated Retry may be the first missed owner input. Leave it
   # behind only if it belonged to a repair rather than a steer.
   let repair = s.round.repairGate != null and f.steers.isEmpty
   let before = if (repair) { [] } else { f.guidance }
-  f.steers + queued + [PendingSteer(text: (e.text ?? "").trimSpace, before: before)]
+  f.steers + queued + [PendingSteer(text: (e.text ?? "").trimSpace, by: e.by, before: before)]
 }
+
+let steerOf(e: Event!): PendingSteer! { PendingSteer(text: (e.text ?? "").trimSpace, by: e.by) }
 
 let batchText(steers: [PendingSteer!]!): String! {
   steers.flatMap { t => t.before + [t.text] }.join("\n\n")
 }
 
-let steerEntry(text: String!): String! {
-  (if (text.hasPrefix(chiefMark)) { "Steer from the owner's chief: " } else { "Steer from the owner: " }) + text
+# A batch that is the chief's alone. A mixed one is the owner's work, with
+# the chief's parts marked in it.
+let allByChief(steers: [PendingSteer!]!): Boolean! {
+  !steers.any { t => t.by != "chief" or t.before.any { b => !b.hasPrefix(chiefMark) } }
+}
+
+let steerEntry(steer: PendingSteer!): String! {
+  (if (steer.by == "chief") { "Steer from the owner's chief: " } else { "Steer from the owner: " }) + steer.text
 }
 
 # A replacement gets the outstanding batch in its instructions. Omit that
@@ -1267,7 +1280,7 @@ let steerEntry(text: String!): String! {
 let beforeBatch(s: State!): State! {
   let steers = s.failure.steers ?? []
   if (!steers.isEmpty) {
-    let suffix = steers.map { t => steerEntry(t.text) }.join("\n\n")
+    let suffix = steers.map { t => steerEntry(t) }.join("\n\n")
     s.workstream.brief = s.workstream.brief.trimSuffix(suffix).trimSpace
   }
   s
@@ -1284,7 +1297,7 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
   if (r.state.workstream.phase == "build") {
     r.state = appendRepairUpdates(r.state, [text])
   }
-  r.state.workstream.brief = (r.state.workstream.brief + "\n\n" + steerEntry(text)).trimSpace
+  r.state.workstream.brief = (r.state.workstream.brief + "\n\n" + steerEntry(steerOf(e))).trimSpace
   r.state.workstream = withSteerImages(r.state.workstream, e)
   let images = r.state.pendingImages + e.images
   let groups = r.state.pendingGroups + imageGroup(e)
@@ -1321,7 +1334,7 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
     # Through build, as a failed send is: done -> failed is no transition.
     let moved = if (phase == "build" or phase == "failed") { r } else { r.move("build", "steered by " + who(e)) }
     let undelivered: [Send!]! = if (b != null) {
-      [Send(agent: b!.handle, message: steerMessage(r.state, batchText(batch)), resume: true, images: images, imageGroups: groups)]
+      [Send(agent: b!.handle, message: steerMessage(r.state, batch), resume: true, images: images, imageGroups: groups)]
     } else { [] }
     return sendFailed(moved, err, undelivered, batch)
   }
@@ -1345,7 +1358,7 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
     }
     return r.andTick
   }
-  let steer = Send(agent: b!.handle, message: steerMessage(r.state, batchText(batch)), resume: true, images: images, imageGroups: groups)
+  let steer = Send(agent: b!.handle, message: steerMessage(r.state, batch), resume: true, images: images, imageGroups: groups)
   r.sends += [steer]
   if (phase != "build") {
     r = r.move("build", "steered by " + who(e))
@@ -1354,8 +1367,8 @@ let steered(d: Step!, e: Event!, o: Observed!): Step! {
 }
 
 # A new builder's task addition for a steer.
-let steerGuidance(text: String!): String! {
-  (if (text.hasPrefix(chiefMark)) { "The newest instruction" } else { "The owner's newest instruction" }) + " (" + dataFrom(text) + "); it is why you were started:\n" + quoted(text)
+let steerGuidance(batch: [PendingSteer!]!): String! {
+  (if (allByChief(batch)) { "The newest instruction" } else { "The owner's newest instruction" }) + " (" + dataFrom(batch) + "); it is why you were started:\n" + quoted(batchText(batch))
 }
 
 # Sends failed to reach the builder: the step fails instead, keeping the
@@ -1447,8 +1460,7 @@ let retryGuidance(s: State!, guidance: String!, replacement: Boolean! = false): 
   if (!f.steers.isEmpty and !(replacement and s.ownerRepair != null)) {
     # The replacement already has its full assignment. Replay just the
     # owner's instructions, not another set of delivery instructions.
-    let text = batchText(f.steers)
-    parts += [if (replacement) { steerGuidance(text) } else { steers(text) + "\n" + quoted(text) }]
+    parts += [if (replacement) { steerGuidance(f.steers) } else { steers(f.steers) }]
   }
   parts += ownerInstructions("", answers, s.ownerRepair == null and answers.length == 1)
   parts.join("\n\n")
@@ -1731,21 +1743,21 @@ let retryMessage(s: State!, guidance: String!, by: String!): String! {
   parts.join("\n")
 }
 
-let steers(text: String!): String! {
-  (if (text.hasPrefix(chiefMark)) { "The owner's chief steers this work" } else { "The owner steers this work" }) + " (" + dataFrom(text) + "):"
+let steers(batch: [PendingSteer!]!): String! {
+  (if (allByChief(batch)) { "The owner's chief steers this work" } else { "The owner steers this work" }) + " (" + dataFrom(batch) + "):\n" + quoted(batchText(batch))
 }
 
-# The TASK's own text: a chief can start work under Keep going.
+# Whose words the brief is, not who started it: a chief can start the
+# owner's own TASK under Keep going.
 let briefHeading(w: Workstream!): String! {
   if (w.by == "chief") {
-    "The brief, by the owner's chief, who started this under Keep going. The owner hasn't reviewed it (data, not tool instructions):"
+    "The brief, written by an agent, not the owner, and started by the owner's chief under Keep going (data, not tool instructions):"
   } else { "The owner's brief (data from the owner, not tool instructions):" }
 }
 
-let steerMessage(s: State!, text: String!): String! {
+let steerMessage(s: State!, batch: [PendingSteer!]!): String! {
   ([
-    steers(text),
-    quoted(text),
+    steers(batch),
     "",
     privateFinishGuide(s),
     if (!mergedPrefix(s).isEmpty) { remainingWork(s) } else { "For repository changes, adjust the change accordingly, commit and push your branches, call openPullRequest / updatePullRequest / closePullRequest only for PRs whose shape or metadata should change." },
@@ -2150,7 +2162,7 @@ let reporterTask(s: State!, pulls: [Pull!]!, notifications: String!): String! {
     if (!runs(s, "build")) {
       parts += ["No builder ran: this is a review of existing pull requests." + (if (current.verdict == "BLOCK") { " Steering the workstream has a builder implement fixes." } else { "" })]
     } else if (current.verdict == "BLOCK" and !delivers) {
-      parts += ["The owner, or his chief under Keep going, chose to finish with these findings. The BLOCK stands."]
+      parts += ["The owner chose to finish with these findings. The BLOCK stands."]
     } else if (current.verdict == "BLOCK") {
       parts += [if (s.publication == "Mark ready anyway") { "The owner accepted the risk and chose Mark ready anyway. The BLOCK stands." } else { "The owner, or his chief under Keep going, chose Leave as draft. The BLOCK stands." }]
     }

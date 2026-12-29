@@ -856,7 +856,7 @@ type alias WorkstreamDetail =
     { ws : Workstream
     , task : Maybe Note
     , origin : String
-    , steers : List String
+    , steers : List { text : String, byChief : Bool }
     , notifications : List Notification
     , notifyRefused : List String
     , resultsSince : Int
@@ -880,7 +880,7 @@ workstreamDetail =
         |> andMap (D.field "workstream" workstream)
         |> andMap (opt "task" (D.map Just note) Nothing)
         |> andMap (str "origin")
-        |> andMap (strs "steers")
+        |> andMap (opt "steers" (D.list (D.map2 (\s by -> { text = s, byChief = by == "chief" }) (str "text") (str "by"))) [])
         |> andMap (opt "notifications" (D.list notification) [])
         |> andMap (strs "notifyRefused")
         |> andMap (time "resultsSince")
@@ -1197,10 +1197,10 @@ type alias FabEvent =
     { keepGoing : Bool, items : List Wake }
 
 
--- kind: watch, on, question, note, error or recover.
+-- kind: watch, on, question, note or error.
 type alias Wake =
     { kind : String, workstream : String, title : String, until : String, reason : String, outcome : Maybe Outcome, now : String
-    , id : String, text : String, recommended : String, last : Bool, turn : Int
+    , id : String, text : String, recommended : String, last : Bool
     }
 
 
@@ -1221,7 +1221,6 @@ fabEvent =
                 |> andMap (str "text")
                 |> andMap (str "recommended")
                 |> andMap (bool "last")
-                |> andMap (int "turn")
     in
     D.map2 FabEvent (bool "keepGoing") (opt "items" (D.list wake) [])
 

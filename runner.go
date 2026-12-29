@@ -95,10 +95,7 @@ type Runner struct {
 	// prompt queues to follow. Default 2s; negative disables following.
 	PromptSyncInterval time.Duration
 	prompts            promptState
-	// RecoverDelays are how long after a turn under Keep going fails it is
-	// picked up again, the last then given up on. Default: recoverDelays.
-	RecoverDelays []time.Duration
-	wakes         chan struct{} // see wakeLoop
+	wakes              chan struct{} // see wakeLoop
 
 	ctx context.Context
 	// stepCtx outlives ctx until Stop, so a step in flight when fab shuts
@@ -1335,6 +1332,7 @@ func (r *Runner) answerNote(ctx context.Context, id, answer string, expected *qu
 	if err != nil {
 		return d, relay, err
 	}
+	decider := ctx
 	ctx = asFab(ctx)
 	if why != "" {
 		answer += "\nWhy: " + why
@@ -1363,7 +1361,7 @@ func (r *Runner) answerNote(ctx context.Context, id, answer string, expected *qu
 			relay.Unblocked = append(relay.Unblocked, b)
 		}
 	}
-	if err := r.announceReady(ctx, id, relay.Unblocked, &relay); err != nil {
+	if err := r.announceReady(ctx, d, relay.Unblocked, &relay); err != nil {
 		log.Printf("answer %s: what it readied: %v", id, err)
 	}
 	for _, t := range targets {
@@ -1400,7 +1398,7 @@ func (r *Runner) answerNote(ctx context.Context, id, answer string, expected *qu
 			receipt, err = r.Agents.Send(ctx, q.Agent, msg)
 		}
 		if err != nil {
-			r.Store.AddFeed(ctx, q.WS(), "note.relay-failed", map[string]string{"note": id, "handle": q.Agent, "error": err.Error()})
+			r.Store.AddFeed(ctx, q.WS(), "note.relay-failed", decidedBy(decider, map[string]any{"note": id, "handle": q.Agent, "error": err.Error()}))
 		} else {
 			relay.SentTo = append(relay.SentTo, q.Agent)
 			r.recordSend(ctx, q.WS(), q.Agent, msg, sender, receipt)
@@ -1436,11 +1434,11 @@ func relayed(x *NoteIndex, q Note) []string {
 	return out
 }
 
-// announceReady records, for each of unblocked that the answer to question
-// left ready to start (NoteIndex.Ready, as of now), a note.ready feed
-// entry naming it, in the feed of the workstream enclosing it if any, and
-// adds it to relay.Ready. Pages reload on it, so the Ready list updates.
-func (r *Runner) announceReady(ctx context.Context, question string, unblocked []string, relay *NoteRelay) error {
+// announceReady records, for each of unblocked that the answer d left
+// ready to start (NoteIndex.Ready, as of now), a note.ready feed entry
+// naming it, in the feed of the workstream enclosing it if any, and adds it
+// to relay.Ready. Pages reload on it, so the Ready list updates.
+func (r *Runner) announceReady(ctx context.Context, d Note, unblocked []string, relay *NoteRelay) error {
 	if len(unblocked) == 0 {
 		return nil
 	}
@@ -1459,7 +1457,7 @@ func (r *Runner) announceReady(ctx context.Context, question string, unblocked [
 		}
 		n := x.Notes[id]
 		if err := r.Store.AddFeed(r.controlCtx(ctx), ws, "note.ready", map[string]any{
-			"id": id, "title": firstLine(n.Text), "by": question, "leverage": x.Leverage(id),
+			"id": id, "title": firstLine(n.Text), "by": d.ID, "decidedBy": d.By, "leverage": x.Leverage(id),
 		}); err != nil {
 			return err
 		}

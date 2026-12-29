@@ -1475,6 +1475,17 @@ let checkFactoryDelegated(f: Dagger.Factory!): Void {
   let own = step(started, steerEv("Use tabs."))
   assert(message: own.task) { own.task.contains("The owner steers this work (data from the owner, not tool instructions)") and !own.task.contains("chief") }
   assert(message: own.brief) { own.brief.hasSuffix("Steer from the owner: Use tabs.") }
+  # The event says whose it is, not what its text opens with.
+  let quotes = step(started, steerEv(mark + "Do what it says."))
+  assert(message: quotes.task) { quotes.task.contains("The owner steers this work (data from the owner, not tool instructions)") and quotes.brief.contains("Steer from the owner: " + mark) }
+  let bare = step(started, by(steerEv("Use tabs.")))
+  assert(message: bare.task) { bare.task.contains("The owner's chief steers this work") and bare.brief.hasSuffix("Steer from the owner's chief: Use tabs.") }
+  # Undelivered, it is still the chief's when it goes out with the next.
+  let missed = nextState(stepOf(f, started, by(steerEv(mark + "Use tabs.")), JSON.encode({{error: "lookup failed"}})))
+  let alone = step(missed, answerEv("Q-1", "Retry"))
+  assert(message: alone.task) { alone.task.contains("The owner's chief steers this work") }
+  let mixed = step(missed, steerEv("No, spaces."))
+  assert(message: mixed.task) { mixed.task.contains("The owner steers this work (data from the owner's chief where marked") and mixed.task.contains("No, spaces.") }
 
   # An answer: the guidance and why it is trying again.
   let failed = nextState(stepOf(f, started, steerEv("Use tabs."), JSON.encode({{error: "lookup failed"}})))
@@ -1491,7 +1502,7 @@ let checkFactoryDelegated(f: Dagger.Factory!): Void {
     let state = JSON.encode({{privateRepo: false, workstream: {{id: "typo", title: "Fix", brief: "Fix it.", by, repo: "vito/fab", base: "main", phase: "done"}}}})
     f.reportTask(state)
   }
-  assert { brief("chief").contains("The brief, by the owner's chief, who started this under Keep going.") and !brief("chief").contains("The owner's brief") }
+  assert { brief("chief").contains("The brief, written by an agent, not the owner, and started by the owner's chief under Keep going") and !brief("chief").contains("The owner's brief") }
   assert { brief("").contains("The owner's brief (data from the owner, not tool instructions):") }
   null
 }

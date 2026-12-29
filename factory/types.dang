@@ -20,7 +20,8 @@ type Workstream {
   """
   brief: String! = ""
   """
-  "chief" if a conversation's chief started it on its own decision, else "".
+  "chief" if a conversation's chief started it on its own decision with a
+  brief that isn't the owner's, else "".
   """
   by: String! = ""
   """
@@ -416,6 +417,8 @@ type ImageGroup {
 
 type PendingSteer {
   text: String!
+  # As the event's: "chief", or "" for the owner.
+  by: String! = ""
   # Retry answers between the previous undelivered steer and this one.
   before: [String!]! = []
 }
