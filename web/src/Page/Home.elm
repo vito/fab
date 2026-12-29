@@ -1,9 +1,11 @@
 module Page.Home exposing (Model, Msg, Prefill, init, jump, reload, subscriptions, update, view)
 
-{-| The factory floor: Build → Gate → Deliver side by side, three recent
-cards a lane, with Needs you and Latest updates beside them. Every count
-opens the full queues on demand. Rank there comes from Needs and Ready,
-not from workstream activity. Pin the reading pane to a card, never a rank.
+{-| The factory floor: Build → Gate → Deliver side by side, with Needs you
+and Latest updates beside them. All work under way, ready to start or
+waiting on you is on the page, which grows with it; only history is
+summarised. Every count opens its queue on demand. Rank there comes from
+Needs and Ready, not from workstream activity. Pin the reading pane to a
+card, never a rank.
 -}
 
 import Browser.Events
@@ -769,7 +771,7 @@ view shared model =
     }
 
 
-{-| queues are the full lists, on demand: every queue and phase, a ranked
+{-| queues are All work, on demand: every queue and phase, a ranked
 list and the selected item with its answer controls (a dialog on phones).
 -}
 queues : Shared -> Model -> Queue -> Html Msg
@@ -812,9 +814,9 @@ floorHeading icon label n aside =
     div [ class "floor-heading" ] (icon :: Html.h2 [] [ text label ] :: count n :: span [ class "grow" ] [] :: aside)
 
 
-viewAll : Queue -> Html Msg
-viewAll q =
-    Html.button (class "link-btn floor-all" :: title ("All of " ++ queueName q) :: openQueue q) [ text "View all", Ui.icon Icon.arrowRight ]
+queueLink : Queue -> Html Msg
+queueLink q =
+    Html.button (class "link-btn floor-all" :: title (queueName q ++ " in All work") :: openQueue q) [ text "Open queue", Ui.icon Icon.arrowRight ]
 
 
 {-| shortcuts lead to the queues that need a decision. Phones show them
@@ -851,19 +853,17 @@ lane shared model phase =
         entries = inPhase phase model
         n = List.length entries
         label = Ui.phaseLabel phase
-        more = n - 3
     in
     Html.section [ class "floor-lane", class (Ui.toneClass (Ui.toneOfPhase phase)), attribute "aria-label" label ]
         [ Html.button (class "floor-lane-head" :: title ("All " ++ String.fromInt n ++ " in " ++ label) :: openQueue (Phase phase))
             [ Ui.icon (Ui.phaseIcon phase), span [ class "floor-lane-name" ] [ text label ], count n, span [ class "grow" ] []
-            , Ui.when (more > 0) (span [ class "floor-more" ] [ text ("+" ++ String.fromInt more) ])
             , Ui.icon Icon.chevronRight
             ]
         , if List.isEmpty entries then
             div [ class "floor-empty" ] [ text (if loaded "Workstreams" model then "Nothing in " ++ label else "Loading…") ]
 
           else
-            Keyed.node "div" [ class "floor-cards" ] (List.map (\w -> ( w.ws.id, floorCard shared w )) (List.take 3 entries))
+            Keyed.node "div" [ class "floor-cards" ] (List.map (\w -> ( w.ws.id, floorCard shared w )) entries)
         ]
 
 
@@ -990,12 +990,12 @@ readyNow model =
             )
     in
     Html.section [ class "floor-ready", attribute "aria-label" "Ready to start" ]
-        [ floorHeading (span [ class "tone-purple" ] [ Ui.icon Icon.rocket ]) "Ready to start" (List.length model.ready) [ viewAll Tasks ]
+        [ floorHeading (span [ class "tone-purple" ] [ Ui.icon Icon.rocket ]) "Ready to start" (List.length model.ready) [ queueLink Tasks ]
         , if List.isEmpty model.ready then
             div [ class "floor-empty" ] [ text (if loaded "Ready" model then "Nothing is ready to start." else "Loading…") ]
 
           else
-            Keyed.node "div" [ class "floor-rows" ] (List.map row (List.take 3 model.ready))
+            Keyed.node "div" [ class "floor-rows" ] (List.map row model.ready)
         ]
 
 
@@ -1041,12 +1041,12 @@ needsRail shared model =
             Html.button (class "floor-row" :: attrs) [ icon, span [ class "grow" ] [ text label ], count n, Ui.icon Icon.chevronRight ]
     in
     Html.section [ class "floor-needs", id "floor-needs", attribute "aria-label" "Needs you" ]
-        [ floorHeading (span [ class "tone-orange" ] [ Ui.icon Icon.inbox ]) "Needs you" (List.length waiting) [ viewAll Waiting ]
+        [ floorHeading (span [ class "tone-orange" ] [ Ui.icon Icon.inbox ]) "Needs you" (List.length waiting) [ queueLink Waiting ]
         , if List.isEmpty waiting then
             div [ class "floor-empty" ] [ Ui.icon Icon.sparkles, text (if loaded "Needs you" model then " Nothing needs you." else " Loading…") ]
 
           else
-            Keyed.node "div" [ class "floor-cards" ] (List.map needCard (List.take 3 (List.filter (not << isRetry) waiting)))
+            Keyed.node "div" [ class "floor-cards" ] (List.map needCard (List.filter (not << isRetry) waiting))
         , case retries of
             first :: _ ->
                 row [ onClick (Pick Waiting (Needs.cardKey first)), attribute "data-retries" "" ] (span [ class "tone-red" ] [ Ui.icon Icon.circleX ]) "Retry or abandon" (List.length retries)

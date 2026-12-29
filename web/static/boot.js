@@ -113,8 +113,9 @@ customElements.define('note-reader', class extends AppDialog {
 // Native Back restoration then runs before Elm puts the tall page back.
 // Remember the specific link (a latest note can appear at several levels),
 // not the note data, and wait for the collection on cross-page returns.
+// Home's cards need the same: each lane grows with the work in it.
 function notesLinks({row, start, href}) {
-  const scope = row ? `.notes [data-note="${CSS.escape(row)}"]` : '.notes';
+  const scope = row ? `.notes [data-note="${CSS.escape(row)}"]` : ':is(.notes, .floor-cards)';
   const attr = start ? 'data-start' : 'href';
   return document.querySelectorAll(`${scope} a[${attr}="${CSS.escape(start || href)}"]`);
 }
@@ -122,12 +123,12 @@ let restoringNotes;
 // A delayed queue may still be loading when the user moves on.
 for (const event of ['pointerdown', 'keydown', 'focusin']) {
   document.addEventListener(event, e => {
-    if (event !== 'focusin' || e.target.closest('.notes')) restoringNotes?.disconnect();
+    if (event !== 'focusin' || e.target.closest('.notes, .floor')) restoringNotes?.disconnect();
   }, true);
 }
 document.addEventListener('click', e => {
   if (e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
-  const link = e.target.closest('.notes a[href]:not([target])');
+  const link = e.target.closest(':is(.notes, .floor-cards) a[href]:not([target])');
   if (!link) return;
   // A prefill URL contains the full brief. Its task ID alone identifies
   // the button, even if the brief changes before Back.
@@ -300,7 +301,8 @@ customElements.define('chat-history', class extends HTMLElement {
 });
 
 // Keyed reorders preserve the link, but moving it via remove/insert can
-// blur it. Restore focus only for a reinserted link, never a replacement.
+// blur it. Restore focus only for a reinserted link, never a replacement,
+// and don't scroll: Home is long, and the reader may be far from the card.
 document.addEventListener('focusin', ({target}) => {
   if (!target.matches('.floor-updates a, .floor-cards > :is(a, button), .inbox-hits a')) return;
   const list = target.parentNode;
@@ -308,7 +310,7 @@ document.addEventListener('focusin', ({target}) => {
     if (document.activeElement === document.body && target.parentNode === list &&
         records.some(r => Array.from(r.removedNodes).includes(target))) {
       observer.disconnect();
-      target.focus();
+      target.focus({preventScroll:true});
     }
   });
   observer.observe(list, {childList:true});

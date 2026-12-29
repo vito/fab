@@ -12,6 +12,7 @@ const ago = days => new Date(Date.now() - days * 86400000).toISOString();
 const batch = (phase, n) => Array.from({length:n}, (_, i) => ({
   id: `app/${phase}-${i}`, title: `${phase} ${i}`, phase, updatedAt: ago(30 + i), createdAt: ago(40 + i),
 }));
+const cardIds = within => within.locator('.floor-card').evaluateAll(els => els.map(el => el.dataset.card));
 
 // A page on a fab with an open question that holds up nothing. The page's
 // refreshes are the test's to make (refresh), unless it follows the live feed.
@@ -862,7 +863,8 @@ test('the floor at a busy scale', async ({ browser, fab }) => {
   floorNeeds = [];
   console.log('✔ 3 Build, 2 Gate, 2 Deliver: every title and both current verdicts on one screen');
 
-  // Grow Build and Done: lanes stay three deep and Ready stays in reach.
+  // Grow Build, Ready and Done: every active row is on the page, which
+  // scrolls as a whole. History stays a summary.
   workstreams = [...batch('done', 1280), ...failures, ...batch('build', 30)];
   Object.assign(workstreams[725], { id:'fab/notes/dogfood', title:'Restore backups', updatedAt:ago(21) });
   workstreams.at(-1).updatedAt = ago(0);
@@ -873,16 +875,25 @@ test('the floor at a busy scale', async ({ browser, fab }) => {
     await waitCount('Done', 1280);
     await waitCount('Build', 30);
     assert.equal(await floorCount('Needs you'), '0');
-    await expect(page.locator('[data-queue="Build"] .floor-more')).toHaveText('+27', { useInnerText: true });
-    await expect(page.locator('[data-queue="Build"]').locator('..').locator('.floor-card')).toHaveCount(3);
+    await expect.poll(() => cardIds(page)).toEqual(['app/build-29', ...batch('build', 29).map(w => w.id)]);
+    const starts = page.locator('.floor-ready [data-start]');
+    await expect(starts).toHaveCount(36);
+    assert.deepEqual(await starts.evaluateAll(els => els.map(el => el.dataset.start)), ready.map(r => r.id));
+    for (const lane of ['Gate', 'Deliver']) await page.getByText('Nothing in ' + lane).waitFor();
+    await expect(page.locator('.floor-updates a')).toHaveCount(5);
     await expect(page.locator('.floor-updates a').first()).toHaveText(/build 29/, { useInnerText: true });
-    if (width < 1000) {
-      for (const q of ['Needs you', 'Open PRs', 'Ready']) await inView(page.locator(`[data-shortcut="${q}"]`), height);
-    } else {
-      await inView(page.locator('.floor-ready [data-start]').first(), height);
-      await inView(page.locator('.floor-updates a').first(), height);
+    await expect(page.locator('[data-latest]')).toHaveCount(2);
+    for (const q of ['Needs you', 'Open PRs', 'Ready']) {
+      const shortcut = page.locator(`[data-shortcut="${q}"]`);
+      if (width < 1000) await inView(shortcut, height);
+      else await expect(shortcut).toBeHidden();
     }
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    // No list hides rows in a scroll area of its own.
+    assert.deepEqual(await page.locator('.floor-grid, .floor-grid :is(div, section, aside)').evaluateAll(els =>
+      els.filter(el => /auto|scroll/.test(getComputedStyle(el).overflowY)).map(el => el.className)), []);
+    await starts.last().scrollIntoViewIfNeeded();
+    await inView(starts.last(), height);
     await page.keyboard.press('/');
     await page.getByRole('searchbox').fill('restore');
     const result = page.locator('.inbox-hits a');
@@ -901,6 +912,87 @@ test('the floor at a busy scale', async ({ browser, fab }) => {
   await pane.locator('[data-ws="app/done-1279"]').waitFor();
   await page.keyboard.press('Escape');
 });
+
+for (const [device, width, height] of [['desktop',1280,800], ['phone',390,844]]) {
+  test(`all active work is within reach on a ${device}`, async ({ browser, fab }) => {
+    const { page, read, pane, answer, send, writes, waitCount, refresh } = await home(browser, fab);
+    await page.setViewportSize({width,height});
+    // The oldest build is a real workstream and the last question a real
+    // note: open one and answer the other straight from the floor.
+    const older = { id:'fab/notes/dogfood', title:'Dogfood the notes', phase:'build', updatedAt:ago(90), createdAt:ago(91) };
+    let workstreams = [...batch('build', 12), older, ...batch('gate', 5), ...batch('deliver', 4), ...batch('done', 8)];
+    const {otherQuestions} = await (await page.request.get('/v1/needs')).json();
+    const last = otherQuestions.find(n => n.id === id);
+    const asks = Array.from({length:5}, (_, i) => ({ ...last, id:'app/ask-' + i, note:{ ...last.note, id:'app/ask-' + i, text:`Ask ${i}?` } }));
+    const retries = batch('failed', 2).map((w, i) => ({kind:'question', id:'Q-1', ws:w.id, question:{instance:i + 1, id:'Q-1', ws:w.id, kind:'failed', text:'build failed', options:['Retry','Abandon']}}));
+    const unrelated = { ...last, id:'app/someday', note:{ ...last.note, id:'app/someday', text:'Someday?' } };
+    let needs = [asks[0], retries[0], ...asks.slice(1), retries[1], last];
+    const ready = batch('task', 9).map(w => ({ ...w, at:w.createdAt, repos:['sample/app'] }));
+    await page.route('**/v1/workstreams', route => route.fulfill({ json: { workstreams } }));
+    await page.route('**/v1/needs', route => route.fulfill({ json: { needs, otherQuestions: [unrelated] } }));
+    await page.route('**/v1/ready', route => route.fulfill({ json: { ready } }));
+    // Each lane holds its own phase, newest first, and its count agrees.
+    const lanesMatch = async () => {
+      for (const label of ['Build', 'Gate', 'Deliver']) {
+        const ids = workstreams.filter(w => w.phase === label.toLowerCase())
+          .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(w => w.id);
+        const lane = page.getByRole('region', { name: label, exact: true });
+        await expect.poll(() => cardIds(lane)).toEqual(ids);
+        await expect(lane.locator('.inbox-count')).toHaveText(String(ids.length));
+      }
+      const shown = await cardIds(page);
+      assert.equal(new Set(shown).size, shown.length);
+    };
+    await page.goto('/');
+    await lanesMatch();
+    await waitCount('Needs you', 8);
+    const needIds = () => page.locator('.floor-need').evaluateAll(els => els.map(el => el.dataset.need));
+    await expect.poll(needIds).toEqual([...asks.map(n => n.id), id]);
+    await expect(page.locator('[data-retries] .inbox-count')).toHaveText('2');
+
+    // An older card opens from the floor, and Back returns to it.
+    const card = page.locator(`[data-card="${older.id}"]`);
+    await expect(card).not.toBeInViewport();
+    await card.click();
+    await page.waitForURL('/ws/' + older.id);
+    await page.locator('.page-title-row').waitFor();
+    await page.goBack();
+    await expect(card).toBeFocused();
+    await expect(card).toBeInViewport({ ratio: 1 });
+
+    // It moves to the top under focus. The page stays where it is.
+    const beside = page.locator('[data-card="app/build-11"]');
+    await expect(beside).toBeInViewport();
+    workstreams = workstreams.map(w => w.id === older.id ? { ...w, updatedAt: ago(0) } : w);
+    await refresh();
+    await lanesMatch();
+    await expect(card).toBeFocused();
+    await expect(beside).toBeInViewport();
+    // Work moves on between lanes, finishes and arrives in one update.
+    const moves = { 'app/build-2':'gate', 'app/build-9':'deliver', 'app/gate-4':'deliver', 'app/deliver-0':'done', 'app/done-3':'build' };
+    workstreams = [...workstreams.map(w => moves[w.id] ? { ...w, phase: moves[w.id], updatedAt: ago(1) } : w),
+      { id:'app/new', title:'New', phase:'build', updatedAt:ago(2), createdAt:ago(2) }];
+    await refresh();
+    await lanesMatch();
+
+    // Start… on a later Ready row only fills the composer.
+    await page.locator('.floor-ready [data-start="app/task-8"]').click();
+    await expect(page.locator('[name=path]')).toHaveValue('app/task-8');
+    await page.getByText('Cancel', {exact:true}).click();
+    assert.deepEqual(writes, []);
+
+    // The lowest-ranked question can be answered without going through the queue.
+    await page.locator(`.floor-need[data-need="${id}"]`).click();
+    await pane.getByRole('radio', { name: 'West' }).check();
+    await answer.fill('For now');
+    needs = needs.filter(n => n.id !== id);
+    await send.click();
+    await pane.locator(`[data-answered="${id}"]`).waitFor();
+    assert.equal((await read()).text, 'West\n\nFor now');
+    await waitCount('Needs you', 7);
+    await expect.poll(needIds).toEqual(asks.map(n => n.id));
+  });
+}
 
 test('Start… fills the composer, with a model per role', async ({ browser, fab }) => {
   const { page, open, writes, start } = await home(browser, fab);
