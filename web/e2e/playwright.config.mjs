@@ -5,8 +5,9 @@ import { defineConfig } from '@playwright/test';
 
 export default defineConfig({
   testDir: 'tests',
-  // Generous: a few tests walk through a whole lifecycle, on a busy runner.
-  timeout: 15 * 60_000,
+  // Generous: a few tests walk through a whole lifecycle, on a busy runner. The
+  // slowest takes about a minute locally, and Cloud a bit over twice as long.
+  timeout: 5 * 60_000,
   // Each worker runs one spec, and its own fab, at a time.
   workers: 4,
   forbidOnly: true,
