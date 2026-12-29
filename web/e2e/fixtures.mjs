@@ -37,10 +37,18 @@ function keepIntercepting(page) {
   return page;
 }
 
+// Loading a page takes over 8s when every suite shares CI's 8 CPUs. How long it
+// takes is never what a spec checks, so the limits specs set for the rest
+// (page.setDefaultTimeout) leave out goto, reload and waitForURL.
+function patientLoads(page) {
+  page.setDefaultNavigationTimeout(60_000);
+  return page;
+}
+
 export const test = base.extend({
   browser: [async ({ browser }, use) => {
     const newPage = browser.newPage.bind(browser);
-    browser.newPage = async options => keepIntercepting(await newPage(options));
+    browser.newPage = async options => patientLoads(keepIntercepting(await newPage(options)));
     await use(browser);
     browser.newPage = newPage;
   }, { scope: 'worker' }],

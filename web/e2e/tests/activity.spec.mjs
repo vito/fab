@@ -6,7 +6,16 @@ test.use({ demo: { settle: '200ms' } });
 
 test('question notices, activity history and answer links', async ({ browser, fab }) => {
   const page = await browser.newPage({ baseURL: fab });
-  page.setDefaultTimeout(7000);
+  // The page polls for notices every 3s. Clicking one then waits for Home to
+  // render, which alone has taken over 4s in CI.
+  page.setDefaultTimeout(20000);
+  // A notice fades after 7s. Here it stays until the test ends the fade, so a
+  // slow page can't lose one first.
+  await page.addInitScript(() => {
+    const css = new CSSStyleSheet();
+    css.replaceSync('.activity-notice { animation-play-state: paused !important; }');
+    document.adoptedStyleSheets = [css];
+  });
   const post = async (path, data) => {
     const res = await page.request.post('/v1/' + path, { data });
     assert.ok(res.ok(), await res.text());
@@ -98,7 +107,7 @@ test('question notices, activity history and answer links', async ({ browser, fa
   snapshot = await activity();
   await notice.dispatchEvent('animationend');
   const next = await refresh.promise;
-  await notice.waitFor({ state: 'detached', timeout: 1000 });
+  await notice.waitFor({ state: 'detached' });
   await next.fulfill({ json: snapshot });
   await notice.filter({ hasText: 'Builder asked' }).waitFor();
   await expect(notice).toHaveAttribute('href', await rows.nth(1).getAttribute('href'));
