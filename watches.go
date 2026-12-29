@@ -541,7 +541,8 @@ func (r *Runner) wake(ctx context.Context) error {
 	if r.Chief == nil || !r.Chief.canStart() {
 		return nil
 	}
-	if err := r.findBlockers(ctx); err != nil {
+	looked, err := r.findBlockers(ctx)
+	if err != nil {
 		return err
 	}
 	ids, err := r.Store.strings(ctx, `SELECT DISTINCT conversation FROM conversation_wakes WHERE turn IS NULL ORDER BY conversation`)
@@ -549,7 +550,13 @@ func (r *Runner) wake(ctx context.Context) error {
 		return err
 	}
 	for _, id := range ids {
-		if r.ownsThread(id) {
+		grant, err := openGrant(ctx, r.Store.db, id)
+		if err != nil {
+			return err
+		}
+		// Switched on just now: the next look, already signalled, tells of
+		// the switch and what is blocked together.
+		if r.ownsThread(id) && looked[id] == grant {
 			if err := r.startWake(id); err != nil && !errors.Is(err, errBusy) {
 				return err
 			}
@@ -850,39 +857,42 @@ func (item wakeItem) family() string {
 }
 
 // findBlockers records new blockers of the workstreams watched by each
-// conversation with Keep going on, and a turn of it that didn't finish.
-func (r *Runner) findBlockers(ctx context.Context) error {
+// conversation with Keep going on, and a turn of it that didn't finish. It
+// returns the grants it looked under, by conversation.
+func (r *Runner) findBlockers(ctx context.Context) (map[string]int64, error) {
 	grants, err := r.Store.openGrants(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	under := map[string]int64{}
 	var x *NoteIndex
 	for _, g := range grants {
 		if !r.ownsThread(g.conversation) {
 			continue
 		}
+		under[g.conversation] = g.id
 		known, families, err := r.Store.knownWakes(ctx, g)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		var found []wakeItem
 		if item, err := r.Store.unfinished(ctx, g, r.recoverAfter()); err != nil {
-			return err
+			return nil, err
 		} else if item != nil {
 			found = append(found, *item)
 		}
 		watches, err := activeWatches(ctx, r.Store.db, `conversation=?`, g.conversation)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if len(watches) > 0 && x == nil {
 			if x, err = r.Store.NoteIndex(ctx); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		own, err := r.Store.strings(ctx, `SELECT DISTINCT target FROM conversation_actions WHERE conversation=? AND verb='writeNote'`, g.conversation)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		looked := map[string]bool{}
 		for _, w := range watches {
@@ -892,7 +902,7 @@ func (r *Runner) findBlockers(ctx context.Context) error {
 			looked[w.WS] = true
 			items, err := r.Store.blockers(ctx, r.Store.db, x, w.WS)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			for _, item := range items {
 				if item.Kind == "note" && slices.Contains(own, item.ID) {
@@ -916,10 +926,10 @@ func (r *Runner) findBlockers(ctx context.Context) error {
 			continue
 		}
 		if err := r.Store.recordBlockers(ctx, g, fresh); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return under, nil
 }
 
 func (s *Store) recordBlockers(ctx context.Context, g grantRef, items []wakeItem) error {
