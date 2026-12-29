@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -511,6 +512,9 @@ type demoTurn struct {
 	clock   *DemoClock
 	paused  bool
 	reply   string
+	turn    turn
+	begun   bool
+	calls   []AgentMessage // before the inbox
 	inbox   []AgentMessage
 	visible int
 	asks    []Prompt
@@ -538,7 +542,7 @@ func (d DemoChief) open(ctx context.Context, t thread, attach bool) (chiefTurn, 
 	}
 	clock.start(x.ID, d.Settle)
 	return &demoTurn{
-		runner: d.Runner, session: x.session(), id: x.ID, settle: d.Settle, clock: clock, asks: demoAsks(x.Input),
+		runner: d.Runner, session: x.session(), id: x.ID, settle: d.Settle, clock: clock, asks: demoAsks(x.Input), turn: x,
 		reply: fmt.Sprintf("Demo chief · turn %d. You started with: %s", len(t), t[0].Input),
 	}, seed, nil
 }
@@ -568,12 +572,16 @@ func (d *demoTurn) send(_ context.Context, text string) string {
 	return m.Ref
 }
 func (d *demoTurn) observe(ctx context.Context, _ ...followup) (string, []AgentMessage, error) {
+	if !d.begun {
+		d.begun, d.calls = true, demoWatch(ctx, d.runner, d.turn)
+	}
 	if d.paused {
-		return "paused", d.inbox[:d.visible], nil
+		return "paused", slices.Concat(d.calls, d.inbox[:d.visible]), nil
 	}
 	d.visible = len(d.inbox)
+	said := slices.Concat(d.calls, d.inbox)
 	if left, _ := d.clock.left(d.id); left > 0 {
-		return "running", d.inbox, nil
+		return "running", said, nil
 	}
 	if d.runner != nil {
 		for _, p := range d.asks {
@@ -586,13 +594,17 @@ func (d *demoTurn) observe(ctx context.Context, _ ...followup) (string, []AgentM
 		d.asks = nil
 	}
 	if len(d.pending(ctx)) > 0 {
-		return "waiting", d.inbox, nil
+		return "waiting", said, nil
 	}
 	if d.waiting {
 		// Answered or canceled: finish the call before replying.
 		d.waiting = false
 		d.clock.start(d.id, d.settle)
-		return "running", d.inbox, nil
+		return "running", said, nil
 	}
-	return "idle", append(d.inbox, textMessage("ASSISTANT", d.reply)), nil
+	if d.runner != nil && d.turn.Event != nil {
+		calls, reply := demoWoken(ctx, d.runner, d.turn)
+		said, d.reply = append(said, calls...), reply
+	}
+	return "idle", append(said, textMessage("ASSISTANT", d.reply)), nil
 }

@@ -525,7 +525,11 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 		if ev.Text == "" {
 			break
 		}
-		s.Workstream.Brief = strings.TrimSpace(s.Workstream.Brief + "\n\nSteer from the owner: " + ev.Text)
+		from := "the owner"
+		if strings.HasPrefix(ev.Text, chiefMark) {
+			from = "the owner's chief"
+		}
+		s.Workstream.Brief = strings.TrimSpace(s.Workstream.Brief + "\n\nSteer from " + from + ": " + ev.Text)
 		s.Workstream.Images = append(s.Workstream.Images, ev.Images...)
 		note("steer: " + ev.Text)
 		if len(s.WaitingOn) > 0 {

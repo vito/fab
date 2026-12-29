@@ -155,6 +155,79 @@ func demoAsks(text string) []Prompt {
 	return asks
 }
 
+// demoWatch registers the watch a message to the demo chief asks for:
+// "Demo: watch atlas/export [handoff] Check whether review can start".
+func demoWatch(ctx context.Context, r *Runner, x turn) []AgentMessage {
+	rest, ok := strings.CutPrefix(x.Input, "Demo: watch ")
+	if !ok || r == nil || x.Event != nil {
+		return nil
+	}
+	ws, reason, _ := strings.Cut(rest, " ")
+	until := untilFinished
+	if why, ok := strings.CutPrefix(reason, "handoff "); ok {
+		until, reason = untilHandoff, why
+	}
+	got, err := r.addWatch(ctx, x.ID, watchRequest{Turn: x.Number, Workstream: ws, Until: until, Reason: reason})
+	receipt := "Already met. " + got.Outcome
+	if got.Watch != nil {
+		receipt = fmt.Sprintf("watching %s (watch %d)", got.Watch.WS, got.Watch.ID)
+	}
+	return demoCall("watch", map[string]any{"workstream": ws, "reason": reason, "until": strings.ToUpper(until)}, receipt, err)
+}
+
+// demoWoken is the demo chief's turn on a Fab event. It reports; under Keep
+// going it also settles what it was asked with whatever is recommended.
+func demoWoken(ctx context.Context, r *Runner, x turn) (calls []AgentMessage, reply string) {
+	var said []string
+	for _, item := range x.Event.Items {
+		const why = "It is what was recommended, and the export needs it to go on"
+		act := withActor(ctx, chiefActor{x.ID, x.Number, why})
+		answer := item.Recommended
+		if answer == "" && len(item.Options) > 0 {
+			answer = item.Options[0]
+		}
+		var err error
+		switch item.Kind {
+		case "watch":
+			said = append(said, fmt.Sprintf("I’m back for /%s: “%s”\n\n%s %s", item.WS, item.Reason, item.Outcome.headline(item.Until), item.Outcome.Review))
+			continue
+		case "question":
+			_, err = r.Answer(act, item.ID, answer)
+			calls = append(calls, demoCall("answerQuestion", map[string]any{"id": item.ID, "answer": answer, "ownDecision": why}, "answered "+item.ID, err)...)
+		case "note":
+			_, _, err = r.AnswerNote(act, item.ID, answer)
+			calls = append(calls, demoCall("answerNote", map[string]any{"id": item.ID, "answer": answer, "ownDecision": why}, "answered "+item.ID, err)...)
+		default:
+			continue
+		}
+		if err != nil {
+			said = append(said, fmt.Sprintf("I couldn’t settle /%s: %v.", item.WS, err))
+		} else {
+			said = append(said, fmt.Sprintf("/%s was waiting on an answer. I chose “%s” so it can go on.", item.WS, answer))
+		}
+	}
+	if len(said) == 0 {
+		said = []string{"Keep going is on. Nothing I’m watching is blocked."}
+	}
+	if !x.Event.KeepGoing {
+		said = append(said, "I recommend looking at it before the next step. I haven’t started anything.")
+	}
+	return calls, strings.Join(said, "\n\n")
+}
+
+func demoCall(tool string, args map[string]any, receipt string, err error) []AgentMessage {
+	raw, _ := json.Marshal(args)
+	id := fmt.Sprintf("%s-%x", tool, raw)
+	result := MessageBlock{Kind: "TOOL_RESULT", CallID: id, Text: receipt}
+	if err != nil {
+		result.Text, result.Errored = err.Error(), true
+	}
+	return []AgentMessage{
+		{Role: "ASSISTANT", Blocks: []MessageBlock{{Kind: "TOOL_CALL", CallID: id, ToolName: tool, Arguments: raw}}},
+		{Role: "USER", Blocks: []MessageBlock{result}},
+	}
+}
+
 // SeedDemoScopes gives the demo scopes to look at: two roots (fab, dagger),
 // workstreams at paths, decisions above them (constraints), blocking
 // questions, a follow-on question and tasks blockedBy work in other scopes,
