@@ -612,14 +612,21 @@ func TestKeepGoingErrorRecurs(t *testing.T) {
 	f.keepGoing(id, true)
 	f.ended(id, 2)
 	ctx, st := context.Background(), f.r.Store
+	// By a step on a/x's own worker, which may still be draining the last
+	// one's events: it would step a tick refused from here too.
 	refuse := func(why string) {
 		t.Helper()
-		ev, err := st.AppendEvent(ctx, "a/x", map[string]any{"kind": "tick"})
+		ev, err := st.AppendEvent(ctx, "a/x", map[string]any{"kind": "tick", "refuse": why})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := f.r.refuse(ctx, ev, nil, why); err != nil {
-			t.Fatal(err)
+		f.r.Kick("a/x")
+		eventually(t, "the tick refused", func() bool {
+			evs, err := st.PendingEvents(ctx, "a/x")
+			return err == nil && !slices.ContainsFunc(evs, func(e Event) bool { return e.Seq == ev.Seq })
+		})
+		if w, _, _ := st.Workstream(ctx, "a/x"); w.Error != stepFailed+why {
+			t.Fatalf("error %q, want %q", w.Error, stepFailed+why)
 		}
 	}
 	works := func() {
