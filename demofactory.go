@@ -37,6 +37,9 @@ type DemoFactory struct {
 	Agents *DemoAgents
 }
 
+// demoCapped in a brief has its first review reach the repair limit.
+const demoCapped = "Demo: repair limit"
+
 // NoSessions is Sessions without an engine, for the demo: releasing does
 // nothing, and nothing asks for a session.
 type NoSessions struct{}
@@ -361,6 +364,12 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 			move("gate", fmt.Sprintf("build round %d pushed %s", s.Round.Build, what))
 			res.Again = true // the gate runs in its own tick
 		case "gate":
+			if strings.Contains(s.Workstream.Brief, demoCapped) && len(s.Gates) == 0 {
+				s.Gates = append(s.Gates, demoGate{Build: s.Round.Build, Round: s.Round.Gate, Head: layers()[0].Head, Verdict: "BLOCK", Report: "BLOCK · 1 important finding\n\nIMPORTANT:\n- #1 export.go:40 — the last page is dropped"})
+				ask("gate-cap", fmt.Sprintf("Gate round %d still blocks after the last repair it may start itself: the last page is dropped.", s.Round.Gate),
+					"Keep fixing", "Mark ready anyway", "Leave as draft", "Abandon")
+				break
+			}
 			incomplete := !f.NoToken && runs("build") && s.Round.Gate == 1 && len(s.Gates) == 0
 			if incomplete {
 				askIncomplete()
@@ -469,6 +478,19 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 			s.Questions = nil
 			s.Round.Gate++
 			spawn("gate", "")
+		case "gate-cap":
+			if picked(3, "Keep fixing", "Mark ready anyway", "Leave as draft", "Abandon") {
+				move("abandoned", "abandoned by the owner")
+				break
+			}
+			if picked(0, "Keep fixing") {
+				s.Round.Build++
+				move("build", "another repair round")
+				spawnBuilder("Fix what the gate found.")
+				break
+			}
+			move("deliver", "decided despite the BLOCK")
+			res.Again = true
 		case "failed":
 			if picked(1, "Retry", "Abandon") {
 				move("abandoned", "abandoned by the owner")

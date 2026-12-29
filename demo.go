@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -156,40 +157,53 @@ func demoAsks(text string) []Prompt {
 }
 
 // demoWatch registers the watch a message to the demo chief asks for:
-// "Demo: watch atlas/export [handoff] Check whether review can start".
+// "Demo: watch atlas/export Check whether review can start".
 func demoWatch(ctx context.Context, r *Runner, x turn) []AgentMessage {
 	rest, ok := strings.CutPrefix(x.Input, "Demo: watch ")
 	if !ok || r == nil || x.Event != nil {
 		return nil
 	}
 	ws, reason, _ := strings.Cut(rest, " ")
-	until := untilFinished
-	if why, ok := strings.CutPrefix(reason, "handoff "); ok {
-		until, reason = untilHandoff, why
-	}
-	got, err := r.addWatch(ctx, x.ID, watchRequest{Turn: x.Number, Workstream: ws, Until: until, Reason: reason})
-	receipt := "Already met. " + got.Outcome
+	got, err := r.addWatch(ctx, x.ID, watchRequest{Turn: x.Number, Workstream: ws, Reason: reason})
+	receipt := "Already ended, so there is nothing to watch.\n" + got.Outcome
 	if got.Watch != nil {
-		receipt = fmt.Sprintf("watching %s (watch %d)", got.Watch.WS, got.Watch.ID)
+		receipt = strings.TrimSpace(fmt.Sprintf("watching %s (watch %d) until it ends.\n%s", got.Watch.WS, got.Watch.ID, got.Now))
 	}
-	return demoCall("watch", map[string]any{"workstream": ws, "reason": reason, "until": strings.ToUpper(until)}, receipt, err)
+	return demoCall("watch", map[string]any{"workstream": ws, "reason": reason}, receipt, err)
 }
 
 // demoWoken is the demo chief's turn on a Fab event. It reports; under Keep
-// going it also settles what it was asked with whatever is recommended.
+// going it also settles what it was asked, or finds blocked when that is
+// switched on, with whatever is recommended.
 func demoWoken(ctx context.Context, r *Runner, x turn) (calls []AgentMessage, reply string) {
 	var said []string
-	for _, item := range x.Event.Items {
+	items := slices.Clone(x.Event.Items)
+	if slices.ContainsFunc(items, func(i wakeItem) bool { return i.Kind == "on" }) {
+		watches, _ := activeWatches(ctx, r.Store.db, `conversation=?`, x.ID)
+		for _, w := range watches {
+			stops, _ := r.Store.stops(ctx, r.Store.db, w.WS)
+			for _, s := range stops {
+				if s.Kind != "watch" && !slices.ContainsFunc(items, func(i wakeItem) bool { return i.Kind == s.Kind && i.Instance == s.Instance }) {
+					items = append(items, s)
+				}
+			}
+		}
+	}
+	for _, item := range items {
 		const why = "It is what was recommended, and the export needs it to go on"
 		act := withActor(ctx, chiefActor{x.ID, x.Number, why})
 		answer := item.Recommended
 		if answer == "" && len(item.Options) > 0 {
 			answer = item.Options[0]
 		}
+		if !x.Event.KeepGoing && (item.Kind == "question" || item.Kind == "note") {
+			said = append(said, fmt.Sprintf("/%s can’t go on by itself. I’d choose “%s”.", item.WS, answer))
+			continue
+		}
 		var err error
 		switch item.Kind {
 		case "watch":
-			said = append(said, fmt.Sprintf("I’m back for /%s: “%s”\n\n%s %s", item.WS, item.Reason, item.Outcome.headline(item.Until), item.Outcome.Review))
+			said = append(said, fmt.Sprintf("I’m back for /%s: “%s”\n\n%s %s", item.WS, item.Reason, item.Outcome.headline(), item.Outcome.Review))
 			continue
 		case "question":
 			_, err = r.Answer(act, item.ID, answer)

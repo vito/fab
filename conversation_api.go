@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -130,7 +131,7 @@ func (s *server) conversationRelated(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"related": d.Related})
+	writeJSON(w, http.StatusOK, map[string]any{"related": d.Related, "workstreams": d.Workstreams})
 }
 
 func (s *Store) fullThread(ctx context.Context, t thread) (*threadDetail, error) {
@@ -156,7 +157,56 @@ func (s *Store) fullThread(ctx context.Context, t thread) (*threadDetail, error)
 	if d.Grants, err = s.grants(ctx, t.latest().ID); err != nil {
 		return nil, err
 	}
+	if d.Workstreams, err = s.followed(ctx, t, d); err != nil {
+		return nil, err
+	}
 	return d, nil
+}
+
+// followed resolves the workstreams d's watches and Keep going, and t's Fab
+// events, name.
+func (s *Store) followed(ctx context.Context, t thread, d *threadDetail) ([]discussionLink, error) {
+	paths, err := s.formerPaths(ctx)
+	if err != nil {
+		return nil, err
+	}
+	names := map[string][]string{}
+	name := func(ws string) {
+		if id := paths.current(ws); ws != "" && !slices.Contains(names[id], ws) {
+			names[id] = append(names[id], ws)
+		}
+	}
+	for _, w := range d.Watches {
+		name(w.WS)
+	}
+	for _, g := range d.Grants {
+		for _, a := range g.Actions {
+			name(a.WS)
+		}
+	}
+	for _, x := range t {
+		if x.Event != nil {
+			for _, item := range x.Event.Items {
+				name(item.WS)
+			}
+		}
+	}
+	ids, _ := json.Marshal(slices.AppendSeq([]string{}, maps.Keys(names)))
+	rows, err := s.db.QueryContext(ctx, `SELECT id,phase FROM workstreams WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id`, string(ids))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []discussionLink{}
+	for rows.Next() {
+		link := discussionLink{Kind: "TASK", Relation: "Followed"} // a workstream is one
+		if err := rows.Scan(&link.Path, &link.Phase); err != nil {
+			return nil, err
+		}
+		link.Mentions = names[link.Path]
+		out = append(out, link)
+	}
+	return out, rows.Err()
 }
 
 // Every response with a conversation's detail starts where its request asks.

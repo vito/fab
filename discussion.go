@@ -467,11 +467,13 @@ func (b MessageBlock) reference(receipt string) toolActivity {
 			return toolActivity{Verb: relation, Path: clean(ws), Target: "workstream"}
 		}
 	case "watch":
-		// An outcome already reached registers nothing.
+		// One that has already ended registers nothing.
 		if strings.HasPrefix(receipt, "watching ") {
 			return toolActivity{Verb: "Watching workstream", Path: clean(a.Workstream), Target: "workstream"}
 		}
 		return toolActivity{Read: "workstream", Path: clean(a.Workstream)}
+	case "unwatch":
+		return toolActivity{Verb: "Stopped watching workstream", Path: clean(a.Workstream), Target: "workstream"}
 	case "steer":
 		return toolActivity{Verb: "Steered workstream", Path: clean(a.Workstream), Target: "workstream"}
 	case "notify":

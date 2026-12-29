@@ -45,11 +45,6 @@ CREATE TABLE IF NOT EXISTS conversation_actions (
 CREATE INDEX IF NOT EXISTS conversation_actions_of ON conversation_actions(conversation, id);
 `
 
-type grantRef struct {
-	id           int64
-	conversation string
-}
-
 // openGrant is the conversation's grant while Keep going is on, else 0.
 func openGrant(ctx context.Context, q querier, id string) (int64, error) {
 	var n int64
@@ -63,26 +58,9 @@ func grantTo(ctx context.Context, tx *sql.Tx, id string) (int64, error) {
 	return n, err
 }
 
-func (s *Store) openGrants(ctx context.Context) ([]grantRef, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,conversation FROM conversation_grants WHERE off_at IS NULL ORDER BY id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []grantRef
-	for rows.Next() {
-		var g grantRef
-		if err := rows.Scan(&g.id, &g.conversation); err != nil {
-			return nil, err
-		}
-		out = append(out, g)
-	}
-	return out, rows.Err()
-}
-
 // setKeepGoing is the owner's switch. On wakes the conversation to look for
-// what is already blocked. Off drops the wakes that needed it; ordinary
-// watches and work already launched stay.
+// what is already blocked, which off withdraws if it is still to come. What
+// watches have to tell doesn't depend on it, nor does work already launched.
 func (r *Runner) setKeepGoing(ctx context.Context, id string, on bool) error {
 	tx, err := r.Store.db.BeginTx(ctx, nil)
 	if err != nil {

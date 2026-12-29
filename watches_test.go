@@ -52,6 +52,7 @@ func (playedFactory) Step(_ context.Context, _ string, state State, event json.R
 		told, _ := s["told"].([]any)
 		s["told"] = append(told, ev.Kind+" by "+ev.By+": "+text)
 		s["questions"] = []any{}
+		delete(s, "waitingOn")
 		if w["phase"] == "failed" || w["phase"] == "done" {
 			move("build", "resumed")
 		}
@@ -176,8 +177,8 @@ func (p *playedTurn) postAs(turn int, path string, body any, reason string) (int
 	return resp.StatusCode, string(out)
 }
 
-func (p *playedTurn) watch(ws, until, reason string) (int, string) {
-	return p.post(chats+"/"+p.id+"/watches", watchRequest{Turn: p.n, Workstream: ws, Until: until, Reason: reason}, "")
+func (p *playedTurn) watch(ws, reason string) (int, string) {
+	return p.post(chats+"/"+p.id+"/watches", watchRequest{Turn: p.n, Workstream: ws, Reason: reason}, "")
 }
 
 type watchFixture struct {
@@ -331,56 +332,56 @@ func TestWatchOutcomes(t *testing.T) {
 	round := func(build, gate int) map[string]int { return map[string]int{"build": build, "gate": gate} }
 	all := []string{"build", "gate", "deliver"}
 	for _, c := range []struct {
-		name, phase, finished, handoff string // what each condition is met by
-		stages                         []string
-		set                            map[string]any
-		want                           []string
-		never                          string
+		name, phase, reached string // how it ended, or handoff once it awaits the merge
+		stages               []string
+		set                  map[string]any
+		want                 []string
+		never                string
 	}{
-		{"build only", "done", "done", "done", []string{"build"},
+		{"build only", "done", "done", []string{"build"},
 			map[string]any{"round": round(1, 0), "publication": "Not reviewed", "prs": []any{pull(1, "OPEN", true, "owned")}},
 			[]string{"Not reviewed: no gate round ran.", "open draft, owned by this workstream"}, "PASS"},
-		{"review only, blocked", "done", "done", "done", []string{"gate"},
+		{"review only, blocked", "done", "done", []string{"gate"},
 			map[string]any{"round": round(0, 1), "gates": gates(0, 1, "BLOCK"), "prs": []any{pull(2, "OPEN", false, "external")}},
 			[]string{"Gate round 1: BLOCK.", "someone else's; fab didn't mark it ready"}, "PASS"},
-		{"repair round", "build", "", "", []string{"build", "gate"},
+		{"repair round", "build", "", []string{"build", "gate"},
 			map[string]any{"round": round(2, 1), "gates": gates(1, 1, "BLOCK")}, nil, ""},
-		{"reviewed after repair", "done", "done", "done", []string{"build", "gate"},
+		{"reviewed after repair", "done", "done", []string{"build", "gate"},
 			map[string]any{"round": round(2, 2), "gates": append(gates(1, 1, "BLOCK"), gates(2, 2, "PASS")...)},
 			[]string{"Gate round 2: PASS."}, "BLOCK"},
-		{"finished with findings", "done", "done", "done", []string{"build", "gate"},
+		{"finished with findings", "done", "done", []string{"build", "gate"},
 			map[string]any{"round": round(3, 3), "gates": gates(3, 3, "BLOCK")}, []string{"Gate round 3: BLOCK."}, "PASS"},
-		{"finished without a verdict", "done", "done", "done", []string{"build", "gate"},
+		{"finished without a verdict", "done", "done", []string{"build", "gate"},
 			map[string]any{"round": round(1, 1)}, []string{"Not reviewed: gate round 1 reached no verdict."}, "PASS"},
-		{"no verdict on the repair", "done", "done", "done", []string{"build", "gate"},
+		{"no verdict on the repair", "done", "done", []string{"build", "gate"},
 			map[string]any{"round": round(2, 2), "gates": gates(1, 1, "PASS")},
 			[]string{"Gate round 1: PASS. Round 2 after it reached no verdict, so the final change has none."}, ""},
-		{"gate switched off after a review", "done", "done", "done", []string{"build"},
+		{"gate switched off after a review", "done", "done", []string{"build"},
 			map[string]any{"round": round(2, 1), "gates": gates(1, 1, "PASS")},
 			[]string{"Gate round 1: PASS. Work submitted after that verdict hasn't been reviewed."}, ""},
-		{"entering deliver", "deliver", "", "", all,
+		{"entering deliver", "deliver", "", all,
 			map[string]any{"round": round(1, 1), "synced": 0, "gates": gates(1, 1, "PASS"), "prs": []any{pull(1, "OPEN", true, "owned")}}, nil, ""},
-		{"deliver asks", "deliver", "", "", all,
+		{"deliver asks", "deliver", "", all,
 			map[string]any{"round": round(1, 1), "synced": 1, "prs": []any{pull(1, "OPEN", false, "owned")}, "questions": []any{map[string]any{"id": "Q-1"}}}, nil, ""},
-		{"handed off", "deliver", "", "handoff", all,
+		{"handed off", "deliver", "handoff", all,
 			map[string]any{"round": round(1, 1), "synced": 1, "gates": gates(1, 1, "PASS"), "prs": []any{pull(1, "OPEN", false, "owned"), pull(2, "OPEN", false, "external")}},
-			[]string{"now wait for the owner to merge", "Gate round 1: PASS.", "pull/1 (open, owned", "pull/2 (open, someone else's"}, "Merged"},
-		{"one layer merged", "deliver", "", "handoff", all,
+			[]string{"wait for the owner to merge them", "nothing about CI", "Gate round 1: PASS.", "pull/1 (open, owned", "pull/2 (open, someone else's"}, "Merged"},
+		{"one layer merged", "deliver", "handoff", all,
 			map[string]any{"round": round(1, 1), "synced": 1, "gates": gates(1, 1, "PASS"), "prs": []any{pull(1, "MERGED", false, "owned"), pull(2, "OPEN", false, "owned")}},
 			[]string{"pull/1 (merged", "pull/2 (open"}, "Outcome: Done"},
-		{"later round not delivered yet", "deliver", "", "", all,
+		{"later round not delivered yet", "deliver", "", all,
 			map[string]any{"round": round(2, 2), "synced": 1, "prs": []any{pull(1, "OPEN", false, "owned")}}, nil, ""},
-		{"accepted despite a BLOCK", "deliver", "", "handoff", all,
+		{"accepted despite a BLOCK", "deliver", "handoff", all,
 			map[string]any{"round": round(1, 1), "synced": 1, "gates": gates(1, 1, "BLOCK"), "publication": "Leave as draft", "prs": []any{pull(1, "OPEN", true, "owned")}},
 			[]string{"BLOCK. Decided despite the BLOCK: Leave as draft."}, "PASS"},
-		{"external only", "done", "done", "done", all,
+		{"external only", "done", "done", all,
 			map[string]any{"round": round(1, 1), "synced": 1, "gates": gates(1, 1, "PASS"), "prs": []any{pull(2, "OPEN", true, "external")}},
 			[]string{"open draft, someone else's; fab didn't mark it ready"}, "merged"},
-		{"private finish", "done", "done", "done", all,
+		{"private finish", "done", "done", all,
 			map[string]any{"round": round(1, 0), "publication": "Private results", "resultEvidence": []string{"note:42@3"}},
 			[]string{"Pull requests: none", "Result: note:42@3", "Not reviewed"}, "PASS"},
-		{"abandoned", "abandoned", "stopped", "stopped", all, map[string]any{"round": round(1, 0)}, []string{"Stopped: abandoned, not completed."}, "Done"},
-		{"failed", "failed", "", "", all, map[string]any{"round": round(1, 0), "questions": []any{map[string]any{"id": "Q-1"}}}, nil, ""},
+		{"abandoned", "abandoned", "stopped", all, map[string]any{"round": round(1, 0)}, []string{"Abandoned, not completed."}, "Done"},
+		{"failed", "failed", "", all, map[string]any{"round": round(1, 0), "questions": []any{map[string]any{"id": "Q-1"}}}, nil, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := map[string]any{"workstream": map[string]any{"id": "x", "phase": c.phase, "stages": c.stages}, "questions": []any{}}
@@ -388,16 +389,17 @@ func TestWatchOutcomes(t *testing.T) {
 				s[k] = v
 			}
 			raw, _ := json.Marshal(s)
-			got := reached("x", c.phase, raw)
-			for until, want := range map[string]string{untilFinished: c.finished, untilHandoff: c.handoff} {
-				if meets(until, got) != (want != "") || want != "" && got != want {
-					t.Errorf("%s: reached %q, want %q", until, got, want)
-				}
+			got := howEnded("x", c.phase, raw)
+			if awaitsMerge(c.phase, raw) {
+				got += "handoff"
+			}
+			if got != c.reached {
+				t.Errorf("reached %q, want %q", got, c.reached)
 			}
 			if c.want == nil {
 				return
 			}
-			text := outcomeOf("x", got, "why", now(), raw).text(untilHandoff)
+			text := outcomeOf("x", got, "why", now(), raw).text()
 			has(t, "outcome", text, c.want...)
 			has(t, "outcome", text, "Stages it ran with: "+strings.Join(c.stages, ", "))
 			if c.never != "" && strings.Contains(text, c.never) {
@@ -412,7 +414,7 @@ func TestWatchWakesOnce(t *testing.T) {
 	var receipt string
 	f := newWatchFixture(t, func(p *playedTurn) string {
 		if p.n == 1 {
-			_, receipt = p.watch("atlas/restack", "finished", "check whether the review can start")
+			_, receipt = p.watch("atlas/restack", "check whether the review can start")
 		}
 		return "ok"
 	})
@@ -454,7 +456,7 @@ func TestWatchAlreadyMet(t *testing.T) {
 	var status int
 	var receipt string
 	f := newWatchFixture(t, func(p *playedTurn) string {
-		status, receipt = p.watch("a/x", "handoff", "check before the merge")
+		status, receipt = p.watch("a/x", "check before the merge")
 		return "ok"
 	})
 	f.start("a/x")
@@ -464,7 +466,7 @@ func TestWatchAlreadyMet(t *testing.T) {
 	if status != 200 || strings.Contains(receipt, `"watch"`) {
 		t.Fatal(status, receipt)
 	}
-	has(t, "receipt", receipt, "Stopped: abandoned, not completed.")
+	has(t, "receipt", receipt, "Abandoned, not completed.")
 	f.quiet(id, 1)
 }
 
@@ -484,7 +486,7 @@ func TestWatchRacesCompletion(t *testing.T) {
 		for i := range n {
 			wg.Go(func() {
 				time.Sleep(time.Duration(i) * 2 * time.Millisecond)
-				status, _ := p.watch(fmt.Sprintf("race/w%d", i), "finished", "look")
+				status, _ := p.watch(fmt.Sprintf("race/w%d", i), "look")
 				mu.Lock()
 				defer mu.Unlock()
 				if status == 200 {
@@ -535,7 +537,7 @@ func TestWatchWaitsItsTurn(t *testing.T) {
 			return "ok"
 		}
 		for _, ws := range []string{"a/one", "a/two", "a/three"} {
-			p.watch(ws, "finished", "report on "+ws)
+			p.watch(ws, "report on "+ws)
 		}
 		return ""
 	})
@@ -578,7 +580,7 @@ func TestWatchWaitsItsTurn(t *testing.T) {
 func TestWatchBesideOwner(t *testing.T) {
 	f := newWatchFixture(t, func(p *playedTurn) string {
 		if p.n == 1 {
-			p.watch("a/x", "finished", "look")
+			p.watch("a/x", "look")
 		}
 		return "ok"
 	})
@@ -613,7 +615,7 @@ func TestWatchSurvivesRestart(t *testing.T) {
 	db := filepath.Join(t.TempDir(), "fab.db")
 	play := func(p *playedTurn) string {
 		if p.n == 1 {
-			p.watch("a/x", "finished", "look")
+			p.watch("a/x", "look")
 		}
 		return "ok"
 	}
@@ -657,7 +659,7 @@ func TestWatchSurvivesRestart(t *testing.T) {
 
 func TestWatchOfDeleted(t *testing.T) {
 	f := newWatchFixture(t, func(p *playedTurn) string {
-		p.watch("a/x", "finished", "look")
+		p.watch("a/x", "look")
 		return "ok"
 	})
 	f.start("a/x")
