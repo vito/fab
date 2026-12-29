@@ -447,6 +447,44 @@ test('a model for a new conversation, saved with its draft', async ({ chat }) =>
   assert.deepEqual(writes, [{ id: undefined, action: undefined, body: { text: 'Review the migration plan', model, provider: 'openrouter', effort: 'high' } }]);
 });
 
+test('the last words typed survive leaving a busy page', async ({ chat }) => {
+  const { page, posts, visit, reload, box, send, trigger, picker, effort, idOf } = chat;
+  const thread = '/conversations/' + await idOf(saved);
+  const stored = () => page.evaluate(() => sessionStorage.getItem('fab-conversation-drafts') ?? '');
+  await visit('/conversations');
+  await trigger.click();
+  await effort.selectOption('high');
+  await picker.press('Escape');
+  await expect.poll(stored).toContain('high');
+  // Elm's ports wait for a timer, which a busy page runs late: here, never.
+  await page.addInitScript(() => {
+    const later = window.setTimeout;
+    window.setTimeout = (f, ms, ...args) => ms ? later(f, ms, ...args) : 0;
+  });
+  await reload();
+  // One with a model saved, one with nothing saved yet.
+  for (const path of ['/conversations', thread]) {
+    await visit(path);
+    await box.pressSequentially('Work through these');
+    assert(!(await stored()).includes('Work'));
+    await reload();
+    await expect(box).toHaveValue('Work through these');
+    await box.fill('');
+    await reload();
+    await expect(box).toHaveValue('');
+  }
+  await visit('/conversations');
+  await expect(trigger).toHaveText(/High/);
+  // Sent, but the page went before it heard so: a warning, not a retry.
+  await page.route('**/v1/conversations', route => route.request().method() === 'POST' ? undefined : route.fallback());
+  await box.pressSequentially('Send this once');
+  await send.click();
+  await expect.poll(() => posts.length).toBe(1);
+  await reload();
+  await expect(box).toHaveValue('Send this once');
+  await page.getByText(/Outcome unknown/).waitFor();
+});
+
 test('Back keeps the drafts of both conversations', async ({ chat }) => {
   const { page, visit, reload, link, history, box } = chat;
   await mockThreads(page);
