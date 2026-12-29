@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"log"
 	"net/http"
 	"slices"
@@ -24,9 +23,8 @@ import (
 // a browser, a live agent nor telemetry is involved.
 //
 // Wakes also carry what Keep going adds (keepgoing.go): blockers of watched
-// workstreams, the switch being turned on, and a turn that failed. grant_id
-// says which grant they depend on; 0 is an ordinary watch, which outlives
-// the switch.
+// workstreams, and the switch being turned on. grant_id says which grant
+// they depend on; 0 is an ordinary watch, which outlives the switch.
 const watchesSchema = `
 CREATE TABLE IF NOT EXISTS conversation_watches (
 	id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -104,7 +102,7 @@ type outcomePull struct {
 
 // wakeItem is one thing a Fab event tells the chief.
 type wakeItem struct {
-	Kind    string        `json:"kind"` // watch, on, question, note, error or recover
+	Kind    string        `json:"kind"` // watch, on, question, note or error
 	Watch   int64         `json:"watch,omitempty"`
 	WS      string        `json:"workstream,omitempty"`
 	Title   string        `json:"title,omitempty"`
@@ -115,14 +113,14 @@ type wakeItem struct {
 
 	ID          string   `json:"id,omitempty"` // a question's
 	Ask         string   `json:"ask,omitempty"`
-	Instance    int64    `json:"instance,omitempty"` // or a note's revision
+	Instance    int64    `json:"instance,omitempty"` // or a note's revision, or what an error came after
 	Text        string   `json:"text,omitempty"`
 	Options     []string `json:"options,omitempty"`
 	Recommended string   `json:"recommended,omitempty"`
 	Last        bool     `json:"last,omitempty"` // no further wake for this one
-	Turn        int      `json:"turn,omitempty"` // that failed
 
-	key string
+	key  string
+	skip bool // known, but not worth a turn
 }
 
 // fabEvent is what a turn fab started was told, for display. The turn's
@@ -365,11 +363,6 @@ func (r *Runner) addWatch(ctx context.Context, id string, req watchRequest) (wat
 	case req.Reason == "" || utf8.RuneCountInString(req.Reason) > maxWatchReason:
 		return out, ErrInvalidNote{fmt.Sprintf("give a reason to return of 1–%d characters", maxWatchReason)}
 	}
-	// Only read in the transaction: the note index is a separate snapshot.
-	x, err := r.Store.NoteIndex(ctx)
-	if err != nil {
-		return out, err
-	}
 	tx, err := r.Store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return out, err
@@ -414,7 +407,7 @@ func (r *Runner) addWatch(ctx context.Context, id string, req watchRequest) (wat
 	}
 	out.Watch = &w
 	// What it is told here needn't wake it again.
-	if out.Open, err = r.Store.blockers(ctx, tx, x, target.id); err != nil {
+	if out.Open, err = r.Store.blockers(ctx, tx, target.id); err != nil {
 		return out, err
 	}
 	grant, err := openGrant(ctx, tx, id)
@@ -565,9 +558,9 @@ func (r *Runner) wake(ctx context.Context) error {
 	return nil
 }
 
-// startWake turns a conversation's pending wakes into one turn, unless it
-// has one already: a running, waiting or paused turn keeps them pending.
-// Owner messages take the same lock, so either can come first, never both.
+// startWake turns a conversation's pending wakes into one turn, once it is
+// idle. Owner messages take the same lock, so either can come first, never
+// both.
 func (r *Runner) startWake(id string) error {
 	r.chiefStart.Lock()
 	defer r.chiefStart.Unlock()
@@ -590,17 +583,22 @@ func (r *Runner) startWake(id string) error {
 // acceptWakes consumes what is pending and records the turn told of it,
 // together. It drops what no longer applies: wakes of a grant since ended,
 // questions since answered.
+//
+// Only an idle conversation is woken. A turn that is running or paused, or
+// that failed or was interrupted, stays the latest: everything waits until
+// it ends well, or the owner writes and that turn does.
 func (s *Store) acceptWakes(ctx context.Context, id string) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
-	turn, active, err := latestTurn(ctx, tx, id)
-	if err != nil {
+	var turn int
+	var state string
+	if err := tx.QueryRowContext(ctx, `SELECT turn,state FROM conversation_turns WHERE id=? ORDER BY turn DESC LIMIT 1`, id).Scan(&turn, &state); err != nil {
 		return false, err
 	}
-	if active {
+	if state != "idle" {
 		return false, errBusy
 	}
 	grant, err := openGrant(ctx, tx, id)
@@ -637,7 +635,7 @@ func (s *Store) acceptWakes(ctx context.Context, id string) (bool, error) {
 	event := fabEvent{KeepGoing: grant != 0}
 	for _, n := range order {
 		item := pending[n]
-		keep, err := s.refresh(ctx, tx, &item, turn)
+		keep, err := s.refresh(ctx, tx, &item)
 		if err != nil {
 			return false, err
 		}
@@ -668,12 +666,9 @@ func (s *Store) acceptWakes(ctx context.Context, id string) (bool, error) {
 
 // refresh reports whether an item is still worth telling, and adds what
 // has changed since it was recorded.
-func (s *Store) refresh(ctx context.Context, tx *sql.Tx, item *wakeItem, turn int) (bool, error) {
+func (s *Store) refresh(ctx context.Context, tx *sql.Tx, item *wakeItem) (bool, error) {
 	if item.Kind == "on" {
 		return true, nil
-	}
-	if item.Kind == "recover" {
-		return item.Turn == turn, nil // else the owner carried on
 	}
 	target, err := findSteerTarget(ctx, tx, item.WS)
 	if err != nil {
@@ -703,7 +698,12 @@ func (s *Store) refresh(ctx context.Context, tx *sql.Tx, item *wakeItem, turn in
 		}
 		return n.NeedsAnswer() && int64(n.Rev) == item.Instance, err
 	case "error":
-		return stuck == item.Text, nil
+		if stuck == "" || cause(stuck) != cause(item.Text) {
+			return false, nil
+		}
+		item.Text = stuck
+		since, err := lastWorked(ctx, tx, target.id)
+		return since == item.Instance, err
 	}
 	if got := reached(target.id, target.phase, State(state)); got != item.Outcome.Reached {
 		item.Now = "Since then it has moved on: it is in " + target.phase + " now. " + reviewStatus(State(state))
@@ -781,8 +781,6 @@ func (item wakeItem) text() string {
 		out = fmt.Sprintf("%s is held up by QUESTION %s (rev %d): %s", name, item.ID, item.Instance, item.Text)
 	case "error":
 		out = fmt.Sprintf("A step of %s was refused or can't run: %s", name, item.Text)
-	case "recover":
-		return fmt.Sprintf("Turn %d of this conversation ended without finishing. What it did may have taken effect: check before repeating anything, then carry on.", item.Turn)
 	}
 	if len(item.Options) > 0 {
 		out += "\nOptions: " + strings.Join(item.Options, " | ")
@@ -808,7 +806,7 @@ func (s *Store) lastOwnerTurn(ctx context.Context, tx querier, id string) (int, 
 
 // blockers are the questions a workstream stops for, and a step of it that
 // can't run, keyed so that each wakes a conversation once per grant.
-func (s *Store) blockers(ctx context.Context, q querier, x *NoteIndex, ws string) ([]wakeItem, error) {
+func (s *Store) blockers(ctx context.Context, q querier, ws string) ([]wakeItem, error) {
 	var out []wakeItem
 	rows, err := q.QueryContext(ctx, `SELECT `+qCols+` FROM questions WHERE ws=? AND answer IS NULL AND closed_at IS NULL ORDER BY n`, ws)
 	if err != nil {
@@ -826,6 +824,10 @@ func (s *Store) blockers(ctx context.Context, q querier, x *NoteIndex, ws string
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	x, err := questionIndex(ctx, q, ws)
+	if err != nil {
+		return nil, err
+	}
 	for _, id := range x.Blockers(ws) {
 		if n := x.Notes[id]; n.NeedsAnswer() {
 			out = append(out, wakeItem{Kind: "note", WS: ws, ID: id, Instance: int64(n.Rev), Text: truncate(n.Text, 2000),
@@ -837,99 +839,148 @@ func (s *Store) blockers(ctx context.Context, q querier, x *NoteIndex, ws string
 		return nil, err
 	}
 	if stuck != "" {
-		h := fnv.New64a()
-		h.Write([]byte(stuck))
-		out = append(out, wakeItem{Kind: "error", WS: ws, Text: stuck, key: fmt.Sprintf("error/%s/%x", ws, h.Sum64())})
+		since, err := lastWorked(ctx, q, ws)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, wakeItem{Kind: "error", WS: ws, Instance: since, Text: stuck, key: fmt.Sprintf("error/%s/%d/%s", ws, since, cause(stuck))})
 	}
 	return out, nil
 }
 
-// repeats is how often one kind of blocker of a workstream can wake a
-// conversation under a grant: a cause that keeps coming back needs a
-// person, not another turn.
+// questionIndex is enough of the note index to say which open QUESTIONs
+// hold up ws: them, and the TASKs at and under it that can own them.
+func questionIndex(ctx context.Context, q rowQueryer, ws string) (*NoteIndex, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+noteCols+` FROM notes WHERE kind='QUESTION' AND status IN ('OPEN','BLOCKED')
+		UNION ALL SELECT `+noteCols+` FROM notes WHERE kind='TASK' AND (id=?1 OR id>?1||'/' AND id<?1||'0')`, ws) // '0' follows '/'
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var notes []Note
+	for rows.Next() {
+		n, err := scanNote(rows)
+		if err != nil {
+			return nil, err
+		}
+		notes = append(notes, n)
+	}
+	return BuildNoteIndex(notes, nil, nil), rows.Err()
+}
+
+// lastWorked is the feed entry since which ws has been stuck: its last
+// step, or its error being cleared. An error that comes back after one is
+// a new one; more refusals without one are the same.
+func lastWorked(ctx context.Context, q querier, ws string) (int64, error) {
+	var seq int64
+	err := q.QueryRowContext(ctx, `SELECT seq FROM feed WHERE ws=? AND (type='step' OR type='workstream.error' AND data->>'$.error'='')
+		ORDER BY seq DESC LIMIT 1`, ws).Scan(&seq)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return seq, err
+}
+
+// cause is what stays the same when a failure is reported again: its first
+// line, up to any quoted output, without rounds, shas and the like.
+func cause(text string) string {
+	text, _, _ = strings.Cut(firstLine(text), `"`)
+	words := slices.DeleteFunc(strings.Fields(text), func(w string) bool { return strings.ContainsAny(w, "0123456789") })
+	return truncate(strings.Join(words, " "), 200)
+}
+
+// repeats is how often one cause can wake a conversation under a grant: if
+// it keeps coming back it needs a person, not another turn.
 const repeats = 3
 
 func (item wakeItem) family() string {
 	if item.Kind == "note" {
 		return "note/" + item.ID
 	}
-	return item.Kind + "/" + item.WS + "/" + item.Ask
+	return item.Kind + "/" + item.WS + "/" + item.Ask + "/" + cause(item.Text)
 }
 
 // findBlockers records new blockers of the workstreams watched by each
-// conversation with Keep going on, and a turn of it that didn't finish. It
-// returns the grants it looked under, by conversation.
+// conversation with Keep going on. It returns the grants it looked under,
+// by conversation. It runs on every ledger change, so it reads only the
+// watched workstreams, and a grant's history only for something new.
 func (r *Runner) findBlockers(ctx context.Context) (map[string]int64, error) {
 	grants, err := r.Store.openGrants(ctx)
 	if err != nil {
 		return nil, err
 	}
 	under := map[string]int64{}
-	var x *NoteIndex
 	for _, g := range grants {
 		if !r.ownsThread(g.conversation) {
 			continue
 		}
 		under[g.conversation] = g.id
-		known, families, err := r.Store.knownWakes(ctx, g)
-		if err != nil {
-			return nil, err
-		}
-		var found []wakeItem
-		if item, err := r.Store.unfinished(ctx, g, r.recoverAfter()); err != nil {
-			return nil, err
-		} else if item != nil {
-			found = append(found, *item)
-		}
 		watches, err := activeWatches(ctx, r.Store.db, `conversation=?`, g.conversation)
 		if err != nil {
 			return nil, err
 		}
-		if len(watches) > 0 && x == nil {
-			if x, err = r.Store.NoteIndex(ctx); err != nil {
-				return nil, err
-			}
-		}
-		own, err := r.Store.strings(ctx, `SELECT DISTINCT target FROM conversation_actions WHERE conversation=? AND verb='writeNote'`, g.conversation)
-		if err != nil {
-			return nil, err
-		}
 		looked := map[string]bool{}
+		var fresh []wakeItem
 		for _, w := range watches {
 			if looked[w.WS] {
 				continue
 			}
 			looked[w.WS] = true
-			items, err := r.Store.blockers(ctx, r.Store.db, x, w.WS)
+			items, err := r.Store.blockers(ctx, r.Store.db, w.WS)
 			if err != nil {
 				return nil, err
 			}
 			for _, item := range items {
-				if item.Kind == "note" && slices.Contains(own, item.ID) {
-					continue // it asked the owner this itself
+				item.key = fmt.Sprintf("%d/%s", g.id, item.key)
+				var known bool
+				if err := r.Store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_wakes WHERE conversation=? AND key=?)`, g.conversation, item.key).Scan(&known); err != nil {
+					return nil, err
 				}
-				found = append(found, item)
+				if !known {
+					fresh = append(fresh, item)
+				}
 			}
-		}
-		var fresh []wakeItem
-		for _, item := range found {
-			item.key = fmt.Sprintf("%d/%s", g.id, item.key)
-			n := families[item.family()]
-			if known[item.key] || item.Kind != "recover" && n >= repeats {
-				continue
-			}
-			families[item.family()]++
-			item.Last = item.Kind != "recover" && n == repeats-1
-			fresh = append(fresh, item)
 		}
 		if len(fresh) == 0 {
 			continue
+		}
+		if err := r.Store.weigh(ctx, g, fresh); err != nil {
+			return nil, err
 		}
 		if err := r.Store.recordBlockers(ctx, g, fresh); err != nil {
 			return nil, err
 		}
 	}
 	return under, nil
+}
+
+// weigh marks new blockers not worth a turn: a cause that has come back too
+// often, and what the chief asked the owner itself.
+func (s *Store) weigh(ctx context.Context, g grantRef, items []wakeItem) error {
+	past, err := s.strings(ctx, `SELECT data FROM conversation_wakes WHERE conversation=? AND grant_id=?`, g.conversation, g.id)
+	if err != nil {
+		return err
+	}
+	own, err := s.strings(ctx, `SELECT DISTINCT target FROM conversation_actions WHERE conversation=? AND verb='writeNote'`, g.conversation)
+	if err != nil {
+		return err
+	}
+	seen := map[string]int{}
+	for _, raw := range past {
+		var item wakeItem
+		if err := json.Unmarshal([]byte(raw), &item); err != nil {
+			return err
+		}
+		seen[item.family()]++
+	}
+	for i := range items {
+		item := &items[i]
+		n := seen[item.family()]
+		seen[item.family()]++
+		item.skip = n >= repeats || item.Kind == "note" && slices.Contains(own, item.ID)
+		item.Last = n == repeats-1
+	}
+	return nil
 }
 
 func (s *Store) recordBlockers(ctx context.Context, g grantRef, items []wakeItem) error {
@@ -945,75 +996,13 @@ func (s *Store) recordBlockers(ctx context.Context, g grantRef, items []wakeItem
 		if err := addWake(ctx, tx, g.conversation, g.id, item); err != nil {
 			return err
 		}
+		if item.skip {
+			if _, err := tx.ExecContext(ctx, `UPDATE conversation_wakes SET turn=0 WHERE conversation=? AND key=? AND turn IS NULL`, g.conversation, item.key); err != nil {
+				return err
+			}
+		}
 	}
 	return tx.Commit()
-}
-
-func (s *Store) knownWakes(ctx context.Context, g grantRef) (map[string]bool, map[string]int, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT key,data FROM conversation_wakes WHERE conversation=? AND grant_id=?`, g.conversation, g.id)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer rows.Close()
-	keys, families := map[string]bool{}, map[string]int{}
-	for rows.Next() {
-		var key, raw string
-		var item wakeItem
-		if err := rows.Scan(&key, &raw); err != nil {
-			return nil, nil, err
-		}
-		if err := json.Unmarshal([]byte(raw), &item); err != nil {
-			return nil, nil, err
-		}
-		keys[key] = true
-		families[item.family()]++
-	}
-	return keys, families, rows.Err()
-}
-
-// Under Keep going a turn that fails (a provider away, say) is picked up
-// again, ever later, and given up after the last of these. Without it, the
-// owner's Retry is the only way on.
-var recoverDelays = []time.Duration{time.Minute, 10 * time.Minute, time.Hour}
-
-func (r *Runner) recoverAfter() []time.Duration {
-	if r.RecoverDelays != nil {
-		return r.RecoverDelays
-	}
-	return recoverDelays
-}
-
-func (s *Store) unfinished(ctx context.Context, g grantRef, delays []time.Duration) (*wakeItem, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT turn,state,coalesce(completed_at,updated_at) FROM conversation_turns WHERE id=? AND grant_id=? ORDER BY turn DESC LIMIT ?`,
-		g.conversation, g.id, len(delays)+1)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var last int
-	var ended time.Time
-	failures := 0
-	for rows.Next() {
-		var turn int
-		var state, at string
-		if err := rows.Scan(&turn, &state, &at); err != nil {
-			return nil, err
-		}
-		if state != "failed" && state != "interrupted" {
-			break
-		}
-		if failures == 0 {
-			last, ended = turn, parseT(at)
-		}
-		failures++
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if failures == 0 || failures > len(delays) || time.Since(ended) < delays[failures-1] {
-		return nil, nil
-	}
-	return &wakeItem{Kind: "recover", Turn: last, key: fmt.Sprintf("recover/%d", last)}, nil
 }
 
 func (s *server) listWatches(w http.ResponseWriter, r *http.Request) {

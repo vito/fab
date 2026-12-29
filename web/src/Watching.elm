@@ -222,9 +222,6 @@ wake item =
         "error" ->
             line Icon.circleAlert Ui.Red [ text "A step of ", ws, text " can’t run" ] needs
 
-        "recover" ->
-            line Icon.refreshCw Ui.Orange [ text ("Turn " ++ String.fromInt item.turn ++ " ended without finishing") ] [ muted "The chief checks what took effect before going on." ]
-
         _ ->
             line Icon.bell Ui.Muted [ text item.text ] []
 
