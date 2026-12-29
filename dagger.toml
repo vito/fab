@@ -37,9 +37,13 @@ includeExtraFiles = [
 # `dagger check playwright --playwright-test-file=tests/inbox.spec.mjs`.
 # Each spec starts its own `fab serve --demo` from the image fab-dev builds.
 [modules.playwright]
-# dagger/playwright#7: a failed run is executed again rather than replayed
-# from cache. Move to the release that has it.
-source = "github.com/dagger/playwright@61c7d7c6eb7dda314b9ea0fadecefbfa3b57fe3d"
+# main, for two changes no release has yet (v0.3.0 is the latest). Move to the
+# release that has both.
+# - dagger/playwright#6: only yarn projects mount the locked yarn cache, which
+#   let one Playwright container run at a time on the whole engine.
+# - dagger/playwright#7: a failed run is executed again rather than replayed
+#   from cache.
+source = "github.com/dagger/playwright@62d07032294afbf492c0d3d72155512fb5458d4c"
 
 [modules.playwright.settings]
 baseCtr = "dag://#FabDev.browserBase"
