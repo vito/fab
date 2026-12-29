@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
-import { quiet, test } from '../fixtures.mjs';
+import { doubleClick, painted, quiet, test } from '../fixtures.mjs';
 
 test.use({ demo: { settle: '200ms' } });
 
@@ -947,6 +947,158 @@ test('Start… fills the composer, with a model per role', async ({ browser, fab
   await build.getByText('Engine default').waitFor();
   assert.equal(writes.length, unwritten);
   await page.getByText('Cancel', {exact:true}).click();
+});
+
+// Spots above every dialog, even on a phone. Close at alternate ones: a
+// second click at the same one within 600ms is half of a double-click.
+const [left, release, press, right] = [60, 140, 220, 300].map(x => ({ x, y: 8 }));
+const clickAt = (page, { x, y }) => page.mouse.click(x, y);
+const drag = async (page, from, to) => {
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 4 });
+  await page.mouse.up();
+  await painted(page);
+};
+const middle = async locator => {
+  const { x, y, width, height } = await locator.boundingBox();
+  return { x: x + width / 2, y: y + height / 2 };
+};
+
+test('a backdrop click closes each dialog and nothing less does', async ({ browser, fab }) => {
+  const { page, card, reader } = await home(browser, fab);
+  await page.goto('/');
+  const button = name => page.getByRole('button', { name, exact: true });
+  const dialogs = [
+    ['All work', page.locator('[data-queue="Questions"]')],
+    ['All workstreams', button('Find work')],
+    ['New workstream', button('New workstream')],
+    ['Notify workstreams', button('Notify workstreams')],
+  ];
+  const check = async (dialog, opener, outside) => {
+    await dialog.waitFor();
+    await dialog.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+    const box = await dialog.boundingBox();
+    const padding = { x: box.x + 6, y: box.y + box.height / 2 };
+    assert(await dialog.evaluate((el, { x, y }) => document.elementFromPoint(x, y) === el || el.matches('.reader'), padding));
+    await clickAt(page, padding);
+    await drag(page, padding, release);
+    await drag(page, press, padding);
+    await expect(dialog).toBeVisible();
+    await clickAt(page, outside);
+    await dialog.waitFor({ state: 'detached' });
+    await expect(opener).toBeFocused();
+  };
+  for (const [i, [name, opener]] of dialogs.entries()) {
+    await opener.click();
+    await check(page.locator(`dialog[aria-label="${name}"]`), opener, i % 2 ? right : left);
+  }
+  await page.goto('/memory?scope=' + id);
+  const link = card.getByRole('link', { name: 'Read note & history' });
+  await link.click();
+  await check(reader, link, left);
+
+  // Following a citation adds a visit: the backdrop goes back one, as X does.
+  await link.click();
+  await reader.getByText('Link to revision').first().click();
+  await reader.getByText('pinned').waitFor();
+  await clickAt(page, right);
+  await reader.getByText('pinned').waitFor({ state: 'detached' });
+  await expect(reader).toBeVisible();
+  await clickAt(page, left);
+  await reader.waitFor({ state: 'detached' });
+});
+
+test('dragging out of a text field keeps the form', async ({ browser, fab }) => {
+  const { page } = await home(browser, fab);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'New workstream', exact: true }).click();
+  const brief = page.locator('[name=brief]');
+  await brief.fill('Export orders');
+  await drag(page, await middle(brief), release);
+  await expect(brief).toHaveValue('Export orders');
+
+  await page.goto('/memory?scope=' + id);
+  await page.getByRole('button', { name: 'Manage scope' }).click();
+  await page.locator(`[data-delete="scope:${id}"]`).click();
+  const modal = page.locator('.modal');
+  const typed = modal.getByLabel('type the path to confirm');
+  await typed.fill(id);
+  await modal.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+  const field = await middle(typed);
+  await drag(page, field, release);
+  await expect(typed).toHaveValue(id);
+  await drag(page, press, { x: field.x, y: field.y + 40 });
+  await expect(typed).toHaveValue(id);
+  await clickAt(page, right);
+  await modal.waitFor({ state: 'detached' });
+});
+
+test('one backdrop click closes one phone dialog', async ({ browser, fab }) => {
+  const { page, row } = await home(browser, fab);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/#answer-' + id);
+  const details = page.getByRole('dialog', { name: 'Details' });
+  await details.waitFor();
+  await doubleClick(page, left, () => details.waitFor({ state: 'detached' }));
+  await expect(row.first()).toBeVisible();
+  await clickAt(page, right);
+  await expect(page.locator('dialog')).toHaveCount(0);
+});
+
+test('the backdrop closes an open model menu first, and never a pending Start', async ({ browser, fab }) => {
+  const { page } = await home(browser, fab);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'New workstream', exact: true }).click();
+  const dialog = page.locator('dialog[aria-label="New workstream"]');
+  const brief = page.locator('[name=brief]');
+  await page.locator('[name=title]').fill('Export orders');
+  await page.locator('[name=repo]').fill('sample/atlas');
+  await brief.fill('Keep this draft');
+  const trigger = page.locator('.composer [data-setting=build] .model-trigger');
+  const menu = page.locator('model-menu');
+  await trigger.click();
+  await menu.waitFor();
+  await doubleClick(page, left, () => menu.waitFor({ state: 'detached' }));
+  await expect(brief).toHaveValue('Keep this draft');
+
+  const held = Promise.withResolvers();
+  await page.route('**/v1/workstreams', route => route.request().method() === 'POST' ? held.resolve(route) : route.continue());
+  await dialog.getByRole('button', { name: 'Start', exact: true }).click();
+  const request = await held.promise;
+  await clickAt(page, right);
+  await painted(page);
+  await expect(dialog).toBeVisible();
+  await expect(brief).toBeDisabled();
+  await unavailable(request);
+  await expect(brief).toBeEnabled();
+  await expect(brief).toHaveValue('Keep this draft');
+  await clickAt(page, left);
+  await dialog.waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: 'New workstream', exact: true }).click();
+  await expect(brief).toHaveValue('');
+});
+
+test('a double-click neither reaches past a dialog nor closes the one it opened', async ({ browser, fab }) => {
+  const { page, card, reader } = await home(browser, fab);
+  const search = page.locator('dialog[aria-label="All workstreams"]');
+  await page.goto('/');
+  const opener = await middle(page.locator('#find-work'));
+  await doubleClick(page, opener, () => search.waitFor());
+  await expect(search).toBeVisible();
+
+  const board = '/memory?scope=' + id;
+  for (const touch of [false, true]) {
+    await page.goto(board);
+    await card.getByRole('link', { name: 'Read note & history' }).click();
+    await reader.waitFor();
+    const under = page.locator('nav a').first();
+    const spot = await middle(under);
+    await doubleClick(page, spot, () => reader.waitFor({ state: 'detached' }), { touch });
+    assert(await under.evaluate((el, { x, y }) => el.contains(document.elementFromPoint(x, y)), spot));
+    await expect(card).toBeVisible();
+    assert.equal(new URL(page.url()).searchParams.get('scope'), id);
+  }
 });
 
 test("a workstream's models and effort", async ({ browser, fab }) => {

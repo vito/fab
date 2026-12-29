@@ -1,3 +1,5 @@
+import { rememberPopupClick } from './repeat-click.js';
+
 // Keep the modal outside Elm's tree. The nodes give us landing positions,
 // but the sources and captions must survive polling replacing a revision.
 document.addEventListener('click', event => {
@@ -246,7 +248,11 @@ function inspect(series, initial) {
   };
   const resetPinch = gestures(dialog, {
     wake,
-    tap: event => event.target === image ? toggle(event) : dismiss(),
+    tap: (start, click) => {
+      if (start.target === image) return toggle(start);
+      rememberPopupClick(click);
+      dismiss();
+    },
     swipe: dx => {
       if (fit && view === fit) (dx < 0 ? next : previous).click();
     },
@@ -298,7 +304,7 @@ function gestures(dialog, { wake, tap, swipe, visibleView, adjust }) {
     if (!pendingTap || !event.detail) return;
     event.preventDefault();
     event.stopPropagation();
-    tap(pendingTap);
+    tap(pendingTap, event);
     pendingTap = null;
   }, true);
   dialog.onpointerdown = event => {

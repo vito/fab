@@ -126,6 +126,30 @@ export const quiet = page => page.addInitScript(() => {
   window.setInterval = (f, ms, ...args) => ms === 30000 ? 0 : every(f, ms, ...args);
 });
 
+// Two clicks (or taps) at one spot, 300ms apart by the browser's own event
+// clock however long `between` waits for the first to take effect. Like a
+// browser whose target changed, the second starts a new click count.
+export async function doubleClick(page, { x, y }, between, { touch = false } = {}) {
+  const cdp = await page.context().newCDPSession(page);
+  const start = Date.now() / 1000;
+  for (const timestamp of [start, start + .3]) {
+    if (timestamp > start) await between();
+    if (touch) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }], timestamp });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [], timestamp: timestamp + .02 });
+    } else {
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1, timestamp });
+      }
+    }
+  }
+  await cdp.detach();
+  await painted(page);
+}
+
+// What a click changed is on the page by now, before asserting that nothing did.
+export const painted = page => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+
 async function up(url, server) {
   for (let i = 0; i < 600; i++) {
     if (server.exitCode !== null) throw new Error(`fab serve exited with ${server.exitCode}`);

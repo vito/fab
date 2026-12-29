@@ -1,9 +1,39 @@
+import { rememberPopupClick, repeatsClick } from './repeat-click.js';
+
+// A backdrop click sends what Escape does, a cancel event: Elm decides.
+// Clicks on a dialog's padding target it too, as does the click after
+// dragging across its edge. Both ends must be outside the panel.
+function closeOnBackdrop(el, panel = el) {
+  const outside = e => {
+    const r = panel.getBoundingClientRect();
+    return e.target === el &&
+      (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom);
+  };
+  let pressed;
+  el.onpointerdown = e => {
+    // An open model menu closes on this press, before the click. The second
+    // half of a double-click belongs to what opened or covered this dialog.
+    pressed = outside(e) && !repeatsClick(e) && !el.querySelector('model-menu');
+  };
+  el.onclick = e => {
+    if (!pressed || !outside(e)) return;
+    rememberPopupClick(e);
+    el.dispatchEvent(new Event('cancel', {cancelable:true}));
+  };
+}
+// Delete and Abandon (Cleanup.elm).
+customElements.define('modal-backdrop', class extends HTMLElement {
+  connectedCallback() { closeOnBackdrop(this, this.firstElementChild); }
+});
+
 // Let the browser handle modal focus, Escape and nested image previews.
 // Elm owns the URL and the lifetime of the dialog.
 class AppDialog extends HTMLElement {
   connectedCallback() {
     this.opener = document.activeElement;
-    this.querySelector('dialog').showModal();
+    const dialog = this.querySelector('dialog');
+    closeOnBackdrop(dialog);
+    dialog.showModal();
   }
   disconnectedCallback() {
     this.opener?.focus({preventScroll:true});
@@ -460,29 +490,6 @@ function insertNotePath(event, option) {
   }
   box.setRangeText(option.dataset.path, +start, +end, 'end');
   box.dispatchEvent(Object.assign(new Event('input', {bubbles:true}), {completed:true}));
-}
-// A second click can land on Send (or another action) as the list vanishes.
-// The target change can reset click.detail to 1. Leave keyboard clicks alone.
-let popupClick;
-function rememberPopupClick(e, control) {
-  if (e.detail) {
-    popupClick = { x: e.clientX, y: e.clientY, at: e.timeStamp, bounds: control?.getBoundingClientRect() };
-  }
-}
-for (const name of ['mousedown', 'click']) {
-  document.addEventListener(name, e => {
-    if (!popupClick || !e.detail || e.timeStamp - popupClick.at >= 600) return;
-    const r = popupClick.bounds;
-    // Neither the message field nor a reopened menu can submit the draft.
-    if (r && e.target.closest('model-menu, .chat-composer textarea')) return;
-    // WebKit can report two single taps inside Reset, including integer
-    // coordinates just outside its fractional layout bounds.
-    const exposed = r && e.clientX >= Math.floor(r.left) && e.clientX <= Math.ceil(r.right) &&
-      e.clientY >= Math.floor(r.top) && e.clientY <= Math.ceil(r.bottom);
-    if (!exposed && e.detail === 1 && Math.hypot(e.clientX - popupClick.x, e.clientY - popupClick.y) >= 12) return;
-    e.preventDefault();
-    e.stopImmediatePropagation();
-  }, true);
 }
 // Capture before Elm commits a model or reset and removes the menu.
 document.addEventListener('click', e => {

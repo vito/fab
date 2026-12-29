@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
-import { quiet, test } from '../fixtures.mjs';
+import { painted, quiet, test } from '../fixtures.mjs';
 
 test.use({ demo: { held: true, manual: true } });
 
@@ -153,7 +153,15 @@ test('the floor notifies exactly the workstreams chosen, and names what finished
     return `${d.workstream.phase} ${d.state.report?.status}`;
   }, { timeout: 60000 }).toBe('done done');
   assert.deepEqual(await dialog.locator('[data-choice]').evaluateAll(els => els.map(el => el.dataset.choice)), order);
+  // A send in flight owns the dialog: its backdrop can't discard the answer.
+  const held = Promise.withResolvers();
+  await page.route('**/v1/notifications', route => held.resolve(route));
   await send.click();
+  const request = await held.promise;
+  await page.mouse.click(8, 8);
+  await painted(page);
+  await expect(dialog.locator('textarea')).toBeDisabled();
+  await request.continue();
   await dialog.getByText('Recorded for 1 workstream.').waitFor();
   await dialog.getByText('Skipped, already finished:').waitFor();
   await dialog.getByRole('link', { name: 'atlas/quick' }).waitFor();

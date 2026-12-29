@@ -45,7 +45,6 @@ type Event
     | Confirm
     | Submitted (Result Api.Error ())
     | Close
-    | Ignore
 
 
 init : Model
@@ -176,7 +175,7 @@ view : Model -> Html Msg
 view (Model generation state) =
     case state of
         Active target step ->
-            Cleanup.modal Icon.circleStop "Abandon workstream" target.ws Close Ignore (body target step)
+            Cleanup.modal Icon.circleStop "Abandon workstream" target.ws Close (body target step)
                 |> Html.map (ForDialog generation)
 
         _ ->
