@@ -209,6 +209,18 @@ identity, e.g. `GET /findings?ref=atlas%2Fexport%401%3A2` for
   `turn` waits on, for the owner's UI only. `restoring` means some can't be
   answered until the session supplies them again. Answer each at
   `POST /prompts/{ws}/{id}` with its own `ws` and `id`.
+- `POST /conversations/{id}/keep-going` with `{"on":true}` or `{"on":false}`
+  is the owner's switch. Chief and builder clients get 403. A detail's
+  `grants` list each period it was on, with the `actions` the chief decided.
+- `GET /conversations/{id}/watches` lists its watches, as a detail does.
+  Cancel one by POSTing `{}` to `/watches/{watch}/cancel` under that path;
+  409 means it had already ended or its event was delivered. The active chief
+  registers them with `{turn,workstream,until,reason}` (`until` is `finished`
+  or `handoff`): 201 with the `watch`, or 200 with the `outcome` and no watch
+  if it is already met.
+- A message with an `event` is from Fab, not the owner. In summaries,
+  `automatic` means Fab started the latest turn, and `watching` counts active
+  watches.
 - `GET /conversations/search?q=…` searches literal text, case-insensitive.
   Add `activity=true` for tools and reasoning, or use `path` instead of
   `q` for related turns. Page with `offset`. Chief clients must use

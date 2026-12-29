@@ -31,6 +31,25 @@ this Fab in a disposable browser through a read-only proxy: it can click
 through pages but can't change anything, and it keeps that session apart
 from public sites. Its screenshots stay in the conversation.
 
+### Let the chief come back
+
+Say what you're waiting for, and the chief can **watch** a workstream: until
+it finishes (done or abandoned), or until only your merge is left. It can also
+decide to watch one itself. When that happens, Fab starts one turn in the same
+conversation with the outcome, whether or not the page is open. A failure, an
+open question or a repair round doesn't count as finished. Cancel a watch on
+its card or under **Watching** in the header. Archiving doesn't cancel it.
+
+A watch gives no permission to act: the chief reports and recommends. To
+delegate, switch on **Keep going** in the conversation's header. Its chief can
+then make decisions, answer questions, and start, steer or notify work across
+Fab without asking you first. It also wakes for new questions and failures in
+what it watches. Give the goal and any limits in chat, such as “stop if either
+blocks”. Merging, permission prompts, secrets, abandoning work and passing a
+BLOCK stay yours. What it decides is recorded as the chief's, with its reason,
+in the conversation's header and the workstream's Activity. Switching off
+stops further decisions at once. Watches and work already started carry on.
+
 **From a terminal:** with Fab serving locally, run `dagger --env chief agent`
 from the Fab checkout. Try “What needs me under atlas?” or “Show me the
 latest gate for atlas/export.” The `chief` environment tunnels to

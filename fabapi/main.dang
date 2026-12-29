@@ -986,9 +986,10 @@ type Fab {
 
   """
   Steer only when the owner explicitly asks to send it to this workstream
-  now, in this conversation, or on your ownDecision under Keep going. The text goes into its brief and to its
-  builder (a done workstream reopens). A request to propose or show the
-  wording is not permission to send; nor is positive feedback on a draft.
+  now, in this conversation, or on your ownDecision under Keep going. The
+  text goes into its brief and to its builder (a done workstream reopens).
+  A request to propose or show the wording is not permission to send; nor is
+  positive feedback on a draft.
   Relay supplied wording verbatim. If explicitly asked to compose and send
   the steer, give a precise delta to the current brief: why, what changes,
   what stays, exclusions, examples, checks and when to stop and ask. Label
@@ -1050,11 +1051,11 @@ type Fab {
   """
   Give context to work already underway, e.g. an outage to ignore. Only
   when the owner explicitly asks to notify these workstreams in this
-  conversation, or on your ownDecision under Keep going. Not for a change of requirements (steer) or something to
-  remember (a note). It starts no turn, answers nothing and changes no phase
-  or brief. Running agents get it with their next model step. Agents
-  started later get it in their opening task, until it's withdrawn or the
-  work is done. Relay supplied wording verbatim, saying what it covers and
+  conversation, or on your ownDecision under Keep going. Not for a change of
+  requirements (steer) or something to remember (a note). It starts no turn,
+  answers nothing and changes no phase or brief. Running agents get it with
+  their next model step. Agents started later get it in their opening task,
+  until it's withdrawn or the work is done. Relay supplied wording verbatim, saying what it covers and
   what still matters. Finished workstreams are skipped, and named.
   """
   notify(
@@ -1327,9 +1328,10 @@ type Fab {
 
   """
   Answer a pending prompt. Only when the owner answered it in this
-  conversation: Keep going never covers permission prompts. Give exactly one answer, of the prompt's type: approval,
-  yes (boolean), text (string), or choice (with other/notes if it allows
-  them). Secret prompts are answered in fab's UI, never here.
+  conversation: Keep going never covers permission prompts. Give exactly one
+  answer, of the prompt's type: approval, yes (boolean), text (string), or
+  choice (with other/notes if it allows them). Secret prompts are answered
+  in fab's UI, never here.
   """
   answerPrompt(
     """
