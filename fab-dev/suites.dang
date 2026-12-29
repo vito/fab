@@ -421,7 +421,7 @@ let runProbe(source: Workspace!, name: String!): Void {
     "gate-restart" => print(
       gateRestartContainer(source).withExec(["sh", "fab-dev/gate-restart.sh"], disableDaggerInDagger: true).stdout,
     )
-    # Recover a real profile after a restart on a clean independent engine.
+    # Recover an attached file after a restart on a clean independent engine.
     "note-files" => {
       let run = ["dagger", "api", "with-session", "sh", "/probe"]
       let probe = Random.string
