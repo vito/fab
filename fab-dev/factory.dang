@@ -1910,3 +1910,41 @@ let checkPublicFindings(f: Dagger.Factory!): String! {
   assert { f.reviewFooter(state) == body }
   "public findings: latest verdict and open findings unfolded with screened summaries, R-F identifiers, linked locations, honest statuses, history folded, nothing private"
 }
+
+# The footer's links, on provenance as the runner gives it: each agent's
+# transcript under its own round, traces for the sessions and the fallbacks,
+# and nothing outside Dagger Cloud.
+let checkFooterLinks(f: Dagger.Factory!): String! {
+  let traces = "https://cloud.example/acme/traces/"
+  let agent(handle: String!, name: String!, role: String!, url: String!): {{handle: String!, name: String!, role: String!, url: String!}}! { {{handle, name, role, url}} }
+  let provenance(cloud: String!, agents: [{{handle: String!, name: String!, role: String!, url: String!}}!]!, sessions: [{{traceId: String!, title: String!, url: String!}}!]!): String! {
+    `{"cloud":${cloud},"fabUrl":null,"traces":${JSON.encode(sessions)},"agents":${JSON.encode(agents)}}`
+  }
+  let cloud = `{"org":"acme","url":"https://cloud.example"}`
+  let sessions = ["t1", "t2"].map { t => {{traceId: t, title: "session " + t, url: traces + t}} }
+  let shared = [
+    agent("B1", "builder", "builder", traces + "t1?agent=B1"),
+    agent("G1", "r1/general", "gate", traces + "t1?agent=G1"),
+    agent("H1", "r1/behavior", "gate", traces + "t1?agent=H1"),
+  ]
+  # Rounds 1, 3 and 4 have verdicts; only round 1's finders are known.
+  let line(p: String!): String! { f.reviewFooter(publicFindingsState, provenance: p).split("\n").find { l => l.hasPrefix("Traces: ") } ?? "" }
+  let linked = line(provenance(cloud, shared, sessions))
+  assert(message: linked) {
+    linked == "Traces: builder [builder](" + traces + "t1?agent=B1)" +
+      " · gate round 1 [general](" + traces + "t1?agent=G1), [behavior](" + traces + "t1?agent=H1)" +
+      " · gate round 3 [session trace](" + traces + "t2) · gate round 4 [session trace](" + traces + "t2)" +
+      " · traces [session t1](" + traces + "t1)"
+  }
+  # Without a handle the runner gives the trace, without a trace nothing. A
+  # link into fab is dropped even if one were passed.
+  let partial = line(provenance(cloud, [
+    agent("", "builder", "builder", traces + "t1"),
+    agent("G1", "r1/general", "gate", ""),
+    agent("H1", "r1/behavior", "gate", "http://fab.internal:7070/ws/atlas"),
+  ], sessions))
+  assert(message: partial) { partial.contains("builder [builder](" + traces + "t1) · gate round 1 [session trace](" + traces + "t2)") and !partial.contains("fab.internal") }
+  let off = line(provenance("null", shared.map { a => agent(a.handle, a.name, a.role, "") }, sessions.map { t => {{traceId: t.traceId, title: t.title, url: ""}} }))
+  assert(message: off) { off == "" }
+  "footer links: transcripts under their gate rounds, session traces and fallbacks trace-only, nothing without Dagger Cloud"
+}

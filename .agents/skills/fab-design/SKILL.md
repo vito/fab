@@ -260,8 +260,10 @@ The sandbox permits inline styles and data images, not scripts or requests.
   agent's trace and where each event happened. The UI links them all to Dagger
   Cloud: `<url>/<org>/traces/<trace>[?span=]`, with the org from fab.toml, the
   Cloud token or the CLI's config.
-- Agents link at trace level only: the engine exposes no span per agent.
-- PRs link to Cloud traces, never to fab.
+- Agents link to their transcripts, in the UI and PR footers:
+  `…/traces/<its own trace>?agent=<handle>`. Don't use a span: an agent's
+  loop span can lead to its parent's spawn call.
+- PRs link to Cloud traces and transcripts, never to fab.
 
 ## 8. Notes, scopes and leverage
 

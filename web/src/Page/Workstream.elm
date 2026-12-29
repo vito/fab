@@ -1805,7 +1805,7 @@ agentRow shared model d ag =
             , Ui.when ag.waiting (span [ class "faint small", title "fab waits for it to settle" ] [ text "fab waits on it" ])
             , span [ class "grow" ] []
             , Ui.timeAgo shared.clock ag.updatedAt
-            , Ui.cloudLink d.cloud ag.traceId ag.spanId "the session it lives in" |> Maybe.withDefault Ui.none
+            , Ui.agentLink d.cloud ag
             , Ui.when (pausable ag.state)
                 (Ui.btn "ghost" [ class "btn-icon", disabled busy, onClick (Pause ag), title "Pause: interrupt this agent until you resume it." ] [ Ui.icon Icon.pause ])
             , Ui.when (ag.state == "PAUSED")
@@ -2624,7 +2624,7 @@ gates findings d st =
                                 ]
                             , Ui.when (finders /= [])
                                 (div [ class "finders" ]
-                                    (List.map (\ag -> span [ class "pill tone-muted" ] [ text (String.dropLeft (String.length ("r" ++ String.fromInt n ++ "/")) ag.name), Ui.cloudLink d.cloud ag.traceId ag.spanId ag.name |> Maybe.withDefault Ui.none ]) finders)
+                                    (List.map (\ag -> span [ class "pill tone-muted" ] [ text (String.dropLeft (String.length ("r" ++ String.fromInt n ++ "/")) ag.name), Ui.agentLink d.cloud ag ]) finders)
                                 )
                             , Ui.when (mine /= [])
                                 (div [ class "answers" ]

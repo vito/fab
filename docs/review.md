@@ -120,14 +120,15 @@ Set restrictions before starting. GitHub is the record; there's no batch to
 confirm later. An interrupted write is checked against GitHub, never a list
 of edits to run on Retry. Already-ready PRs stay ready during re-review.
 
-The footer includes trace links, then the latest verdict with every open
-finding: an identifier like `R4-F1` (round 4, finding 1), its location at
-the reviewed commit and its status. Earlier rounds are folded below. A
-finding shows a plain-language claim, impact and observed vs expected
-behavior only when its reviewer wrote that summary for publication and it
-passes Fab's screen: no links, note citations or text repeated from the
-brief, steers, builder reports or answers. Otherwise only its location
-and status appear. Statuses never call a finding fixed: "reported fixed"
+The footer links each agent's transcript (its URL includes the agent's
+handle) and each session's trace in Dagger Cloud. Then it gives the latest
+verdict with every open finding: an identifier like `R4-F1` (round 4,
+finding 1), its location at the reviewed commit and its status. Earlier
+rounds are folded below. A finding shows a plain-language claim, impact
+and observed vs expected behavior only when its reviewer wrote that summary
+for publication and it passes Fab's screen: no links, note citations or text
+repeated from the brief, steers, builder reports or answers. Otherwise only
+its location and status appear. Statuses never call a finding fixed: "reported fixed"
 is the builder's claim, and "not restated" means a later round didn't
 raise it again. Each layer of a stack gets its own findings; unattributed
 ones appear on top.

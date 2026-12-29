@@ -2,7 +2,10 @@ package fab
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 )
 
 // Synthetic workstreams shared by chief and browser checks. No model calls.
@@ -81,6 +84,68 @@ func TestSeedFindings(t *testing.T) {
 	// hide that completed finding among partial-only observations.
 	seedAttempts(t, st, "atlas/retry", 6, `,{"round":6,"verdict":"INCOMPLETE","head":"cd72000","review":{"missing":["editor"],"findings":[
 	 {"number":1,"identities":["5:1"],"severity":"IMPORTANT","claim":"Labels may be inconsistent"}]}}`)
+}
+
+// A builder and round 1's two finders in one trace, with no spans, then a
+// second session that reports them again and whose round 2 named no agents.
+// Beside the ledger, the state and provenance the factory writes a pull
+// request's footer from, so the browser can compare its links with the UI's.
+func TestSeedAgentLinks(t *testing.T) {
+	st, err := OpenStore("/tmp/fab.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := t.Context()
+	const id = "atlas/links"
+	_, ev, err := st.CreateWorkstream(ctx, Workstream{ID: id, Title: "Export links", Repo: "sample/atlas"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := `{"workstream":{"phase":"done","id":"atlas/links","title":"Export links","repo":"sample/atlas","base":"main"},"round":{"build":2,"gate":2},
+	 "prs":[{"repo":"sample/atlas","branch":"links","base":"main","title":"Export links","number":43,"url":"https://github.com/sample/atlas/pull/43","state":"MERGED"}],
+	 "gates":[
+	 {"round":1,"head":"ad483c1","verdict":"BLOCK","review":{"run":"one","complete":true,"answered":2,"findings":[],"reviewers":[
+	 {"name":"general","handle":"GENERALQQCNGSTGIWZVZLPHYD6","failed":false},{"name":"behavior","handle":"BEHAVIORQCNGSTGIWZVZLPHYD6","failed":false}]}},
+	 {"round":2,"head":"62c640c","verdict":"PASS","report":"PASS"}]}`
+	result := StepResult{State: State(state), Agents: []StepAgent{
+		{Handle: "BUILDERQQCNGSTGIWZVZLPHYD6", Role: "builder"},
+		{Handle: "GENERALQQCNGSTGIWZVZLPHYD6", Role: "gate", Name: "r1/general"},
+		{Handle: "BEHAVIORQCNGSTGIWZVZLPHYD6", Role: "gate", Name: "r1/behavior"},
+	}}
+	t0 := time.Now().Add(-time.Hour)
+	for i, trace := range []string{"4bf92f3577b34da6a3ce929d0e0e4701", "4bf92f3577b34da6a3ce929d0e0e4702"} {
+		if i > 0 {
+			if ev, err = st.AppendEvent(ctx, id, map[string]any{"kind": "tick"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := st.NoteSession(ctx, id, HolderInfo{PID: i + 1, TraceID: trace, Started: t0.Add(time.Duration(i) * time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.ApplyStep(WithTrace(ctx, trace, ""), ev, []byte(`{}`), result, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.EndSessions(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range result.Agents {
+		if _, err := st.SetAgentState(ctx, agent.Handle, "IDLE", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cloud := filepath.Join(t.TempDir(), "fab.toml")
+	if err := os.WriteFile(cloud, []byte("[cloud]\norg = \"an org\"\nurl = \"https://cloud.example/base/\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{Store: st, Cloud: &CloudConfig{Path: cloud}}
+	provenance := r.provenanceJSON(ctx, id)
+	for path, data := range map[string][]byte{"/tmp/state.json": []byte(state), "/tmp/provenance.json": provenance} {
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func seedAttempts(t *testing.T, st *Store, id string, round int, retry string) {

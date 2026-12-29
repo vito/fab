@@ -549,9 +549,9 @@ type Factory {
       .with("carryFrom", JSON.decode(JSON.encode(carryFrom(s, scope)))))
   }
 
-  reviewFooter(state: String!): String! {
+  reviewFooter(state: String!, provenance: String = null): String! {
     let s = decodeState(state)
-    footer(s, Provenance(), activeLayers(s).takeLast[0] ?? Layer(branch: defaultBranch(s)))
+    footer(s, provenanceOf(provenance), activeLayers(s).takeLast[0] ?? Layer(branch: defaultBranch(s)))
   }
 
   """Preview the reporter's private assignment for the delivery checks."""

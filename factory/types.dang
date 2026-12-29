@@ -689,7 +689,8 @@ type TraceLink {
 }
 
 """
-An agent of the workstream, with its trace in Dagger Cloud.
+An agent of the workstream. Its url is its transcript in Dagger Cloud, in
+the trace it was spawned in.
 """
 type AgentLink {
   handle: String! = ""

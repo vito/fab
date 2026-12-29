@@ -1,5 +1,6 @@
 module Ui exposing
     ( Tone(..)
+    , agentLink
     , agentState
     , avatar
     , btn
@@ -520,6 +521,29 @@ cloudLink : Maybe Api.Cloud -> String -> String -> String -> Maybe (Html msg)
 cloudLink cloud traceId spanId what =
     Api.cloudUrl cloud traceId spanId
         |> Maybe.map (cloudIcon what)
+
+
+{-| agentLink opens an agent's transcript, or its trace if its handle is
+missing.
+-}
+agentLink : Maybe Api.Cloud -> Api.Agent -> Html msg
+agentLink cloud ag =
+    let
+        name =
+            if ag.name == "" then
+                Api.role ag
+
+            else
+                ag.name
+
+        what =
+            if ag.handle == "" then
+                "the trace " ++ name ++ " ran in"
+
+            else
+                name ++ "’s transcript"
+    in
+    Api.agentUrl cloud ag |> Maybe.map (cloudIcon what) |> Maybe.withDefault none
 
 
 cloudIcon : String -> String -> Html msg

@@ -21,7 +21,8 @@ import (
 const DefaultCloudURL = "https://dagger.cloud"
 
 // CloudLinks builds Dagger Cloud links as the dagger CLI does:
-// <URL>/<Org>/traces/<trace ID>, with ?span=<span ID> to select a span.
+// <URL>/<Org>/traces/<trace ID>, with ?span=<span ID> to select a span or
+// ?agent=<handle> an agent's transcript.
 type CloudLinks struct {
 	Org string `json:"org" toml:"org"`
 	URL string `json:"url" toml:"url"` // the web app's base, default DefaultCloudURL
@@ -40,6 +41,18 @@ func (c CloudLinks) Trace(trace, span string) string {
 	u := base + "/" + url.PathEscape(c.Org) + "/traces/" + url.PathEscape(trace)
 	if span != "" {
 		u += "?span=" + url.QueryEscape(span)
+	}
+	return u
+}
+
+// Agent is the link to an agent's transcript in trace, the trace it was
+// spawned in: Cloud selects the agent whose handle ?agent= names. A span
+// won't do: an agent's loop span can lead to its parent's spawn call.
+// Without a handle it is the trace's link, without a trace "".
+func (c CloudLinks) Agent(trace, handle string) string {
+	u := c.Trace(trace, "")
+	if u != "" && handle != "" {
+		u += "?agent=" + url.QueryEscape(handle)
 	}
 	return u
 }

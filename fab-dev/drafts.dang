@@ -194,8 +194,13 @@ let checkDrafts(source: Workspace!): Void {
   let fixed = inspect(`jq '.head="h2" | .body += " human prose"' pr > next; mv next pr; cat pr`)
   let gate = nextState(stepOf(f, repair, receiptEvent("push", edited, fixed, "h2"), submittedPR("fixed", "h2")))
   let pass = nextState(stepOf(f, gate, ev("tick"), gateSaid("h2", passReport)))
-  let footer = f.deliverWith(state: pass, gh: remote)
+  let transcript = "https://dagger.cloud/acme/traces/t1?agent="
+  let footer = f.deliverWith(state: pass, gh: remote, provenance: JSON.encode({{agents: [
+    {{handle: "B1", name: "builder", role: "builder", url: transcript + "B1"}},
+    {{handle: "G2", name: "r2/general", role: "gate", url: transcript + "G2"}},
+  ]}}))
   assert(message: footer) { parsed(footer).again and inspect("tail -1 writes") == "edit" }
+  assert { inspect("jq -r .body pr").contains("Traces: builder [builder](" + transcript + "B1) · gate round 2 [general](" + transcript + "G2)") }
   let publishing = nextState(footer)
   ["head", "base", "headRepo"].each { field =>
     inspect(`cp pr before; jq '.${field}="moved"' before > pr`)

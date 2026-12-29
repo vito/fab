@@ -1931,9 +1931,10 @@ let link(label: String!, url: String!): String! {
   "[" + label.replace("[", "(").replace("]", ")") + "](" + url + ")"
 }
 
-# Trace links for the footer: the builders, each gate round's sub-agents
-# (named "r<N>/..."; else the session's trace), and the rest. Only links
-# into Dagger Cloud: never fab, which is private.
+# Links for the footer: the transcripts of the builders, each gate round's
+# sub-agents (named "r<N>/..."; else the session's trace) and any other
+# agents, then the sessions' traces. Only links into Dagger Cloud: never
+# fab, which is private.
 let traceLines(s: State!, p: Provenance!, rounds: [Int!]!): [String!]! {
   # Only links under Dagger Cloud's base: the runner's other URLs (fab's
   # own pages) must never reach a pull request.

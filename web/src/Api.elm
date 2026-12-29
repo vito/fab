@@ -108,6 +108,7 @@ module Api exposing
     , Workstream
     , WorkstreamDetail
     , WsSession
+    , agentUrl
     , agentVerb
     , alwaysAllow
     , answerNote
@@ -329,6 +330,23 @@ cloudUrl links traceId spanId =
 
         Nothing ->
             Nothing
+
+
+{-| agentUrl is the link to an agent's transcript in its own trace: Cloud
+selects the agent whose handle ?agent= names, where a loop span can lead to
+its parent's spawn call. With no handle, just the trace.
+-}
+agentUrl : Maybe Cloud -> { a | traceId : String, handle : String } -> Maybe String
+agentUrl links ag =
+    cloudUrl links ag.traceId ""
+        |> Maybe.map
+            (\url ->
+                if ag.handle == "" then
+                    url
+
+                else
+                    url ++ "?agent=" ++ Url.percentEncode ag.handle
+            )
 
 
 {-| Conversation targets a bare span fragment, not the trace viewer's
