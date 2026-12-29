@@ -19,6 +19,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"modernc.org/sqlite"
 )
 
 // The test binary doubles as the holder (`fab hold`) and as a fake session
@@ -33,6 +35,12 @@ func TestMain(m *testing.M) {
 			os.Exit(fakeSessionMain(os.Args[2], os.Args[3:]))
 		}
 	}
+	// Each commit syncs the ledger to disk, which can take seconds on a busy
+	// CI machine: longer than the tests wait. None outlives a power cut.
+	sqlite.RegisterConnectionHook(func(conn sqlite.ExecQuerierContext, _ string) error {
+		_, err := conn.ExecContext(context.Background(), "PRAGMA synchronous=OFF", nil)
+		return err
+	})
 	os.Exit(m.Run())
 }
 
