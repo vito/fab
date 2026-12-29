@@ -250,15 +250,62 @@ test('switching off stops a turn already deciding', async ({ chat, clock }) => {
   await expect(page.locator('.chat-watches summary')).toHaveText('1 watching');
 });
 
+// A mocked conversation whose last turn Fab started.
+const startedByFab = ({ thread, msg }) => (id, title, state, age, cause) => {
+  const t = thread(id, title, state, age);
+  t.messages.push(msg('ASSISTANT', 'Looked at it.'));
+  Object.assign(t.conversation, { automatic: true, cause });
+  return t;
+};
+
+test('the open conversation stays listed when others come back', async ({ chat }) => {
+  const { page, visit, link, button, history } = chat;
+  const mock = await mockThreads(page), { threads } = mock;
+  const wake = { kind: 'watch', workstream: ws, phase: 'done' };
+  const [one, two, open, four, five] = ['One', 'Two', 'Open', 'Four', 'Five'].map((title, i) => startedByFab(mock)(title.toLowerCase(), title, 'idle', 10 * (i + 1), wake));
+  threads.splice(0, 3, one, two, open, four, five);
+  const newest = t => {
+    t.conversation.updatedAt = new Date().toISOString();
+    threads.splice(threads.indexOf(t), 1);
+    threads.unshift(t);
+  };
+  const heading = n => 'LAST TURN STARTED BY FAB · ' + n;
+  const more = page.locator('.chat-more');
+
+  await visit('/conversations');
+  await expectList(page, [heading(5), 'One', 'Two', 'Open']);
+  await link('open').click();
+  await expect(history).toContainText('Looked at it.');
+  await expect(more).toHaveText('Show 2 more');
+
+  // Another wakes: the open one is fourth now, still there with its controls.
+  newest(five);
+  await expectList(page, [heading(5), 'Five', 'One', 'Two', 'Open']);
+  await expect(link('open')).toHaveClass(/current/);
+  await expect(button('Pin: Open')).toBeVisible();
+  await expect(button('Archive: Open')).toBeVisible();
+  await expect(more).toHaveText('Show 1 more');
+  // Fifth, it keeps its place in the order.
+  newest(four);
+  await expectList(page, [heading(5), 'Four', 'Five', 'One', 'Open']);
+  await more.click();
+  await expectList(page, [heading(5), 'Four', 'Five', 'One', 'Two', 'Open']);
+  await more.click();
+  await expectList(page, [heading(5), 'Four', 'Five', 'One', 'Open']);
+
+  // With nothing left out, there is nothing more to show.
+  threads.splice(threads.indexOf(two), 1);
+  await expectList(page, [heading(4), 'Four', 'Five', 'One', 'Open']);
+  await expect(more).toHaveCount(0);
+  await link('one').click();
+  await expectList(page, [heading(4), 'Four', 'Five', 'One']);
+  await expect(more).toHaveText('Show 1 more');
+});
+
 test('conversations whose last turn Fab started come first', async ({ chat }) => {
   const { page, visit, link, shot, button, history } = chat;
-  const { a, b, c, thread, threads, msg } = await mockThreads(page);
-  const started = (id, title, state, age, cause) => {
-    const t = thread(id, title, state, age);
-    t.messages.push(msg('ASSISTANT', 'Looked at it.'));
-    Object.assign(t.conversation, { automatic: true, cause });
-    return t;
-  };
+  const mock = await mockThreads(page);
+  const { a, b, c, threads } = mock, started = startedByFab(mock);
   const generics = 'lang/checker/boolean-assert';
   const cap = started('cap', 'Web playground', 'running', 0, { kind: 'question', workstream: 'web/385', phase: 'gate', label: 'repair limit reached' });
   const merge = started('merge', 'Continuing the generics', 'idle', 12, { kind: 'watch', workstream: generics, phase: 'deliver', label: 'was waiting for your merge', more: 2 });

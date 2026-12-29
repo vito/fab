@@ -2055,8 +2055,14 @@ threadList shared m target =
         -- leaves it here.
         startedByFab threads =
             let
+                -- The newest three, and the open one wherever it is.
+                few =
+                    List.indexedMap Tuple.pair threads
+                        |> List.filter (\( i, c ) -> i < 3 || target == Thread c.id)
+                        |> List.map Tuple.second
+
                 more =
-                    List.length threads - 3
+                    List.length threads - List.length few
             in
             if List.isEmpty threads then
                 []
@@ -2068,7 +2074,7 @@ threadList shared m target =
                     , div [] [ text "Stays here until you start a new turn." ]
                     ]
                 )
-                    :: List.map row (if m.allStarted then threads else List.take 3 threads)
+                    :: List.map row (if m.allStarted then threads else few)
                     ++ (if more > 0 then
                             [ ( "started-more"
                               , Ui.btn "ghost" [ class "btn-sm chat-more", attribute "aria-expanded" (if m.allStarted then "true" else "false"), onClick (ShowStarted (not m.allStarted)) ]
