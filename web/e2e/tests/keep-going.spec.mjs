@@ -115,6 +115,40 @@ test('Keep going answers a blocked builder, then returns for the hand-off', asyn
   await expect(page.getByText('You answered:')).toHaveCount(0);
 });
 
+test('what the chief did is never yours', async ({ chat, clock }) => {
+  const { page, reader } = chat;
+  const id = await watching({ chat, clock });
+  await clock.settle(ws);
+  await clock.settle(ws);
+  await expect.poll(async () => (await questions(chat)).length).toBe(1);
+  await toggle(page).click();
+  await expect(said(page, 'is waiting on an answer')).toBeVisible();
+  const chief = (path, data) => chat.postJSON(path, data, {
+    'X-Fab-Client': 'chief', 'X-Fab-Persistent': '1', 'X-Fab-Turn': `${id}/2`, 'X-Fab-Decision': encodeURIComponent('Exports can wait'),
+  });
+
+  const { notifications: [note] } = await chief('/v1/notifications', { workstreams: [ws], text: 'The feed is down.' });
+  await chief(`/v1/notifications/${note.id}/withdraw`, {});
+  const question = `${ws}/format`, path = '/v1/notes/' + encodeURIComponent(question);
+  await chat.postJSON('/v1/notes', { id: question, kind: 'QUESTION', text: 'Which format?', options: ['CSV', 'JSON'] });
+  await chat.postJSON('/v1/notes', { id: `${ws}/import`, kind: 'TASK', text: 'Import orders', blockedBy: [question] });
+  await chief(path + '/answer', { answer: 'CSV' });
+  await chat.postJSON('/v1/notes', { id: question, kind: 'DECISION', by: 'AGENT', text: 'CSV, with a header row.' });
+
+  await chat.visit('/ws/' + ws);
+  await expect(page.getByText('The chief notified:')).toBeVisible();
+  await expect(page.getByText('The chief withdrew a notification:')).toBeVisible();
+  await expect(page.getByText('is ready to start, unblocked by the chief’s answer')).toBeVisible();
+  await expect(page.getByText(/^You (notified|withdrew|answered)|by your answer/)).toHaveCount(0);
+
+  // The revision that answered keeps its question.
+  await chat.visit(`/ws/${ws}#note=${encodeURIComponent(question)}`);
+  const answered = reader.locator('details.rev').first();
+  await expect(answered.locator('summary')).toContainText('rev 2');
+  await answered.locator('summary').click();
+  await expect(answered.locator('.note-card-question')).toContainText('Which format?');
+});
+
 test('switching off stops a turn already deciding', async ({ chat, clock }) => {
   const { page, history, link } = chat;
   const id = await watching({ chat, clock });

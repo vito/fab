@@ -3,13 +3,13 @@ package fab
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 func (f *watchFixture) question(ws string, q QuestionSpec) string {
@@ -163,6 +163,38 @@ func TestKeepGoingAuthority(t *testing.T) {
 		call(t, f.srv, "POST", "/v1/questions/"+url.PathEscape(q)+"/answer", map[string]string{"answer": "Retry"}, 200, nil)
 		answer(q, "Retry", "", 409)
 	})
+	// With Deliver on or off, accepting a final BLOCK releases what waits on
+	// the work: the owner's. Another repair, or leaving drafts, isn't.
+	for name, c := range map[string]struct {
+		options, his, its []string
+	}{
+		"final BLOCK, delivering":     {[]string{"Keep fixing", "Mark ready anyway", "Leave as draft", "Abandon"}, []string{"Mark ready anyway", " mark ready anyway\nit is fine", "B"}, []string{"Leave as draft", "Keep fixing"}},
+		"final BLOCK, not delivering": {[]string{"Keep fixing", "Finish with findings", "Abandon"}, []string{"Finish with findings", " finish with findings\nit is fine", "b"}, []string{"Keep fixing"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			id := open(t, true)
+			began(t, id, 2)
+			call(t, f.srv, "POST", "/v1/notes", map[string]any{"id": "b/after", "kind": "TASK", "text": "After x", "by": "USER", "blockedBy": []string{"a/x"}}, 201, nil)
+			ask := func(n string) string {
+				return "/v1/questions/" + url.PathEscape(f.question("a/x", QuestionSpec{ID: n, Kind: "gate-cap", Text: "Gate round 3 blocked", Options: c.options})) + "/answer"
+			}
+			q := ask("Q-1")
+			for _, a := range c.his {
+				expect(t, a, 403, q, map[string]string{"answer": a}, "it is only advisory", "only the owner")
+			}
+			x, err := f.r.Store.NoteIndex(ctx)
+			if err != nil || !x.Blocked("b/after") || f.note("a/x").Status != "OPEN" || phaseOf(t, f.r, "a/x") != "build" {
+				t.Fatal("released", err)
+			}
+			call(t, f.srv, "POST", q, map[string]string{"answer": c.his[0]}, 200, nil)
+			f.settled("a/x")
+			for i, a := range c.its {
+				expect(t, a, 200, ask(fmt.Sprintf("Q-%d", i+2)), map[string]string{"answer": a}, "worth another go", "")
+				f.settled("a/x")
+			}
+		})
+	}
 }
 
 // "When A passes review, start B, then when B passes start C; stop if
@@ -364,6 +396,121 @@ func TestKeepGoingRelay(t *testing.T) {
 	}
 }
 
+// Who started the work isn't who wrote it: the owner's TASK stays his.
+func TestKeepGoingBrief(t *testing.T) {
+	var p *playedTurn
+	f := newWatchFixture(t, func(q *playedTurn) string { p = q; return "" })
+	id, _ := f.r.Store.accept(context.Background(), "", "earlier", "", false)
+	f.r.Store.checkpoint(context.Background(), turn{threadSummary: threadSummary{ID: id, State: "idle"}, Number: 1})
+	f.keepGoing(id, true)
+	eventually(t, "a turn", func() bool { return p != nil && f.thread(id).latest().Handle != "" })
+	call(t, f.srv, "POST", "/v1/notes", map[string]any{"id": "b/first", "kind": "TASK", "text": "First", "by": "USER"}, 201, nil)
+	for _, c := range []struct {
+		path, by, text, brief string // the TASK there, and the brief it starts with
+		note, state           string
+	}{
+		{"b/his", "USER", "Export\nAs CSV.", " As CSV.\n", "USER", ""},
+		{"b/title-only", "USER", "Export", "", "USER", ""},
+		{"b/changed", "USER", "Export\n\nAs CSV.", "As JSON.", "AGENT", "chief"},
+		{"b/proposed", "AGENT", "Export\n\nAs CSV.", "As CSV.", "AGENT", "chief"},
+		{"b/new", "", "", "As CSV.", "AGENT", "chief"},
+	} {
+		if c.by != "" {
+			call(t, f.srv, "POST", "/v1/notes", map[string]any{"id": c.path, "kind": "TASK", "text": c.text, "by": c.by}, 201, nil)
+		}
+		if status, out := p.post("/v1/workstreams", map[string]any{"path": c.path, "title": "Export", "brief": c.brief, "repo": "o/r", "blockedBy": []string{"b/first"}}, "b/first can wait"); status != 201 {
+			t.Fatal(c.path, status, out)
+		}
+		f.settled(c.path)
+		_, raw, err := f.r.Store.Workstream(context.Background(), c.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var s struct{ Workstream struct{ By string } }
+		json.Unmarshal(raw, &s)
+		if n := f.note(c.path); n.By != c.note || s.Workstream.By != c.state || !slices.Equal(n.BlockedBy, []string{"b/first"}) {
+			t.Errorf("%s: a note by %s, a brief by %q", c.path, n.By, s.Workstream.By)
+		}
+		if got := f.feed(c.path, "chief.acted"); len(got) != 1 || !strings.Contains(got[0], "startWorkstream") {
+			t.Errorf("%s: %q", c.path, got)
+		}
+	}
+}
+
+// watchedAgents can't reach the agent "gone".
+type watchedAgents struct{ *DemoAgents }
+
+func (a watchedAgents) Send(ctx context.Context, h, text string) (MessageReceipt, error) {
+	if h == "gone" {
+		return MessageReceipt{}, errors.New("no such agent")
+	}
+	return a.DemoAgents.Send(ctx, h, text)
+}
+
+func (f *watchFixture) feed(ws, kind string) []string {
+	f.Helper()
+	all, err := f.r.Store.Feed(context.Background(), ws, 0, 1000)
+	if err != nil {
+		f.Fatal(err)
+	}
+	var out []string
+	for _, e := range all {
+		if e.Type == kind {
+			out = append(out, string(e.Data))
+		}
+	}
+	return out
+}
+
+// Activity can say whose each of these was, without reading the text.
+func TestKeepGoingFeed(t *testing.T) {
+	var p *playedTurn
+	f := newWatchFixture(t, func(q *playedTurn) string { p = q; return "" })
+	f.start("a/x")
+	id, _ := f.r.Store.accept(context.Background(), "", "earlier", "", false)
+	f.r.Store.checkpoint(context.Background(), turn{threadSummary: threadSummary{ID: id, State: "idle"}, Number: 1})
+	f.keepGoing(id, true)
+	eventually(t, "a turn", func() bool { return p != nil && f.thread(id).latest().Handle != "" })
+	for _, who := range []string{"chief", "owner"} {
+		post := func(path string, body any, want int, out any) {
+			t.Helper()
+			if who == "owner" {
+				call(t, f.srv, "POST", path, body, want, out)
+				return
+			}
+			status, got := p.post(path, body, "it helps")
+			if status != want {
+				t.Fatal(path, status, got)
+			}
+			if out != nil {
+				json.Unmarshal([]byte(got), out)
+			}
+		}
+		var sent struct{ Notifications []Notification }
+		post("/v1/notifications", map[string]any{"workstreams": []string{"a/x"}, "text": "Checks are down."}, 201, &sent)
+		post(fmt.Sprintf("/v1/notifications/%d/withdraw", sent.Notifications[0].ID), map[string]any{}, 200, nil)
+
+		// The answer readies one TASK and doesn't reach the agent of another.
+		q := "a/x/" + who
+		f.builderAsks(q, "Which?")
+		call(t, f.srv, "POST", "/v1/notes", map[string]any{"id": "a/x/after-" + who, "kind": "TASK", "text": "After", "blockedBy": []string{q}}, 201, nil)
+		post("/v1/notes/"+url.PathEscape(q)+"/answer", map[string]string{"answer": "This"}, 200, nil)
+		call(t, f.srv, "POST", "/v1/notes", map[string]any{"id": "solo-" + who, "kind": "TASK", "text": "Alone"}, 201, nil)
+		call(t, f.srv, "POST", "/v1/notes", map[string]any{"id": "solo-" + who + "/q", "kind": "QUESTION", "text": "ok?", "agent": "gone"}, 201, nil)
+		post("/v1/notes/"+url.PathEscape("solo-"+who+"/q")+"/answer", map[string]string{"answer": "Yes"}, 200, nil)
+	}
+	for kind, mark := range map[string]string{"notification.recorded": `"by":"chief"`, "notification.withdrawn": `"by":"chief"`,
+		"note.ready": `"decidedBy":"AGENT"`, "note.relay-failed": `"by":"chief"`} {
+		ws := "a/x"
+		if kind == "note.relay-failed" {
+			ws = ""
+		}
+		if got := f.feed(ws, kind); len(got) != 2 || !strings.Contains(got[0], mark) || strings.Contains(got[1], mark) {
+			t.Errorf("%s: %q", kind, got)
+		}
+	}
+}
+
 // One cause that keeps coming back stops waking the chief, and blockers
 // answered before it runs never do.
 func TestKeepGoingDoesNotSpin(t *testing.T) {
@@ -424,24 +571,223 @@ func TestKeepGoingOffKeepsWatches(t *testing.T) {
 	f.quiet(id, 2)
 }
 
-// The provider can be away for a while in the night.
-func TestKeepGoingRecovers(t *testing.T) {
+// A failure that lasts is one event, however often its step is refused. The
+// same one after it cleared is another, but only so often; a different one
+// always is.
+func TestKeepGoingErrorRecurs(t *testing.T) {
 	f := newWatchFixture(t, func(p *playedTurn) string {
-		if p.n == 2 || p.n == 3 {
-			return "FAIL"
+		if p.n == 1 {
+			p.watch("a/x", "finished", "see it through")
 		}
 		return "ok"
 	})
-	f.r.RecoverDelays = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
-	id := f.say("", "carry on tonight")
+	f.start("a/x")
+	id := f.say("", "see a/x through")
 	f.ended(id, 1)
 	f.keepGoing(id, true)
-	x := f.ended(id, 4)
-	if x.State != "idle" || x.Event.Items[0].Kind != "recover" {
-		t.Fatalf("%s %+v", x.State, x.Event)
+	f.ended(id, 2)
+	ctx, st := context.Background(), f.r.Store
+	refuse := func(why string) {
+		t.Helper()
+		ev, err := st.AppendEvent(ctx, "a/x", map[string]any{"kind": "tick"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.r.refuse(ctx, ev, nil, why); err != nil {
+			t.Fatal(err)
+		}
 	}
-	has(t, "event", x.Input, "Turn 3 of this conversation ended without finishing", "check before repeating anything")
-	f.quiet(id, 4)
-	raw, _ := json.Marshal(f.thread(id)[1].Event)
-	has(t, "first event", string(raw), `"kind":"on"`)
+	works := func() {
+		t.Helper()
+		if _, err := f.r.Steer(ctx, "a/x", "{}"); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "a step that works", func() bool { w, _, _ := st.Workstream(ctx, "a/x"); return w.Error == "" })
+	}
+	event := func(n int, says string) string {
+		t.Helper()
+		x := f.ended(id, n)
+		if len(x.Event.Items) != 1 || x.Event.Items[0].Kind != "error" {
+			t.Fatalf("%+v", x.Event)
+		}
+		has(t, "event", x.Input, says)
+		return x.Input
+	}
+	n := 2
+	for i := range repeats {
+		n++
+		refuse(fmt.Sprintf("poll failed on try %d: i/o timeout", i))
+		if last := strings.Contains(event(n, "i/o timeout"), "You won't be woken for it again"); last != (i == repeats-1) {
+			t.Errorf("round %d: last=%v", i, last)
+		}
+		refuse("poll failed on try 88: i/o timeout")
+		f.quiet(id, n)
+		works()
+	}
+	refuse("poll failed on try 99: i/o timeout")
+	f.quiet(id, n)
+	works()
+	refuse("the base branch was deleted")
+	event(n+1, "base branch was deleted")
+	// Cleared before anyone was told.
+	f.chief.off = true
+	works()
+	refuse("no space left")
+	f.quiet(id, n+1)
+	works()
+	f.chief.off = false
+	f.quiet(id, n+1)
+}
+
+// What came back three times doesn't hide a different question after it.
+func TestKeepGoingNewBlocker(t *testing.T) {
+	f := newWatchFixture(t, func(p *playedTurn) string {
+		if p.n == 1 {
+			p.watch("a/x", "finished", "see it through")
+		}
+		return "ok"
+	})
+	f.start("a/x")
+	id := f.say("", "see a/x through")
+	f.ended(id, 1)
+	f.keepGoing(id, true)
+	f.ended(id, 2)
+	for i, why := range []string{"push refused", "push refused", "push refused", "the tests can't reach the registry"} {
+		q := f.question("a/x", QuestionSpec{ID: fmt.Sprintf("Q-%d", i+1), Kind: "failed", Text: why, Options: []string{"Retry", "Abandon"}})
+		has(t, "event", f.ended(id, 3+i).Input, why)
+		call(t, f.srv, "POST", "/v1/questions/"+url.PathEscape(q)+"/answer", map[string]string{"answer": "Retry"}, 200, nil)
+		f.settled("a/x")
+	}
+}
+
+func TestCause(t *testing.T) {
+	same := [][2]string{
+		{"gate round 3 blocked at 316f98f", "gate round 4 blocked at 89b04b5"},
+		{"the builder failed: \"I got stuck on A\"", "the builder failed: \"I gave up on B\""},
+		{"push refused\ntry 1", "push refused\nother output"},
+	}
+	for _, c := range same {
+		if cause(c[0]) != cause(c[1]) {
+			t.Errorf("%q and %q", cause(c[0]), cause(c[1]))
+		}
+	}
+	if cause("push refused") == cause("poll refused") {
+		t.Error("different causes are one")
+	}
+}
+
+// Fab never starts another turn over one that failed or was cut short, with
+// the switch either way. The owner's Retry still works, and what happened
+// meanwhile is told once, when his turn has ended well.
+func TestWakesWaitForTheOwner(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		for _, how := range []string{"retry", "message", "compacted"} {
+			t.Run(fmt.Sprintf("on=%v/%s", on, how), func(t *testing.T) {
+				failing := true
+				f := newWatchFixture(t, func(p *playedTurn) string {
+					switch {
+					case p.n == 1:
+						p.watch("a/x", "finished", "look")
+					case failing:
+						return "FAIL"
+					case how == "compacted" && p.n == 3:
+						p.set("running", AgentMessage{Role: summaryRole, Text: "They discussed a/x.", Kept: 0})
+					}
+					return "ok"
+				})
+				f.start("a/x")
+				id := f.say("", "watch it")
+				f.ended(id, 1)
+				if on {
+					f.keepGoing(id, true) // its first turn fails
+				} else {
+					f.say(id, "how is it going?")
+				}
+				if x := f.ended(id, 2); x.State != "failed" {
+					t.Fatal(x.State)
+				}
+				asked := f.thread(id).latest().Input
+				f.do("a/x", played{Ask: &QuestionSpec{ID: "Q-1", Kind: "failed", Text: "retry?", Options: []string{"Retry", "Abandon"}}})
+				f.quiet(id, 2)
+				f.do("a/x", played{To: []string{"gate", "done"}, Set: map[string]any{"questions": []any{}}})
+				f.quiet(id, 2)
+				if w, _ := f.r.Store.watches(context.Background(), id); w[0].Ended != "met" || w[0].Delivered != 0 {
+					t.Fatalf("%+v", w[0])
+				}
+				failing = false
+				if how == "retry" {
+					var d threadDetail
+					call(t, f.srv, "GET", chats+"/"+id, nil, 200, &d)
+					call(t, f.srv, "POST", chats+"/"+id+"/retry", map[string]any{"failedAt": d.Conversation.UpdatedAt}, 202, nil)
+				} else {
+					f.say(id, "carry on")
+				}
+				event := 4
+				x := f.ended(id, event)
+				if x.Event == nil || len(x.Event.Items) != 1 || x.Event.Items[0].Kind != "watch" || x.Event.KeepGoing != on {
+					t.Fatalf("%+v", x.Event)
+				}
+				if last := f.thread(id)[2]; how == "retry" && last.Input != asked {
+					t.Errorf("retried %q, not %q", last.Input, asked)
+				}
+				f.quiet(id, event)
+			})
+		}
+	}
+}
+
+// A paused turn whose session is lost stays the owner's to continue.
+func TestPausedThenLost(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		t.Run(fmt.Sprintf("on=%v", on), func(t *testing.T) {
+			db := filepath.Join(t.TempDir(), "fab.db")
+			play := func(p *playedTurn) string {
+				if p.n == 1 {
+					p.watch("a/x", "finished", "look")
+					return "ok"
+				}
+				if strings.Contains(p.input, "met: a/x") && on {
+					p.post("/v1/workstreams", map[string]any{"path": "a/next", "title": "next", "repo": "o/r"}, "it finished")
+				}
+				if p.input == "wait here" {
+					return ""
+				}
+				return "ok"
+			}
+			f := openWatchFixture(t, db, play)
+			f.start("a/x")
+			id := f.say("", "watch it")
+			f.ended(id, 1)
+			n := 1
+			if on {
+				f.keepGoing(id, true)
+				n++
+				f.ended(id, n)
+			}
+			f.say(id, "wait here")
+			n++
+			eventually(t, "it to run", func() bool { return f.thread(id).latest().Handle != "" })
+			call(t, f.srv, "POST", chats+"/"+id+"/pause", nil, 200, nil)
+			f.stop()
+
+			f = openWatchFixture(t, db, play)
+			if x := f.ended(id, n); x.State != "interrupted" {
+				t.Fatal(x.State)
+			}
+			f.do("a/x", played{To: []string{"gate", "done"}})
+			f.quiet(id, n)
+			if _, _, err := f.r.Store.Workstream(context.Background(), "a/next"); err != ErrNotFound {
+				t.Fatal("acted by itself", err)
+			}
+			f.say(id, "go on")
+			x := f.ended(id, n+2)
+			if x.Event == nil || x.Event.Items[0].Kind != "watch" {
+				t.Fatalf("%+v", x.Event)
+			}
+			f.quiet(id, n+2)
+			if _, _, err := f.r.Store.Workstream(context.Background(), "a/next"); on != (err == nil) {
+				t.Fatal(err)
+			}
+		})
+	}
 }

@@ -191,7 +191,7 @@ func openWatchFixture(t *testing.T, db string, play func(*playedTurn) string) *w
 		t.Fatal(err)
 	}
 	f := &watchFixture{T: t, chief: &playedChief{play: play}}
-	f.r = &Runner{Store: st, Chief: f.chief, Factory: playedFactory{}, Agents: &DemoAgents{}, Sessions: NoSessions{}, PollInterval: -1, RecoverDelays: []time.Duration{}}
+	f.r = &Runner{Store: st, Chief: f.chief, Factory: playedFactory{}, Agents: watchedAgents{&DemoAgents{}}, Sessions: NoSessions{}, PollInterval: -1}
 	ctx, cancel := context.WithCancel(context.Background())
 	f.srv = httptest.NewServer(Handler(st, f.r))
 	f.chief.srv = f.srv

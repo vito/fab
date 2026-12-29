@@ -52,7 +52,7 @@ test('Notify reaches the running builder and a later reviewer, and only that', a
   await expect(active.locator('.hint')).toHaveText('In context: builder U1');
   const activity = page.locator('.timeline');
   await activity.getByText(`You notified: “${heard}”`).waitFor();
-  await activity.locator('.event', { hasText: 'got your notification' }).first().waitFor();
+  await activity.locator('.event', { hasText: 'got a notification' }).first().waitFor();
   await shots(page, screens, 'workstream');
 
   // Context only: same brief, phase, agent and rounds, and no factory event.
