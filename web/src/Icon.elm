@@ -45,6 +45,7 @@ module Icon exposing
     , keyRound
     , layers
     , lightbulb
+    , link2
     , listChecks
     , listTodo
     , loaderCircle
@@ -58,6 +59,7 @@ module Icon exposing
     , packageCheck
     , palette
     , pause
+    , pencil
     , pin
     , play
     , plus
@@ -322,6 +324,11 @@ lightbulb =
     L.lightbulbIcon
 
 
+link2 : Icon
+link2 =
+    L.link2Icon
+
+
 listChecks : Icon
 listChecks =
     L.listChecksIcon
@@ -385,6 +392,11 @@ palette =
 pause : Icon
 pause =
     L.pauseIcon
+
+
+pencil : Icon
+pencil =
+    L.pencilIcon
 
 
 pin : Icon

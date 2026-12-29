@@ -105,6 +105,7 @@ func (s *Store) AddNotification(ctx context.Context, wss []string, text string, 
 	case len(wss) == 0:
 		return nil, nil, ErrInvalidNotification{"name at least one workstream"}
 	}
+	text = attribute(ctx, text)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, nil, err
@@ -127,6 +128,9 @@ func (s *Store) AddNotification(ctx context.Context, wss []string, text string, 
 			skipped = append(skipped, SkippedWorkstream{ws, reason})
 			continue
 		}
+		if err := authorize(ctx, tx, "notify", ws, ws); err != nil {
+			return nil, nil, err
+		}
 		t := now()
 		r, err := tx.ExecContext(ctx, `INSERT INTO notifications (ws, text, created_at) VALUES (?, ?, ?)`, ws, text, t)
 		if err != nil {
@@ -137,7 +141,7 @@ func (s *Store) AddNotification(ctx context.Context, wss []string, text string, 
 			return nil, nil, err
 		}
 		added = append(added, Notification{ID: id, WS: ws, Text: text, CreatedAt: parseT(t), Deliveries: []NotificationDelivery{}})
-		data := map[string]any{"id": id, "text": text}
+		data := decidedBy(ctx, map[string]any{"id": id, "text": text})
 		if replaces != 0 {
 			data["replaces"] = replaces
 		}
@@ -184,10 +188,13 @@ func (s *Store) WithdrawNotification(ctx context.Context, id int64) (string, err
 	} else if err != nil {
 		return "", err
 	}
+	if err := authorize(ctx, tx, "withdrawNotification", strconv.FormatInt(id, 10), ws); err != nil {
+		return "", err
+	}
 	if err := withdrawNotification(ctx, tx, ws, id, 0); err != nil {
 		return "", err
 	}
-	if err := addFeed(ctx, tx, ws, "notification.withdrawn", map[string]any{"id": id}); err != nil {
+	if err := addFeed(ctx, tx, ws, "notification.withdrawn", decidedBy(ctx, map[string]any{"id": id})); err != nil {
 		return "", err
 	}
 	return ws, tx.Commit()
@@ -256,7 +263,7 @@ func (s *Store) Notifications(ctx context.Context, ws string) ([]Notification, e
 	return out, rows.Err()
 }
 
-const notificationGuide = "Context from the owner for work already underway. It is not a new task or a change of direction: keep to your assignment and apply it where it is relevant. No reply or acknowledgement is needed. It is private: never quote or mention it in pull requests, commits or public summaries."
+const notificationGuide = "Context from the owner (or the owner's chief, where one says so) for work already underway. It is not a new task or a change of direction: keep to your assignment and apply it where it is relevant. No reply or acknowledgement is needed. It is private: never quote or mention it in pull requests, commits or public summaries."
 
 func notificationBlock(id int64, text string) string {
 	return fmt.Sprintf("<owner-notification id=\"%d\">\n%s\n</owner-notification>", id, text)

@@ -9,13 +9,13 @@ let esc(s: String!): String! {
     .replace("&", "%26").replace("+", "%2B").replace(";", "%3B")
 }
 
-let call(fab: Service!, method: String!, path: String!, body: String!, persistent: Boolean!): String! {
-  response(fab, method, path, body, persistent).contents
+let call(fab: Service!, method: String!, path: String!, body: String!, persistent: Boolean!, turn: String! = "", decision: String! = ""): String! {
+  response(fab, method, path, body, persistent, turn, decision).contents
 }
 
 # Keep HTML reports (potentially including large inline images) as files
 # all the way to the text extractor. Chief actions are never replayed.
-let response(fab: Service!, method: String!, path: String!, body: String!, persistent: Boolean! = false): File! {
+let response(fab: Service!, method: String!, path: String!, body: String!, persistent: Boolean! = false, turn: String! = "", decision: String! = ""): File! {
   let payload = if (method == "POST") { directory.withNewFile("body", body).file("body") } else { null }
-  callback.request(fab: fab, path: path, body: payload, chief: true, persistent: persistent)
+  callback.request(fab: fab, path: path, body: payload, chief: true, persistent: persistent, turn: turn, decision: decision)
 }

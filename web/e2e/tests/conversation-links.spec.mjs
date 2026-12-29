@@ -33,13 +33,16 @@ test('links to notes and other turns leave a proposal edit in its tab', async ({
   const { savedID } = await twoTurns(chat, clock);
   await history.getByText('Edit', { exact: true }).click();
   await noteText.fill('Not saved yet');
-  await toggleRelated.click();
-  await related.getByText('Mentions · 2').click();
-  const original = page.url();
   await box.fill('Unsent follow-up');
+  const original = page.url();
   const citation = history.getByRole('link', { name: 'source' }).first();
-  for (const object of [related.getByRole('link', {name: 'TASK /jump/here', includeHidden:true}), related.getByText('Workstream', { exact: true }),
-    history.locator('.mine .chat-object').first(), history.locator('.mine .chat-object').last(), citation]) {
+  const mentioned = related.getByRole('link', {name: 'TASK /jump/here', includeHidden:true});
+  for (const object of [history.locator('.mine .chat-object').first(), history.locator('.mine .chat-object').last(), citation,
+    mentioned, related.getByText('Workstream', { exact: true })]) {
+    if (object === mentioned) {
+      await toggleRelated.click();
+      await related.getByText('Mentions · 2').click();
+    }
     const destination = new URL(await object.getAttribute('href'), original).href;
     if (new URL(destination).hash.startsWith('#note=')) {
       await object.click();
@@ -76,12 +79,12 @@ test('jumps within a thread, and moved paths, keep a proposal edit', async ({ ch
   await related.getByText('Turn 2').first().click();
   await page.locator('.chat-source:focus').filter({ hasText: 'Another look' }).waitFor();
   await expect(noteText).toHaveValue('Not saved yet');
+  await toggleRelated.click();
   await related.getByText('Turn 1').click();
   await page.locator('.chat-source:focus').filter({ hasText: 'Review /jump' }).waitFor();
   await page.goBack({ waitUntil: 'commit' });
   await page.locator('.chat-source:focus').filter({ hasText: 'Another look' }).waitFor();
   await expect(noteText).toHaveValue('Not saved yet');
-  await toggleRelated.click();
   await postJSON('/v1/scopes/jump%2Fhere/move', { to: 'jump/there' });
   await toggleRelated.click();
   await related.getByRole('link', {name: 'TASK /jump/there', includeHidden:true}).first().waitFor();

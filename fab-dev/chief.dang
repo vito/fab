@@ -463,6 +463,130 @@ let checkChiefSteer(source: Workspace!): Void {
   null
 }
 
+# Chiefs seeded for real turns of one conversation, through their tools and
+# fab's own check of each write: a watch wakes it without a request to act,
+# and it acts alone only in a turn the owner's switch covers.
+let checkChiefKeepGoing(source: Workspace!): Void {
+  let svc = demoServer(source, "1h", false, Random.string, null, held: true).start
+  let client = container.from("alpine:3.22").withExec(["apk", "add", "--no-cache", "curl"]).withServiceBinding("fab", svc)
+  let request(path: String!, args: [String!]!): String! {
+    client.withEnvVariable("NONCE", Random.string).withExec(["curl", "-fsS"] + args + ["http://fab:7070/v1/" + path]).stdout
+  }
+  let post(path: String!, body: String!): String! { request(path, ["--json", body]) }
+  # Ends what runs there, once it has started.
+  let settle(id: String!): Void {
+    client.withEnvVariable("NONCE", Random.string).withExec(["sh", "-c", `for i in $(seq 120); do curl -fsS --json '{"settle":"${id}"}' http://fab:7070/v1/demo && exit; sleep 0.5; done; exit 1`]).sync
+    null
+  }
+  let start(path: String!, stages: [String!]!): String! {
+    post("workstreams", JSON.encode({{path: path, title: "Restack " + path, repo: "sample/atlas", brief: "Restack.", stages}}))
+  }
+  start("atlas/restack", ["build"])
+  start("atlas/other", ["build"])
+  post("notes", JSON.encode({{id: "atlas/other/format", kind: "QUESTION", text: "Which format?", options: ["CSV", "JSON"], blocking: true}}))
+  let thread: {{conversation: {{id: String!}}!}}! = JSON.decode(post("conversations", '{"text":"When the restack finishes, check whether review can start."}'))
+  let id = thread.conversation.id
+  let path = "conversations/" + id
+  # The conversation once its turn `number` runs.
+  let running(number: Int!): String! {
+    client.withEnvVariable("NONCE", Random.string).withExec(["sh", "-c", `for i in $(seq 120); do curl -fsS "http://fab:7070/v1/${path}/turns/${number}/seed" -o /tmp/seed && cat /tmp/seed && exit; sleep 0.5; done; exit 1`]).stdout
+  }
+  let chief(turn: Int!, keepGoing: Boolean! = false): LLM! {
+    agent(Dagger.factory(ws: source, fab: svc).chief(model: "recording/W10=", conversation: id, turn: turn, keepGoing: keepGoing)).seed
+  }
+  let try(seed: LLM!, tool: String!, args: String!): {{kind: LLMContentBlockKind!, text: String!, errored: Boolean!}}! {
+    let result = lastResult(chiefCall(seed, tool, args))
+    print(tool + " → " + result.text)
+    result
+  }
+  let ok(seed: LLM!, tool: String!, args: String!): String! {
+    let result = try(seed, tool, args)
+    assert(message: result.text) { !result.errored }
+    result.text
+  }
+  let refused(seed: LLM!, tool: String!, args: String!, says: String!): Void {
+    let result = try(seed, tool, args)
+    assert(message: tool + ": " + result.text) { result.errored and result.text.contains(says) }
+    null
+  }
+  let prompt(seed: LLM!): String! {
+    seed.messages.{{role, content.{{text}}}}.filter { m => m.role == LLMMessageRole.SYSTEM }
+      .flatMap { m => m.content }.map { b => b.text }.join("\n")
+  }
+  let input(seed: LLM!): String! {
+    seed.messages.{{role, content.{{text}}}}.filter { m => m.role == LLMMessageRole.USER }
+      .flatMap { m => m.content }.map { b => b.text }.join("\n")
+  }
+  let steer(text: String!, why: String = null): String! {
+    if (why == null) { JSON.encode({{workstream: "atlas/other", text}}) } else { JSON.encode({{workstream: "atlas/other", text, ownDecision: why}}) }
+  }
+
+  # The owner's own turn. Watching needs no permission; deciding does.
+  running(1)
+  let one = chief(1)
+  assert { prompt(one).contains("Keep going is off in this conversation") and !prompt(one).contains("Keep going is on:") }
+  let receipt = ok(one, "watch", JSON.encode({{workstream: "/atlas/restack", reason: "Check whether review can start"}}))
+  # discussion.go recognises this receipt.
+  assert(message: receipt) { receipt.hasPrefix("watching atlas/restack (watch ") }
+  let extra = ok(one, "watch", JSON.encode({{workstream: "atlas/other", reason: "Not needed", until: "HANDOFF"}}))
+  assert(message: extra) { extra.contains("only the owner's merge is left") and extra.contains("Which format?") }
+  ok(one, "cancelWatch", JSON.encode({{id: extra.match(`watch (\d+)`)!.captures[0]!.toInt!}}))
+  let listed = ok(one, "watches", "{}")
+  assert(message: listed) { listed.contains("atlas/restack · until it finishes · waiting · now in build · Check whether review can start") and listed.contains("cancelled · Not needed") }
+  refused(one, "steer", steer("Use tabs.", why: "Tidier"), "Keep going is off")
+  ok(one, "steer", steer("Use tabs."))
+  settle(id)
+
+  # The restack is submitted, not reviewed. Nobody asked for anything.
+  settle("atlas/restack")
+  running(2)
+  let two = chief(2)
+  let told = input(two)
+  ["[Fab event, not a message from the owner]", "Why you wanted to return: “Check whether review can start”",
+    "Not reviewed: no gate round ran.", "Keep going is off"].each { phrase =>
+    assert(message: phrase + " not in: " + told) { told.contains(phrase) }
+  }
+  assert { prompt(two).contains("there is no new owner request in it") }
+  refused(two, "steer", steer("Ship it."), "the owner didn't ask for this")
+  refused(two, "startWorkstream", JSON.encode({{path: "atlas/gate", title: "Review", brief: "Review.", repo: "sample/atlas", ownDecision: "It's ready"}}), "Keep going is off")
+  # Already met: the answer is now, and no watch to wake for itself.
+  let met = ok(two, "watch", JSON.encode({{workstream: "atlas/restack", reason: "Again"}}))
+  assert(message: met) { met.hasPrefix("Already met, so nothing is watched.") }
+
+  # Switched on during this turn: it isn't covered, the next one is.
+  post(path + "/keep-going", '{"on":true}')
+  refused(two, "answerNote", JSON.encode({{id: "atlas/other/format", answer: "CSV", ownDecision: "Spreadsheets"}}), "after this turn began")
+  settle(id)
+  running(3)
+  let three = chief(3, keepGoing: true)
+  assert { prompt(three).contains("Keep going is on: the owner has delegated this conversation to you.") and !prompt(three).contains("Keep going is off in") }
+  refused(three, "steer", steer("Ship it."), "say why in ownDecision")
+  let begin = JSON.encode({{path: "atlas/gate", title: "Review", brief: "Review it.", repo: "sample/atlas", ownDecision: "The restack is in"}})
+  assert { ok(three, "startWorkstream", begin).contains("started atlas/gate") }
+  refused(three, "startWorkstream", begin, "exists")
+  let answered = ok(three, "answerNote", JSON.encode({{id: "atlas/other/format", answer: "CSV", ownDecision: "It opens in a spreadsheet"}}))
+  assert(message: answered) { answered.contains("steered atlas/other") }
+  let decision: {{note: {{kind: String!, by: String!}}!}}! = JSON.decode(request("notes/atlas%2Fother%2Fformat", []))
+  assert { decision.note.kind == "DECISION" and decision.note.by == "AGENT" }
+  # Permission prompts stay the owner's, and so does the switch.
+  let direct(headers: [String!]!): String! {
+    client.withEnvVariable("NONCE", Random.string).withExec(["sh", "-c", "curl -sS \"$@\"", "-"] + headers + ["--json", '{"on":false}', "http://fab:7070/v1/" + path + "/keep-going"]).stdout
+  }
+  assert { direct(["-H", "X-Fab-Client: chief", "-H", "X-Fab-Persistent: 1"]).contains("only the owner can switch Keep going") }
+
+  # Off in the middle of a turn: the next write is refused, the work stays.
+  post(path + "/keep-going", '{"on":false}')
+  refused(three, "steer", steer("One more.", why: "Finish it"), "Keep going is off")
+  refused(three, "steer", steer("One more."), "switched off during this turn")
+  let record: {{conversation: {{keepGoing: Boolean!}}!, grants: [{{offAt: String, actions: [{{verb: String!, target: String!, reason: String!}}!]!}}!]!}}! = JSON.decode(request(path, []))
+  assert { !record.conversation.keepGoing and record.grants.length == 1 and (record.grants[0]!.offAt ?? "") != "" }
+  assert(message: JSON.encode(record.grants)) { record.grants[0]!.actions.map { a => [a.verb, a.target, a.reason] } == [
+    ["startWorkstream", "atlas/gate", "The restack is in"],
+    ["answerNote", "atlas/other/format", "It opens in a spreadsheet"]] }
+  svc.stop
+  null
+}
+
 # The web chief presents an open question and nothing else, without a write.
 let checkChiefPresent(source: Workspace!): Void {
   let svc = demoServer(source, "1m", false, Random.string, null).start

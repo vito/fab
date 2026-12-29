@@ -21,7 +21,7 @@ test('proposals show where the chief made them, once', async ({ chat }) => {
 });
 
 test('36 turns group by outcome, mention and inspection', async ({ chat }) => {
-  const { page, visit, button, shot, history, related, toggleRelated } = chat;
+  const { page, visit, shot, history, related, toggleRelated } = chat;
   await visit('/conversations');
   await page.locator('.chat-link').getByText('How long should we keep archived requests?').click();
   const longThread = history.locator('.chat-source');
@@ -37,10 +37,9 @@ test('36 turns group by outcome, mention and inspection', async ({ chat }) => {
   await expect(firstChief.locator('.chat-object')).toHaveText(['/inbox/limits']);
   await expect(firstChief.locator('pre a, a a')).toHaveCount(0);
   await toggleRelated.click();
-  await expect(toggleRelated).toHaveText('Related · 1 outcome · 4 referenced', { useInnerText: true });
+  await expect(toggleRelated).toHaveText('5 referenced', { useInnerText: true });
   await expect(related.getByRole('link', {name:'DECISION /inbox/retention'})).toHaveCount(1);
   await expect(related.locator('a:visible').last()).toHaveText('Turn 35');
-  await button('Latest ↓').click();
   await shot('inline-outcomes');
   await related.getByText('Mentions · 3').click();
   await related.getByText('Workstream', { exact: true }).waitFor();

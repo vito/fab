@@ -20,6 +20,11 @@ type Workstream {
   """
   brief: String! = ""
   """
+  "chief" if a conversation's chief started it on its own decision with a
+  brief that isn't the owner's, else "".
+  """
+  by: String! = ""
+  """
   GitHub repository: "owner/name", "github.com/owner/name" or an https URL.
   """
   repo: String!
@@ -412,6 +417,8 @@ type ImageGroup {
 
 type PendingSteer {
   text: String!
+  # As the event's: "chief", or "" for the owner.
+  by: String! = ""
   # Retry answers between the previous undelivered steer and this one.
   before: [String!]! = []
 }
@@ -560,6 +567,8 @@ type Event {
   question: String = null
   answer: String = null
   text: String = null
+  # "chief" for what a conversation's chief decided itself, else "".
+  by: String! = ""
   images: [PrivateImage!]! = []
   # For "adopt" event: PR selector ("" adopts all open external PRs).
   pr: String = null

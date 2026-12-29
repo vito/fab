@@ -111,6 +111,11 @@ func (r *Runner) changeSteer(ctx context.Context, id, action string, chief bool,
 		return proposal{}, err
 	}
 	defer tx.Rollback()
+	if chief {
+		// The draft is this conversation's, whatever the caller says.
+		a, _ := actorOf(ctx)
+		ctx = withActor(ctx, chiefActor{id, req.Turn, a.reason})
+	}
 	turn, active, err := latestTurn(ctx, tx, id)
 	if err != nil {
 		return proposal{}, err
@@ -237,7 +242,13 @@ func (s *Store) reviewSteer(ctx context.Context, tx *sql.Tx, id, path, action st
 		if target.phase == "done" && !req.Reopen {
 			return p, false, errSteerDone
 		}
-		body := map[string]any{"kind": "steer", "text": d.Text}
+		body := map[string]any{"kind": "steer", "text": attribute(ctx, d.Text)}
+		if ownDecision(ctx) != "" {
+			body["by"] = "chief"
+		}
+		if err := authorize(ctx, tx, "steer", target.id, target.id); err != nil {
+			return p, false, err
+		}
 		if len(d.Images) > 0 {
 			// The originating turn may be long over. The conversation it
 			// belongs to still has to be the source of every image.

@@ -71,12 +71,12 @@ func (e EngineChief) open(ctx context.Context, t thread, attach bool) (chiefTurn
 	}
 	// Name the turn, not its history: the factory fetches that (turnSeed).
 	var data struct{ Factory struct{ Chief string } }
-	query := fmt.Sprintf(`query($fab:ID!, $model:String!, $provider:String!, $effort:String!, $conversation:String!, $turn:Int!) {
-		factory: %s(fab:$fab) { chief(model:$model, provider:$provider, effort:$effort, conversation:$conversation, turn:$turn) }
+	query := fmt.Sprintf(`query($fab:ID!, $model:String!, $provider:String!, $effort:String!, $conversation:String!, $turn:Int!, $keepGoing:Boolean!) {
+		factory: %s(fab:$fab) { chief(model:$model, provider:$provider, effort:$effort, conversation:$conversation, turn:$turn, keepGoing:$keepGoing) }
 	}`, f.field())
 	if err := client.Query(ctx, query, map[string]any{
 		"fab": api, "conversation": x.ID, "turn": x.Number,
-		"model": x.Model, "provider": x.Provider, "effort": x.Effort,
+		"model": x.Model, "provider": x.Provider, "effort": x.Effort, "keepGoing": x.KeepGoing,
 	}, &data); err != nil {
 		return nil, none, err
 	}

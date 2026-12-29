@@ -120,7 +120,8 @@ test('a hidden proposal is found, edited and accepted', async ({ chat }) => {
   await noteText.fill('Archive the quarterly export\n\nKeep it for seven years.');
   await button('Save draft').click();
   await card.locator('.proposal-text').getByText('Keep it for seven years.').waitFor();
-  await card.getByRole('button', { name: 'Accept', exact: true }).click();
+  // By keyboard: a click here so soon after Save draft can be taken for its double.
+  await card.getByRole('button', { name: 'Accept', exact: true }).press('Enter');
   const receipt = card.getByRole('link', { name: /Accepted TASK/ });
   await receipt.waitFor();
   await expect(pendingRefs).toHaveCount(0);
@@ -283,10 +284,10 @@ test('a turn link opens hidden history, and again after a reload', async ({ chat
   await button('Latest ↓').click();
   await atDefault();
 
-  // Related lists every turn's, once it's open.
-  await expect(toggleRelated).toHaveText('Related');
+  // It lists every turn's, once it's open.
+  await expect(toggleRelated).toHaveText('Referenced');
   await toggleRelated.click();
-  await expect(toggleRelated).toHaveText('Related · 2 referenced');
+  await expect(toggleRelated).toHaveText('2 referenced');
   await related.getByText('Mentions · 2').click();
   await related.locator('.row').filter({ hasText: '/atlas/manifest' }).getByRole('link', { name: 'Turn 1' }).click();
   await atFirst();

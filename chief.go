@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -44,7 +45,7 @@ type chiefWorker struct {
 // Only race retirement up to the handoff. If the worker finished before
 // receiving the command, start a normal turn (or use its successor). Once
 // handed off, even a lost acknowledgement must never trigger another send.
-func (r *Runner) sendChief(ctx context.Context, id, text string, choice modelChoice, pausedTurn int, uploads ...ImageUpload) (thread, error) {
+func (r *Runner) sendChief(ctx context.Context, id, text string, choice newTurn, pausedTurn int, uploads ...ImageUpload) (thread, error) {
 	if id != "" && !r.ownsThread(id) {
 		return nil, ErrNotFound
 	}
@@ -154,6 +155,7 @@ func (r *Runner) watchChief(t thread, mode chiefAction) {
 	id := t.latest().ID
 	r.chiefs.Store(id, w)
 	go func() {
+		defer r.kickWakes() // what waited for this turn
 		defer close(w.done)
 		defer r.chiefs.CompareAndDelete(id, w)
 		if mode == startChief && len(t) > 1 {
@@ -320,7 +322,7 @@ func (w *chiefWorker) run(r *Runner, t thread, mode chiefAction) {
 				// Serialize with observation and retirement. From here on only
 				// the runner's context matters, not the HTTP connection.
 				after := len(x.Followups) - len(x.outstanding())
-				x.Followups = append(x.Followups, followup{Text: req.text, After: after})
+				x.Followups = append(x.Followups, followup{Text: req.text, After: after, At: now()})
 				if !save() {
 					return
 				}
@@ -469,7 +471,13 @@ func (r *Runner) recoverChiefs(ctx context.Context) error {
 		}
 		x := t.latest()
 		if s.active() {
-			r.watchChief(t, recoverChief)
+			mode := recoverChief
+			if x.Event != nil && x.Handle == "" {
+				// Its event is spent, but no agent was ever resumed: the
+				// handle is saved first. Launch it, as nobody will ask again.
+				mode = startChief
+			}
+			r.watchChief(t, mode)
 		} else if x.Handle != "" {
 			r.keepFailedChief(x.ID, x.Number, failed)
 		} else {
@@ -504,6 +512,9 @@ type demoTurn struct {
 	clock   *DemoClock
 	paused  bool
 	reply   string
+	turn    turn
+	begun   bool
+	calls   []AgentMessage // before the inbox
 	inbox   []AgentMessage
 	visible int
 	asks    []Prompt
@@ -531,7 +542,7 @@ func (d DemoChief) open(ctx context.Context, t thread, attach bool) (chiefTurn, 
 	}
 	clock.start(x.ID, d.Settle)
 	return &demoTurn{
-		runner: d.Runner, session: x.session(), id: x.ID, settle: d.Settle, clock: clock, asks: demoAsks(x.Input),
+		runner: d.Runner, session: x.session(), id: x.ID, settle: d.Settle, clock: clock, asks: demoAsks(x.Input), turn: x,
 		reply: fmt.Sprintf("Demo chief · turn %d. You started with: %s", len(t), t[0].Input),
 	}, seed, nil
 }
@@ -561,12 +572,16 @@ func (d *demoTurn) send(_ context.Context, text string) string {
 	return m.Ref
 }
 func (d *demoTurn) observe(ctx context.Context, _ ...followup) (string, []AgentMessage, error) {
+	if !d.begun {
+		d.begun, d.calls = true, demoWatch(ctx, d.runner, d.turn)
+	}
 	if d.paused {
-		return "paused", d.inbox[:d.visible], nil
+		return "paused", slices.Concat(d.calls, d.inbox[:d.visible]), nil
 	}
 	d.visible = len(d.inbox)
+	said := slices.Concat(d.calls, d.inbox)
 	if left, _ := d.clock.left(d.id); left > 0 {
-		return "running", d.inbox, nil
+		return "running", said, nil
 	}
 	if d.runner != nil {
 		for _, p := range d.asks {
@@ -579,13 +594,17 @@ func (d *demoTurn) observe(ctx context.Context, _ ...followup) (string, []AgentM
 		d.asks = nil
 	}
 	if len(d.pending(ctx)) > 0 {
-		return "waiting", d.inbox, nil
+		return "waiting", said, nil
 	}
 	if d.waiting {
 		// Answered or canceled: finish the call before replying.
 		d.waiting = false
 		d.clock.start(d.id, d.settle)
-		return "running", d.inbox, nil
+		return "running", said, nil
 	}
-	return "idle", append(d.inbox, textMessage("ASSISTANT", d.reply)), nil
+	if d.runner != nil && d.turn.Event != nil {
+		calls, reply := demoWoken(ctx, d.runner, d.turn)
+		said, d.reply = append(said, calls...), reply
+	}
+	return "idle", append(said, textMessage("ASSISTANT", d.reply)), nil
 }

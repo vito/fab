@@ -45,6 +45,15 @@ module Api exposing
     , Organization(..)
     , ThreadSettings
     , organizeConversation
+    , switchKeepGoing
+    , cancelWatch
+    , Watch
+    , FabEvent
+    , Wake
+    , Outcome
+    , OutcomePull
+    , Delegation
+    , Delegated
     , actOnConversation
     , DeleteAgent
     , DeleteBranch
@@ -847,7 +856,7 @@ type alias WorkstreamDetail =
     { ws : Workstream
     , task : Maybe Note
     , origin : String
-    , steers : List String
+    , steers : List { text : String, byChief : Bool }
     , notifications : List Notification
     , notifyRefused : List String
     , resultsSince : Int
@@ -871,7 +880,7 @@ workstreamDetail =
         |> andMap (D.field "workstream" workstream)
         |> andMap (opt "task" (D.map Just note) Nothing)
         |> andMap (str "origin")
-        |> andMap (strs "steers")
+        |> andMap (opt "steers" (D.list (D.map2 (\s by -> { text = s, byChief = by == "chief" }) (str "text") (str "by"))) [])
         |> andMap (opt "notifications" (D.list notification) [])
         |> andMap (strs "notifyRefused")
         |> andMap (time "resultsSince")
@@ -1137,6 +1146,7 @@ type alias Transcript =
     , images : List Images.Image
     , sendState : String
     , ref : String
+    , event : Maybe FabEvent
     }
 
 
@@ -1144,13 +1154,18 @@ transcript : Decoder Transcript
 transcript =
     D.map8 Transcript (str "role") (str "text") (opt "blocks" (D.list block) []) (opt "tokenUsage" (D.map Just tokenUsage) Nothing)
         (str "turnState") (opt "images" Images.decoder []) (str "sendState") (str "ref")
+        |> andMap (opt "event" (D.map Just fabEvent) Nothing)
 
 
 -- CONVERSATIONS
 
 
 type alias Conversation =
-    { id : String, title : String, state : String, choice : ModelChoice, updatedAt : Int, pending : Int, settings : ThreadSettings }
+    { id : String, title : String, state : String, choice : ModelChoice, updatedAt : Int, pending : Int, settings : ThreadSettings
+    , keepGoing : Bool
+    , watching : Int
+    , automatic : Bool -- fab, not the owner, started the latest turn
+    }
 
 
 type alias ThreadSettings =
@@ -1172,6 +1187,76 @@ conversation =
         (D.field "updatedAt" (D.map When.parse D.string))
         (int "pending")
         threadSettings
+        |> andMap (bool "keepGoing")
+        |> andMap (int "watching")
+        |> andMap (bool "automatic")
+
+
+-- What woke a conversation, instead of a message from the owner.
+type alias FabEvent =
+    { keepGoing : Bool, items : List Wake }
+
+
+-- kind: watch, on, question, note or error.
+type alias Wake =
+    { kind : String, workstream : String, title : String, until : String, reason : String, outcome : Maybe Outcome, now : String
+    , id : String, text : String, recommended : String, last : Bool
+    }
+
+
+-- As the step that met the watch left it. reached: done, stopped or handoff.
+type alias Outcome =
+    { reached : String, reason : String, review : String, prs : List OutcomePull, evidence : List String }
+
+
+type alias OutcomePull =
+    { url : String, title : String, state : String, draft : Bool, owned : Bool }
+
+
+fabEvent : Decoder FabEvent
+fabEvent =
+    let
+        wake =
+            D.map8 Wake (str "kind") (str "workstream") (str "title") (str "until") (str "reason") (opt "outcome" (D.map Just outcome) Nothing) (str "now") (str "id")
+                |> andMap (str "text")
+                |> andMap (str "recommended")
+                |> andMap (bool "last")
+    in
+    D.map2 FabEvent (bool "keepGoing") (opt "items" (D.list wake) [])
+
+
+outcome : Decoder Outcome
+outcome =
+    D.map5 Outcome (str "reached") (str "reason") (str "review")
+        (opt "prs" (D.list (D.map5 OutcomePull (str "url") (str "title") (str "state") (bool "draft") (bool "owned"))) [])
+        (strs "evidence")
+
+
+-- A chief's one-shot reason to come back. ended: "", met, cancelled or
+-- deleted. delivered is the turn that was told.
+type alias Watch =
+    { id : Int, turn : Int, workstream : String, title : String, until : String, reason : String, ended : String, delivered : Int }
+
+
+watch : Decoder Watch
+watch =
+    D.map8 Watch (int "id") (int "turn") (str "workstream") (str "title") (str "until") (str "reason") (str "ended") (int "delivered")
+
+
+-- A period with Keep going on (offAt is 0 if it still is), and what the
+-- chief decided itself in it.
+type alias Delegation =
+    { onAt : Int, offAt : Int, actions : List Delegated }
+
+
+type alias Delegated =
+    { turn : Int, at : Int, verb : String, target : String, workstream : String, reason : String }
+
+
+delegation : Decoder Delegation
+delegation =
+    D.map3 Delegation (time "onAt") (time "offAt")
+        (opt "actions" (D.list (D.map6 Delegated (int "turn") (time "at") (str "verb") (str "target") (str "workstream") (str "reason"))) [])
 
 
 type Operation
@@ -1382,6 +1467,8 @@ related =
 type alias ConversationDetail =
     { conversation : Conversation, messages : List Transcript, error : String, proposals : List Proposal, related : List Related, revision : String
     , omitted : Omitted
+    , watches : List Watch
+    , delegations : List Delegation
     }
 
 
@@ -1404,6 +1491,8 @@ conversationDetail =
         -- Retry must target the exact failure, without rounding the timestamp.
         (D.at [ "conversation", "updatedAt" ] D.string)
         (opt "omitted" (D.map6 Omitted (int "turns") (int "messages") (int "gap") (int "followups") (int "committed") (int "related")) (Omitted 0 0 0 0 0 0))
+        |> andMap (opt "watches" (D.list watch) [])
+        |> andMap (opt "grants" (D.list delegation) [])
 
 
 {-| What the page needs of a conversation. Otherwise it starts at the last
@@ -1514,8 +1603,20 @@ organizeConversation id action =
     conversationRequest ("/" ++ escape id ++ "/organize") (Just (E.object [ field ])) threadSettings
 
 
+{-| The owner's switch. No chief or builder has a way to it.
+-}
+switchKeepGoing : String -> Bool -> (Result Error () -> msg) -> Cmd msg
+switchKeepGoing id on =
+    conversationRequest ("/" ++ escape id ++ "/keep-going") (Just (E.object [ ( "on", E.bool on ) ])) (D.succeed ())
+
+
+cancelWatch : String -> Int -> (Result Error () -> msg) -> Cmd msg
+cancelWatch id number =
+    conversationRequest ("/" ++ escape id ++ "/watches/" ++ String.fromInt number ++ "/cancel") (Just (E.object [])) (D.succeed ())
+
+
 type ConversationAction
-    = Create String ModelChoice
+    = Create String ModelChoice Bool -- with Keep going on
     | Continue String String (Maybe Int)
     | Pause String
     | Resume String
@@ -1539,8 +1640,9 @@ actOnConversation window uploads action =
             conversationRequest (path ++ viewQuery window) (Just (E.object fields)) conversationDetail
     in
     case action of
-        Create text route ->
-            send "" (imageFields ++ (( "text", E.string text ) :: modelFields route))
+        Create text route keepGoing ->
+            send "" (imageFields ++ (( "text", E.string text ) :: modelFields route)
+                ++ (if keepGoing then [ ( "keepGoing", E.bool True ) ] else []))
 
         Continue id text pausedTurn ->
             send ("/" ++ escape id ++ "/messages")

@@ -266,7 +266,7 @@ func TestChooseModelAfterFailure(t *testing.T) {
 	}
 	defer st.Close()
 	first := modelChoice{Model: "example", Provider: "local", Effort: "low"}
-	id, err := st.acceptTurn(ctx, "", "check", first, true)
+	id, err := st.acceptTurn(ctx, "", "check", newTurn{modelChoice: first}, true)
 	if err != nil {
 		t.Fatal(err)
 	}

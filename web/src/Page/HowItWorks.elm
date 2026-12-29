@@ -249,6 +249,11 @@ view m =
         tab label active target =
             button [ classList [ ( "selected", active ) ], onClick target, pressed active ] [ text label ]
         working = m.scene == Workstreams
+        aside title_ body =
+            Html.details [ class "card small", style "padding" "12px 16px", style "margin-bottom" "10px" ]
+                (Html.summary [] [ strong [] [ text title_ ] ] :: body)
+        verb icon name does =
+            Html.p [] [ Ui.icon icon, strong [] [ text (" " ++ name) ], text (" " ++ does) ]
         onward label target = Ui.btn "ghost" [ class "onward", onClick target ] [ text ("Next: " ++ label), Ui.icon Icon.arrowRight ]
     in
     { title = "How it works · fab"
@@ -280,18 +285,20 @@ view m =
                                 step :: _ -> graph m step
                     ]
                 , case m.scene of
-                    Conversations -> onward "Scopes" { m | scene = Scopes }
+                    Conversations ->
+                        div []
+                            [ onward "Scopes" { m | scene = Scopes }
+                            , aside "Can the chief come back once the work is finished?"
+                                [ verb Icon.eye "A watch" "is the chief’s reason to return: a workstream, what it waits for, and why. It lasts until the workstream finishes, or until only your merge is left. Close the page or keep talking. When it’s met, Fab starts one turn here with the outcome, and the chief checks what is true now before it answers. Finished means done or abandoned. A failure, an open question or another repair round isn’t finished."
+                                , Html.p [] [ text "The chief can watch without asking, and you can cancel any watch. An event is not a request from you: with Keep going off, the chief reports and recommends." ]
+                                , verb Icon.zap "Keep going" "is your switch, in the message box, for the whole conversation. You can start one with it on. On, its chief can decide, answer questions, and start, steer or notify work anywhere in Fab without asking you first. It also wakes for new questions and failures in what it watches. Set the goal and the limits in chat: “just these two”, “stop if either blocks”."
+                                , Html.p [] [ text "Its decisions are recorded as the chief’s, with the reason, and never as yours. Merging, permission prompts, secrets, abandoning and accepting a final BLOCK stay with you. Switching off stops further decisions at once, even mid-turn. Watches and work already started carry on." ]
+                                , Html.p [] [ text "If a turn here fails or is interrupted, Fab doesn’t try again by itself, whatever the switch says. Events wait until you Retry or write, and that turn finishes." ]
+                                ]
+                            ]
                     Scopes -> onward "Notes" { m | scene = Notes }
                     Notes -> onward "Workstreams" work
                     Workstreams ->
-                        let
-                            aside title_ body =
-                                Html.details [ class "card small", style "padding" "12px 16px", style "margin-bottom" "10px" ]
-                                    (Html.summary [] [ strong [] [ text title_ ] ] :: body)
-
-                            verb icon name does =
-                                Html.p [] [ Ui.icon icon, strong [] [ text (" " ++ name) ], text (" " ++ does) ]
-                        in
                         div []
                             [ aside "Something changed while work is underway: Note, Notify or Steer?"
                                 [ verb Icon.notebookPen "Note" "remembers. Later work in its scope finds it. Agents already at work aren’t told."

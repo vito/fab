@@ -150,6 +150,12 @@ func (s *Store) fullThread(ctx context.Context, t thread) (*threadDetail, error)
 			d.Conversation.Pending++
 		}
 	}
+	if d.Watches, err = s.watches(ctx, t.latest().ID); err != nil {
+		return nil, err
+	}
+	if d.Grants, err = s.grants(ctx, t.latest().ID); err != nil {
+		return nil, err
+	}
 	return d, nil
 }
 
@@ -166,7 +172,7 @@ func (s *server) writeThread(w http.ResponseWriter, r *http.Request, status int,
 
 func (s *server) sendConversation(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		modelChoice
+		newTurn
 		Text       string
 		PausedTurn int
 		Uploads    []ImageUpload
@@ -182,6 +188,15 @@ func (s *server) sendConversation(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 400, errors.New("text required; change an existing conversation’s model, provider and effort with /model"))
 		return
 	}
+	if in.KeepGoing {
+		if id != "" {
+			httpError(w, 400, errors.New("switch Keep going for an existing conversation with /keep-going"))
+			return
+		}
+		if !ownersSwitch(w, r) {
+			return
+		}
+	}
 	if err := in.modelChoice.validate(); err != nil {
 		httpError(w, 400, err)
 		return
@@ -190,7 +205,7 @@ func (s *server) sendConversation(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 503, errors.New("chief unavailable"))
 		return
 	}
-	t, err := s.r.sendChief(r.Context(), id, in.Text, in.modelChoice, in.PausedTurn, in.Uploads...)
+	t, err := s.r.sendChief(r.Context(), id, in.Text, in.newTurn, in.PausedTurn, in.Uploads...)
 	var bad ErrInvalidNote
 	if errors.As(err, &bad) {
 		httpError(w, 400, err)

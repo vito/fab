@@ -55,7 +55,11 @@ func (s *server) conversationExcerpt(w http.ResponseWriter, r *http.Request) {
 	}
 	x.Number = n
 	var raw, images []byte
-	err = s.st.db.QueryRowContext(r.Context(), `SELECT input,output,state,images FROM conversation_turns WHERE id=? AND turn=?`, x.ID, n).Scan(&x.Input, &raw, &x.State, &images)
+	var automatic bool
+	err = s.st.db.QueryRowContext(r.Context(), `SELECT input,output,state,images,event!='' FROM conversation_turns WHERE id=? AND turn=?`, x.ID, n).Scan(&x.Input, &raw, &x.State, &images, &automatic)
+	if automatic {
+		x.Event = &fabEvent{}
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
 	}

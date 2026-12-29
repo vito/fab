@@ -33,6 +33,7 @@ import Task
 import Time
 import Ui
 import Url
+import Watching
 
 
 type Target
@@ -64,7 +65,9 @@ url target =
 
 
 type alias Draft =
-    { body : String, choice : Api.ModelChoice, uncertain : Bool, submission : String }
+    { body : String, choice : Api.ModelChoice, uncertain : Bool, submission : String
+    , keepGoing : Bool -- to start a conversation with
+    }
 
 
 -- A nonempty third field makes a receipt conditional on that submission.
@@ -207,6 +210,9 @@ type alias Model =
     , threads : Maybe (List Conversation)
     , archived : Bool
     , organizing : Dict String OrganizationState
+    , filed : Maybe String -- just archived, while it can still act
+    , initiative : Set String -- switching Keep going or cancelling a watch
+    , initiativeError : String
     , choosing : Dict String Choosing
     , listError : String
     , paths : Paths.Model
@@ -247,11 +253,12 @@ noRelated =
 draftsDecoder : D.Decoder (Dict String Draft)
 draftsDecoder =
     D.dict
-        (D.map4 Draft (D.field "body" D.string)
+        (D.map5 Draft (D.field "body" D.string)
             -- Older tab drafts stored just the model at the top level.
             (D.oneOf [ D.field "choice" Api.modelChoice, Api.modelChoice ])
             (D.field "uncertain" D.bool)
             (D.oneOf [ D.field "submission" D.string, D.succeed "" ])
+            (D.oneOf [ D.field "keepGoing" D.bool, D.succeed False ])
         )
 
 
@@ -264,7 +271,7 @@ init flags =
     { cards = Needs.init, prompts = ChiefPrompts.init, questionSerial = 0, recorded = Dict.empty, answers = Dict.empty, savingAnswer = Nothing
     , active = Nothing, titles = Dict.empty, uploads = Dict.empty, drafts = Result.withDefault Dict.empty stored, storageFailed = Result.toMaybe stored == Nothing
     , documentId = D.decodeValue (D.field "documentId" D.string) flags |> Result.withDefault ""
-    , paths = Paths.init, search = Search.init, archived = False, organizing = Dict.empty, choosing = Dict.empty
+    , paths = Paths.init, search = Search.init, archived = False, organizing = Dict.empty, filed = Nothing, initiative = Set.empty, initiativeError = "", choosing = Dict.empty
     , sequence = 0, sending = Dict.empty, errors = Dict.empty, models = [], modelSearch = Nothing, threads = Nothing, listError = ""
     , review = Proposals.init, reviewSerial = 0, parkedStarts = Dict.empty, parkedInputs = Dict.empty, place = noPlace, pinned = False, loadingEarlier = False, pendingHit = False, allRelated = noRelated, preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, streamGeneration = 0, loadingList = False, loadingDetail = False, reviewing = False, atEnd = True, pendingTurn = 0
     }
@@ -284,7 +291,7 @@ draftFor target m =
                 _ ->
                     ""
     in
-    Dict.get (url target) m.drafts |> Maybe.withDefault (Draft seed ModelPicker.default False "")
+    Dict.get (url target) m.drafts |> Maybe.withDefault (Draft seed ModelPicker.default False "" False)
 
 
 type Msg
@@ -296,6 +303,10 @@ type Msg
     | ShowArchived Bool
     | Organize String Api.Organization
     | Organized String (Result Api.Error Api.ThreadSettings)
+    | DismissFiled
+    | SwitchKeepGoing String Bool
+    | CancelWatch String Int
+    | Initiative String String (Result Api.Error ())
     | Rename Conversation
     | EditTitle String String
     | CancelRename String
@@ -407,7 +418,7 @@ reset : Model -> Model
 reset m =
     let
         cleared =
-            invalidate { m | active = Nothing, prompts = ChiefPrompts.clear m.prompts, questionSerial = m.questionSerial + 1, recorded = Dict.empty, answers = Dict.empty, savingAnswer = Nothing, modelSearch = Nothing, paths = Paths.close m.paths, review = Proposals.init, detail = Nothing, detailError = "", pendingTurn = 0, reviewing = False, atEnd = True
+            invalidate { m | active = Nothing, prompts = ChiefPrompts.clear m.prompts, questionSerial = m.questionSerial + 1, recorded = Dict.empty, answers = Dict.empty, savingAnswer = Nothing, modelSearch = Nothing, initiativeError = "", paths = Paths.close m.paths, review = Proposals.init, detail = Nothing, detailError = "", pendingTurn = 0, reviewing = False, atEnd = True
                             , place = noPlace, pinned = False, loadingEarlier = False, pendingHit = False, allRelated = noRelated }
     in
     case m.active of
@@ -835,7 +846,51 @@ update shared msg m =
             ( { m | organizing = Dict.insert name (SaveFailed e.message) m.organizing }, Cmd.none )
 
         Organized name (Ok saved) ->
-            updateSummary name (\c -> { c | settings = saved }) { m | organizing = Dict.remove name m.organizing }
+            let
+                before =
+                    List.filter (\c -> c.id == name) (Maybe.withDefault [] m.threads) |> List.head |> Maybe.map (.settings >> .archived)
+
+                filed =
+                    if saved.archived && before == Just False then
+                        Just name
+
+                    else if m.filed == Just name && not saved.archived then
+                        Nothing
+
+                    else
+                        m.filed
+            in
+            updateSummary name (\c -> { c | settings = saved }) { m | organizing = Dict.remove name m.organizing, filed = filed }
+
+        DismissFiled ->
+            ( { m | filed = Nothing }, Cmd.none )
+
+        SwitchKeepGoing name on ->
+            initiate name "keep-going" (Api.switchKeepGoing name on) m
+
+        CancelWatch name number ->
+            initiate name ("watch-" ++ String.fromInt number) (Api.cancelWatch name number) m
+
+        Initiative name what result ->
+            let
+                done =
+                    { m | initiative = Set.remove (name ++ "/" ++ what) m.initiative }
+
+                problem =
+                    case result of
+                        Ok _ ->
+                            ""
+
+                        Err e ->
+                            "Not saved: " ++ e.message
+            in
+            if m.active /= Just (Thread name) then
+                refresh ( done, Cmd.none )
+
+            else
+                -- Read it back whatever came of it: a watch can be met as he
+                -- cancels it, or a request take effect without a receipt.
+                refresh (fetch name (invalidateReads { done | initiativeError = problem }))
 
         Rename c ->
             ( { m | titles = Dict.insert c.id (TitleEdit c.title False "") m.titles }
@@ -935,7 +990,7 @@ update shared msg m =
                         submit target (Continue name draft.body pausedTurn) m
 
                     _ ->
-                        submit target (Create draft.body draft.choice) m
+                        submit target (Create draft.body draft.choice draft.keepGoing) m
 
         RetryFailed name revision ->
             case m.detail of
@@ -1180,7 +1235,8 @@ update shared msg m =
             ( { m | pendingTurn = 0, pendingHit = False }, revealChat "chat-result" )
 
         Latest name ->
-            showLatest name m
+            -- The button goes away at the end, and would take the focus along.
+            showLatest name m |> withCmd (Dom.focus ("history-" ++ name) |> Task.attempt (always NoOp))
 
         ShowEarlier name ->
             if m.active /= Just (Thread name) || m.loadingEarlier || Dict.member (url (Thread name)) m.sending then
@@ -1272,6 +1328,21 @@ updateSummary name change m =
 
         _ ->
             refresh ( next, Cmd.none )
+
+
+-- One request at a time for each control. Nothing changes here until the
+-- server says so.
+initiate : String -> String -> ((Result Api.Error () -> Msg) -> Cmd Msg) -> Model -> ( Model, Cmd Msg )
+initiate name what request m =
+    let
+        key =
+            name ++ "/" ++ what
+    in
+    if Set.member key m.initiative then
+        ( m, Cmd.none )
+
+    else
+        ( { m | initiative = Set.insert key m.initiative, initiativeError = "" }, request (Initiative name what) )
 
 
 turnNumber : ConversationDetail -> Int
@@ -1642,7 +1713,7 @@ submit target action m =
 sendsMessage : ConversationAction -> Bool
 sendsMessage action =
     case action of
-        Create _ _ ->
+        Create _ _ _ ->
             True
 
         Continue _ _ _ ->
@@ -1751,6 +1822,7 @@ view shared target m =
                 , Ui.when (m.listError /= "") (warning ("List refresh failed: " ++ m.listError))
                 , Html.map Search (Search.controls m.search)
                 , Ui.when (not (Search.active m.search)) (listTabs m.archived)
+                , filedNotice m
                 , if Search.active m.search then
                     Lazy.lazy3 searchResults m.search m.threads m.organizing
 
@@ -1793,6 +1865,28 @@ listTabs archived =
                 [ Ui.icon icon, text label ]
     in
     div [ class "tabs" ] [ tab False Icon.inbox "Inbox", tab True Icon.archive "Archived" ]
+
+
+filedNotice : Model -> Html Msg
+filedNotice m =
+    let
+        thread =
+            List.filter (\c -> Just c.id == m.filed) (Maybe.withDefault [] m.threads) |> List.head
+    in
+    case Maybe.andThen (\c -> Watching.archived c |> Maybe.map (Tuple.pair c)) thread of
+        Just ( c, notice ) ->
+            div [ class "chat-filed card small", attribute "role" "status" ]
+                [ Html.strong [ class "ellipsis" ] [ text c.title ]
+                , div [] [ text notice ]
+                , div [ class "row" ]
+                    [ a [ href (url (Thread c.id)) ] [ text "Open" ]
+                    , Ui.btn "ghost" [ class "btn-sm", onClick (Organize c.id (Api.Archive False)) ] [ text "Restore" ]
+                    , Ui.btn "ghost" [ class "btn-sm", onClick DismissFiled ] [ text "Dismiss" ]
+                    ]
+                ]
+
+        Nothing ->
+            Ui.none
 
 
 threadList : Shared -> Model -> Target -> Html Msg
@@ -1889,19 +1983,21 @@ threadLink shared m target c =
     a [ class "chat-link", classList [ ( "current", target == Thread c.id ) ], href key, title c.title ]
         [ span [ class "chat-subject" ] [ text c.title ]
         , span [ class "row small muted" ]
-            [ status c
-            , Ui.when (c.pending > 0) (span [ class "proposal-count" ] [ text (String.fromInt c.pending ++ " pending") ])
-            , if Dict.member key m.errors then
-                text "Check send"
+            (status c
+                :: Watching.marks c
+                ++ [ Ui.when (c.pending > 0) (span [ class "proposal-count" ] [ text (String.fromInt c.pending ++ " pending") ])
+                   , if Dict.member key m.errors then
+                        text "Check send"
 
-              else if (draftFor (Thread c.id) m).body /= "" then
-                text "Draft"
+                     else if (draftFor (Thread c.id) m).body /= "" then
+                        text "Draft"
 
-              else
-                Ui.none
-            , span [ class "grow" ] []
-            , Ui.timeAgo shared.clock c.updatedAt
-            ]
+                     else
+                        Ui.none
+                   , span [ class "grow" ] []
+                   , Ui.timeAgo shared.clock c.updatedAt
+                   ]
+            )
         ]
 
 
@@ -1937,7 +2033,7 @@ threadTitle c editing titleHit =
             div [ class "chat-title" ]
                 [ div [ class "row" ]
                     [ heading
-                    , Ui.btn "ghost" [ id "chat-rename", onClick (Rename c) ] [ text "Rename" ]
+                    , Ui.btn "ghost" [ id "chat-rename", class "btn-icon", title "Rename", attribute "aria-label" "Rename", onClick (Rename c) ] [ Ui.icon Icon.pencil ]
                     ]
                 ]
 
@@ -1994,19 +2090,17 @@ threadView shared target m =
             in
             div [ class "chat-thread" ]
                 [ div [ class "chat-heading" ]
-                    [ div [ class "row" ]
-                        [ threadTitle c (Dict.get c.id m.titles) (if inTitle then hit else Nothing)
-                        ]
-                    , div [ class "row small", attribute "role" "status" ]
-                        [ status c
-                        , Ui.when c.settings.archived (span [ class "chat-archived" ] [ text "Archived" ])
-                        , Ui.when (c.choice /= ModelPicker.default)
-                            (span [ class "mono muted ellipsis", title (ModelPicker.describe c.choice) ] [ text (ModelPicker.describe c.choice) ])
-                        , span [ class "grow" ] []
-                        , Ui.when (hit /= Nothing) (Ui.btn "ghost" [ onClick BackToResults ] [ text "Back to results" ])
-                        , Ui.btn "ghost" [ onClick (Latest c.id) ] [ text "Latest ↓" ]
-                        ]
-                    , Lazy.lazy3 related d m.allRelated (not (Dict.isEmpty m.review.edits))
+                    [ threadTitle c (Dict.get c.id m.titles) (if inTitle then hit else Nothing)
+                    , div [ class "chat-counts" ] <|
+                        span [ class "row", attribute "role" "status" ]
+                            [ status c
+                            , Ui.when c.settings.archived (span [ class "chat-archived" ] [ text "Archived" ])
+                            ]
+                            :: Watching.counts shared.clock (CancelWatch c.id) (turnHref c.id) d
+                            ++ [ Lazy.lazy3 related d m.allRelated (not (Dict.isEmpty m.review.edits))
+                               , span [ class "grow" ] []
+                               , Ui.when (hit /= Nothing) (Ui.btn "ghost" [ onClick BackToResults ] [ text "Back to results" ])
+                               ]
                     ]
                 , Html.node "chat-history"
                     [ class "chat-history", id ("history-" ++ c.id), attribute "tabindex" "0", Html.Events.on "scroll" (reading c.id)
@@ -2017,6 +2111,7 @@ threadView shared target m =
                     , Lazy.lazy8 history d (replyPreview d m) hit m.review
                         m.answers m.recorded m.cards (answerAvailability m)
                     ]
+                , div [ class "chat-latest" ] [ Ui.btn "" [ onClick (Latest c.id) ] [ text "Latest ↓" ] ]
                 , div [ class "chat-foot" ]
                     [ Ui.when (m.detailError /= "") (warning ("Showing last update. Refresh failed: " ++ m.detailError))
                     , Html.map Prompts (ChiefPrompts.view shared.clock c.id (c.state == "waiting") m.prompts)
@@ -2028,6 +2123,11 @@ threadView shared target m =
                     , composer target m
                     ]
                 ]
+
+
+turnHref : String -> Int -> String
+turnHref name turn =
+    url (Thread name) ++ "?turn=" ++ String.fromInt turn
 
 
 related : ConversationDetail -> AllRelated -> Bool -> Html Msg
@@ -2171,6 +2271,7 @@ composer target m =
 
                 Nothing ->
                     Ui.none
+            , Ui.when (m.initiativeError /= "") (warning m.initiativeError)
             , Ui.when (draft.uncertain && not busy) (warning "Outcome unknown. Check the conversation list and messages before trying again.")
             , Ui.when m.storageFailed (warning "Can’t save drafts in this tab. Copy your text before reloading.")
             , Ui.when (fresh && ModelPicker.unsupportedEffort m.models draft.choice)
@@ -2192,6 +2293,17 @@ composer target m =
                     , Html.input [ type_ "file", attribute "multiple" "", attribute "accept" "image/png,image/jpeg", disabled busy
                         , title attachment, attribute "aria-label" attachment, attribute "data-draft" key
                         , Html.Events.on "images" (D.map (\xs -> Uploads target (imagesFor target m ++ xs)) (D.field "detail" (D.list D.string))) ] [] ]
+                , case target of
+                    Thread name ->
+                        let
+                            on =
+                                Maybe.map (.conversation >> .keepGoing) m.detail == Just True
+                        in
+                        Watching.switch on (Set.member (name ++ "/keep-going") m.initiative) (SwitchKeepGoing name (not on))
+
+                    _ ->
+                        Watching.switch draft.keepGoing busy (Edit target { draft | keepGoing = not draft.keepGoing })
+                , span [ class "grow" ] []
                 , case control target m of
                     Just action ->
                         let
@@ -2582,7 +2694,7 @@ history d preview selected review answers recorded cards availability =
 
           else
             -- Search positions count the entire detail, not the live preview.
-            committed { d | proposals = [], related = [], omitted = { omitted | followups = omitted.followups + List.length (List.filter (.sendState >> (/=) "") saved) } } receipts
+            committed { d | proposals = [], related = [], watches = [], omitted = { omitted | followups = omitted.followups + List.length (List.filter (.sendState >> (/=) "") saved) } } receipts
                 (Maybe.map (\h -> { h | message = h.message - List.length saved }) hit) review answers recorded cards availability
         ]
 
@@ -2749,8 +2861,12 @@ committed d messages hit review answers current cards availability =
                 []
 
             else
-                List.filter (not << .earlier) proposals
+                (List.filter (not << .earlier) proposals
                     |> List.filterMap (\p -> fallback turn p |> Maybe.map (Tuple.pair (slotKey p ++ "-" ++ String.fromInt turn)))
+                )
+                    ++ (List.filter (\w -> w.turn == turn) d.watches
+                            |> List.map (\w -> ( "watch-" ++ String.fromInt w.id, Watching.card (CancelWatch name) (turnHref name) w ))
+                       )
 
         -- Pending, from messages we don't have. One just settled stays too.
         carried =
@@ -2770,7 +2886,29 @@ committed d messages hit review answers current cards availability =
         -- Anchor even when a tool result never made it to the transcript.
         append row { turn, sends, rows } =
             case row of
-                Input state body images ->
+                Input state (Just event) body _ ->
+                    let
+                        stopped =
+                            if List.member state [ "failed", "interrupted" ] then " · turn " ++ state else ""
+
+                        -- The words themselves, for a search hit in them.
+                        told =
+                            Html.details (class "chat-activity" :: (if body.hit == Nothing then [] else [ attribute "open" "" ]))
+                                [ Html.summary [ onClick (Reading name False) ] [ Ui.icon Icon.chevronRight, text "What the chief was told" ]
+                                , Html.pre [ class "chat-code" ] (Search.highlight body.hit body.content.text)
+                                ]
+                    in
+                    { turn = turn + 1, sends = sends
+                    , rows =
+                        ( turnId name (turn + 1)
+                        , Html.article [ id (turnId name (turn + 1)), class "chat-message fab-event chat-source", attribute "tabindex" "-1" ]
+                            (Html.strong [] [ text ("Fab" ++ stopped) ] :: Watching.event event ++ [ told ])
+                        )
+                            :: List.reverse (refs turn)
+                            ++ rows
+                    }
+
+                Input state Nothing body images ->
                     let
                         label =
                             if List.member state [ "failed", "interrupted" ] then "You · turn " ++ state else "You"
@@ -2853,12 +2991,12 @@ dialogue editing paths b =
 
 
 type Row
-    = Input String Located (List Images.Image)
+    = Input String (Maybe Api.FabEvent) Located (List Images.Image)
     | Followup Api.Transcript Located
     | Reply (List Located)
 
 
-{-| A turn starts with the owner's input. Subsequent USER messages carrying
+{-| A turn starts with the owner's input, or a Fab event. Subsequent USER messages carrying
 results are part of the same reply, as are all the assistant steps.
 -}
 collect : Int -> Maybe Api.ConversationHit -> ( Int, Api.Transcript ) -> List Row -> List Row
@@ -2880,7 +3018,7 @@ collect omitted selected ( i, item ) rows =
                     Followup item located :: rest
 
                 else
-                    Input item.turnState located item.images :: rest
+                    Input item.turnState item.event located item.images :: rest
 
             else if List.member b.kind [ "TEXT", "THINKING" ] && String.trim b.text == "" then
                 rest

@@ -129,10 +129,18 @@ type speech struct {
 	Text string `json:"text"`
 }
 
+// opener is what started the turn: the owner, or an event from fab.
+func (x turn) opener() speech {
+	if x.Event != nil {
+		return speech{"fab", x.Input}
+	}
+	return speech{"user", x.Input}
+}
+
 // Relationships and recall share this chronological projection. A mailbox
 // receipt isn't dialogue, and USER alone can mean a tool result.
 func (x turn) dialogue() []speech {
-	parts := []speech{{"user", x.Input}}
+	parts := []speech{x.opener()}
 	for _, msg := range x.Output {
 		kind := "chief"
 		switch {
@@ -458,6 +466,12 @@ func (b MessageBlock) reference(receipt string) toolActivity {
 		if ws, key, ok := strings.Cut(id, ":"); ok && key != "" {
 			return toolActivity{Verb: relation, Path: clean(ws), Target: "workstream"}
 		}
+	case "watch":
+		// An outcome already reached registers nothing.
+		if strings.HasPrefix(receipt, "watching ") {
+			return toolActivity{Verb: "Watching workstream", Path: clean(a.Workstream), Target: "workstream"}
+		}
+		return toolActivity{Read: "workstream", Path: clean(a.Workstream)}
 	case "steer":
 		return toolActivity{Verb: "Steered workstream", Path: clean(a.Workstream), Target: "workstream"}
 	case "notify":

@@ -98,6 +98,10 @@ type Factory {
   chief(
     conversation: String!, turn: Int!, model: String!,
     provider: String! = "", effort: String! = "",
+    """
+    Whether the owner has Keep going on for this conversation.
+    """
+    keepGoing: Boolean! = false,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let f = fabSvc
     if (f == null) { raise "chief needs a service" }
@@ -112,6 +116,7 @@ type Factory {
     let chief = Dagger.fab(fab: f, githubToken: token, persistent: true, conversation: conversation, turn: turn)
       .agent(base: base.withWorkspace(directory.asWorkspace))
       .withSystemPrompt(chiefContinuation)
+      .withSystemPrompt(chiefAuthority(keepGoing))
     replayChief(chief, history.contents, f).spawn(name: "chief").handle
   }
 
@@ -689,9 +694,9 @@ type Factory {
     if (b == null) {
       if (startsBuild(s)) {
         s.workstream = withSteerImages(s.workstream, e)
-        let guidance = steerGuidance(e.text ?? "")
+        let guidance = steerGuidance([steerOf(e)])
         if (s.failure != null) {
-          guidance = steerGuidance(batchText(steerBatch(s, e)))
+          guidance = steerGuidance(steerBatch(s, e))
           s = beforeBatch(s)
         }
         s = forSteer(withBuild(s))
@@ -706,10 +711,10 @@ type Factory {
     # Observation precedes steered(): a replacement needs the new images
     # alongside the task's and earlier steers' in its one opening message.
     s.workstream = withSteerImages(s.workstream, e)
-    let guidance = steerGuidance(e.text ?? "")
+    let guidance = steerGuidance([steerOf(e)])
     if (s.failure != null) {
       # Classify Retry guidance before forSteer clears the old repair.
-      guidance = steerGuidance(batchText(steerBatch(s, e)))
+      guidance = steerGuidance(steerBatch(s, e))
       s = beforeBatch(s)
     }
     let inBuild = s.workstream.phase == "build"

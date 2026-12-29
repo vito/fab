@@ -95,6 +95,7 @@ type Runner struct {
 	// prompt queues to follow. Default 2s; negative disables following.
 	PromptSyncInterval time.Duration
 	prompts            promptState
+	wakes              chan struct{} // see wakeLoop
 
 	ctx context.Context
 	// stepCtx outlives ctx until Stop, so a step in flight when fab shuts
@@ -199,7 +200,13 @@ func (r *Runner) Start(ctx context.Context) error {
 	if r.Rules != nil && r.PromptSyncInterval >= 0 {
 		go r.watchRules()
 	}
-	return r.recoverChiefs(ctx)
+	r.wakes = make(chan struct{}, 1)
+	if err := r.recoverChiefs(ctx); err != nil {
+		return err
+	}
+	// After recovery, or a turn cut short could look like an idle one.
+	go r.wakeLoop()
+	return nil
 }
 
 // Stop is for after Start's ctx is done: no step starts then, and Stop
@@ -1193,7 +1200,10 @@ func (r *Runner) Steer(ctx context.Context, ws, text string) (Event, error) {
 }
 
 func (r *Runner) steer(ctx context.Context, ws, text, conversation string, turn int, images []ImageRef) (Event, error) {
-	body := map[string]any{"kind": "steer", "text": text}
+	body := map[string]any{"kind": "steer", "text": attribute(ctx, text)}
+	if ownDecision(ctx) != "" {
+		body["by"] = "chief"
+	}
 	var validate func(*sql.Tx) error
 	if len(images) > 0 {
 		if !r.ownsThread(conversation) {
@@ -1280,11 +1290,25 @@ type NoteRelay struct {
 // that is ready to start now is announced in the feed (note.ready). A
 // question outside any workstream goes straight to the agent it names.
 func (r *Runner) AnswerNote(ctx context.Context, id, answer string) (Note, NoteRelay, error) {
-	return r.answerNote(ctx, id, answer, nil)
+	return r.answerNote(ctx, id, answer, nil, false)
 }
 
-func (r *Runner) answerNote(ctx context.Context, id, answer string, expected *questionVersion) (Note, NoteRelay, error) {
+// errReopens refuses a chief's own answer which would restart finished work
+// it may not have considered.
+type errReopens struct{ wss []string }
+
+func (e errReopens) Error() string {
+	return "relaying this answer reopens finished work: " + strings.Join(e.wss, ", ") + ". Answer with reopen: true if that is intended"
+}
+
+// answerNote also records a chief's own decision (keepgoing.go): the
+// DECISION is by AGENT, and what it is relayed to is told so.
+func (r *Runner) answerNote(ctx context.Context, id, answer string, expected *questionVersion, reopen bool) (Note, NoteRelay, error) {
 	relay := NoteRelay{Steered: []string{}, Unblocked: []string{}, Ready: []string{}, SentTo: []string{}}
+	by, sender, why := "The owner", "fab", ownDecision(ctx)
+	if why != "" {
+		by, sender = "The owner's chief, not the owner, decided under Keep going. It", "chief"
+	}
 	// Keep the paths the index names valid until the steers are recorded.
 	r.deleteMu.RLock()
 	defer r.deleteMu.RUnlock()
@@ -1293,9 +1317,25 @@ func (r *Runner) answerNote(ctx context.Context, id, answer string, expected *qu
 	if err != nil {
 		return Note{}, relay, err
 	}
+	if why != "" && !reopen {
+		var done []string
+		for _, ws := range relayed(x, x.Notes[id]) {
+			if x.WS[ws].Phase == "done" {
+				done = append(done, ws)
+			}
+		}
+		if len(done) > 0 && x.Notes[id].NeedsAnswer() {
+			return Note{}, relay, errReopens{done}
+		}
+	}
 	q, d, err := r.Store.answerNote(ctx, id, answer, expected)
 	if err != nil {
 		return d, relay, err
+	}
+	decider := ctx
+	ctx = asFab(ctx)
+	if why != "" {
+		answer += "\nWhy: " + why
 	}
 	type target struct{ ws, msg string }
 	var targets []target
@@ -1310,26 +1350,29 @@ func (r *Runner) answerNote(ctx context.Context, id, answer string, expected *qu
 		}
 		targets = append(targets, target{ws, msg})
 	}
-	msg := fmt.Sprintf("The owner answered note %s.\nQuestion: %s\nAnswer: %s", id, q.Text, answer)
-	if w, ok := x.EnclosingWorkstream(id); ok {
-		add(w.ID, msg)
-	} else if ws := q.WS(); ws != "" && x.WS[ws].ID != "" {
+	msg := fmt.Sprintf("%s answered note %s.\nQuestion: %s\nAnswer: %s", by, id, q.Text, answer)
+	if ws := enclosing(x, q); ws != "" {
 		add(ws, msg)
 	}
 	for _, b := range x.Blocks(id) {
 		if n := x.Notes[b]; n.Kind == "TASK" && x.WS[b].ID != "" {
-			add(b, fmt.Sprintf("The owner answered note %s, which this workstream (%s) waits on.\nQuestion: %s\nAnswer: %s", id, b, q.Text, answer))
+			add(b, fmt.Sprintf("%s answered note %s, which this workstream (%s) waits on.\nQuestion: %s\nAnswer: %s", by, id, b, q.Text, answer))
 		} else {
 			relay.Unblocked = append(relay.Unblocked, b)
 		}
 	}
-	if err := r.announceReady(ctx, id, relay.Unblocked, &relay); err != nil {
+	if err := r.announceReady(ctx, d, relay.Unblocked, &relay); err != nil {
 		log.Printf("answer %s: what it readied: %v", id, err)
 	}
 	for _, t := range targets {
-		if _, err := r.Steer(ctx, t.ws, t.msg); err != nil {
+		body := map[string]any{"kind": "steer", "text": t.msg}
+		if why != "" {
+			body["by"], body["text"] = "chief", chiefMark+"]\n"+t.msg
+		}
+		if _, err := r.Store.AppendEvent(ctx, t.ws, body); err != nil {
 			return d, relay, err
 		}
+		r.Kick(t.ws)
 		relay.Steered = append(relay.Steered, t.ws)
 	}
 	if len(targets) > 0 {
@@ -1355,21 +1398,47 @@ func (r *Runner) answerNote(ctx context.Context, id, answer string, expected *qu
 			receipt, err = r.Agents.Send(ctx, q.Agent, msg)
 		}
 		if err != nil {
-			r.Store.AddFeed(ctx, q.WS(), "note.relay-failed", map[string]string{"note": id, "handle": q.Agent, "error": err.Error()})
+			r.Store.AddFeed(ctx, q.WS(), "note.relay-failed", decidedBy(decider, map[string]any{"note": id, "handle": q.Agent, "error": err.Error()}))
 		} else {
 			relay.SentTo = append(relay.SentTo, q.Agent)
-			r.recordSend(ctx, q.WS(), q.Agent, msg, "fab", receipt)
+			r.recordSend(ctx, q.WS(), q.Agent, msg, sender, receipt)
 		}
 	}
 	r.publish()
 	return d, relay, nil
 }
 
-// announceReady records, for each of unblocked that the answer to question
-// left ready to start (NoteIndex.Ready, as of now), a note.ready feed
-// entry naming it, in the feed of the workstream enclosing it if any, and
-// adds it to relay.Ready. Pages reload on it, so the Ready list updates.
-func (r *Runner) announceReady(ctx context.Context, question string, unblocked []string, relay *NoteRelay) error {
+// enclosing is the workstream question q is inside, or for an older note
+// the one its label names.
+func enclosing(x *NoteIndex, q Note) string {
+	if w, ok := x.EnclosingWorkstream(q.ID); ok {
+		return w.ID
+	}
+	if ws := q.WS(); ws != "" && x.WS[ws].ID != "" {
+		return ws
+	}
+	return ""
+}
+
+// relayed are the workstreams an answer to q would be steered into.
+func relayed(x *NoteIndex, q Note) []string {
+	var out []string
+	if ws := enclosing(x, q); ws != "" {
+		out = append(out, ws)
+	}
+	for _, b := range x.Blocks(q.ID) {
+		if x.Notes[b].Kind == "TASK" && x.WS[b].ID != "" && !slices.Contains(out, b) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// announceReady records, for each of unblocked that the answer d left
+// ready to start (NoteIndex.Ready, as of now), a note.ready feed entry
+// naming it, in the feed of the workstream enclosing it if any, and adds it
+// to relay.Ready. Pages reload on it, so the Ready list updates.
+func (r *Runner) announceReady(ctx context.Context, d Note, unblocked []string, relay *NoteRelay) error {
 	if len(unblocked) == 0 {
 		return nil
 	}
@@ -1388,7 +1457,7 @@ func (r *Runner) announceReady(ctx context.Context, question string, unblocked [
 		}
 		n := x.Notes[id]
 		if err := r.Store.AddFeed(r.controlCtx(ctx), ws, "note.ready", map[string]any{
-			"id": id, "title": firstLine(n.Text), "by": question, "leverage": x.Leverage(id),
+			"id": id, "title": firstLine(n.Text), "by": d.ID, "decidedBy": d.By, "leverage": x.Leverage(id),
 		}); err != nil {
 			return err
 		}

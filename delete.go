@@ -1155,6 +1155,9 @@ func applyDeleteTx(ctx context.Context, tx *sql.Tx, p DeletePreview, res DeleteR
 		grants = append(grants, g.Key)
 	}
 	notes, ws := jsonList(noteIDs), jsonList(wsIDs)
+	if err := endWatches(ctx, tx, ws); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM feed WHERE `+feedOf, ws, notes); err != nil {
 		return err
 	}

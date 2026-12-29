@@ -96,6 +96,9 @@ func InitialState(w Workstream) map[string]any {
 	if len(w.Images) > 0 {
 		ws["images"] = w.Images
 	}
+	if w.briefBy != "" {
+		ws["by"] = w.briefBy
+	}
 	// The model its agents get; none: the engine's default.
 	prs := any([]any{})
 	if len(w.seedPulls) > 0 {

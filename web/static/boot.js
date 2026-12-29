@@ -241,6 +241,30 @@ function reviewing(history) {
 // can arrive after the paint, when there's nothing left to measure.
 customElements.define('chat-history', class extends HTMLElement {
   static observedAttributes = ['data-start'];
+  // data-below offers the way back to the end. Elm doesn't know the
+  // attribute, so it leaves it alone. A reply that grows is followed a
+  // moment later, so only offer once the end stays out of view. The margin
+  // is the one Elm stops following at.
+  offer = 0;
+  check = () => {
+    if (this.scrollTop + this.clientHeight >= this.scrollHeight - 24) {
+      clearTimeout(this.offer);
+      this.offer = 0;
+      this.toggleAttribute('data-below', false);
+    } else this.offer ||= setTimeout(() => this.toggleAttribute('data-below', true), 150);
+  };
+  sizes = new ResizeObserver(this.check);
+  watch = () => { for (const el of [this, ...this.children]) this.sizes.observe(el); };
+  rows = new MutationObserver(this.watch);
+  connectedCallback() {
+    this.addEventListener('scroll', this.check, {passive: true});
+    this.rows.observe(this, {childList: true});
+    this.watch();
+  }
+  disconnectedCallback() {
+    this.sizes.disconnect();
+    this.rows.disconnect();
+  }
   attributeChangedCallback(_, previous, start) {
     const thread = value => value?.slice(0, value.lastIndexOf('/'));
     if (previous === start || thread(previous) !== thread(start)) return;
@@ -343,6 +367,24 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('focusin', e => {
   if (!e.target.closest('#recent-activity, .live')) closeActivity();
+});
+
+// A count's panel covers the thread, so it closes on Escape, on using
+// anything else on the page, and on following it to a turn below it.
+function closeCounts(keep) {
+  for (const panel of document.querySelectorAll('.chat-count[open]')) if (!panel.contains(keep)) panel.open = false;
+}
+for (const event of ['click', 'focusin']) document.addEventListener(event, ({target}) => {
+  if (target.isConnected && !target.closest('dialog')) closeCounts(target);
+});
+document.addEventListener('click', ({target}) => {
+  if (target.closest('.chat-count a[href^="/conversations/"]')) closeCounts();
+});
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || document.querySelector('dialog[open]')) return;
+  const summary = document.querySelector('.chat-count[open] > summary');
+  if (summary?.parentElement.contains(document.activeElement)) summary.focus();
+  closeCounts();
 });
 
 // Only the in-memory draft sees file contents, never session storage.
@@ -589,15 +631,16 @@ document.addEventListener('keydown', e => {
   window.fab = {
     start: function () {
       // Review controls can move between the clicks of one double-click
-      // (Save collapses an editor, Review update reveals Accept, answering
-      // the chief reveals its next request). Browsers
+      // (Save collapses an editor, Review update reveals Accept, accepting
+      // leaves a link to the note, answering the chief reveals its next
+      // request). Browsers
       // can reset click.detail when the target changes. Also check position
       // and time across controls. Keyboard clicks have no pointer detail.
       let reviewClick;
       document.addEventListener("click", function (e) {
         const previous = reviewClick;
         reviewClick = null;
-        if (!e.detail || !e.target.closest?.(".chat-document button, button.proposal-ref, .chat-prompts .need button")) return;
+        if (!e.detail || !e.target.closest?.(".chat-document :is(button, .proposal-receipt a), button.proposal-ref, .chat-prompts .need button")) return;
         reviewClick = { x: e.clientX, y: e.clientY, at: e.timeStamp };
         if (e.detail > 1 || (previous && e.timeStamp - previous.at < 600 &&
             Math.hypot(e.clientX - previous.x, e.clientY - previous.y) < 12)) {

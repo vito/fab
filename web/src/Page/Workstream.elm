@@ -35,6 +35,7 @@ import Shared exposing (Shared)
 import Stages
 import Task
 import Ui exposing (Tone(..))
+import Watching
 import When
 
 
@@ -1459,10 +1460,11 @@ instructions d =
             D.decodeValue (D.at [ "workstream", "brief" ] D.string) d.state |> Result.toMaybe |> Maybe.map String.trim
 
         steers =
-            List.map String.trim d.steers |> List.filter ((/=) "")
+            List.map (\s -> { s | text = String.trim s.text }) d.steers |> List.filter (\s -> s.text /= "")
 
+        -- As in factory/rules.dang (steerEntry).
         combined =
-            String.trim (d.ws.brief ++ String.concat (List.map (\s -> "\n\nSteer from the owner: " ++ s) steers))
+            String.trim (d.ws.brief ++ String.concat (List.map (\s -> "\n\n" ++ (if s.byChief then "Steer from the owner's chief: " else "Steer from the owner: ") ++ s.text) steers))
 
         section label content =
             div [ class "instruction" ]
@@ -1473,7 +1475,7 @@ instructions d =
                 section "Original request · title only" (span [ class "muted" ] [ text "No additional instructions." ])
 
             else
-                section "Original request" (Prose.markdown original)
+                section (if D.decodeValue (D.at [ "workstream", "by" ] D.string) d.state == Ok "chief" then "Original request · by an agent" else "Original request") (Prose.markdown original)
 
         -- The answer relay stores a single string, not typed fields. When
         -- either delimiter is ambiguous keep the entire instruction literal.
@@ -1512,7 +1514,7 @@ instructions d =
 
                     else if brief == combined then
                         ( Ui.plural (List.length steers) "steer"
-                        , request :: List.indexedMap (\i body -> section ("Steer " ++ String.fromInt (i + 1)) (steer body)) steers
+                        , request :: List.indexedMap (\i s -> section ("Steer " ++ String.fromInt (i + 1) ++ (if s.byChief then " · by the chief" else "")) (steer s.text)) steers
                         )
 
                     else
@@ -2154,7 +2156,7 @@ story roles questions notices e =
             in
             case fieldStr "kind" body of
                 "steer" ->
-                    Just ( Icon.navigation, "tone-orange", [ text "You steered: ", quote 400 (fieldStr "text" body) ] )
+                    Just ( Icon.navigation, "tone-orange", [ text (decider body ++ " steered: "), quote 400 (fieldStr "text" body) ] )
 
                 "agent-settled" ->
                     Just ( Icon.circleDot, "tone-muted", [ who (fieldStr "handle" body), text " settled ", Ui.agentState (fieldStr "state" body), Ui.when (fieldStr "error" body /= "") (span [ class "muted" ] [ text (" " ++ fieldStr "error" body) ]) ] )
@@ -2186,7 +2188,7 @@ story roles questions notices e =
                             "fab"
 
                         _ ->
-                            "You"
+                            decider d
 
                 outcome =
                     fieldStr "delivery" d
@@ -2205,7 +2207,7 @@ story roles questions notices e =
             Just
                 ( Icon.bell
                 , "tone-blue"
-                , [ text (if fieldInt "replaces" d /= 0 then "You replaced a notification: " else "You notified: "), quote 400 (fieldStr "text" d) ]
+                , [ text (decider d ++ (if fieldInt "replaces" d /= 0 then " replaced a notification: " else " notified: ")), quote 400 (fieldStr "text" d) ]
                 )
 
         "notification.delivered" ->
@@ -2218,17 +2220,17 @@ story roles questions notices e =
                             " was told this no longer applies: "
 
                          else if fieldBool "opening" d then
-                            " started with your notification: "
+                            " started with a notification: "
 
                          else
-                            " got your notification: "
+                            " got a notification: "
                         )
                   , notice "id"
                   ]
                 )
 
         "notification.withdrawn" ->
-            Just ( Icon.bell, "tone-muted", [ text "You withdrew a notification: ", notice "id" ] )
+            Just ( Icon.bell, "tone-muted", [ text (decider d ++ " withdrew a notification: "), notice "id" ] )
 
         "notification.refused" ->
             Just ( Icon.bell, "tone-muted", [ who (fieldStr "handle" d), text " can’t get notifications while it runs: its Dagger has no passive sends" ] )
@@ -2259,7 +2261,7 @@ story roles questions notices e =
                 q =
                     Dict.get (fieldStr "key" d) questions
             in
-            Just ( Icon.check, "tone-green", [ text "You answered: ", quote 300 (answerText (fieldStr "answer" d) (Maybe.map .options q |> Maybe.withDefault [])) ] )
+            Just ( Icon.check, "tone-green", [ text (decider d ++ " answered: "), quote 300 (answerText (fieldStr "answer" d) (Maybe.map .options q |> Maybe.withDefault [])) ] )
 
         "question.closed" ->
             Just ( Icon.circleX, "tone-muted", [ text ("Closed " ++ fieldStr "key" d ++ ", unanswered") ] )
@@ -2315,13 +2317,13 @@ story roles questions notices e =
             Just ( Icon.notebookPen, "tone-muted", [ NoteRef.link (fieldStr "kind" d) (fieldStr "id" d), text ": ", span [ class "muted" ] [ text (clip 200 (fieldStr "text" d)) ] ] )
 
         "note.answered" ->
-            Just ( Icon.check, "tone-green", [ text "You decided ", NoteRef.link "DECISION" (fieldStr "id" d), text ": ", quote 200 (fieldStr "text" d) ] )
+            Just ( Icon.check, "tone-green", [ text (if fieldStr "by" d == "AGENT" then "The chief decided " else "You decided "), NoteRef.link "DECISION" (fieldStr "id" d), text ": ", quote 200 (fieldStr "text" d) ] )
 
         "note.ready" ->
-            Just ( Icon.rocket, "tone-green", [ NoteRef.link "TASK" (fieldStr "id" d), text " is ready to start, unblocked by your answer" ] )
+            Just ( Icon.rocket, "tone-green", [ NoteRef.link "TASK" (fieldStr "id" d), text (" is ready to start, unblocked by " ++ (if fieldStr "decidedBy" d == "AGENT" then "the chief’s answer" else "your answer")) ] )
 
         "note.relay-failed" ->
-            Just ( Icon.circleAlert, "tone-red", [ text ("Your answer to " ++ fieldStr "note" d ++ " didn't reach " ++ Api.short (fieldStr "handle" d) ++ ": " ++ fieldStr "error" d) ] )
+            Just ( Icon.circleAlert, "tone-red", [ text ((if fieldStr "by" d == "chief" then "The chief’s" else "Your") ++ " answer to " ++ fieldStr "note" d ++ " didn't reach " ++ Api.short (fieldStr "handle" d) ++ ": " ++ fieldStr "error" d) ] )
 
         "prompt.added" ->
             Just ( Icon.circleQuestionMark, "tone-orange", [ whoAsks who d, text " asks: ", span [ class "muted" ] [ text (clip 160 (firstNonEmpty [ fieldStr "subject" d, fieldStr "title" d, fieldStr "message" d ])) ] ] )
@@ -2337,11 +2339,28 @@ story roles questions notices e =
             in
             Just ( Icon.circleCheck, "tone-muted", [ whoAsks who d, text ("'s " ++ kind ++ " prompt: "), span [ class "muted" ] [ text (resolution d) ] ] )
 
+        "chief.acted" ->
+            Just
+                ( Icon.zap
+                , "tone-purple"
+                , [ text "The chief’s own decision: " ]
+                    ++ List.intersperse (text " ") (Watching.delegated (fieldStr "verb" d) (fieldStr "target" d) e.ws)
+                    ++ [ text " · ", quote 400 (fieldStr "reason" d), text " · "
+                       , a [ href ("/conversations/" ++ Api.escape (fieldStr "conversation" d) ++ "?turn=" ++ String.fromInt (fieldInt "turn" d)) ] [ text "Conversation" ]
+                       ]
+                )
+
         "deleted" ->
             Just ( Icon.trash2, "tone-red", [ text ("Deleted " ++ fieldStr "kind" d ++ " "), Ui.mono (fieldStr "root" d) ] )
 
         _ ->
             Nothing
+
+
+-- Under Keep going a conversation's chief decides some of these.
+decider : D.Value -> String
+decider v =
+    if fieldStr "by" v == "chief" then "The chief" else "You"
 
 
 whoAsks : (String -> Html msg) -> D.Value -> Html msg
