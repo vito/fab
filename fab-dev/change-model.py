@@ -88,11 +88,17 @@ def serve():
 
 
 def wait(test):
+    asked = None
     for _ in range(120):
         detail = call(ws)
         if test(detail):
             return detail
-        if _ > 8 and failed(detail):
+        # What the last request did can take a while to show: until then, the
+        # workstream still asks about the failure from before it.
+        asking = failed(detail) and [q['id'] for q in detail['questions']]
+        if asked is None:
+            asked = asking
+        elif asking and asking != asked:
             break
         time.sleep(1)
     raise AssertionError((detail['workstream'], detail['state'].get('failure'), len(call(provider))))
