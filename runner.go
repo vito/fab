@@ -467,11 +467,17 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 		var gqlErr GraphQLErrors
 		if errors.As(err, &gqlErr) {
 			if sessionClosed(err) && r.retireClosed(ctx, ev.WS) {
-				// Keep what a new session can take: a pure fold, or a pinned
-				// dispatch, which becomes a question there. An earlier
-				// attempt at anything else may have had effects.
+				// This attempt never ran. Keep what a new session can take: a
+				// pure fold, a pinned dispatch, which becomes a question
+				// there, or an event no earlier attempt started (that one may
+				// have had effects). A steer or an answer must not be lost:
+				// a parked build gets no tick. Only a builder's settlement
+				// is left to the tick that replaces the builder.
 				if stepCtx.Value(dispatchKey{}) != nil || pureStep(ev.Kind, State(cur)) {
 					return err
+				}
+				if !ev.started && (ev.Kind != "agent-settled" || w.Phase != "build") {
+					return errors.Join(err, r.Store.stepNeverRan(ctx, ev.Seq))
 				}
 			}
 			// The module ran and failed: retrying the same input won't help.

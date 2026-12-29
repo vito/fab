@@ -24,12 +24,13 @@ import (
 type lostFactory struct {
 	e     *fakeGQL
 	st    *Store
-	phase string // where a new workstream starts: gate or build
+	phase string // where a new workstream starts: gate, build, or done with a reporter
 
 	mu       sync.Mutex
 	launched []string // <finder>@<head>
 	builders []string
-	folded   []string // <finder> <state>, once per settlement applied
+	folded   []string // <finder or reporter> <state>, once per settlement applied
+	steered  []string // <builder>: <text>
 }
 
 type lostSeat struct {
@@ -50,13 +51,19 @@ func (f *lostFactory) Step(ctx context.Context, ws string, state State, event js
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var s map[string]any
-	var ev struct{ Kind, Handle, State, Error, Answer string }
-	var typed struct{ GateWork *lostWork }
+	var ev struct {
+		Kind, Handle, State, Error, Answer, Text string
+		WaitingOn                                []string
+	}
+	var typed struct {
+		GateWork  *lostWork
+		WaitingOn []string
+	}
 	if err := errors.Join(json.Unmarshal(state, &s), json.Unmarshal(event, &ev), json.Unmarshal(state, &typed)); err != nil {
 		return nil, err
 	}
 	w := s["workstream"].(map[string]any)
-	work := typed.GateWork
+	work, parked := typed.GateWork, typed.WaitingOn
 	res := StepResult{}
 	move := func(to, reason string) {
 		res.Transitions = append(res.Transitions, Transition{From: w["phase"].(string), To: to, Reason: reason})
@@ -73,6 +80,12 @@ func (f *lostFactory) Step(ctx context.Context, ws string, state State, event js
 		s["agents"] = []any{map[string]any{"handle": h, "role": "builder"}}
 	}
 	switch phase := w["phase"].(string); {
+	case ev.Kind == "created" && f.phase == "done":
+		move("build", "")
+		move("done", "")
+		s["report"] = map[string]any{"handle": "R1", "status": "writing"}
+		res.Agents = []StepAgent{{Handle: "R1", Role: "report"}}
+		res.Waits = []Wait{{Agent: "R1"}}
 	case ev.Kind == "created":
 		move(f.phase, "")
 		if f.phase == "gate" {
@@ -81,6 +94,9 @@ func (f *lostFactory) Step(ctx context.Context, ws string, state State, event js
 		} else {
 			spawn()
 		}
+	case phase == "done" && ev.Kind == "agent-settled":
+		f.folded = append(f.folded, ev.Handle+" "+ev.State)
+		s["report"] = map[string]any{"status": "failed"}
 	case ev.Kind == "dispatch-lost":
 		move("failed", ev.Error)
 		ask("dispatch-lost", ev.Error, "Retry", "Abandon")
@@ -123,14 +139,20 @@ func (f *lostFactory) Step(ctx context.Context, ws string, state State, event js
 			s["kept"] = done
 			ask("gate-incomplete", "A finder did not answer.", "Rerun the gate", "Abandon")
 		}
-	case phase == "build":
-		// Any step in Build looks at its builder.
+	case phase == "build" && ev.Kind == "agent-settled" && len(ev.WaitingOn) > 0:
+		parked = ev.WaitingOn
+	case phase == "build" && (len(parked) == 0 || ev.Kind == "steer"):
+		// Any other step in Build looks at its builder.
+		parked = nil
 		b := State(state).Agents()[0].Handle
 		f.e.mu.Lock()
 		gone := f.e.lost[b]
 		f.e.mu.Unlock()
 		if gone {
 			spawn()
+		}
+		if ev.Kind == "steer" {
+			f.steered = append(f.steered, fmt.Sprintf("B%d: %s", len(f.builders), ev.Text))
 		}
 	}
 	if work != nil {
@@ -140,12 +162,12 @@ func (f *lostFactory) Step(ctx context.Context, ws string, state State, event js
 			}
 		}
 	}
-	s["gateWork"] = work
+	s["gateWork"], s["waitingOn"] = work, nonNil(parked)
 	raw, err := json.Marshal(s)
 	if err != nil {
 		return nil, err
 	}
-	if res.State = raw; w["phase"] == "build" {
+	if res.State = raw; w["phase"] == "build" && len(parked) == 0 {
 		res.Waits = []Wait{{Agent: res.State.Agents()[0].Handle}}
 	}
 	return json.Marshal(res)
@@ -458,13 +480,102 @@ func TestStuckBuildRecovers(t *testing.T) {
 			if restart {
 				x.restart()
 			}
-			x.tick() // without a restart, this one finds the session closed
-			x.tick()
 			x.tick()
 			x.replaced(old)
 			x.same("builders", x.f.saw(&x.f.builders), "B1", "B2")
+			x.tick()
+			x.same("builders after another tick", x.f.saw(&x.f.builders), "B1", "B2")
 		})
 	}
+}
+
+// A steer that finds the session closed reaches the replacement builder.
+func TestSteerAfterLostSession(t *testing.T) {
+	for _, settled := range []bool{true, false} {
+		t.Run(fmt.Sprintf("settled=%v", settled), func(t *testing.T) {
+			x := newLostRun(t, "build")
+			old := x.pid()
+			x.e.crash()
+			x.e.lose("B1")
+			// Images are checked with the session before the steer is queued.
+			if err := x.Factory.(*EngineFactory).checkSteerSupport(x.ctx, x.ws); err != nil {
+				t.Errorf("a steer with images: %v", err)
+			}
+			if settled {
+				x.settle("B1", "LOST")
+			}
+			if _, err := x.Steer(x.ctx, x.ws, "go left"); err != nil {
+				t.Fatal(err)
+			}
+			x.drain()
+			x.replaced(old)
+			x.same("steers", x.f.saw(&x.f.steered), "B2: go left")
+			if !settled {
+				x.same("refused", x.refusals())
+			}
+			x.tick()
+			x.same("builders", x.f.saw(&x.f.builders), "B1", "B2")
+		})
+	}
+}
+
+// A build parked on a question gets no ticks: only the answer can move it.
+func TestAnswerAfterLostSession(t *testing.T) {
+	x := newLostRun(t, "build")
+	yes := true
+	id := x.ws + "/side"
+	if _, err := x.PutNote(x.ctx, NoteInput{ID: id, Kind: "QUESTION", Text: "Which side?", Blocking: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	x.settle("B1", "IDLE")
+	x.drain()
+	if w, _, err := x.Store.Workstream(x.ctx, x.ws); err != nil || len(w.WaitingOn) != 1 {
+		t.Fatalf("not parked: %+v, %v", w, err)
+	}
+	old := x.pid()
+	x.e.crash()
+	x.e.lose("B1")
+	if _, _, err := x.AnswerNote(x.ctx, id, "Left"); err != nil {
+		t.Fatal(err)
+	}
+	x.drain()
+	x.replaced(old)
+	x.same("refused", x.refusals())
+	got := x.f.saw(&x.f.steered)
+	if len(got) != 1 || !strings.HasPrefix(got[0], "B2: ") || !strings.Contains(got[0], "Answer: Left") {
+		t.Errorf("steers: %q; want the answer, to B2", got)
+	}
+	if w, _, err := x.Store.Workstream(x.ctx, x.ws); err != nil || len(w.WaitingOn) != 0 || w.Error != "" {
+		t.Errorf("still parked: %+v, %v", w, err)
+	}
+}
+
+// The session dies under a steer that ran: it isn't given twice, and the
+// refusal says so.
+func TestSteerInFlightNotRepeated(t *testing.T) {
+	x := newLostRun(t, "build")
+	x.e.mu.Lock()
+	x.e.dieAfter = func(event string) bool { return strings.Contains(event, `"kind":"steer"`) }
+	x.e.mu.Unlock()
+	if _, err := x.Steer(x.ctx, x.ws, "go left"); err != nil {
+		t.Fatal(err)
+	}
+	x.drain()
+	x.same("steers", x.f.saw(&x.f.steered), "B1: go left")
+	if n := len(x.refusals()); n != 1 {
+		t.Errorf("%d refusals; want 1", n)
+	}
+}
+
+// A finished workstream gets no ticks either: its lost reporter's settlement
+// is all that can end the wait for a report.
+func TestLostReporter(t *testing.T) {
+	x := newLostRun(t, "done")
+	x.e.crash()
+	x.settle("R1", "LOST")
+	x.drain()
+	x.same("settlements", x.f.saw(&x.f.folded), "R1 LOST")
+	x.same("refused", x.refusals())
 }
 
 // The factory's own error is refused once, in a session that is kept, and no

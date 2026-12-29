@@ -42,7 +42,13 @@ If the engine crashes, its sessions close but their holders live on
 uses it. A review that lost every reviewer fails with **Retry**, which reviews
 the same head with new ones; one that lost some keeps what the others found.
 Reviewers aren't restarted for you, as one of them may have caused the crash.
-A lost builder is replaced on a later tick.
+A lost builder is replaced on a later tick, or by your next steer or answer.
+Two things are left to you:
+
+- Restart `fab serve`. Its own session closed too, and isn't replaced:
+  archive sync, for one, fails until then.
+- Look for a refused steer in Activity. One that was already being delivered
+  when the engine crashed isn't repeated. Send it again if it's still needed.
 
 ## Back up and restore private note files
 

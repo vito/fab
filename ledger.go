@@ -202,12 +202,13 @@ func (w Workstream) filesID() string {
 
 // Event is a step input, as recorded.
 type Event struct {
-	writer string          // transient capability for a new builder or reporter only
-	Seq    int64           `json:"seq"`
-	WS     string          `json:"ws"`
-	Kind   string          `json:"kind"`
-	Body   json.RawMessage `json:"body"`
-	At     time.Time       `json:"at"`
+	writer  string          // transient capability for a new builder or reporter only
+	started bool            // an earlier attempt to step it began (PendingEvents)
+	Seq     int64           `json:"seq"`
+	WS      string          `json:"ws"`
+	Kind    string          `json:"kind"`
+	Body    json.RawMessage `json:"body"`
+	At      time.Time       `json:"at"`
 }
 
 // AgentRow is an agent a step spawned, as the runner last saw it.
@@ -678,7 +679,7 @@ func appendEvent(ctx context.Context, tx *sql.Tx, ws string, body map[string]any
 
 // PendingEvents are ws's events with no step yet, oldest first.
 func (s *Store) PendingEvents(ctx context.Context, ws string) ([]Event, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT seq, ws, kind, body, at FROM events e
+	rows, err := s.db.QueryContext(ctx, `SELECT seq, ws, kind, body, at, step_started_at IS NOT NULL FROM events e
 		WHERE ws = ? AND NOT EXISTS (SELECT 1 FROM steps s WHERE s.event_seq = e.seq)
 		ORDER BY seq`, ws)
 	if err != nil {
@@ -689,7 +690,7 @@ func (s *Store) PendingEvents(ctx context.Context, ws string) ([]Event, error) {
 	for rows.Next() {
 		var e Event
 		var body, at string
-		if err := rows.Scan(&e.Seq, &e.WS, &e.Kind, &body, &at); err != nil {
+		if err := rows.Scan(&e.Seq, &e.WS, &e.Kind, &body, &at, &e.started); err != nil {
 			return nil, err
 		}
 		e.Body, e.At = json.RawMessage(body), parseT(at)
@@ -707,6 +708,12 @@ func (s *Store) WorkstreamsWithPending(ctx context.Context) ([]string, error) {
 // StepStarted marks that a step of event seq is about to run.
 func (s *Store) StepStarted(ctx context.Context, seq int64) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE events SET step_started_at = ? WHERE seq = ?`, now(), seq)
+	return err
+}
+
+// stepNeverRan takes StepStarted back: the session refused the step unseen.
+func (s *Store) stepNeverRan(ctx context.Context, seq int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE events SET step_started_at = NULL WHERE seq = ?`, seq)
 	return err
 }
 
