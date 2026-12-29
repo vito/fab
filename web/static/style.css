@@ -302,6 +302,10 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .chat-count details .row { padding-left: 14px; }
 .chat-count .chat-turns { margin: 0; }
 .chat-object .icon { display: inline-block; vertical-align: -0.1em; font-size: 0.95em; margin-right: 0.18em; }
+.phase-link .icon { color: color-mix(in srgb, var(--tone) 80%, var(--fg)); }
+.chat-related .phase-link .icon { margin-right: .3em; }
+/* The same box as a note's mark. */
+.chat-object .note-ref > .icon { font-size: 1.4em; margin: calc(.05em / 1.4) 0 0; }
 .chat-title { flex: 1 1 240px; min-width: 0; }
 .chat-title .row { flex-wrap: nowrap; min-height: 32px; }
 .chat-title .input { flex: 1; min-width: 0; font-size: 16px; }
@@ -346,7 +350,6 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .chat-document .draft-changes { font: 13px/1.6 var(--mono); }
 /* Exactly what is sent, set apart from what surrounds it. */
 .steer-message { margin-block: 12px; padding-left: 14px; border-left: 3px solid var(--border); }
-.steer-target > a { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
 .steer-effect { margin-top: 10px; }
 .proposal-diff { margin: 12px 0; white-space: pre-wrap; }
 .proposal-diff :is(ins, del) { display: block; padding-inline: 6px; text-decoration: none; }

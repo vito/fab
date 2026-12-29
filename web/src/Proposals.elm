@@ -661,7 +661,7 @@ steerTarget editing current s =
     in
     div [ class "row small steer-target" ]
         [ text "To"
-        , a (href (Api.wsHref path) :: Related.protect editing) [ Ui.icon Icon.gitBranch, text (if title == "" then "/" ++ path else title) ]
+        , a (href (Api.wsHref path) :: Related.protect editing) [ text (if title == "" then "/" ++ path else title) ]
         , Maybe.map .phase current |> Maybe.andThen (\phase -> if phase == "" then Nothing else Just (Ui.phasePill phase)) |> Maybe.withDefault Ui.none
         ]
 

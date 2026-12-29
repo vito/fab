@@ -207,7 +207,7 @@ func TestProposedSteer(t *testing.T) {
 	// It's an outcome of this conversation even with no chief message.
 	call(t, f.srv, "GET", chats+"/"+id, nil, 200, &d)
 	if d.Conversation.Pending != 0 || !slices.ContainsFunc(d.Related, func(l discussionLink) bool {
-		return l.Path == ws && l.Workstream && l.Relation == "Steered workstream"
+		return l.Path == ws && l.Phase != "" && l.Relation == "Steered workstream"
 	}) {
 		t.Fatal(d.Related)
 	}

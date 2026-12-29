@@ -295,7 +295,7 @@ func TestRecallAcrossThreads(t *testing.T) {
 	defer srv.Close()
 	var detail threadDetail
 	call(t, srv, "GET", chats+"/"+id, nil, 200, &detail)
-	if len(detail.Related) != 4 || !detail.Related[0].Workstream || detail.Related[0].Relation != "Started workstream" || detail.Related[1].Relation != "Accepted proposal" || detail.Related[2].Relation != "Mentioned" || detail.Related[3].Relation != "Wrote note" {
+	if len(detail.Related) != 4 || detail.Related[0].Phase != "intake" || detail.Related[0].Relation != "Started workstream" || detail.Related[1].Relation != "Accepted proposal" || detail.Related[2].Relation != "Mentioned" || detail.Related[3].Relation != "Wrote note" {
 		t.Fatal(detail.Related)
 	}
 	type results struct {
@@ -318,6 +318,18 @@ func TestRecallAcrossThreads(t *testing.T) {
 	}
 	call(t, srv, "GET", chats+"/"+id, nil, 200, &detail)
 	if detail.Related[2].Path != "other/policy" || len(search("path=other/policy").Hits) != 1 {
+		t.Fatal(detail.Related)
+	}
+	// A finished workstream keeps its phase at its new path.
+	if _, err := s.db.Exec(`UPDATE workstreams SET phase='done', state=json_set(state,'$.workstream.phase','done') WHERE id='atlas/export';
+		UPDATE notes SET status='DONE' WHERE id='atlas/export'; DELETE FROM events WHERE ws='atlas/export'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&Runner{Store: s}).MoveScope(ctx, "atlas/export", "atlas/exported"); err != nil {
+		t.Fatal(err)
+	}
+	call(t, srv, "GET", chats+"/"+id, nil, 200, &detail)
+	if link := detail.Related[0]; link.Path != "atlas/exported" || link.Phase != "done" {
 		t.Fatal(detail.Related)
 	}
 	if got := search("recall=true&path=other/policy"); len(got.Hits) != 1 || got.Hits[0].Relation != "Accepted proposal" {

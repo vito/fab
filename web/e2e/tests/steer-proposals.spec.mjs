@@ -119,6 +119,7 @@ test.describe('while the builder works', () => {
     await expect(message).not.toContainText('before the docs change');
     await expect(card(id).locator('.steer-target')).toContainText('API review');
     await expect(card(id).locator('.steer-target')).toContainText('Build');
+    await expect(card(id).locator('.steer-target .icon')).toHaveCount(1);
     await expect(card(id).locator('.steer-effect')).toHaveText('Send adds this to the brief and passes it to the builder.');
     await expect(button(id, 'Send steer')).toBeEnabled();
     assert.equal(await page.locator('.chat-message [data-draft]').count(), 1);

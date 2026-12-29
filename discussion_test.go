@@ -178,7 +178,7 @@ func TestConversationActivity(t *testing.T) {
 		{Number: 2, Output: []AgentMessage{{Role: "USER", Blocks: []MessageBlock{result("missing", "ok")}}}},
 	}
 	d := history.project(formerPaths{"atlas/old": path}, map[string]discussionLink{
-		path:           {Path: path, Kind: "TASK", Workstream: true},
+		path:           {Path: path, Kind: "TASK", Phase: "build"},
 		"atlas/format": {Path: "atlas/format", Kind: "QUESTION"},
 	}, nil)
 	want := []toolActivity{

@@ -84,12 +84,13 @@ test('tool calls that acted link to what they changed', async ({ chat }) => {
       'Wrote · shipping/csv-2', 'Started · shipping/csv-2', 'Answered prompt · shipping/csv-2',
     ]);
     const targets = actions.locator('a.chat-object');
+    await expect(targets.last()).toHaveAccessibleName('Workstream /shipping/csv-2 · Build');
     assert.deepEqual(await targets.evaluateAll(links => links.map(a => [a.getAttribute('href'), a.title, a.getAttribute('aria-label')])), [
       ['#note=shipping%2Fcsv-2', 'TASK /shipping/csv-2', 'TASK /shipping/csv-2'],
-      ['/ws/shipping/csv-2', 'Workstream /shipping/csv-2', 'Workstream /shipping/csv-2'],
-      ['/ws/shipping/csv-2', 'Workstream /shipping/csv-2', 'Workstream /shipping/csv-2'],
+      ['/ws/shipping/csv-2', 'Workstream /shipping/csv-2 · Build', 'Workstream /shipping/csv-2 · Build'],
+      ['/ws/shipping/csv-2', 'Workstream /shipping/csv-2 · Build', 'Workstream /shipping/csv-2 · Build'],
     ]);
-    await expect(targets.locator('.icon')).toHaveCount(2); // the workstream's
+    await expect(targets.locator('.icon')).toHaveCount(2); // the workstream's phase
     await expect(targets.first().locator('.note-mark')).toHaveAttribute('aria-label', 'TASK');
     await expect(history.locator('.chat-detail')).toHaveCount(40);
     await expect(history.locator('.chat-detail.errored summary')).toHaveText('writeNote · Error');

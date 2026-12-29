@@ -46,12 +46,12 @@ func (s *server) origins(r *http.Request, path string, notes map[string]Note) (m
 // Resolve paths against current objects, not against a copy of notes made
 // when the conversation ran. A TASK and its execution share a single path.
 type discussionLink struct {
-	Turn       int      `json:"turn"`
-	Path       string   `json:"path"`
-	Kind       string   `json:"kind"`
-	Workstream bool     `json:"workstream"`
-	Relation   string   `json:"relation"`
-	Mentions   []string `json:"mentions,omitempty"` // actual spellings, including former paths
+	Turn     int      `json:"turn"`
+	Path     string   `json:"path"`
+	Kind     string   `json:"kind"`
+	Phase    string   `json:"phase,omitempty"` // its workstream's, if it has one
+	Relation string   `json:"relation"`
+	Mentions []string `json:"mentions,omitempty"` // actual spellings, including former paths
 }
 
 // Scope moves reserve the old ids for historical mentions. Resolve them
@@ -87,7 +87,7 @@ func (s *Store) discussion(ctx context.Context, t thread, ps []proposal) (*threa
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT n.id,n.kind,w.id IS NOT NULL FROM notes n LEFT JOIN workstreams w ON n.id=w.id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT n.id,n.kind,coalesce(w.phase,'') FROM notes n LEFT JOIN workstreams w ON n.id=w.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +95,7 @@ func (s *Store) discussion(ctx context.Context, t thread, ps []proposal) (*threa
 	objects := map[string]discussionLink{}
 	for rows.Next() {
 		var link discussionLink
-		if err := rows.Scan(&link.Path, &link.Kind, &link.Workstream); err != nil {
+		if err := rows.Scan(&link.Path, &link.Kind, &link.Phase); err != nil {
 			return nil, err
 		}
 		objects[link.Path] = link
@@ -411,7 +411,7 @@ func (c *toolCall) display(objects map[string]discussionLink) {
 		c.block.Activity = &a
 	} else if c.Verb != "" && ValidPath(c.Path) == nil {
 		a := c.toolActivity
-		if !ok || link.Kind == "scope" || (a.Target == "workstream" && !link.Workstream) {
+		if !ok || link.Kind == "scope" || (a.Target == "workstream" && link.Phase == "") {
 			a.Target = "" // keep the history, not a dead link
 		}
 		c.block.Activity = &a
