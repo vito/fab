@@ -525,6 +525,9 @@ func (s *Store) recordNote(ctx context.Context, tx *sql.Tx, in NoteInput, n Note
 	case err != nil:
 		return n, err
 	default:
+		if ownDecision(ctx) != "" && old.Kind == "DECISION" && old.By == "USER" {
+			return n, ErrInvalidNote{n.ID + " is the owner's decision: propose a change instead of rewriting it"}
+		}
 		if old.Kind == "RESULT" {
 			var managed bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM final_reports f JOIN note_revisions n ON n.seq=f.seq WHERE n.id=?)`, n.ID).Scan(&managed); err != nil {
@@ -623,8 +626,14 @@ func (s *Store) recordNote(ctx context.Context, tx *sql.Tx, in NoteInput, n Note
 			askSource = "agent"
 		}
 	}
+	if ownDecision(ctx) != "" {
+		n.By = "AGENT"
+	}
 	n, err = putRevision(ctx, tx, n, "note.recorded", askSource)
 	if err != nil {
+		return n, err
+	}
+	if err := authorize(ctx, tx, "writeNote", n.ID, noteFeedWS(ctx, tx, n)); err != nil {
 		return n, err
 	}
 	// Finish validation before creating any objects. The new revision
@@ -861,9 +870,9 @@ func (s *Store) Note(ctx context.Context, id string) (Note, []Note, error) {
 }
 
 // Only the revision that actually answered the question gets its context.
-// A later edit may no longer say what the owner answered.
+// A later edit may no longer say what was answered.
 func (v *NoteView) withPrevious(prev Note) {
-	if v.Kind == "DECISION" && v.By == "USER" && prev.NeedsAnswer() && prev.ID == v.ID && prev.Rev+1 == v.Rev {
+	if v.Kind == "DECISION" && prev.NeedsAnswer() && prev.ID == v.ID && prev.Rev+1 == v.Rev {
 		v.AnsweredQuestion = prev.Text
 	}
 }
@@ -876,7 +885,7 @@ func (s *Store) attachListRevisions(ctx context.Context, views []NoteView) error
 	for i := range views {
 		v := &views[i]
 		switch {
-		case v.Kind == "DECISION" && v.By == "USER" && v.Rev > 1:
+		case v.Kind == "DECISION" && v.Rev > 1:
 			wanted[v.ID] = v.Rev - 1
 		case v.Kind == "RESULT" && len(v.Files) > 0:
 			wanted[v.ID] = v.Rev
@@ -970,8 +979,8 @@ type questionVersion struct {
 var errQuestionChanged = errors.New("question changed; review the new question before answering")
 
 // AnswerNote records your answer to an open QUESTION note: a DECISION by
-// USER, OPEN, under the same id. It returns the
-// question as it was and the decision.
+// USER, OPEN, under the same id. It returns the question as it was and the
+// decision. What a chief decides itself is by AGENT, with its reason.
 func (s *Store) AnswerNote(ctx context.Context, id, answer string) (question, decision Note, err error) {
 	return s.answerNote(ctx, id, answer, nil)
 }
@@ -997,6 +1006,13 @@ func (s *Store) answerNote(ctx context.Context, id, answer string, expected *que
 	decision = Note{
 		ID: id, Kind: "DECISION", Text: answer, By: "USER", Status: "OPEN",
 		Evidence: []string{}, Options: []string{}, Labels: question.Labels, Agent: question.Agent,
+	}
+	if why := ownDecision(ctx); why != "" {
+		decision.By = "AGENT"
+		decision.Text += "\n\nDecided by the owner's chief under Keep going: " + why
+	}
+	if err := authorize(ctx, tx, "answerNote", id, noteFeedWS(ctx, tx, question)); err != nil {
+		return question, decision, err
 	}
 	decision, err = putNote(ctx, tx, decision, "note.answered")
 	if err != nil {

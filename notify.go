@@ -105,6 +105,7 @@ func (s *Store) AddNotification(ctx context.Context, wss []string, text string, 
 	case len(wss) == 0:
 		return nil, nil, ErrInvalidNotification{"name at least one workstream"}
 	}
+	text = attribute(ctx, text)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, nil, err
@@ -126,6 +127,9 @@ func (s *Store) AddNotification(ctx context.Context, wss []string, text string, 
 		if reason := finished(ws, phase, State(state)); reason != "" {
 			skipped = append(skipped, SkippedWorkstream{ws, reason})
 			continue
+		}
+		if err := authorize(ctx, tx, "notify", ws, ws); err != nil {
+			return nil, nil, err
 		}
 		t := now()
 		r, err := tx.ExecContext(ctx, `INSERT INTO notifications (ws, text, created_at) VALUES (?, ?, ?)`, ws, text, t)
@@ -182,6 +186,9 @@ func (s *Store) WithdrawNotification(ctx context.Context, id int64) (string, err
 	if err := tx.QueryRowContext(ctx, `SELECT ws FROM notifications WHERE id = ?`, id).Scan(&ws); errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	} else if err != nil {
+		return "", err
+	}
+	if err := authorize(ctx, tx, "withdrawNotification", strconv.FormatInt(id, 10), ws); err != nil {
 		return "", err
 	}
 	if err := withdrawNotification(ctx, tx, ws, id, 0); err != nil {
@@ -256,7 +263,7 @@ func (s *Store) Notifications(ctx context.Context, ws string) ([]Notification, e
 	return out, rows.Err()
 }
 
-const notificationGuide = "Context from the owner for work already underway. It is not a new task or a change of direction: keep to your assignment and apply it where it is relevant. No reply or acknowledgement is needed. It is private: never quote or mention it in pull requests, commits or public summaries."
+const notificationGuide = "Context from the owner (or the owner's chief, where one says so) for work already underway. It is not a new task or a change of direction: keep to your assignment and apply it where it is relevant. No reply or acknowledgement is needed. It is private: never quote or mention it in pull requests, commits or public summaries."
 
 func notificationBlock(id int64, text string) string {
 	return fmt.Sprintf("<owner-notification id=\"%d\">\n%s\n</owner-notification>", id, text)

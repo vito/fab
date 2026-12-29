@@ -52,6 +52,7 @@ type AgentMessage struct {
 	Images    []ImageRef `json:"images,omitempty"`
 	Role      string     `json:"role"`                // SYSTEM, USER, ASSISTANT, SUMMARY (a compaction)
 	TurnState string     `json:"turnState,omitempty"` // initial input of a conversation turn
+	Event     *fabEvent  `json:"event,omitempty"`     // that input was fab's, not the owner's
 	Ref       string     `json:"ref,omitempty"`       // mailbox ref within that turn
 	SendState string     `json:"sendState,omitempty"` // pending, interrupted, uncertain or confirmed follow-up
 	SendIndex int        `json:"sendIndex,omitempty"` // 1-based within the turn, even without a ref

@@ -71,6 +71,7 @@ type demoLayer struct {
 }
 
 type demoGate struct {
+	Build   int    `json:"build"`
 	Stack   bool   `json:"stack,omitempty"`
 	Round   int    `json:"round"`
 	Head    string `json:"head"`
@@ -367,7 +368,7 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 			}
 			stack := len(layers()) > 1
 			report := demoGateReport(s.Round.Gate, len(s.Gates) == 0, stack)
-			s.Gates = append(s.Gates, demoGate{Stack: stack, Round: s.Round.Gate, Head: layers()[len(layers())-1].Head, Verdict: "PASS", Report: report})
+			s.Gates = append(s.Gates, demoGate{Stack: stack, Build: s.Round.Build, Round: s.Round.Gate, Head: layers()[len(layers())-1].Head, Verdict: "PASS", Report: report})
 			if !runs("deliver") {
 				finish(true, fmt.Sprintf("gate round %d: PASS; PRs left as they are", s.Round.Gate))
 				break

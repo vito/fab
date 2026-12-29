@@ -150,6 +150,12 @@ func (s *Store) fullThread(ctx context.Context, t thread) (*threadDetail, error)
 			d.Conversation.Pending++
 		}
 	}
+	if d.Watches, err = s.watches(ctx, t.latest().ID); err != nil {
+		return nil, err
+	}
+	if d.Grants, err = s.grants(ctx, t.latest().ID); err != nil {
+		return nil, err
+	}
 	return d, nil
 }
 

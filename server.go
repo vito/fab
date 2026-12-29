@@ -137,6 +137,10 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /v1/conversations/{id}/steers", s.needRunner(s.listSteers))
 	mux.HandleFunc("POST /v1/conversations/{id}/steers", s.needRunner(s.proposeSteer))
 	mux.HandleFunc("POST /v1/conversations/{id}/steers/{action}", s.needRunner(s.reviewSteer))
+	mux.HandleFunc("GET /v1/conversations/{id}/watches", s.needRunner(s.listWatches))
+	mux.HandleFunc("POST /v1/conversations/{id}/watches", s.needRunner(s.addWatch))
+	mux.HandleFunc("POST /v1/conversations/{id}/watches/{watch}/cancel", s.needRunner(s.cancelWatch))
+	mux.HandleFunc("POST /v1/conversations/{id}/keep-going", s.needRunner(s.keepGoing))
 	mux.HandleFunc("POST /v1/conversations/{id}/pause", s.needRunner(s.controlConversation))
 	mux.HandleFunc("POST /v1/conversations/{id}/resume", s.needRunner(s.controlConversation))
 	mux.HandleFunc("POST /v1/conversations/{id}/retry", s.needRunner(s.retryConversation))
@@ -294,7 +298,12 @@ func (s *server) callback(h http.HandlerFunc) http.HandlerFunc {
 			httpError(w, http.StatusServiceUnavailable, errors.New("the runner is not running"))
 			return
 		}
-		h(w, r)
+		ctx, err := actorContext(r)
+		if err != nil {
+			httpError(w, http.StatusBadRequest, err)
+			return
+		}
+		h(w, r.WithContext(ctx))
 	}
 }
 
@@ -310,7 +319,13 @@ func httpError(w http.ResponseWriter, status int, err error) {
 
 // storeError maps ledger errors to statuses.
 func storeError(w http.ResponseWriter, err error) {
+	var refused errNotAllowed
+	var reopens errReopens
 	switch {
+	case errors.As(err, &refused):
+		httpError(w, http.StatusForbidden, err)
+	case errors.As(err, &reopens):
+		httpError(w, http.StatusConflict, err)
 	case errors.Is(err, ErrNotFound):
 		httpError(w, http.StatusNotFound, err)
 	case errors.Is(err, errExactChoice):
@@ -545,7 +560,9 @@ func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	ws, err := s.r.Create(r.Context(), w0)
-	for i := 2; in.Unique && in.Path != "" && errors.Is(err, ErrExists) && i < 100; i++ {
+	// A chief starting one on its own decision hears that the path is taken:
+	// it may be this same start, before a restart.
+	for i := 2; in.Unique && ownDecision(r.Context()) == "" && in.Path != "" && errors.Is(err, ErrExists) && i < 100; i++ {
 		w0.ID = fmt.Sprintf("%s-%d", strings.Trim(in.Path, "/"), i)
 		ws, err = s.r.Create(r.Context(), w0)
 	}
@@ -893,6 +910,10 @@ func (s *server) answerPrompt(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &a) {
 		return
 	}
+	if err := s.st.permitPrompt(r.Context(), r.PathValue("ws")); err != nil {
+		storeError(w, err)
+		return
+	}
 	p, err := s.r.AnswerPrompt(r.Context(), r.PathValue("ws"), r.PathValue("id"), a)
 	switch {
 	case err == nil:
@@ -1183,7 +1204,7 @@ func (s *server) scopes(w http.ResponseWriter, r *http.Request) {
 	var positions []int
 	for i, node := range scopes {
 		n := x.Notes[node.Path]
-		if n.Kind == "DECISION" && n.By == "USER" && n.Rev > 1 {
+		if n.Kind == "DECISION" && n.Rev > 1 {
 			positions = append(positions, i)
 			decisions = append(decisions, NoteView{Note: n})
 		}
@@ -1309,6 +1330,7 @@ func (s *server) answerNote(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Answer   string
 		Expected *questionVersion
+		Reopen   bool // a chief's own answer may restart finished work
 	}
 	if !readBody(w, r, &in) {
 		return
@@ -1317,7 +1339,7 @@ func (s *server) answerNote(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, errors.New("answer is required"))
 		return
 	}
-	d, relay, err := s.r.answerNote(r.Context(), r.PathValue("id"), in.Answer, in.Expected)
+	d, relay, err := s.r.answerNote(r.Context(), r.PathValue("id"), in.Answer, in.Expected, in.Reopen)
 	if err != nil {
 		storeError(w, err)
 		return

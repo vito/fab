@@ -146,6 +146,11 @@ var migrations = []string{
 	`ALTER TABLE conversation_settings ADD COLUMN model TEXT`,
 	`ALTER TABLE conversation_settings ADD COLUMN provider TEXT`,
 	`ALTER TABLE conversation_settings ADD COLUMN effort TEXT`,
+	// What fab told a turn it started itself (fabEvent), '' for the owner's;
+	// and the Keep going grant each turn acts under, 0 for none.
+	`ALTER TABLE conversation_turns ADD COLUMN event TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE conversation_turns ADD COLUMN grant_id INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE questions ADD COLUMN answered_by TEXT NOT NULL DEFAULT ''`,
 }
 
 // Workstream is one thing asked of the factory.
@@ -185,6 +190,7 @@ type Workstream struct {
 	original  string        // before a move; files stay there
 
 	acceptedVersion string // creation only: adopt this exact accepted proposal
+	startedBy       string // creation only: "chief" on its own decision, else the owner
 }
 
 func (w Workstream) filesID() string {
@@ -237,6 +243,7 @@ type Question struct {
 	Answer      *string    `json:"answer,omitempty"`
 	AskedAt     time.Time  `json:"askedAt"`
 	AnsweredAt  *time.Time `json:"answeredAt,omitempty"`
+	AnsweredBy  string     `json:"answeredBy,omitempty"` // "chief" on its own decision, else the owner
 	ClosedAt    *time.Time `json:"closedAt,omitempty"`
 }
 
@@ -348,6 +355,11 @@ func (s *Store) CreateWorkstream(ctx context.Context, w Workstream) (Workstream,
 		return w, Event{}, err
 	}
 	defer tx.Rollback()
+	delegated := ownDecision(ctx) != ""
+	if delegated && strings.Trim(strings.TrimSpace(w.ID), "/") == "" {
+		// A repeat after a lost reply must find the first, not start another.
+		return w, Event{}, ErrInvalidWorkstream{"name the exact path"}
+	}
 	// taken: a workstream there; or, for a slug, anything there or under
 	// it (a slug that names a scope would take over what is inside it).
 	taken := func(id string, slug bool) (bool, error) {
@@ -391,6 +403,15 @@ func (s *Store) CreateWorkstream(ctx context.Context, w Workstream) (Workstream,
 	w.CreatedAt, w.UpdatedAt = parseT(t), parseT(t)
 	task, err := scanNote(tx.QueryRowContext(ctx, `SELECT `+noteCols+` FROM notes WHERE id=?`, w.ID))
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return w, Event{}, err
+	}
+	if delegated {
+		if task.Kind == "TASK" && task.Status != "OPEN" {
+			return w, Event{}, fmt.Errorf("TASK %s is %s, not ready to start: %w", w.ID, task.Status, ErrExists)
+		}
+		w.startedBy = "chief"
+	}
+	if err := authorize(ctx, tx, "startWorkstream", w.ID, w.ID); err != nil {
 		return w, Event{}, err
 	}
 	if w.acceptedVersion != "" {
@@ -439,9 +460,9 @@ func workstreamTaskText(w Workstream) string {
 	return text
 }
 
-// putWorkstreamTask writes w's TASK note, by you, at its path: a new one,
-// or a revision of the TASK already there (adopted). status is OPEN, or
-// DONE with evidence.
+// putWorkstreamTask writes w's TASK note, by whoever started it (you, or a
+// chief on its own decision), at its path: a new one, or a revision of the
+// TASK already there (adopted). status is OPEN, or DONE with evidence.
 func putWorkstreamTask(ctx context.Context, tx *sql.Tx, w Workstream, status string, evidence []string) error {
 	labels := []string{}
 	old, err := scanNote(tx.QueryRowContext(ctx, `SELECT `+noteCols+` FROM notes WHERE id = ?`, w.ID))
@@ -504,7 +525,11 @@ func putWorkstreamTask(ctx context.Context, tx *sql.Tx, w Workstream, status str
 			return ErrInvalidWorkstream{fmt.Sprintf("context %s: no such note or scope", c)}
 		}
 	}
-	n := Note{ID: w.ID, Kind: "TASK", Text: workstreamTaskText(w), By: "USER", Status: status,
+	by := "USER"
+	if w.startedBy == "chief" {
+		by = "AGENT"
+	}
+	n := Note{ID: w.ID, Kind: "TASK", Text: workstreamTaskText(w), By: by, Status: status,
 		Evidence: evidence, Labels: labels, BlockedBy: blockedBy, Context: contextRefs}
 	if old.ID != "" && old.Text == n.Text && old.Status == n.Status && slices.Equal(old.Labels, n.Labels) &&
 		slices.Equal(old.Evidence, nonNil(n.Evidence)) && slices.Equal(old.BlockedBy, nonNil(n.BlockedBy)) &&
@@ -597,6 +622,10 @@ func (s *Store) queueEvent(ctx context.Context, ws string, body map[string]any, 
 		if err := validate(tx); err != nil {
 			return Event{}, err
 		}
+	}
+	kind, _ := body["kind"].(string)
+	if err := authorize(ctx, tx, kind, ws, ws); err != nil {
+		return Event{}, err
 	}
 	ev, err := queueEventTx(ctx, tx, ws, body)
 	if err != nil {
@@ -834,7 +863,7 @@ func (s *Store) FailStep(ctx context.Context, ev Event, raw []byte, reason strin
 		// land: reopen it to be answered again.
 		var body struct{ Question string }
 		json.Unmarshal(ev.Body, &body)
-		r, err := tx.ExecContext(ctx, `UPDATE questions SET answer = NULL, answered_at = NULL
+		r, err := tx.ExecContext(ctx, `UPDATE questions SET answer = NULL, answered_at = NULL, answered_by = ''
 			WHERE ws = ? AND key = ? AND closed_at IS NULL`, ev.WS, body.Question)
 		if err != nil {
 			return err
@@ -909,6 +938,9 @@ func (s *Store) applyStep(ctx context.Context, tx *sql.Tx, ev Event, raw []byte,
 		if err := addFeed(ctx, tx, ev.WS, "transition", tr); err != nil {
 			return err
 		}
+	}
+	if err := fulfilWatches(ctx, tx, ev, res); err != nil {
+		return err
 	}
 	waits := map[string]bool{}
 	for _, w := range res.Waits {
@@ -1260,13 +1292,13 @@ func (s *Store) agentSettled(ctx context.Context, handle, state, errMsg, attempt
 	return ev, waiting, tx.Commit()
 }
 
-const qCols = `n, ws, key, kind, text, options, recommended, design, answer, asked_at, answered_at, closed_at`
+const qCols = `n, ws, key, kind, text, options, recommended, design, answer, asked_at, answered_at, closed_at, answered_by`
 
 func scanQ(sc interface{ Scan(...any) error }) (Question, error) {
 	var q Question
 	var opts, asked string
 	var answer, answered, closed sql.NullString
-	err := sc.Scan(&q.Instance, &q.WS, &q.Key, &q.Kind, &q.Text, &opts, &q.Recommended, &q.Design, &answer, &asked, &answered, &closed)
+	err := sc.Scan(&q.Instance, &q.WS, &q.Key, &q.Kind, &q.Text, &opts, &q.Recommended, &q.Design, &answer, &asked, &answered, &closed, &q.AnsweredBy)
 	q.ID = questionID(q.WS, q.Key)
 	json.Unmarshal([]byte(opts), &q.Options)
 	q.Options = nonNil(q.Options)
@@ -1339,6 +1371,13 @@ func answerQuestion(ctx context.Context, tx *sql.Tx, ws, key, answer string, exp
 	if expected != nil && *expected != q.Instance {
 		return q, Event{}, errQuestionChanged
 	}
+	by, why := "", ownDecision(ctx)
+	if why != "" {
+		if err := delegable(q, answer); err != nil {
+			return q, Event{}, err
+		}
+		by = "chief"
+	}
 	retire := abandons(q, answer)
 	// Consent to repeat a write, or to take on someone else's change, is
 	// the exact option. Any other text might be a refusal.
@@ -1348,19 +1387,29 @@ func answerQuestion(ctx context.Context, tx *sql.Tx, ws, key, answer string, exp
 	if retire != (retirement != nil) {
 		return q, Event{}, errPreviewAbandon
 	}
-	t := now()
-	if _, err := tx.ExecContext(ctx, `UPDATE questions SET answer = ?, answered_at = ? WHERE ws = ? AND key = ?`, answer, t, ws, key); err != nil {
+	if err := authorize(ctx, tx, "answerQuestion", q.ID, ws); err != nil {
 		return q, Event{}, err
 	}
-	q.Answer = &answer
+	t := now()
+	if _, err := tx.ExecContext(ctx, `UPDATE questions SET answer = ?, answered_at = ?, answered_by = ? WHERE ws = ? AND key = ?`, answer, t, by, ws, key); err != nil {
+		return q, Event{}, err
+	}
+	q.Answer, q.AnsweredBy = &answer, by
 	at := parseT(t)
 	q.AnsweredAt = &at
-	if err := addFeed(ctx, tx, q.WS, "question.answered", map[string]any{"id": q.ID, "key": q.Key, "answer": answer}); err != nil {
+	feed := map[string]any{"id": q.ID, "key": q.Key, "answer": answer}
+	if by != "" {
+		feed["by"] = by
+	}
+	if err := addFeed(ctx, tx, q.WS, "question.answered", feed); err != nil {
 		return q, Event{}, err
 	}
 	body := retirement
 	if body == nil {
 		body = map[string]any{"kind": "answered", "question": q.Key, "answer": answer}
+		if by != "" {
+			body["by"], body["answer"] = by, attributeAnswer(ctx, q, answer)
+		}
 	}
 	ev, err := appendEvent(ctx, tx, q.WS, body)
 	if err != nil {

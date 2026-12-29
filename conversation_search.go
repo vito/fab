@@ -182,7 +182,7 @@ func matchHit(i, j int, kind, body string, loc []int) conversationHit {
 // turn's input and quote prose only, even for a successful tool action.
 func (q conversationSearch) pathHit(x turn, message int, ref discussionRef) conversationHit {
 	if ref.part.Kind == "" {
-		ref.part = speech{"user", x.Input}
+		ref.part = x.opener()
 	}
 	h := matchHit(message, -1, ref.part.Kind, ref.part.Text, []int{ref.pos, ref.end})
 	h.Turn, h.Relation = x.Number, ref.relation
@@ -206,6 +206,8 @@ func (q conversationSearch) searchMessages(messages []AgentMessage, yield func(c
 		for j, b := range searchBlocks(msg) {
 			kind, body := "", b.Text
 			switch {
+			case b.Kind == "TEXT" && msg.Event != nil:
+				kind = "fab"
 			case b.Kind == "TEXT" && msg.Role == "USER":
 				kind = "user"
 			case b.Kind == "TEXT":

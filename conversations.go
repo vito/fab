@@ -63,6 +63,9 @@ type threadSummary struct {
 	UpdatedAt    string `json:"updatedAt"`
 	LastFailedAt string `json:"-"` // unchanged by proposal review or a resume
 	Pending      int    `json:"pending"`
+	KeepGoing    bool   `json:"keepGoing"`
+	Watching     int    `json:"watching"`  // active watches
+	Automatic    bool   `json:"automatic"` // fab, not the owner, started the latest turn
 }
 
 func (s threadSummary) active() bool {
@@ -73,6 +76,11 @@ func (s threadSummary) active() bool {
 // A turn's own columns record what it ran with and never change afterwards.
 const currentChoice = `COALESCE(s.model,t.model),COALESCE(s.provider,t.provider),COALESCE(s.effort,t.effort)`
 
+// Whether Keep going is on, how many watches are active, and whether fab
+// started turn t.
+const delegation = `EXISTS(SELECT 1 FROM conversation_grants g WHERE g.conversation=t.id AND g.off_at IS NULL),
+	(SELECT count(*) FROM conversation_watches c WHERE c.conversation=t.id AND c.ended=''),t.event!=''`
+
 type turn struct {
 	Images        []ImageRef
 	threadSummary             // its modelChoice is what this turn ran with
@@ -82,6 +90,7 @@ type turn struct {
 	Failure       string
 	Output        []AgentMessage
 	Followups     []followup
+	Event         *fabEvent // what fab said, if it started the turn
 }
 
 // A send intent is durable before calling the mailbox. An empty ref means
@@ -91,6 +100,7 @@ type followup struct {
 	Ref       string `json:"ref"`
 	After     int    `json:"after,omitempty"`     // number already confirmed before dispatch
 	Interrupt string `json:"interrupt,omitempty"` // requested or interrupted
+	At        string `json:"at,omitempty"`
 }
 
 // Only mark sends absent from Dagger's committed dialogue. A send can be
@@ -146,6 +156,8 @@ type threadDetail struct {
 	Proposals    []threadProposal `json:"proposals"`
 	Related      []discussionLink `json:"related"`
 	Error        string           `json:"error,omitempty"`
+	Watches      []watch          `json:"watches"`
+	Grants       []grantRecord    `json:"grants"` // of Keep going, oldest first
 
 	openers []int // the row each turn starts at
 }
@@ -192,7 +204,7 @@ func (t thread) project(paths formerPaths, objects map[string]discussionLink, ps
 		}
 		input := textMessage("USER", x.Input)
 		input.Images = x.Images
-		input.TurnState = x.State
+		input.TurnState, input.Event = x.State, x.Event
 		d.openers = append(d.openers, len(d.Messages))
 		d.Messages = append(d.Messages, input)
 		pending := x.outstanding()
@@ -296,7 +308,7 @@ func (s *Store) chooseModel(ctx context.Context, id string, choice modelChoice) 
 func (s *Store) threads(ctx context.Context) ([]threadSummary, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id,title,`+currentChoice+`,state,updated_at,last_failed_at,
 		(SELECT count(*) FROM conversation_proposals WHERE conversation=t.id AND pending),
-		COALESCE(pinned,0),COALESCE(archived,0)
+		COALESCE(pinned,0),COALESCE(archived,0),`+delegation+`
 		FROM conversation_turns AS t LEFT JOIN conversation_settings AS s USING(id)
 		WHERE turn=(SELECT MAX(turn) FROM conversation_turns WHERE id=t.id) ORDER BY updated_at DESC,id`)
 	if err != nil {
@@ -306,7 +318,7 @@ func (s *Store) threads(ctx context.Context) ([]threadSummary, error) {
 	list := []threadSummary{}
 	for rows.Next() {
 		var c threadSummary
-		if err := rows.Scan(&c.ID, &c.Title, &c.Model, &c.Provider, &c.Effort, &c.State, &c.UpdatedAt, &c.LastFailedAt, &c.Pending, &c.Pinned, &c.Archived); err != nil {
+		if err := rows.Scan(&c.ID, &c.Title, &c.Model, &c.Provider, &c.Effort, &c.State, &c.UpdatedAt, &c.LastFailedAt, &c.Pending, &c.Pinned, &c.Archived, &c.KeepGoing, &c.Watching, &c.Automatic); err != nil {
 			return nil, err
 		}
 		list = append(list, c)
@@ -316,7 +328,7 @@ func (s *Store) threads(ctx context.Context) ([]threadSummary, error) {
 
 func (s *Store) thread(ctx context.Context, id string) (thread, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT title,t.model,t.provider,t.effort,`+currentChoice+`,state,updated_at,turn,input,handle,output,failure,last_failed_at,followups,images,
-		COALESCE(pinned,0),COALESCE(archived,0)
+		COALESCE(pinned,0),COALESCE(archived,0),`+delegation+`,event
 		FROM conversation_turns t LEFT JOIN conversation_settings s USING(id) WHERE id=? ORDER BY turn`, id)
 	if err != nil {
 		return nil, err
@@ -325,10 +337,15 @@ func (s *Store) thread(ctx context.Context, id string) (thread, error) {
 	var history thread
 	for rows.Next() {
 		var x turn
-		var raw, sends, images string
+		var raw, sends, images, event string
 		x.ID = id
-		if err := rows.Scan(&x.Title, &x.Model, &x.Provider, &x.Effort, &x.Current.Model, &x.Current.Provider, &x.Current.Effort, &x.State, &x.UpdatedAt, &x.Number, &x.Input, &x.Handle, &raw, &x.Failure, &x.LastFailedAt, &sends, &images, &x.Pinned, &x.Archived); err != nil {
+		if err := rows.Scan(&x.Title, &x.Model, &x.Provider, &x.Effort, &x.Current.Model, &x.Current.Provider, &x.Current.Effort, &x.State, &x.UpdatedAt, &x.Number, &x.Input, &x.Handle, &raw, &x.Failure, &x.LastFailedAt, &sends, &images, &x.Pinned, &x.Archived, &x.KeepGoing, &x.Watching, &x.Automatic, &event); err != nil {
 			return nil, err
+		}
+		if event != "" {
+			if err := json.Unmarshal([]byte(event), &x.Event); err != nil {
+				return nil, err
+			}
 		}
 		if err := json.Unmarshal([]byte(images), &x.Images); err != nil {
 			return nil, err
@@ -353,6 +370,9 @@ func (s *Store) thread(ctx context.Context, id string) (thread, error) {
 // Persist runtime ownership in the opaque ID. rand.Text uses base32, so
 // real IDs cannot have the demo prefix even when both share a database.
 const demoPrefix = "demo-"
+
+// currentGrant is what the turn of conversation ?1 being accepted acts under.
+const currentGrant = `COALESCE((SELECT id FROM conversation_grants WHERE conversation=?1 AND off_at IS NULL),0)`
 
 func (s *Store) acceptTurn(ctx context.Context, id, text string, choice modelChoice, demo bool, uploads ...ImageUpload) (string, error) {
 	if id != "" && strings.HasPrefix(id, demoPrefix) != demo {
@@ -390,7 +410,8 @@ func (s *Store) acceptTurn(ctx context.Context, id, text string, choice modelCho
 		return "", err
 	}
 	images, _ := json.Marshal(refs)
-	_, err = tx.ExecContext(ctx, `INSERT INTO conversation_turns(id,turn,title,model,provider,effort,updated_at,state,input,images) VALUES(?,?,?,?,?,?,?,'running',?,?)`, id, n+1, title, choice.Model, choice.Provider, choice.Effort, now(), text, string(images))
+	_, err = tx.ExecContext(ctx, `INSERT INTO conversation_turns(id,turn,title,model,provider,effort,updated_at,state,input,images,grant_id)
+		VALUES(?1,?2,?3,?4,?5,?6,?7,'running',?8,?9,`+currentGrant+`)`, id, n+1, title, choice.Model, choice.Provider, choice.Effort, now(), text, string(images))
 	if err != nil {
 		return "", err
 	}
@@ -414,28 +435,53 @@ func (s *Store) renameThread(ctx context.Context, id, title string) error {
 // Commit before resuming: recovery observes, never retries on its own.
 // The last seed prompt is new authority. Once the chief has made progress
 // or received corrections, never put the opener after them again.
+//
+// A resumed turn keeps the grant it began under; a new one acts under the
+// current one. Either way, retrying what fab started is no owner's request.
 func (s *Store) retryTurn(ctx context.Context, x turn, resume bool) error {
-	args := []any{now()}
-	query := `UPDATE conversation_turns SET updated_at=?,state='running',failure='',completed_at=NULL`
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	args := []any{x.ID, now()}
+	query := `UPDATE conversation_turns SET updated_at=?2,state='running',failure='',completed_at=NULL`
 	if !resume {
-		input := x.Input
+		input, event := x.Input, ""
 		if len(x.Output) > 0 {
 			input = "Continue the failed turn from where it stopped. Follow my latest instructions, including corrections and cancellations. Check uncertain outcomes first and do not repeat completed actions."
 		}
-		query = `INSERT INTO conversation_turns(id,turn,title,model,provider,effort,updated_at,state,input,images)
-			SELECT id,turn+1,title,` + currentChoice + `,?,'running',?,images FROM conversation_turns t LEFT JOIN conversation_settings s USING(id)`
-		args = append(args, input)
+		if x.Event != nil {
+			grant, err := openGrant(ctx, tx, x.ID)
+			if err != nil {
+				return err
+			}
+			e := *x.Event
+			if len(x.Output) > 0 {
+				input = eventHeader + "\n\nContinue the failed turn from where it stopped, for the same reason. Follow the owner's latest instructions, including corrections and cancellations. Check uncertain outcomes first and do not repeat completed actions."
+			}
+			if on := grant != 0; on != e.KeepGoing || len(x.Output) > 0 {
+				e.KeepGoing = on
+				input += "\n\nKeep going is " + map[bool]string{true: "on", false: "off"}[on] + " for this conversation now."
+			}
+			raw, _ := json.Marshal(e)
+			event = string(raw)
+		}
+		query = `INSERT INTO conversation_turns(id,turn,title,model,provider,effort,updated_at,state,input,images,event,grant_id)
+			SELECT id,turn+1,title,` + currentChoice + `,?2,'running',?6,images,?7,` + currentGrant + ` FROM conversation_turns t LEFT JOIN conversation_settings s USING(id)`
+		args = append(args, x.Number, x.UpdatedAt, x.Handle, input, event)
+	} else {
+		args = append(args, x.Number, x.UpdatedAt, x.Handle)
 	}
-	args = append(args, x.ID, x.Number, x.UpdatedAt, x.Handle, x.ID)
-	res, err := s.db.ExecContext(ctx, query+` WHERE id=? AND turn=? AND state='failed' AND updated_at=?
-		AND handle=? AND turn=(SELECT MAX(turn) FROM conversation_turns WHERE id=?)`, args...)
+	res, err := tx.ExecContext(ctx, query+` WHERE id=?1 AND turn=?3 AND state='failed' AND updated_at=?4
+		AND handle=?5 AND turn=(SELECT MAX(turn) FROM conversation_turns WHERE id=?1)`, args...)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
 		return errBusy
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (s *Store) checkpoint(ctx context.Context, x turn) error {

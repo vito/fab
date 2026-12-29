@@ -154,6 +154,7 @@ func (r *Runner) watchChief(t thread, mode chiefAction) {
 	id := t.latest().ID
 	r.chiefs.Store(id, w)
 	go func() {
+		defer r.kickWakes() // what waited for this turn
 		defer close(w.done)
 		defer r.chiefs.CompareAndDelete(id, w)
 		if mode == startChief && len(t) > 1 {
@@ -320,7 +321,7 @@ func (w *chiefWorker) run(r *Runner, t thread, mode chiefAction) {
 				// Serialize with observation and retirement. From here on only
 				// the runner's context matters, not the HTTP connection.
 				after := len(x.Followups) - len(x.outstanding())
-				x.Followups = append(x.Followups, followup{Text: req.text, After: after})
+				x.Followups = append(x.Followups, followup{Text: req.text, After: after, At: now()})
 				if !save() {
 					return
 				}
@@ -469,7 +470,13 @@ func (r *Runner) recoverChiefs(ctx context.Context) error {
 		}
 		x := t.latest()
 		if s.active() {
-			r.watchChief(t, recoverChief)
+			mode := recoverChief
+			if x.Event != nil && x.Handle == "" {
+				// Its event is spent, but no agent was ever resumed: the
+				// handle is saved first. Launch it, as nobody will ask again.
+				mode = startChief
+			}
+			r.watchChief(t, mode)
 		} else if x.Handle != "" {
 			r.keepFailedChief(x.ID, x.Number, failed)
 		} else {
