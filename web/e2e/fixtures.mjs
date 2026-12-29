@@ -18,6 +18,7 @@
 //   test('…', async ({ clock }) => { …; await clock.settle('atlas/export'); });
 import { test as base } from '@playwright/test';
 import { spawn } from 'node:child_process';
+import { subscribe } from 'node:diagnostics_channel';
 import { copyFile, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -39,11 +40,25 @@ function keepIntercepting(page) {
 
 // Loading a page takes over 8s when every suite shares CI's 8 CPUs. How long it
 // takes is never what a spec checks, so the limits specs set for the rest
-// (page.setDefaultTimeout) leave out goto, reload and waitForURL.
+// (page.setDefaultTimeout) leave out goto, reload and waitForURL. A context's
+// own setDefaultTimeout already does: the test runner sets its contexts to load
+// without a limit, which goes first. So the pages it opens (context.newPage, a
+// popup) need this only once they are given a setDefaultTimeout themselves.
 function patientLoads(page) {
   page.setDefaultNavigationTimeout(60_000);
   return page;
 }
+
+// page.request says only "read ECONNRESET". Which socket was it, and had an
+// earlier request used it?
+subscribe('http.client.request.error', ({ request, error }) => {
+  if (error.code !== 'ECONNRESET') return;
+  const { bytesWritten, bytesRead } = request.socket ?? {};
+  console.log(`[http] ${request.method} ${request.path}: ${error.message} at ${new Date().toISOString()}, ${
+    request.reusedSocket ? 'reused' : 'new'} socket, ${bytesWritten} bytes written, ${bytesRead} read`);
+});
+
+const tail = log => Buffer.concat(log).toString().split('\n').slice(-60).join('\n');
 
 export const test = base.extend({
   browser: [async ({ browser }, use) => {
@@ -77,6 +92,11 @@ export const test = base.extend({
       await use(url);
     } finally {
       console.log(`[runner] ${testInfo.titlePath[0]}: ${await starved()}`);
+      // CI keeps no attachments, so fab's side of a failure goes in the output.
+      if (testInfo.status !== testInfo.expectedStatus) {
+        const state = server.signalCode ?? server.exitCode;
+        console.log(`[fab] ${state === null ? 'still running' : `exited with ${state}`} at ${new Date().toISOString()}; its last output:\n${tail(log)}`);
+      }
       // The spec's pages, before their server goes. A route still fetching for
       // a page's own refresh is not the spec's failure.
       await Promise.all(browser.contexts().map(async context => {
