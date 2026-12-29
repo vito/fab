@@ -245,6 +245,9 @@ details > summary::-webkit-details-marker { display: none; }
 .chat-index .tab { flex: 1; justify-content: center; }
 .chat-list { overflow: auto; }
 .chat-group { margin: 0; padding: 8px 12px 5px; font-size: 12px; color: var(--fg-muted); }
+.chat-group h3 { margin: 0; font-size: inherit; color: var(--accent); }
+.chat-cause { display: block; margin-top: 5px; line-height: 1.5; overflow-wrap: anywhere; }
+.chat-more { margin: 2px 12px 6px; }
 .chat-entry { position: relative; }
 .chat-organize { display: flex; position: absolute; right: 6px; top: 8px; }
 .chat-organize .pinned, .chat-archived { color: var(--accent); font-weight: 600; }
@@ -294,7 +297,7 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
 .chat-count details summary { color: var(--accent); }
 .chat-count details summary::before { content: ''; display: inline-block; border: 4px solid transparent; border-right: 0; border-left: 6px solid currentColor; margin: 0 7px 0 2px; }
 .chat-count details[open] > summary::before { transform: rotate(90deg); }
-.chat-message a.chat-object, .chat-composer .chat-object { color: var(--fg); text-decoration: none; }
+:is(.chat-message, .chat-watch, .chat-count) a.chat-object, .chat-composer .chat-object { color: var(--fg); text-decoration: none; }
 .chat-message .prose a.inline-note { display: inline-flex; max-width: 100%; vertical-align: middle; padding: 1px 6px; border: 1px solid var(--border); background: var(--surface); border-radius: 6px; box-shadow: var(--shadow-sm); }
 .chat-message .prose del .inline-note .note-path { text-decoration: line-through; }
 .chat-message .prose a.inline-note:hover { border-color: var(--accent); }
@@ -405,7 +408,7 @@ button.chat-link { width: 100%; text-align: left; border: none; background: tran
   margin: 12px 0; padding: 12px 16px; border: 1px dashed var(--border); border-radius: var(--radius-lg);
   font-size: 14px; line-height: 1.55; overflow-wrap: anywhere;
 }
-.chat-message.fab-event > strong { color: var(--accent); }
+.fab-event > .row > strong { color: var(--accent); }
 .fab-wake { display: flex; gap: 12px; padding: 6px 0; }
 .fab-wake > .event-icon { flex: none; }
 .fab-wake > .grow { min-width: 0; }

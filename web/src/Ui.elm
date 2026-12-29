@@ -17,6 +17,7 @@ module Ui exposing
     , iconLabel
     , liveDot
     , loading
+    , localTime
     , mainPhases
     , mono
     , moveHint
@@ -255,6 +256,12 @@ liveDot tone pulse =
 timeAgo : Clock -> Int -> Html msg
 timeAgo clock t =
     span [ class "time", title (When.local clock.zone t) ] [ text (When.ago clock.now t) ]
+
+
+-- Said by the browser, for what is drawn without a Clock.
+localTime : Int -> Html msg
+localTime t =
+    Html.node "local-time" [ class "time", attribute "at" (String.fromInt t) ] []
 
 
 -- To read at a glance: 640, 2.8k, 402k, 1.2M.

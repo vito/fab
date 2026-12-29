@@ -57,15 +57,16 @@ type threadSettings struct {
 type threadSummary struct {
 	threadSettings
 	modelChoice
-	ID           string `json:"id"`
-	Title        string `json:"title"`
-	State        string `json:"state"`
-	UpdatedAt    string `json:"updatedAt"`
-	LastFailedAt string `json:"-"` // unchanged by proposal review or a resume
-	Pending      int    `json:"pending"`
-	KeepGoing    bool   `json:"keepGoing"`
-	Watching     int    `json:"watching"`  // active watches
-	Automatic    bool   `json:"automatic"` // fab, not the owner, started the latest turn
+	ID           string     `json:"id"`
+	Title        string     `json:"title"`
+	State        string     `json:"state"`
+	UpdatedAt    string     `json:"updatedAt"`
+	LastFailedAt string     `json:"-"` // unchanged by proposal review or a resume
+	Pending      int        `json:"pending"`
+	KeepGoing    bool       `json:"keepGoing"`
+	Watching     int        `json:"watching"`        // active watches
+	Automatic    bool       `json:"automatic"`       // fab, not the owner, started the latest turn
+	Cause        *turnCause `json:"cause,omitempty"` // why, if it did
 }
 
 func (s threadSummary) active() bool {
@@ -76,10 +77,10 @@ func (s threadSummary) active() bool {
 // A turn's own columns record what it ran with and never change afterwards.
 const currentChoice = `COALESCE(s.model,t.model),COALESCE(s.provider,t.provider),COALESCE(s.effort,t.effort)`
 
-// Whether Keep going is on, how many watches are active, and whether fab
-// started turn t.
+// Whether Keep going is on, how many watches are active, and what fab said
+// in starting turn t, if it did.
 const delegation = `EXISTS(SELECT 1 FROM conversation_grants g WHERE g.conversation=t.id AND g.off_at IS NULL),
-	(SELECT count(*) FROM conversation_watches c WHERE c.conversation=t.id AND c.ended=''),t.event!=''`
+	(SELECT count(*) FROM conversation_watches c WHERE c.conversation=t.id AND c.ended=''),t.event`
 
 type turn struct {
 	Images        []ImageRef
@@ -158,6 +159,9 @@ type threadDetail struct {
 	Error        string           `json:"error,omitempty"`
 	Watches      []watch          `json:"watches"`
 	Grants       []grantRecord    `json:"grants"` // of Keep going, oldest first
+	// Workstreams are those that watches, Fab events and Keep going name,
+	// said in chat or not, as they are now. One that is gone isn't here.
+	Workstreams []discussionLink `json:"workstreams"`
 
 	openers []int // the row each turn starts at
 }
@@ -318,9 +322,15 @@ func (s *Store) threads(ctx context.Context) ([]threadSummary, error) {
 	list := []threadSummary{}
 	for rows.Next() {
 		var c threadSummary
-		if err := rows.Scan(&c.ID, &c.Title, &c.Model, &c.Provider, &c.Effort, &c.State, &c.UpdatedAt, &c.LastFailedAt, &c.Pending, &c.Pinned, &c.Archived, &c.KeepGoing, &c.Watching, &c.Automatic); err != nil {
+		var event string
+		if err := rows.Scan(&c.ID, &c.Title, &c.Model, &c.Provider, &c.Effort, &c.State, &c.UpdatedAt, &c.LastFailedAt, &c.Pending, &c.Pinned, &c.Archived, &c.KeepGoing, &c.Watching, &event); err != nil {
 			return nil, err
 		}
+		e, err := readEvent(event)
+		if err != nil {
+			return nil, err
+		}
+		c.Automatic, c.Cause = e != nil, e.cause()
 		list = append(list, c)
 	}
 	return list, rows.Err()
@@ -328,7 +338,7 @@ func (s *Store) threads(ctx context.Context) ([]threadSummary, error) {
 
 func (s *Store) thread(ctx context.Context, id string) (thread, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT title,t.model,t.provider,t.effort,`+currentChoice+`,state,updated_at,turn,input,handle,output,failure,last_failed_at,followups,images,
-		COALESCE(pinned,0),COALESCE(archived,0),`+delegation+`,event
+		COALESCE(pinned,0),COALESCE(archived,0),`+delegation+`
 		FROM conversation_turns t LEFT JOIN conversation_settings s USING(id) WHERE id=? ORDER BY turn`, id)
 	if err != nil {
 		return nil, err
@@ -339,14 +349,13 @@ func (s *Store) thread(ctx context.Context, id string) (thread, error) {
 		var x turn
 		var raw, sends, images, event string
 		x.ID = id
-		if err := rows.Scan(&x.Title, &x.Model, &x.Provider, &x.Effort, &x.Current.Model, &x.Current.Provider, &x.Current.Effort, &x.State, &x.UpdatedAt, &x.Number, &x.Input, &x.Handle, &raw, &x.Failure, &x.LastFailedAt, &sends, &images, &x.Pinned, &x.Archived, &x.KeepGoing, &x.Watching, &x.Automatic, &event); err != nil {
+		if err := rows.Scan(&x.Title, &x.Model, &x.Provider, &x.Effort, &x.Current.Model, &x.Current.Provider, &x.Current.Effort, &x.State, &x.UpdatedAt, &x.Number, &x.Input, &x.Handle, &raw, &x.Failure, &x.LastFailedAt, &sends, &images, &x.Pinned, &x.Archived, &x.KeepGoing, &x.Watching, &event); err != nil {
 			return nil, err
 		}
-		if event != "" {
-			if err := json.Unmarshal([]byte(event), &x.Event); err != nil {
-				return nil, err
-			}
+		if x.Event, err = readEvent(event); err != nil {
+			return nil, err
 		}
+		x.Automatic, x.Cause = x.Event != nil, x.Event.cause()
 		if err := json.Unmarshal([]byte(images), &x.Images); err != nil {
 			return nil, err
 		}
@@ -470,6 +479,7 @@ func (s *Store) retryTurn(ctx context.Context, x turn, resume bool) error {
 				return err
 			}
 			e := *x.Event
+			e.At = now()
 			if len(x.Output) > 0 {
 				input = eventHeader + "\n\nContinue the failed turn from where it stopped, for the same reason. Follow the owner's latest instructions, including corrections and cancellations. Check uncertain outcomes first and do not repeat completed actions."
 			}

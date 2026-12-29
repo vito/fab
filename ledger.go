@@ -151,6 +151,8 @@ var migrations = []string{
 	`ALTER TABLE conversation_turns ADD COLUMN event TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE conversation_turns ADD COLUMN grant_id INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE questions ADD COLUMN answered_by TEXT NOT NULL DEFAULT ''`,
+	// The event whose step began the wait for the owner's merge, 0 for none.
+	`ALTER TABLE workstreams ADD COLUMN merge_since INTEGER NOT NULL DEFAULT 0`,
 }
 
 // Workstream is one thing asked of the factory.
@@ -908,6 +910,10 @@ func (s *Store) applyStep(ctx context.Context, tx *sql.Tx, ev Event, raw []byte,
 	if err := tx.QueryRowContext(ctx, `SELECT state, error FROM workstreams WHERE id = ?`, ev.WS).Scan(&prev, &prevErr); err != nil {
 		return err
 	}
+	// Even a quiet tick can be the one to find that nothing else is left.
+	if err := noteMergeWait(ctx, tx, ev, res); err != nil {
+		return err
+	}
 	// A tick that changed nothing (a merge poll of a PR still open, say)
 	// leaves no trace but its step row: every few minutes, those would
 	// push everything else out of the feed.
@@ -951,7 +957,7 @@ func (s *Store) applyStep(ctx context.Context, tx *sql.Tx, ev Event, raw []byte,
 			return err
 		}
 	}
-	if err := fulfilWatches(ctx, tx, ev, res); err != nil {
+	if err := endMet(ctx, tx, ev, res); err != nil {
 		return err
 	}
 	waits := map[string]bool{}

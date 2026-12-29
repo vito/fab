@@ -26,6 +26,15 @@ customElements.define('modal-backdrop', class extends HTMLElement {
   connectedCallback() { closeOnBackdrop(this, this.firstElementChild); }
 });
 
+// When.local, in the reader's time zone (Ui.elm).
+customElements.define('local-time', class extends HTMLElement {
+  static observedAttributes = ['at'];
+  attributeChangedCallback() {
+    this.textContent = new Date(+this.getAttribute('at')).toLocaleString('en-US',
+      {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
+  }
+});
+
 // Let the browser handle modal focus, Escape and nested image previews.
 // Elm owns the URL and the lifetime of the dialog.
 class AppDialog extends HTMLElement {

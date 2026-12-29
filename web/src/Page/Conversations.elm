@@ -226,6 +226,7 @@ type alias Model =
     , modelSearch : ModelPicker.Search
     , threads : Maybe (List Conversation)
     , archived : Bool
+    , allStarted : Bool -- every thread whose last turn Fab started, not the newest few
     , organizing : Dict String OrganizationState
     , filed : Maybe String -- just archived, while it can still act
     , initiative : Set String -- switching Keep going or cancelling a watch
@@ -289,7 +290,7 @@ init flags =
     { cards = Needs.init, prompts = ChiefPrompts.init, questionSerial = 0, recorded = Dict.empty, answers = Dict.empty, savingAnswer = Nothing
     , active = Nothing, titles = Dict.empty, uploads = Dict.empty, drafts = Result.withDefault Dict.empty stored, storageFailed = Result.toMaybe stored == Nothing
     , documentId = D.decodeValue (D.field "documentId" D.string) flags |> Result.withDefault ""
-    , paths = Paths.init, search = Search.init, archived = False, organizing = Dict.empty, filed = Nothing, initiative = Set.empty, initiativeError = "", choosing = Dict.empty
+    , paths = Paths.init, search = Search.init, archived = False, allStarted = False, organizing = Dict.empty, filed = Nothing, initiative = Set.empty, initiativeError = "", choosing = Dict.empty
     , sequence = 0, sending = Dict.empty, errors = Dict.empty, models = [], modelSearch = Nothing, threads = Nothing, listError = ""
     , review = Proposals.init, reviewSerial = 0, parkedStarts = Dict.empty, parkedInputs = Dict.empty, place = noPlace, pinned = False, loadingEarlier = False, pendingHit = False, allRelated = noRelated, phases = Phases Dict.empty Followed 0, preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, streamGeneration = 0, loadingList = False, loadingDetail = False, reviewing = False, atEnd = True, pendingTurn = 0
     }
@@ -319,6 +320,7 @@ type Msg
     | GotDetail Int String (Result Api.Error ConversationDetail)
     | GotModels (Result Api.Error (List Api.CatalogModel))
     | ShowArchived Bool
+    | ShowStarted Bool
     | Organize String Api.Organization
     | Organized String (Result Api.Error Api.ThreadSettings)
     | DismissFiled
@@ -363,9 +365,9 @@ type Msg
     | Latest String
     | ShowEarlier String
     | RelatedOpened String
-    | GotRelated String (Result Api.Error (List Api.Related))
+    | GotRelated String (Result Api.Error Api.Links)
     | PhaseChanged ( String, String )
-    | GotPhases Int (Maybe String) (Result Api.Error (List Api.Related))
+    | GotPhases Int (Maybe String) (Result Api.Error Api.Links)
     | NoOp
 
 
@@ -856,6 +858,9 @@ update shared msg m =
         ShowArchived archived ->
             ( { m | archived = archived }, Cmd.none )
 
+        ShowStarted all ->
+            ( { m | allStarted = all }, Cmd.none )
+
         Organize name action ->
             if Dict.get name m.organizing == Just Saving then
                 stay
@@ -1287,7 +1292,7 @@ update shared msg m =
                 in
                 case result of
                     Ok links ->
-                        ( { m | allRelated = AllRelated (Just (Related.current m.phases.known links)) False "" }, Cmd.none )
+                        ( { m | allRelated = AllRelated (Just (Related.current m.phases.known links.related)) False "" }, Cmd.none )
 
                     Err e ->
                         ( { m | allRelated = { all | loading = False, error = e.message } }, Cmd.none )
@@ -1320,7 +1325,7 @@ update shared msg m =
                         let
                             next =
                                 -- What the feed has said since is newer.
-                                setPhases (Dict.union m.phases.known (Related.phases links)) m
+                                setPhases (Dict.union m.phases.known (Related.phases (links.related ++ links.workstreams))) m
                         in
                         if Maybe.map .revision m.detail == revision then
                             ( phasesRead Followed (relink links next), Cmd.none )
@@ -1460,28 +1465,37 @@ setPhases known m =
 withPhases : Dict String String -> ConversationDetail -> ConversationDetail
 withPhases known d =
     let
-        links =
-            Related.current known d.related
+        now =
+            Related.current known
     in
-    if links == d.related then d else { d | related = links }
+    linked (Api.Links (now d.related) (now d.workstreams)) d
+
+
+linked : Api.Links -> ConversationDetail -> ConversationDetail
+linked links d =
+    if links == Api.Links d.related d.workstreams then
+        d
+
+    else
+        { d | related = links.related, workstreams = links.workstreams }
 
 
 -- Paths can have moved too, so take the links whole.
-relink : List Api.Related -> Model -> Model
+relink : Api.Links -> Model -> Model
 relink links m =
     let
         fresh =
-            Related.current m.phases.known links
+            Related.current m.phases.known links.related
 
         all =
             m.allRelated
 
         shown d =
-            let
-                here =
-                    List.filter (\ref -> ref.turn > d.omitted.turns) fresh
-            in
-            if here == d.related then d else { d | related = here }
+            linked
+                (Api.Links (List.filter (\ref -> ref.turn > d.omitted.turns) fresh)
+                    (Related.current m.phases.known links.workstreams)
+                )
+                d
     in
     { m | detail = Maybe.map shown m.detail, allRelated = { all | links = Maybe.map (always fresh) all.links } }
 
@@ -1491,7 +1505,7 @@ catchUpPhases : ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
 catchUpPhases ( m, cmd ) =
     case ( threadName m, m.phases.read ) of
         ( Just name, Missed ) ->
-            if not m.loadingDetail && Maybe.map (\d -> List.isEmpty d.related && d.omitted.related == 0) m.detail == Just True then
+            if not m.loadingDetail && Maybe.map (\d -> List.isEmpty d.related && List.isEmpty d.workstreams && d.omitted.related == 0) m.detail == Just True then
                 ( phasesRead Followed m, cmd )
 
             else
@@ -2031,23 +2045,68 @@ threadList shared m target =
             ( c.id, threadEntry m.organizing c (threadLink shared m target c) )
 
         group label threads =
-            ( label, Html.h3 [ class "chat-group" ] [ text label ] ) :: List.map row threads
+            if List.isEmpty threads then
+                []
+
+            else
+                ( label, Html.h3 [ class "chat-group" ] [ text label ] ) :: List.map row threads
+
+        -- By who started the latest turn, not by what is unread: opening one
+        -- leaves it here.
+        startedByFab threads =
+            let
+                -- The newest three, and the open one wherever it is.
+                few =
+                    List.indexedMap Tuple.pair threads
+                        |> List.filter (\( i, c ) -> i < 3 || target == Thread c.id)
+                        |> List.map Tuple.second
+
+                more =
+                    List.length threads - List.length few
+            in
+            if List.isEmpty threads then
+                []
+
+            else
+                ( "started"
+                , div [ class "chat-group" ]
+                    [ Html.h3 [] [ text ("Last turn started by Fab · " ++ String.fromInt (List.length threads)) ]
+                    , div [] [ text "Stays here until you start a new turn." ]
+                    ]
+                )
+                    :: List.map row (if m.allStarted then threads else few)
+                    ++ (if more > 0 then
+                            [ ( "started-more"
+                              , Ui.btn "ghost" [ class "btn-sm chat-more", attribute "aria-expanded" (if m.allStarted then "true" else "false"), onClick (ShowStarted (not m.allStarted)) ]
+                                    [ text (if m.allStarted then "Show fewer" else "Show " ++ String.fromInt more ++ " more") ]
+                              )
+                            ]
+
+                        else
+                            []
+                       )
 
         -- Partition the complete activity order; keep archived workers in
         -- the model for polling, the nav indicator and direct links.
         rows threads =
-            case List.partition (\c -> c.settings.pinned) (List.filter (\c -> c.settings.archived == m.archived) threads) of
-                ( [], [] ) ->
-                    [ ( "empty", div [ class "muted" ] [ text (if m.archived then "No archived conversations." else "No conversations in your inbox.") ] ) ]
+            let
+                listed =
+                    List.filter (\c -> c.settings.archived == m.archived) threads
 
-                ( [], recent ) ->
-                    List.map row recent
+                ( started, others ) =
+                    List.partition (\c -> c.automatic && not m.archived) listed
 
-                ( pinned, [] ) ->
-                    group "Pinned" pinned
+                ( pinned, recent ) =
+                    List.partition (\c -> c.settings.pinned) others
+            in
+            if List.isEmpty listed then
+                [ ( "empty", div [ class "muted" ] [ text (if m.archived then "No archived conversations." else "No conversations in your inbox.") ] ) ]
 
-                ( pinned, recent ) ->
-                    group "Pinned" pinned ++ group "Recent" recent
+            else if List.length recent == List.length listed then
+                List.map row recent
+
+            else
+                startedByFab started ++ group "Pinned" pinned ++ group "Recent" recent
     in
     case m.threads of
         Nothing ->
@@ -2133,6 +2192,7 @@ threadLink shared m target c =
                    , Ui.timeAgo shared.clock c.updatedAt
                    ]
             )
+        , Watching.cause c
         ]
 
 
@@ -2231,7 +2291,7 @@ threadView shared target m =
                             [ status c
                             , Ui.when c.settings.archived (span [ class "chat-archived" ] [ text "Archived" ])
                             ]
-                            :: Watching.counts shared.clock (CancelWatch c.id) (turnHref c.id) d
+                            :: Watching.counts shared.clock (Related.workstream (not (Dict.isEmpty m.review.edits)) (Related.index d.workstreams)) (CancelWatch c.id) (turnHref c.id) d
                             ++ [ Lazy.lazy3 related d m.allRelated (not (Dict.isEmpty m.review.edits))
                                , span [ class "grow" ] []
                                , Ui.when (hit /= Nothing) (Ui.btn "ghost" [ onClick BackToResults ] [ text "Back to results" ])
@@ -2859,6 +2919,10 @@ committed d messages hit review answers current cards availability =
         paths =
             Related.index d.related
 
+        -- As Fab's own events, watches and decisions name them.
+        workstream =
+            Related.workstream editing (Related.index d.workstreams)
+
         followup item located =
             let
                 label =
@@ -3000,7 +3064,7 @@ committed d messages hit review answers current cards availability =
                     |> List.filterMap (\p -> fallback turn p |> Maybe.map (Tuple.pair (slotKey p ++ "-" ++ String.fromInt turn)))
                 )
                     ++ (List.filter (\w -> w.turn == turn) d.watches
-                            |> List.map (\w -> ( "watch-" ++ String.fromInt w.id, Watching.card (CancelWatch name) (turnHref name) w ))
+                            |> List.map (\w -> ( "watch-" ++ String.fromInt w.id, Watching.card workstream (CancelWatch name) (turnHref name) w ))
                        )
 
         -- Pending, from messages we don't have. One just settled stays too.
@@ -3037,7 +3101,7 @@ committed d messages hit review answers current cards availability =
                     , rows =
                         ( turnId name (turn + 1)
                         , Html.article [ id (turnId name (turn + 1)), class "chat-message fab-event chat-source", attribute "tabindex" "-1" ]
-                            (Html.strong [] [ text ("Fab" ++ stopped) ] :: Watching.event event ++ [ told ])
+                            (Watching.event workstream (turnHref name) d.watches (turn + 1) stopped event ++ [ told ])
                         )
                             :: List.reverse (refs turn)
                             ++ rows

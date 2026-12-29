@@ -33,12 +33,18 @@ from public sites. Its screenshots stay in the conversation.
 
 ### Let the chief come back
 
-Say what you're waiting for, and the chief can **watch** a workstream: until
-it finishes (done or abandoned), or until only your merge is left. It can also
-decide to watch one itself. When that happens, Fab starts one turn in the same
-conversation with the outcome, whether or not the page is open. A failure, an
-open question or a repair round doesn't count as finished. Cancel a watch on
-its card or under the header's **watching** count. Archiving doesn't cancel it.
+Say what you're waiting for, and the chief can **watch** a workstream. It can
+also decide to watch one itself. Whenever the work can't go on by itself, Fab
+starts a turn in the same conversation, whether or not the page is open, and
+says where it stopped and why: a question, a review at its repair limit or
+without a verdict, a failure, or pull requests waiting for your merge. One
+watch lasts through all of that until the workstream is done or abandoned.
+Cancel it on its card or under the header's **watching** count. Archiving
+doesn't cancel it.
+
+While Fab started a conversation's last turn, the list keeps it at the top
+under **Last turn started by Fab**, with the reason. Reading it doesn't move
+it. Your next turn there does.
 
 Fab only wakes an idle conversation. If its last turn failed or was
 interrupted, events wait until you Retry or write and that turn finishes.
@@ -48,9 +54,9 @@ A watch gives no permission to act: the chief reports and recommends. To
 delegate, switch on **Keep going** in the message box, before the first message
 or at any time after. It applies to that whole conversation. Its chief can then
 make decisions, answer questions, and start, steer or notify work across
-Fab without asking you first. It also wakes for new questions and failures in
-what it watches. Give the goal and any limits in chat, such as “stop if either
-blocks”. Merging, permission prompts, secrets, abandoning work and accepting a
+Fab without asking you first. The switch doesn't change when the chief comes
+back, only what it may do then. Give the goal and any limits in chat, such as
+“stop if either blocks”. Merging, permission prompts, secrets, abandoning work and accepting a
 final BLOCK (**Mark ready anyway** or **Finish with findings**) stay yours.
 What it decides is recorded as the chief's, with its reason, under the
 header's **decisions** count and in the workstream's Activity. Switching off

@@ -88,6 +88,10 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate %s to a model per stage: %w", path, err)
 	}
+	if err := migrateWatches(context.Background(), db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate %s to lasting watches: %w", path, err)
+	}
 	blobs, err := openBlobs(filepath.Dir(path))
 	if err != nil {
 		db.Close()

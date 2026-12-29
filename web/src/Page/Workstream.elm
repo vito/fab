@@ -23,6 +23,7 @@ import Notifications
 import Page.Findings as Findings
 import NoteReader
 import Page.Results as Results
+import Related
 import Json.Decode as D
 import Json.Encode as E
 import ModelPicker
@@ -1999,12 +2000,16 @@ activity shared model d =
         notices =
             Dict.fromList (List.map (\n -> ( n.id, n.text )) d.notifications)
 
+        -- This one, as Conversations shows it.
+        workstream =
+            Related.workstream False (Related.index [ Api.Related 0 d.ws.id "TASK" (Just d.ws.phase) "" [ d.ws.id ] ])
+
         rows =
             if model.raw then
                 List.map (\e -> ( e, rawLine e )) d.log
 
             else
-                List.filterMap (\e -> story roles questions notices e |> Maybe.map (Tuple.pair e)) d.log
+                List.filterMap (\e -> story workstream roles questions notices e |> Maybe.map (Tuple.pair e)) d.log
     in
     Ui.section
         { icon = Icon.activity
@@ -2111,8 +2116,8 @@ quote n s =
 the inputs and step bookkeeping that duplicate them are left out, and
 agents are named by role.
 -}
-story : Dict String String -> Dict String Api.Question -> Dict Int String -> FeedEntry -> Maybe ( Icon.Icon, String, List (Html msg) )
-story roles questions notices e =
+story : (String -> Html msg) -> Dict String String -> Dict String Api.Question -> Dict Int String -> FeedEntry -> Maybe ( Icon.Icon, String, List (Html msg) )
+story workstream roles questions notices e =
     let
         d =
             e.data
@@ -2344,7 +2349,7 @@ story roles questions notices e =
                 ( Icon.zap
                 , "tone-purple"
                 , [ text "The chief’s own decision: " ]
-                    ++ List.intersperse (text " ") (Watching.delegated (fieldStr "verb" d) (fieldStr "target" d) e.ws)
+                    ++ List.intersperse (text " ") (Watching.delegated workstream (fieldStr "verb" d) (fieldStr "target" d) e.ws)
                     ++ [ text " · ", quote 400 (fieldStr "reason" d), text " · "
                        , a [ href ("/conversations/" ++ Api.escape (fieldStr "conversation" d) ++ "?turn=" ++ String.fromInt (fieldInt "turn" d)) ] [ text "Conversation" ]
                        ]

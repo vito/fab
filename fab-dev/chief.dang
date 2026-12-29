@@ -528,11 +528,13 @@ let checkChiefKeepGoing(source: Workspace!): Void {
   let receipt = ok(one, "watch", JSON.encode({{workstream: "/atlas/restack", reason: "Check whether review can start"}}))
   # discussion.go recognises this receipt.
   assert(message: receipt) { receipt.hasPrefix("watching atlas/restack (watch ") }
-  let extra = ok(one, "watch", JSON.encode({{workstream: "atlas/other", reason: "Not needed", until: "HANDOFF"}}))
-  assert(message: extra) { extra.contains("only the owner's merge is left") and extra.contains("Which format?") }
-  ok(one, "cancelWatch", JSON.encode({{id: extra.match(`watch (\d+)`)!.captures[0]!.toInt!}}))
+  let extra = ok(one, "watch", JSON.encode({{workstream: "atlas/other", reason: "Not needed"}}))
+  # Its question is open, but its builder still works.
+  assert(message: extra) { extra.contains("In build now.") and !extra.contains("Which format?") }
+  ok(one, "unwatch", `{"workstream":"/atlas/other"}`)
+  refused(one, "unwatch", `{"workstream":"atlas/other"}`, "watching that workstream")
   let listed = ok(one, "watches", "{}")
-  assert(message: listed) { listed.contains("atlas/restack · until it finishes · waiting · now in build · Check whether review can start") and listed.contains("cancelled · Not needed") }
+  assert(message: listed) { listed.contains("atlas/restack · watching · in build now · Check whether review can start") and listed.contains("atlas/other · cancelled · Not needed") }
   refused(one, "steer", steer("Use tabs.", why: "Tidier"), "Keep going is off")
   ok(one, "steer", steer("Use tabs."))
   settle(id)
@@ -542,16 +544,22 @@ let checkChiefKeepGoing(source: Workspace!): Void {
   running(2)
   let two = chief(2)
   let told = input(two)
-  ["[Fab event, not a message from the owner]", "Why you wanted to return: “Check whether review can start”",
+  ["[Fab event, not a message from the owner]", "atlas/restack (Restack atlas/restack): Done", "Why you are watching it: “Check whether review can start”",
     "Not reviewed: no gate round ran.", "Keep going is off"].each { phrase =>
     assert(message: phrase + " not in: " + told) { told.contains(phrase) }
   }
   assert { prompt(two).contains("there is no new owner request in it") }
   refused(two, "steer", steer("Ship it."), "the owner didn't ask for this")
   refused(two, "startWorkstream", JSON.encode({{path: "atlas/gate", title: "Review", brief: "Review.", repo: "sample/atlas", ownDecision: "It's ready"}}), "Keep going is off")
-  # Already met: the answer is now, and no watch to wake for itself.
+  # Already ended: the answer is now, and no watch to wake for itself.
   let met = ok(two, "watch", JSON.encode({{workstream: "atlas/restack", reason: "Again"}}))
-  assert(message: met) { met.hasPrefix("Already met, so nothing is watched.") }
+  assert(message: met) { met.hasPrefix("Already ended, so there is nothing to watch.") }
+
+  # One that has stopped says so at once, and stays watched.
+  settle("atlas/other")
+  client.withEnvVariable("NONCE", Random.string).withExec(["sh", "-c", "for i in $(seq 120); do curl -fsS http://fab:7070/v1/workstreams/atlas%2Fother | grep -q waitingOn && exit; sleep 0.5; done; exit 1"]).sync
+  let held = ok(two, "watch", `{"workstream":"atlas/other","reason":"See it through"}`)
+  assert(message: held) { held.hasPrefix("watching atlas/other (watch ") and held.contains("Build · waiting for an answer") and held.contains("Which format?") }
 
   # Switched on during this turn: it isn't covered, the next one is.
   post(path + "/keep-going", '{"on":true}')

@@ -66,17 +66,22 @@ let chiefAuthority(keepGoing: Boolean!): String! {
 
 let chiefWatching: String! = """
   Coming back: when you'd say "let me know when it's done", or an answer
-  here depends on work still running, call watch(workstream, reason, until)
+  here depends on work still running, call watch(workstream, reason)
   yourself, without asking. Say in your reply what you'll come back for.
-  Watch only what this conversation has a reason to return to, and
-  cancelWatch what no longer does. Never poll or wait in a turn.
+  One watch follows a workstream to its end: you are woken each time it
+  can't advance on its own, in whatever phase and for whatever reason, and
+  last when it is done or abandoned. You needn't guess where it will stop,
+  or watch again after a question, a repair, a retry or a wait for the
+  merge. Only work reopened after it ended needs a new watch. Watch only
+  what this conversation has a reason to return to, and unwatch what no
+  longer does. Never poll or wait in a turn.
 
-  When a watch wakes you, read the current state first: the event says what
-  happened, and things may have moved since. Answer the question you
-  returned for, as a message the owner can read on its own later. Be exact
+  When a watch wakes you, read the current state first: the event says where
+  it stopped and why, and things may have moved since. Answer the question
+  you returned for: what the stop means for it, and what you recommend, as a message the owner can read on its own later. Be exact
   about the outcome: submitted isn't reviewed, a review can end in BLOCK or
-  with no verdict, PRs waiting for him aren't merged. Don't say PASS or
-  merged unless the event or the state does.
+  with no verdict, PRs waiting for his merge aren't merged, nor
+  known to pass CI or to be mergeable. Don't say PASS or merged unless the event or the state does.
 """
 
 let keepGoingOff: String! = """
@@ -110,8 +115,8 @@ let keepGoingOn: String! = """
   not just the option marked recommended, and say why. Take on a necessary
   fix you discover, in another repository too: write its TASK, start it at an
   exact path, watch it, and carry the result back. Watch what you start or
-  unblock if you need to come back to it. You are woken for finishes and
-  hand-offs, and for new questions and failures of what you watch.
+  unblock if you need to come back to it. The switch
+  doesn't change what wakes you, only what you may do about it.
 
   Before each action read the current state: he may have answered, or it may
   already be done. Never repeat a start or an answer whose outcome you're

@@ -23,6 +23,12 @@ func (f *watchFixture) builderAsks(id, text string, options ...string) {
 	call(f.T, f.srv, "POST", "/v1/notes", map[string]any{"id": id, "kind": "QUESTION", "text": text, "by": "AGENT", "blocking": true, "options": options}, 201, nil)
 }
 
+// parks has ws's builder stop for questions, as the factory records it.
+func (f *watchFixture) parks(ws string, questions ...string) {
+	f.Helper()
+	f.do(ws, played{Set: map[string]any{"waitingOn": questions}})
+}
+
 func (f *watchFixture) note(id string) Note {
 	f.Helper()
 	n, _, err := f.r.Store.Note(context.Background(), id)
@@ -233,14 +239,14 @@ func TestKeepGoingInSequence(t *testing.T) {
 			starts := map[string][]int{}
 			play := func(p *playedTurn) string {
 				if p.n == 1 {
-					p.watch("q/a", "finished", "start q/b if it passed")
+					p.watch("q/a", "start q/b if it passed")
 					return "watching"
 				}
 				for done, then := range next {
-					if !strings.Contains(p.input, "met: "+done+" ") {
+					if !strings.Contains(p.input, done+" (") {
 						continue
 					}
-					if !strings.Contains(p.input, "Gate round 1: PASS.") || strings.Contains(p.input, "Stopped") {
+					if !strings.Contains(p.input, "Gate round 1: PASS.") || strings.Contains(p.input, "Abandoned") {
 						return "stopping: it didn't pass"
 					}
 					body := map[string]any{"path": then, "title": then, "repo": "o/r", "brief": "next"}
@@ -248,7 +254,7 @@ func TestKeepGoingInSequence(t *testing.T) {
 					again, _ := p.post("/v1/workstreams", body, "as after a lost reply")
 					starts[then] = append(starts[then], status, again)
 					if then != "q/c" {
-						p.watch(then, "finished", "start q/c if it passed")
+						p.watch(then, "start q/c if it passed")
 					}
 				}
 				return "ok"
@@ -307,16 +313,16 @@ func TestKeepGoingOvernight(t *testing.T) {
 	f := newWatchFixture(t, func(p *playedTurn) string {
 		switch {
 		case p.n == 1:
-			p.watch("app/a", "handoff", "check it before the merge")
-		case strings.Contains(p.input, "is held up by QUESTION app/a/engine"):
+			p.watch("app/a", "check it before the merge")
+		case strings.Contains(p.input, "switched on Keep going"):
 			s, out := p.post("/v1/workstreams", map[string]any{"path": "engine/fix", "title": "Fix the engine", "repo": "sample/engine", "brief": "app/a needs it"}, "app/a can't continue without it")
 			step("start", s, out)
-			s, out = p.watch("engine/fix", "finished", "tell app/a it is there")
+			s, out = p.watch("engine/fix", "tell app/a it is there")
 			step("watch", s, out)
-		case strings.Contains(p.input, "is held up by QUESTION engine/fix/shape"):
+		case strings.Contains(p.input, "stopped for QUESTION engine/fix/shape"):
 			s, out := p.post("/v1/notes/engine%2Ffix%2Fshape/answer", map[string]string{"answer": "A flag"}, "smallest API that serves app/a")
 			step("answer", s, out)
-		case strings.Contains(p.input, "met: engine/fix "):
+		case strings.Contains(p.input, "engine/fix (Fix the engine): Done"):
 			s, out := p.post("/v1/notes/app%2Fa%2Fengine/answer", map[string]string{"answer": "It is fixed: use the flag"}, "engine/fix is done")
 			step("advance", s, out)
 		}
@@ -325,10 +331,15 @@ func TestKeepGoingOvernight(t *testing.T) {
 	f.start("app/a")
 	id := f.say("", "Keep working through this through the night")
 	f.ended(id, 1)
-	// Already blocked before the switch: nothing new happens to it.
 	f.builderAsks("app/a/engine", "The engine lacks this. What now?")
-	f.quiet(id, 1)
+	f.quiet(id, 1) // its builder is still working
+	f.parks("app/a", "app/a/engine")
+	has(t, "event", f.ended(id, 2).Input, "Build · waiting for an answer", "The engine lacks this. What now?", "Keep going is off")
+	// The switch is news, but not that app/a is blocked.
 	f.keepGoing(id, true)
+	if x := f.ended(id, 3); len(x.Event.Items) != 1 || x.Event.Items[0].Kind != "on" {
+		t.Fatalf("%+v", x.Event)
+	}
 	eventually(t, "the sibling", func() bool {
 		_, _, err := f.r.Store.Workstream(context.Background(), "engine/fix")
 		ws, _ := f.r.Store.watches(context.Background(), id)
@@ -336,6 +347,7 @@ func TestKeepGoingOvernight(t *testing.T) {
 	})
 	f.settled("engine/fix")
 	f.builderAsks("engine/fix/shape", "A flag or a new field?", "A flag", "A field")
+	f.parks("engine/fix", "engine/fix/shape")
 	eventually(t, "its design question answered", func() bool { return f.note("engine/fix/shape").Kind == "DECISION" })
 	d := f.note("engine/fix/shape")
 	if d.By != "AGENT" {
@@ -356,9 +368,11 @@ func TestKeepGoingOvernight(t *testing.T) {
 	if x.Event.Items[0].Outcome.Reached != "handoff" {
 		t.Fatalf("%+v", x.Event)
 	}
-	f.quiet(id, n+1) // not again on the merge
-	f.do("app/a", played{To: []string{"gate", "done"}})
-	f.quiet(id, n+1)
+	f.do("app/a", played{To: []string{"done"}})
+	if x = f.ended(id, n+2); x.Event.Items[0].Outcome.Reached != "done" {
+		t.Fatalf("%+v", x.Event)
+	}
+	f.quiet(id, n+2)
 	want := []string{"start 201", "watch 201", "answer 200", "advance 200"}
 	if !slices.Equal(log, want) {
 		t.Errorf("%q, want %q", log, want)
@@ -536,12 +550,16 @@ func TestKeepGoingFeed(t *testing.T) {
 	}
 }
 
-// One cause that keeps coming back stops waking the chief, and blockers
-// answered before it runs never do.
+// One cause that keeps coming back while the owner is away stops waking the
+// chief. A different one, the end and his stepping in still do.
 func TestKeepGoingDoesNotSpin(t *testing.T) {
 	f := newWatchFixture(t, func(p *playedTurn) string {
 		if p.n == 1 {
-			p.watch("a/x", "finished", "see it through")
+			p.watch("a/x", "see it through")
+		}
+		if _, rest, ok := strings.Cut(p.input, "Question a/x:"); ok && p.n < 6 {
+			q, _, _ := strings.Cut(rest, " ")
+			p.post("/v1/questions/"+url.PathEscape("a/x:"+q)+"/answer", map[string]string{"answer": "Retry"}, "worth another go")
 		}
 		return "ok"
 	})
@@ -550,32 +568,39 @@ func TestKeepGoingDoesNotSpin(t *testing.T) {
 	f.ended(id, 1)
 	f.keepGoing(id, true)
 	f.ended(id, 2)
-	for i := range repeats + 1 {
-		q := f.question("a/x", QuestionSpec{ID: fmt.Sprintf("Q-%d", i+1), Kind: "failed", Text: "push refused", Options: []string{"Retry", "Abandon"}})
-		if i < repeats {
-			x := f.ended(id, 3+i)
-			if last := strings.Contains(x.Input, "You won't be woken for it again"); last != (i == repeats-1) {
-				t.Errorf("round %d: last=%v", i, last)
-			}
-		} else {
-			f.quiet(id, 2+repeats)
+	n := 0
+	ask := func(why string) string {
+		n++
+		return f.question("a/x", QuestionSpec{ID: fmt.Sprintf("Q-%d", n), Kind: "failed", Text: why, Options: []string{"Retry", "Abandon"}})
+	}
+	for i := range repeats {
+		ask("push refused")
+		if last := strings.Contains(f.ended(id, 3+i).Input, "You won't be woken for it again"); last != (i == repeats-1) {
+			t.Errorf("round %d: last=%v", i, last)
 		}
-		call(t, f.srv, "POST", "/v1/questions/"+url.PathEscape(q)+"/answer", map[string]string{"answer": "Retry"}, 200, nil)
 		f.settled("a/x")
 	}
-	// Its end still wakes it.
-	f.do("a/x", played{To: []string{"gate", "done"}})
-	x := f.ended(id, 3+repeats)
-	if x.Event.Items[0].Kind != "watch" {
+	ask("push refused")
+	f.quiet(id, 2+repeats)
+	f.do("a/x", played{Set: map[string]any{"questions": []any{}}})
+	q := ask("the tests can't reach the registry")
+	has(t, "event", f.ended(id, 3+repeats).Input, "can't reach the registry")
+	call(t, f.srv, "POST", "/v1/questions/"+url.PathEscape(q)+"/answer", map[string]string{"answer": "Retry"}, 200, nil)
+	f.settled("a/x")
+	ask("push refused")
+	has(t, "event", f.ended(id, 4+repeats).Input, "push refused")
+	f.do("a/x", played{To: []string{"gate", "done"}, Set: map[string]any{"questions": []any{}}})
+	if x := f.ended(id, 5+repeats); x.Event.Items[0].Outcome == nil {
 		t.Fatalf("%+v", x.Event)
 	}
 }
 
-// Switching off drops what only the grant asked for, not the watch.
+// Switching off withdraws the switch's own event, not what the watch has to
+// tell.
 func TestKeepGoingOffKeepsWatches(t *testing.T) {
 	f := newWatchFixture(t, func(p *playedTurn) string {
 		if p.n == 1 {
-			p.watch("a/x", "finished", "report")
+			p.watch("a/x", "report")
 		}
 		return "ok"
 	})
@@ -596,13 +621,139 @@ func TestKeepGoingOffKeepsWatches(t *testing.T) {
 	f.quiet(id, 2)
 }
 
+// refuse has a tick of ws refused, by a step on ws's own worker, which may
+// still be draining the last one's events: it would step a tick refused from
+// here too.
+func (f *watchFixture) refuse(ws, why string) {
+	f.Helper()
+	ctx, st := context.Background(), f.r.Store
+	ev, err := st.AppendEvent(ctx, ws, map[string]any{"kind": "tick", "refuse": why})
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.r.Kick(ws)
+	eventually(f.T, "the tick refused", func() bool {
+		evs, err := st.PendingEvents(ctx, ws)
+		return err == nil && !slices.ContainsFunc(evs, func(e Event) bool { return e.Seq == ev.Seq })
+	})
+	if w, _, _ := st.Workstream(ctx, ws); w.Error != stepFailed+why {
+		f.Fatalf("error %q, want %q", w.Error, stepFailed+why)
+	}
+}
+
+// cleared waits for a step of ws that works.
+func (f *watchFixture) cleared(ws string) {
+	f.Helper()
+	eventually(f.T, "a step that works", func() bool { w, _, _ := f.r.Store.Workstream(context.Background(), ws); return w.Error == "" })
+}
+
+// blockers are the two ways one cause keeps stopping a/x. ask stops it for
+// the i-th time; the path and body say how its way is cleared.
+var blockers = map[string]struct {
+	ask  func(f *watchFixture, i int)
+	says string
+	path string
+	body map[string]string
+}{
+	"repair limit": {func(f *watchFixture, i int) {
+		f.question("a/x", QuestionSpec{ID: fmt.Sprintf("Q-%d", i), Kind: "gate-cap", Text: fmt.Sprintf("Gate round %d blocked", i), Options: []string{"Keep fixing", "Abandon"}})
+	}, "repair limit reached", "/v1/workstreams/a%2Fx/steer", map[string]string{"text": "Fix the parser first."}},
+	"builder's question": {func(f *watchFixture, i int) {
+		f.builderAsks("a/x/shape", fmt.Sprintf("Which shape, now in draft %d?", i), "This", "That")
+		f.parks("a/x", "a/x/shape")
+	}, "stopped for QUESTION a/x/shape", "/v1/notes/a%2Fx%2Fshape/answer", map[string]string{"answer": "This"}},
+}
+
+// The owner's steer, or his answer to a builder, is him stepping in: he need
+// not write in the conversation too for the next stop to be told.
+func TestOwnerStepsInElsewhere(t *testing.T) {
+	for name, b := range blockers {
+		t.Run(name, func(t *testing.T) {
+			f := newWatchFixture(t, func(p *playedTurn) string {
+				if p.n == 1 {
+					p.watch("a/x", "see it through")
+				}
+				return "ok"
+			})
+			f.start("a/x")
+			id := f.say("", "see a/x through")
+			f.ended(id, 1)
+			for i := range repeats + 2 {
+				b.ask(f, i)
+				x := f.ended(id, 2+i)
+				has(t, "event", x.Input, b.says)
+				if strings.Contains(x.Input, "You won't be woken for it again") {
+					t.Errorf("stop %d said to be the last", i)
+				}
+				f.quiet(id, 2+i)
+				call(t, f.srv, "POST", b.path, b.body, map[bool]int{true: 202, false: 200}[strings.HasSuffix(b.path, "steer")], nil)
+				f.settled("a/x")
+			}
+			f.quiet(id, 3+repeats)
+		})
+	}
+}
+
+// What the chief does about them itself isn't, nor is anything else that
+// happens meanwhile: with the owner away, the limit holds.
+func TestChiefCannotResetItsLimit(t *testing.T) {
+	for name, b := range blockers {
+		t.Run(name, func(t *testing.T) {
+			f := newWatchFixture(t, func(p *playedTurn) string {
+				if p.n == 1 {
+					p.watch("a/x", "see it through")
+				}
+				if strings.Contains(p.input, b.says) {
+					if status, out := p.post(b.path, b.body, "worth another go"); status >= 300 {
+						p.Error(status, out)
+					}
+					p.watch("a/x", fmt.Sprintf("a better reason, turn %d", p.n))
+				}
+				return "ok"
+			})
+			f.start("a/x")
+			f.start("b/x")
+			id := f.say("", "see a/x through")
+			f.ended(id, 1)
+			f.keepGoing(id, true)
+			f.ended(id, 2)
+			n := 2
+			for i := range repeats {
+				b.ask(f, i)
+				n++
+				if last := strings.Contains(f.ended(id, n).Input, "You won't be woken for it again"); last != (i == repeats-1) {
+					t.Errorf("stop %d: last=%v", i, last)
+				}
+				f.settled("a/x")
+			}
+			b.ask(f, repeats)
+			f.quiet(id, n)
+			f.do("a/x", played{Set: map[string]any{"questions": []any{}, "waitingOn": []any{}}})
+			f.tick("a/x")
+			call(t, f.srv, "POST", "/v1/workstreams/b%2Fx/steer", map[string]string{"text": "Something else."}, 202, nil)
+			f.settled("b/x")
+			f.keepGoing(id, false)
+			f.keepGoing(id, true)
+			n++
+			f.ended(id, n)
+			b.ask(f, repeats+1)
+			f.quiet(id, n)
+			// Until the owner does step in.
+			call(t, f.srv, "POST", "/v1/workstreams/a%2Fx/steer", map[string]string{"text": "Try the other way."}, 202, nil)
+			f.settled("a/x")
+			b.ask(f, repeats+2)
+			has(t, "event", f.ended(id, n+1).Input, b.says)
+		})
+	}
+}
+
 // A failure that lasts is one event, however often its step is refused. The
 // same one after it cleared is another, but only so often; a different one
 // always is.
 func TestKeepGoingErrorRecurs(t *testing.T) {
 	f := newWatchFixture(t, func(p *playedTurn) string {
 		if p.n == 1 {
-			p.watch("a/x", "finished", "see it through")
+			p.watch("a/x", "see it through")
 		}
 		return "ok"
 	})
@@ -611,30 +762,11 @@ func TestKeepGoingErrorRecurs(t *testing.T) {
 	f.ended(id, 1)
 	f.keepGoing(id, true)
 	f.ended(id, 2)
-	ctx, st := context.Background(), f.r.Store
-	// By a step on a/x's own worker, which may still be draining the last
-	// one's events: it would step a tick refused from here too.
-	refuse := func(why string) {
-		t.Helper()
-		ev, err := st.AppendEvent(ctx, "a/x", map[string]any{"kind": "tick", "refuse": why})
-		if err != nil {
-			t.Fatal(err)
-		}
-		f.r.Kick("a/x")
-		eventually(t, "the tick refused", func() bool {
-			evs, err := st.PendingEvents(ctx, "a/x")
-			return err == nil && !slices.ContainsFunc(evs, func(e Event) bool { return e.Seq == ev.Seq })
-		})
-		if w, _, _ := st.Workstream(ctx, "a/x"); w.Error != stepFailed+why {
-			t.Fatalf("error %q, want %q", w.Error, stepFailed+why)
-		}
-	}
+	refuse := func(why string) { t.Helper(); f.refuse("a/x", why) }
 	works := func() {
 		t.Helper()
-		if _, err := f.r.Steer(ctx, "a/x", "{}"); err != nil {
-			t.Fatal(err)
-		}
-		eventually(t, "a step that works", func() bool { w, _, _ := st.Workstream(ctx, "a/x"); return w.Error == "" })
+		f.play("a/x", played{})
+		f.cleared("a/x")
 	}
 	event := func(n int, says string) string {
 		t.Helper()
@@ -646,9 +778,14 @@ func TestKeepGoingErrorRecurs(t *testing.T) {
 		return x.Input
 	}
 	n := 2
+	// The next tick may well work.
+	refuse("a hiccup")
+	f.quiet(id, n)
+	works()
 	for i := range repeats {
 		n++
 		refuse(fmt.Sprintf("poll failed on try %d: i/o timeout", i))
+		refuse(fmt.Sprintf("poll failed on try %d: i/o timeout", i+10))
 		if last := strings.Contains(event(n, "i/o timeout"), "You won't be woken for it again"); last != (i == repeats-1) {
 			t.Errorf("round %d: last=%v", i, last)
 		}
@@ -656,40 +793,22 @@ func TestKeepGoingErrorRecurs(t *testing.T) {
 		f.quiet(id, n)
 		works()
 	}
+	refuse("poll failed on try 98: i/o timeout")
 	refuse("poll failed on try 99: i/o timeout")
 	f.quiet(id, n)
 	works()
+	refuse("the base branch was deleted")
 	refuse("the base branch was deleted")
 	event(n+1, "base branch was deleted")
 	// Cleared before anyone was told.
 	f.chief.off = true
 	works()
 	refuse("no space left")
+	refuse("no space left")
 	f.quiet(id, n+1)
 	works()
 	f.chief.off = false
 	f.quiet(id, n+1)
-}
-
-// What came back three times doesn't hide a different question after it.
-func TestKeepGoingNewBlocker(t *testing.T) {
-	f := newWatchFixture(t, func(p *playedTurn) string {
-		if p.n == 1 {
-			p.watch("a/x", "finished", "see it through")
-		}
-		return "ok"
-	})
-	f.start("a/x")
-	id := f.say("", "see a/x through")
-	f.ended(id, 1)
-	f.keepGoing(id, true)
-	f.ended(id, 2)
-	for i, why := range []string{"push refused", "push refused", "push refused", "the tests can't reach the registry"} {
-		q := f.question("a/x", QuestionSpec{ID: fmt.Sprintf("Q-%d", i+1), Kind: "failed", Text: why, Options: []string{"Retry", "Abandon"}})
-		has(t, "event", f.ended(id, 3+i).Input, why)
-		call(t, f.srv, "POST", "/v1/questions/"+url.PathEscape(q)+"/answer", map[string]string{"answer": "Retry"}, 200, nil)
-		f.settled("a/x")
-	}
 }
 
 func TestCause(t *testing.T) {
@@ -719,7 +838,7 @@ func TestWakesWaitForTheOwner(t *testing.T) {
 				f := newWatchFixture(t, func(p *playedTurn) string {
 					switch {
 					case p.n == 1:
-						p.watch("a/x", "finished", "look")
+						p.watch("a/x", "look")
 					case failing:
 						return "FAIL"
 					case how == "compacted" && p.n == 3:
@@ -775,10 +894,10 @@ func TestPausedThenLost(t *testing.T) {
 			db := filepath.Join(t.TempDir(), "fab.db")
 			play := func(p *playedTurn) string {
 				if p.n == 1 {
-					p.watch("a/x", "finished", "look")
+					p.watch("a/x", "look")
 					return "ok"
 				}
-				if strings.Contains(p.input, "met: a/x") && on {
+				if strings.Contains(p.input, "a/x (Work on a/x): Done") && on {
 					p.post("/v1/workstreams", map[string]any{"path": "a/next", "title": "next", "repo": "o/r"}, "it finished")
 				}
 				if p.input == "wait here" {

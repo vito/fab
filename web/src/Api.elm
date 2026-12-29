@@ -47,6 +47,8 @@ module Api exposing
     , organizeConversation
     , switchKeepGoing
     , cancelWatch
+    , Links
+    , Cause
     , Watch
     , FabEvent
     , Wake
@@ -1183,7 +1185,13 @@ type alias Conversation =
     , keepGoing : Bool
     , watching : Int
     , automatic : Bool -- fab, not the owner, started the latest turn
+    , cause : Maybe Cause -- why, if so
     }
+
+
+-- What woke it, as it was then: the first reason and how many more.
+type alias Cause =
+    { kind : String, workstream : String, phase : String, label : String, more : Int }
 
 
 type alias ThreadSettings =
@@ -1208,21 +1216,24 @@ conversation =
         |> andMap (bool "keepGoing")
         |> andMap (int "watching")
         |> andMap (bool "automatic")
+        |> andMap (opt "cause" (D.map Just (D.map5 Cause (str "kind") (str "workstream") (str "phase") (str "label") (int "more"))) Nothing)
 
 
 -- What woke a conversation, instead of a message from the owner.
 type alias FabEvent =
-    { keepGoing : Bool, items : List Wake }
+    { keepGoing : Bool, at : Int, items : List Wake }
 
 
--- kind: watch, on, question, note or error.
+-- kind: watch, on, question, note or error. phase, label and at say where,
+-- why and when the workstream stopped, which can be before the turn.
 type alias Wake =
-    { kind : String, workstream : String, title : String, until : String, reason : String, outcome : Maybe Outcome, now : String
-    , id : String, text : String, recommended : String, last : Bool
+    { kind : String, watch : Int, workstream : String, phase : String, label : String, at : Int, reason : String, outcome : Maybe Outcome
+    , now : String, id : String, text : String, options : List String, recommended : String, last : Bool
     }
 
 
--- As the step that met the watch left it. reached: done, stopped or handoff.
+-- As the step that ended the work, or left only the merge, made it.
+-- reached: done, stopped or handoff.
 type alias Outcome =
     { reached : String, reason : String, review : String, prs : List OutcomePull, evidence : List String }
 
@@ -1235,12 +1246,15 @@ fabEvent : Decoder FabEvent
 fabEvent =
     let
         wake =
-            D.map8 Wake (str "kind") (str "workstream") (str "title") (str "until") (str "reason") (opt "outcome" (D.map Just outcome) Nothing) (str "now") (str "id")
+            D.map8 Wake (str "kind") (int "watch") (str "workstream") (str "phase") (str "label") (time "at") (str "reason") (opt "outcome" (D.map Just outcome) Nothing)
+                |> andMap (str "now")
+                |> andMap (str "id")
                 |> andMap (str "text")
+                |> andMap (strs "options")
                 |> andMap (str "recommended")
                 |> andMap (bool "last")
     in
-    D.map2 FabEvent (bool "keepGoing") (opt "items" (D.list wake) [])
+    D.map3 FabEvent (bool "keepGoing") (time "at") (opt "items" (D.list wake) [])
 
 
 outcome : Decoder Outcome
@@ -1250,15 +1264,22 @@ outcome =
         (strs "evidence")
 
 
--- A chief's one-shot reason to come back. ended: "", met, cancelled or
--- deleted. delivered is the turn that was told.
+-- A chief's reason to come back whenever a workstream stops, until it ends.
+-- ended: "", met, cancelled or deleted. delivered is the turn told how.
 type alias Watch =
-    { id : Int, turn : Int, workstream : String, title : String, until : String, reason : String, ended : String, delivered : Int }
+    { id : Int, turn : Int, workstream : String, title : String, reason : String, ended : String, outcome : Maybe Outcome, delivered : Int
+    , returns : List WatchReturn
+    }
+
+
+type alias WatchReturn =
+    { turn : Int, phase : String, label : String }
 
 
 watch : Decoder Watch
 watch =
-    D.map8 Watch (int "id") (int "turn") (str "workstream") (str "title") (str "until") (str "reason") (str "ended") (int "delivered")
+    D.map8 Watch (int "id") (int "turn") (str "workstream") (str "title") (str "reason") (str "ended") (opt "outcome" (D.map Just outcome) Nothing) (int "delivered")
+        |> andMap (opt "returns" (D.list (D.map3 WatchReturn (int "turn") (str "phase") (str "label"))) [])
 
 
 -- A period with Keep going on (offAt is 0 if it still is), and what the
@@ -1488,6 +1509,7 @@ type alias ConversationDetail =
     , omitted : Omitted
     , watches : List Watch
     , delegations : List Delegation
+    , workstreams : List Related -- those its watches, decisions and Fab events name
     }
 
 
@@ -1512,6 +1534,7 @@ conversationDetail =
         (opt "omitted" (D.map6 Omitted (int "turns") (int "messages") (int "gap") (int "followups") (int "committed") (int "related")) (Omitted 0 0 0 0 0 0))
         |> andMap (opt "watches" (D.list watch) [])
         |> andMap (opt "grants" (D.list delegation) [])
+        |> andMap (opt "workstreams" (D.list related) [])
 
 
 {-| What the page needs of a conversation. Otherwise it starts at the last
@@ -1586,11 +1609,16 @@ getConversation id window =
     conversationRequest ("/" ++ escape id ++ viewQuery window) Nothing conversationDetail
 
 
+type alias Links =
+    { related : List Related, workstreams : List Related }
+
+
 {-| Every turn's links. The detail has those of the turns it returns.
 -}
-getRelated : String -> (Result Error (List Related) -> msg) -> Cmd msg
+getRelated : String -> (Result Error Links -> msg) -> Cmd msg
 getRelated id =
-    conversationRequest ("/" ++ escape id ++ "/related") Nothing (D.field "related" (D.list related))
+    conversationRequest ("/" ++ escape id ++ "/related") Nothing
+        (D.map2 Links (D.field "related" (D.list related)) (opt "workstreams" (D.list related) []))
 
 
 renameConversation : String -> String -> (Result Error String -> msg) -> Cmd msg
