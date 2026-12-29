@@ -489,6 +489,9 @@ func (f *EngineFactory) checkSteerSupport(ctx context.Context, ws string) error 
 		return nil
 	}
 	m, err := f.sessionMachine(ctx, c)
+	if sessionClosed(err) {
+		return nil // as if none were held: the steer's step replaces it
+	}
 	if err != nil {
 		return err
 	}

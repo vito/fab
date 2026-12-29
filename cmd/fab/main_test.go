@@ -6,13 +6,24 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/vito/fab"
+	"modernc.org/sqlite"
 )
+
+// As in the root package's TestMain: a slow disk must not fail these.
+func TestMain(m *testing.M) {
+	sqlite.RegisterConnectionHook(func(conn sqlite.ExecQuerierContext, _ string) error {
+		_, err := conn.ExecContext(context.Background(), "PRAGMA synchronous=OFF", nil)
+		return err
+	})
+	os.Exit(m.Run())
+}
 
 // Start shutdown inside Step: the runner must stop taking work but keep
 // serving even a single-attempt registration until this step commits.

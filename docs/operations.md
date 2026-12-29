@@ -31,12 +31,24 @@ send or write. Only use it after ruling out or reconciling the first effect.
 Otherwise steer with the confirmed result or use Abandon after checking
 remote state. Only the explicit Retry option authorizes replay; free text is not accepted.
 While serve runs, a disconnected dispatch port is retried against the same
-holder. Restore Dagger session connectivity **before** restarting serve:
-startup stops even a live holder if its session fails to answer the version
-probe within ten seconds. Other interrupted steps (and older holders) can leave
-unrecorded agents; Fab ends that workstream session and replays the pending
-event in a new one. A server restart is **not** an engine restart: losing a
-session can lose unpushed work.
+holder. Startup keeps a live holder whose session is slow to answer, and
+stops one whose session is closed or refuses connections. Other interrupted
+steps (and older holders) can leave unrecorded agents; Fab ends that workstream
+session and replays the pending event in a new one. A server restart is **not**
+an engine restart: losing a session can lose unpushed work.
+
+If the engine crashes, its sessions close but their holders live on
+(`engine closed session "…"`). Fab replaces such a holder when a step next
+uses it. A review that lost every reviewer fails with **Retry**, which reviews
+the same head with new ones; one that lost some keeps what the others found.
+Reviewers aren't restarted for you, as one of them may have caused the crash.
+A lost builder is replaced on a later tick, or by your next steer or answer.
+Two things are left to you:
+
+- Restart `fab serve`. Its own session closed too, and isn't replaced:
+  archive sync, for one, fails until then.
+- Look for a refused steer in Activity. One that was already being delivered
+  when the engine crashed isn't repeated. Send it again if it's still needed.
 
 ## Back up and restore private note files
 

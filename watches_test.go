@@ -18,7 +18,8 @@ import (
 )
 
 // playedFactory does what a steer from the test says, in JSON, and keeps
-// anything else it is told in state.told.
+// anything else it is told in state.told. An event's refuse is the error its
+// step answers with.
 type playedFactory struct{}
 
 type played struct {
@@ -32,9 +33,12 @@ func (playedFactory) Machine(context.Context, string) (Machine, error) { return 
 
 func (playedFactory) Step(_ context.Context, _ string, state State, event json.RawMessage) (json.RawMessage, error) {
 	var s map[string]any
-	var ev struct{ Kind, Text, By, Answer string }
+	var ev struct{ Kind, Text, By, Answer, Refuse string }
 	json.Unmarshal(state, &s)
 	json.Unmarshal(event, &ev)
+	if ev.Refuse != "" {
+		return nil, GraphQLErrors{{Message: ev.Refuse}}
+	}
 	w := s["workstream"].(map[string]any)
 	var res StepResult
 	move := func(to, reason string) {

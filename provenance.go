@@ -135,6 +135,32 @@ func (r *Runner) release(ctx context.Context, ws string) {
 	}
 }
 
+// retireClosed ends ws's holder if the engine has closed its session, so the
+// next attempt opens another: the holder's process doesn't notice. It asks
+// the very session it would end, and reports whether that one is gone. No
+// answer in time isn't a yes.
+func (r *Runner) retireClosed(ctx context.Context, ws string) bool {
+	hs, ok := r.Sessions.(heldSessioner)
+	if !ok {
+		return false
+	}
+	c, info, held := hs.HeldSession(ws)
+	if !held {
+		return true
+	}
+	qctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if !sessionClosed(c.Query(qctx, `{ version }`, nil, nil)) {
+		return false
+	}
+	log.Printf("%s: the engine closed its session: retiring holder pid %d", ws, info.PID)
+	r.release(ctx, ws)
+	if f, ok := r.Factory.(*EngineFactory); ok {
+		f.forgetSession(ws, c) // another session may get its port
+	}
+	return true
+}
+
 // provenanceJSON is ws's provenance as step(provenance:) takes it, or nil.
 func (r *Runner) provenanceJSON(ctx context.Context, ws string) json.RawMessage {
 	p, err := r.Provenance(ctx, ws)
