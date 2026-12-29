@@ -35,6 +35,7 @@ import Shared exposing (Shared)
 import Stages
 import Task
 import Ui exposing (Tone(..))
+import Watching
 import When
 
 
@@ -1462,7 +1463,11 @@ instructions d =
             List.map String.trim d.steers |> List.filter ((/=) "")
 
         combined =
-            String.trim (d.ws.brief ++ String.concat (List.map (\s -> "\n\nSteer from the owner: " ++ s) steers))
+            String.trim (d.ws.brief ++ String.concat (List.map (\s -> "\n\n" ++ (if byChief s then "Steer from the owner's chief: " else "Steer from the owner: ") ++ s) steers))
+
+        -- As in factory/rules.dang (steerEntry).
+        byChief =
+            String.startsWith "[From the owner's chief under Keep going, not from the owner."
 
         section label content =
             div [ class "instruction" ]
@@ -1473,7 +1478,7 @@ instructions d =
                 section "Original request · title only" (span [ class "muted" ] [ text "No additional instructions." ])
 
             else
-                section "Original request" (Prose.markdown original)
+                section (if D.decodeValue (D.at [ "workstream", "by" ] D.string) d.state == Ok "chief" then "Original request · by the chief" else "Original request") (Prose.markdown original)
 
         -- The answer relay stores a single string, not typed fields. When
         -- either delimiter is ambiguous keep the entire instruction literal.
@@ -1512,7 +1517,7 @@ instructions d =
 
                     else if brief == combined then
                         ( Ui.plural (List.length steers) "steer"
-                        , request :: List.indexedMap (\i body -> section ("Steer " ++ String.fromInt (i + 1)) (steer body)) steers
+                        , request :: List.indexedMap (\i body -> section ("Steer " ++ String.fromInt (i + 1) ++ (if byChief body then " · by the chief" else "")) (steer body)) steers
                         )
 
                     else
@@ -2154,7 +2159,7 @@ story roles questions notices e =
             in
             case fieldStr "kind" body of
                 "steer" ->
-                    Just ( Icon.navigation, "tone-orange", [ text "You steered: ", quote 400 (fieldStr "text" body) ] )
+                    Just ( Icon.navigation, "tone-orange", [ text (decider body ++ " steered: "), quote 400 (fieldStr "text" body) ] )
 
                 "agent-settled" ->
                     Just ( Icon.circleDot, "tone-muted", [ who (fieldStr "handle" body), text " settled ", Ui.agentState (fieldStr "state" body), Ui.when (fieldStr "error" body /= "") (span [ class "muted" ] [ text (" " ++ fieldStr "error" body) ]) ] )
@@ -2259,7 +2264,7 @@ story roles questions notices e =
                 q =
                     Dict.get (fieldStr "key" d) questions
             in
-            Just ( Icon.check, "tone-green", [ text "You answered: ", quote 300 (answerText (fieldStr "answer" d) (Maybe.map .options q |> Maybe.withDefault [])) ] )
+            Just ( Icon.check, "tone-green", [ text (decider d ++ " answered: "), quote 300 (answerText (fieldStr "answer" d) (Maybe.map .options q |> Maybe.withDefault [])) ] )
 
         "question.closed" ->
             Just ( Icon.circleX, "tone-muted", [ text ("Closed " ++ fieldStr "key" d ++ ", unanswered") ] )
@@ -2315,7 +2320,7 @@ story roles questions notices e =
             Just ( Icon.notebookPen, "tone-muted", [ NoteRef.link (fieldStr "kind" d) (fieldStr "id" d), text ": ", span [ class "muted" ] [ text (clip 200 (fieldStr "text" d)) ] ] )
 
         "note.answered" ->
-            Just ( Icon.check, "tone-green", [ text "You decided ", NoteRef.link "DECISION" (fieldStr "id" d), text ": ", quote 200 (fieldStr "text" d) ] )
+            Just ( Icon.check, "tone-green", [ text (if fieldStr "by" d == "AGENT" then "The chief decided " else "You decided "), NoteRef.link "DECISION" (fieldStr "id" d), text ": ", quote 200 (fieldStr "text" d) ] )
 
         "note.ready" ->
             Just ( Icon.rocket, "tone-green", [ NoteRef.link "TASK" (fieldStr "id" d), text " is ready to start, unblocked by your answer" ] )
@@ -2337,11 +2342,28 @@ story roles questions notices e =
             in
             Just ( Icon.circleCheck, "tone-muted", [ whoAsks who d, text ("'s " ++ kind ++ " prompt: "), span [ class "muted" ] [ text (resolution d) ] ] )
 
+        "chief.acted" ->
+            Just
+                ( Icon.zap
+                , "tone-purple"
+                , [ text "The chief’s own decision: " ]
+                    ++ List.intersperse (text " ") (Watching.delegated (fieldStr "verb" d) (fieldStr "target" d) e.ws)
+                    ++ [ text " · ", quote 400 (fieldStr "reason" d), text " · "
+                       , a [ href ("/conversations/" ++ Api.escape (fieldStr "conversation" d) ++ "?turn=" ++ String.fromInt (fieldInt "turn" d)) ] [ text "Conversation" ]
+                       ]
+                )
+
         "deleted" ->
             Just ( Icon.trash2, "tone-red", [ text ("Deleted " ++ fieldStr "kind" d ++ " "), Ui.mono (fieldStr "root" d) ] )
 
         _ ->
             Nothing
+
+
+-- Under Keep going a conversation's chief decides some of these.
+decider : D.Value -> String
+decider v =
+    if fieldStr "by" v == "chief" then "The chief" else "You"
 
 
 whoAsks : (String -> Html msg) -> D.Value -> Html msg

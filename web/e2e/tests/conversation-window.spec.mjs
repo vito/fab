@@ -120,7 +120,8 @@ test('a hidden proposal is found, edited and accepted', async ({ chat }) => {
   await noteText.fill('Archive the quarterly export\n\nKeep it for seven years.');
   await button('Save draft').click();
   await card.locator('.proposal-text').getByText('Keep it for seven years.').waitFor();
-  await card.getByRole('button', { name: 'Accept', exact: true }).click();
+  // By keyboard: a click here so soon after Save draft can be taken for its double.
+  await card.getByRole('button', { name: 'Accept', exact: true }).press('Enter');
   const receipt = card.getByRole('link', { name: /Accepted TASK/ });
   await receipt.waitFor();
   await expect(pendingRefs).toHaveCount(0);

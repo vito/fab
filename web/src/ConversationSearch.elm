@@ -150,6 +150,7 @@ result archived selected hit =
             case hit.kind of
                 "title" -> "Title"
                 "user" -> "You"
+                "fab" -> "Fab event"
                 "chief" -> "Chief"
                 "tool" -> "Tool call"
                 "arguments" -> "Tool call · Arguments"
