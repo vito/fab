@@ -789,7 +789,10 @@ func (s *Store) refresh(ctx context.Context, tx *sql.Tx, id string, item *wakeIt
 		}
 		stops[i].Last, stops[i].Watch, stops[i].Reason = item.Last, watches[0].ID, watches[0].Reason
 		*item = stops[i]
-		return true, nil
+		if item.Outcome != nil {
+			item.Now, err = s.reportStatus(ctx, tx, target.id)
+		}
+		return err == nil, err
 	}
 	if target.since == "" {
 		item.Now = "It has since been deleted."
@@ -808,24 +811,34 @@ func (s *Store) refresh(ctx context.Context, tx *sql.Tx, id string, item *wakeIt
 		item.Now = "Since then it has moved on: it is in " + target.phase + " now. " + reviewStatus(State(state)) + " Watch it again if you still need to follow it."
 	}
 	if item.Outcome.Reached != "stopped" {
-		var f struct{ Report struct{ Status string } }
-		json.Unmarshal([]byte(state), &f)
-		report, err := s.finalReport(ctx, target.id, "")
+		status, err := s.reportStatus(ctx, tx, target.id)
 		if err != nil {
 			return false, err
-		}
-		status := "Final report: none yet."
-		switch {
-		case f.Report.Status == "due" || f.Report.Status == "writing":
-			status = "Final report: still being written; no separate event follows."
-		case report != nil && !report.Previous:
-			status = "Final report: available, read it with report(workstream)."
-		case f.Report.Status == "failed":
-			status = "Final report: none was written."
 		}
 		item.Now = strings.TrimSpace(item.Now + " " + status)
 	}
 	return true, nil
+}
+
+// reportStatus is where ws's final report is, for an event which doesn't
+// wait for it.
+func (s *Store) reportStatus(ctx context.Context, tx *sql.Tx, ws string) (string, error) {
+	var status string
+	if err := tx.QueryRowContext(ctx, `SELECT coalesce(state->>'$.report.status','') FROM workstreams WHERE id=?`, ws).Scan(&status); err != nil {
+		return "", err
+	}
+	report, err := s.finalReport(ctx, ws, "")
+	switch {
+	case err != nil:
+		return "", err
+	case status == "due" || status == "writing":
+		return "Final report: still being written; no separate event follows.", nil
+	case report != nil && !report.Previous:
+		return "Final report: available, read it with report(workstream).", nil
+	case status == "failed":
+		return "Final report: none was written.", nil
+	}
+	return "Final report: none yet.", nil
 }
 
 const eventHeader = "[Fab event, not a message from the owner]"

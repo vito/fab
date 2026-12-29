@@ -268,6 +268,97 @@ func TestWatchOfStuckStep(t *testing.T) {
 	f.quiet(id, 2)
 }
 
+// The tick after a refused one is a retry like any other, though it comes a
+// whole poll later: only its own failure is a stop.
+func TestWatchOfRetriedTick(t *testing.T) {
+	ctx := context.Background()
+	f := newWatchFixture(t, func(p *playedTurn) string {
+		if p.n == 1 {
+			p.watch("a/x", "see it through")
+		}
+		return "ok"
+	})
+	f.start("a/x")
+	id := f.say("", "watch it")
+	f.ended(id, 1)
+	st := f.r.Store
+	backdate := func(kind string, by time.Duration) {
+		t.Helper()
+		if _, err := st.db.Exec(`UPDATE feed SET at=? WHERE ws='a/x' AND type=?`, time.Now().Add(-by).UTC().Format(timeFormat), kind); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// next holds the next tick in flight during look.
+	next := func(look func()) {
+		t.Helper()
+		steps := f.r.sessionLock("a/x")
+		steps.Lock()
+		defer steps.Unlock()
+		if _, err := f.r.Tick(ctx, "a/x"); err != nil {
+			t.Fatal(err)
+		}
+		look()
+		if evs, err := st.PendingEvents(ctx, "a/x"); err != nil || len(evs) != 1 || evs[0].Kind != "tick" {
+			t.Fatalf("not in flight: %+v %v", evs, err)
+		}
+	}
+
+	f.refuse("a/x", "a hiccup")
+	backdate("step.refused", 10*time.Minute)
+	f.quiet(id, 1)
+	next(func() { f.quiet(id, 1) })
+	f.cleared("a/x")
+	f.quiet(id, 1)
+
+	// Refused again, it is one stop, whatever is in flight.
+	f.refuse("a/x", "poll failed")
+	backdate("step.refused", 10*time.Minute)
+	f.refuse("a/x", "poll failed")
+	has(t, "event", f.ended(id, 2).Input, "Build · a step couldn’t run", "poll failed")
+	next(func() { f.quiet(id, 2) })
+	f.cleared("a/x")
+	f.quiet(id, 2)
+
+	// Nor does one refusal hide a next tick that can't run at all.
+	f.refuse("a/x", "a hiccup")
+	backdate("step.refused", 10*time.Minute)
+	next(func() {
+		if err := st.SetWorkstreamError(ctx, "a/x", "machine: connection refused"); err != nil {
+			t.Fatal(err)
+		}
+		f.quiet(id, 2)
+		backdate("workstream.error", retriedFor)
+		f.r.kickWakes()
+		has(t, "event", f.ended(id, 3).Input, "Build · a step couldn’t run", "connection refused")
+		f.quiet(id, 3)
+	})
+	f.cleared("a/x")
+	f.quiet(id, 3)
+}
+
+// The wait for the merge says where the final report is, and doesn't wait
+// for it.
+func TestMergeWaitReport(t *testing.T) {
+	f := newWatchFixture(t, func(p *playedTurn) string {
+		if p.n == 1 {
+			p.watch("a/x", "check it before the merge")
+		}
+		return "ok"
+	})
+	f.start("a/x")
+	id := f.say("", "watch it")
+	f.ended(id, 1)
+	wait := mergeWait(1, "gate", "deliver")
+	wait.Set["report"] = map[string]any{"status": "writing"}
+	f.do("a/x", wait)
+	has(t, "event", f.ended(id, 2).Input, "waiting for the owner's merge", "Now: Final report: still being written; no separate event follows.")
+	f.do("a/x", played{Set: map[string]any{"report": map[string]any{"status": "failed"}}})
+	f.quiet(id, 2)
+	f.do("a/x", played{To: []string{"build", "gate"}})
+	f.do("a/x", mergeWait(2, "deliver"))
+	has(t, "event", f.ended(id, 3).Input, "Now: Final report: none was written.")
+}
+
 // A fab.db whose watches were one-shot, some under a grant.
 func TestMigrateWatches(t *testing.T) {
 	db := filepath.Join(t.TempDir(), "fab.db")

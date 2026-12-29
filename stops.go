@@ -224,14 +224,25 @@ func stuckStep(ctx context.Context, q querier, w Workstream, retrying bool) (*wa
 	if err != nil {
 		return nil, err
 	}
-	var at, kind string
+	// blocked is since when what came after the last refusal couldn't run.
+	var at, kind, blocked string
 	var refused int
-	if err := q.QueryRowContext(ctx, `SELECT coalesce(min(at),''),count(*) FILTER (WHERE type='step.refused'),
-		coalesce((SELECT data->>'$.kind' FROM feed WHERE ws=?1 AND seq>?2 AND type='step.refused' ORDER BY seq DESC LIMIT 1),'')
-		FROM feed WHERE ws=?1 AND seq>?2 AND type IN ('step.refused','workstream.error')`, w.ID, since).Scan(&at, &refused, &kind); err != nil {
+	if err := q.QueryRowContext(ctx, `WITH failed AS (SELECT seq,at,type,data FROM feed WHERE ws=?1 AND seq>?2 AND type IN ('step.refused','workstream.error')),
+			last AS (SELECT seq,data->>'$.kind' AS kind FROM failed WHERE type='step.refused' ORDER BY seq DESC LIMIT 1)
+		SELECT coalesce(min(at),''),count(*) FILTER (WHERE type='step.refused'),coalesce((SELECT kind FROM last),''),
+			coalesce(min(at) FILTER (WHERE seq>(SELECT seq FROM last)),'')
+		FROM failed`, w.ID, since).Scan(&at, &refused, &kind, &blocked); err != nil {
 		return nil, err
 	}
-	if retrying && time.Since(parseT(at)) < retriedFor || !retrying && kind == "tick" && refused < 2 {
+	// The tick after a refused one may well work, however much later it
+	// comes. Only it being refused, or unable to run, says otherwise.
+	if kind == "tick" && refused == 1 {
+		if !retrying || blocked == "" {
+			return nil, nil
+		}
+		at = blocked
+	}
+	if retrying && time.Since(parseT(at)) < retriedFor {
 		return nil, nil
 	}
 	return &wakeItem{Kind: "error", Instance: since, At: at, Text: w.Error, key: fmt.Sprintf("error/%s/%d/%s", w.ID, since, cause(w.Error))}, nil
@@ -340,16 +351,21 @@ func (s *Store) recordStops(ctx context.Context, id string, items []wakeItem) er
 }
 
 // weigh marks new stops not worth a turn: a cause that has come back too
-// often since the owner last wrote here or answered for that workstream,
-// and what the chief asked the owner itself. A wait for the merge is never
-// one of them, nor is how the work ends.
+// often since the owner last stepped in, and what the chief asked the owner
+// itself. A wait for the merge is never one of them, nor is how the work
+// ends.
+//
+// The owner steps in by writing here, or by answering or steering that
+// workstream; an answer to a note reaches it as a steer. A chief's own
+// decision is marked as by "chief" (keepgoing.go) and is none of these.
 func (s *Store) weigh(ctx context.Context, tx *sql.Tx, id string, items []wakeItem) error {
 	owner, err := s.lastOwnerTurn(ctx, tx, id)
 	if err != nil {
 		return err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT k.data FROM conversation_wakes k WHERE conversation=? AND (turn IS NULL OR turn>?)
-		AND k.at>coalesce((SELECT max(answered_at) FROM questions q WHERE q.ws=k.data->>'$.workstream' AND q.answer IS NOT NULL AND q.answered_by=''),'')`, id, owner)
+		AND k.at>coalesce((SELECT max(answered_at) FROM questions q WHERE q.ws=k.data->>'$.workstream' AND q.answer IS NOT NULL AND q.answered_by=''),'')
+		AND k.at>coalesce((SELECT max(at) FROM events e WHERE e.ws=k.data->>'$.workstream' AND e.kind='steer' AND coalesce(e.body->>'$.by','')=''),'')`, id, owner)
 	if err != nil {
 		return err
 	}

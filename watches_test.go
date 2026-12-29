@@ -17,9 +17,9 @@ import (
 	"time"
 )
 
-// playedFactory does what a steer from the test says, in JSON, and keeps
-// anything else it is told in state.told. An event's refuse is the error its
-// step answers with.
+// playedFactory does what a "played" event (or a steer) from the test says,
+// in JSON, and keeps anything else it is told in state.told. An event's
+// refuse is the error its step answers with.
 type playedFactory struct{}
 
 type played struct {
@@ -65,6 +65,9 @@ func (playedFactory) Step(_ context.Context, _ string, state State, event json.R
 		hear(ev.Answer)
 	case ev.Kind == "steer" && json.Unmarshal([]byte(ev.Text), &do) != nil:
 		hear(ev.Text)
+	case ev.Kind == "played":
+		json.Unmarshal([]byte(ev.Text), &do)
+		fallthrough
 	case ev.Kind == "steer":
 		for k, v := range do.Set {
 			s[k] = v
@@ -237,12 +240,19 @@ func (f *watchFixture) settled(ws string) {
 	})
 }
 
-func (f *watchFixture) do(ws string, step played) {
+// play has ws take a step of its own: nobody steered it.
+func (f *watchFixture) play(ws string, step played) {
 	f.Helper()
 	raw, _ := json.Marshal(step)
-	if _, err := f.r.Steer(context.Background(), ws, string(raw)); err != nil {
+	if _, err := f.r.Store.AppendEvent(context.Background(), ws, map[string]any{"kind": "played", "text": string(raw)}); err != nil {
 		f.Fatal(err)
 	}
+	f.r.Kick(ws)
+}
+
+func (f *watchFixture) do(ws string, step played) {
+	f.Helper()
+	f.play(ws, step)
 	f.settled(ws)
 	if w, _, _ := f.r.Store.Workstream(context.Background(), ws); w.Error != "" {
 		f.Fatal(w.Error)
