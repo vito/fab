@@ -34,12 +34,6 @@ allow forever (fab remembers it).
 enum Approval { DENY ONCE SESSION FOREVER }
 
 """
-What a watch waits for. FINISHED: done, or abandoned. HANDOFF: fab's part is
-finished and only the owner's merge is left, or FINISHED if that comes first.
-"""
-enum Until { FINISHED HANDOFF }
-
-"""
 The owner's fab: what needs him, the scopes, workstreams, notes and prompts,
 and the actions he asks for (start, steer, notify, tick, write notes, answer).
 """
@@ -81,7 +75,7 @@ type Fab {
   The chief-of-staff tools: monitor fab, act on the owner's instructions.
   """
   agent(base: LLM!): LLM! @agent {
-    let hidden = if (proposalPath == "") { ["presentQuestion", "proposeNote", "editNoteProposal", "noteProposals", "moveNoteProposal", "withdrawNoteProposal", "proposeNoteMove", "proposeNoteDeletion", "proposeSteer", "steerProposals", "withdrawSteerProposal", "watch", "watches", "cancelWatch"] } else { [] }
+    let hidden = if (proposalPath == "") { ["presentQuestion", "proposeNote", "editNoteProposal", "noteProposals", "moveNoteProposal", "withdrawNoteProposal", "proposeNoteMove", "proposeNoteDeletion", "proposeSteer", "steerProposals", "withdrawSteerProposal", "watch", "watches", "unwatch"] } else { [] }
     let chief = base.withTools(currentNode, except: hidden)
     # Conversations have no checkout, so no workspace modules: give them the
     # browser's page reader alone. The CLI chief's checkout already has the
@@ -762,17 +756,19 @@ type Fab {
   }
 
   # ── Coming back later: allowed without asking. A watch does nothing but
-  # start a turn here.
+  # start turns here.
 
   """
-  Come back to this conversation once, when a workstream finishes. Use it on
-  your own initiative when there's a useful reason to return, not for
-  everything you mention or start. You needn't wait or poll: end your turn,
-  and fab wakes you with the outcome. FINISHED is done or abandoned;
-  a failure awaiting Retry, a question or a review repair isn't. HANDOFF is
-  earlier, when only the owner's merge is left ("check this before I merge").
-  If it has already happened you get the outcome now, and no watch. A later
-  cycle needs a new watch. It grants no permission to act.
+  Follow a workstream from this conversation until it ends. Use it on your
+  own initiative when there's a useful reason to return, not for everything
+  you mention or start. You needn't wait or poll: end your turn, and fab
+  wakes you each time it can't advance on its own, with the phase it stopped
+  in and why: a question, a review at its repair limit or without a verdict,
+  a failure, or only the owner's merge being left. The watch lasts through
+  all of those, until the work is done or abandoned or you unwatch it, so
+  don't ask again. If it is stopped now you are told here, and not woken for
+  that. If it has ended you get the outcome and no watch. Watching it again
+  only updates the reason. It grants no permission to act.
   """
   watch(
     """
@@ -781,25 +777,22 @@ type Fab {
     workstream: String!,
     """
     Why return, and what to check then. The owner reads it beside the watch,
-    and you get it back with the outcome. 500 characters max.
+    and you get it back each time. 500 characters max.
     """
     reason: String!,
-    until: Until! = Until.FINISHED,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     if (conversationId == "") { raise "Only available in Conversations." }
-    let r = decode(post(watchesPath, JSON.encode({{turn: turnNumber, workstream: clean(workstream), until: toString(until).toLower, reason: reason}})))
+    let r = decode(post(watchesPath, JSON.encode({{turn: turnNumber, workstream: clean(workstream), reason: reason}})))
     let w = obj(r, "watch")
-    if (w == null) { return `Already met, so nothing is watched. ${clean(workstream)}:` + "\n" + str(r, "outcome") }
+    if (w == null) { return `Already ended, so there is nothing to watch. ${clean(workstream)}:` + "\n" + str(r, "outcome") }
     # discussion.go recognises this receipt.
-    let receipt = `watching ${str(w, "workstream")} (watch ${num(w, "id")}, until ${untilText(str(w, "until"))})`
-    let open = objs(r, "open").map { q =>
-      if (str(q, "kind") == "error") { "- a step can't run: " + str(q, "text") } else { `- ${str(q, "kind")} ${str(q, "id")}: ${str(q, "text")}` }
-    }
-    if (open.isEmpty) { receipt } else { receipt + "\nIt is held up now:\n" + open.join("\n") }
+    let receipt = `watching ${str(w, "workstream")} (watch ${num(w, "id")}) until it is done or abandoned. In ${str(w, "phase")} now.`
+    let stopped = str(r, "now")
+    if (stopped == "") { receipt } else { receipt + " It has already stopped, so you won't be woken for this:\n" + stopped }
   }
 
   """
-  This conversation's watches, oldest first: those still waiting, and what
+  This conversation's watches, oldest first: those still active, and what
   became of the others.
   """
   watches: String! @cache(policy: FunctionCachePolicy.NEVER) {
@@ -807,20 +800,25 @@ type Fab {
     let list = objs(decode(get(watchesPath)), "watches")
     if (list.isEmpty) { return "No watches in this conversation." }
     list.map { w =>
-      let ended = str(w, "ended")
-      let state = if (ended == "") { `waiting · now in ${str(w, "phase")}` } else if (num(w, "delivered") > 0) { `met, told in turn ${num(w, "delivered")}` } else { ended }
-      `watch ${num(w, "id")} · ${str(w, "workstream")} · until ${untilText(str(w, "until"))} · ${state} · ${str(w, "reason")}`
+      let state = case (str(w, "ended")) {
+        "" => `watching · in ${str(w, "phase")} now`
+        "met" => "it ended"
+        "deleted" => "the workstream was deleted"
+        else => str(w, "ended")
+      }
+      let back = objs(w, "returns").map { r => `turn ${num(r, "turn")} (${[str(r, "phase"), str(r, "label")].filter { s => s != "" }.join(", ")})` }
+      `${str(w, "workstream")} · ${state} · ${str(w, "reason")}` + (if (back.isEmpty) { "" } else { " · brought you back: " + back.join("; ") })
     }.join("\n")
   }
 
   """
-  Cancel a watch of this conversation that no longer has a purpose. The
-  workstream goes on. The owner can cancel one too.
+  Stop watching a workstream this conversation no longer has a reason to
+  follow. The workstream goes on. The owner can cancel a watch too.
   """
-  cancelWatch(id: Int!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+  unwatch(workstream: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
     if (conversationId == "") { raise "Only available in Conversations." }
-    post(watchesPath + `/${id}/cancel`, "{}")
-    `cancelled watch ${id}`
+    post("/v1/conversations/" + esc(conversationId) + "/unwatch", JSON.encode({{workstream: clean(workstream)}}))
+    `stopped watching ${clean(workstream)}`
   }
 
   # ── Acting: only when the owner asked, in this conversation, or on the
@@ -981,7 +979,7 @@ type Fab {
     }})
     let ws = postFor("/v1/workstreams", body, "workstream", ownDecision)
     `started ${str(ws, "id")}: ${str(ws, "title")} · ${str(ws, "repo")}@${str(ws, "base")} · ${str(ws, "phase")} · stages: ${strs(ws, "stages").join(" → ")}`
-      + (if (ownDecision == null) { "" } else { "\nNot watched: call watch if you need its outcome." })
+      + (if (ownDecision == null) { "" } else { "\nNot watched: call watch if this conversation needs to follow it." })
   }
 
   """
@@ -1422,10 +1420,6 @@ type Fab {
     let res = post(path, body, ownDecision)
     obj(decode(res), key)!
   }
-}
-
-let untilText(until: String!): String! {
-  if (until == "handoff") { "only the owner's merge is left, or it finishes" } else { "it finishes" }
 }
 
 # Whose words a search hit or excerpt line is.
