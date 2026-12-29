@@ -107,7 +107,7 @@ const fakeInstanceHeader = "X-Fake-Instance"
 
 // fakeClosedError is the whole error of a query to a closed session, as
 // `dagger session` words it.
-const fakeClosedError = `engine closed session "x7k2": it closed this client's session attachables connection; the session and its agents are gone`
+const fakeClosedError = `engine closed session "x7k2": it closed this client's session attachables connection, which it does when the client fails its health checks (for example, when the client process or its machine stalls) or when the engine shuts down; the longest this client went without a health check was 2m54s; the session and its state (services, secrets, cached results) are gone, so start a new session`
 
 type fakeCall struct {
 	Session string
