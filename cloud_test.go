@@ -18,6 +18,22 @@ func TestCloudLinks(t *testing.T) {
 	if got := (CloudLinks{}).Trace("0123456789abcdef0123456789abcdef", ""); got != "" {
 		t.Errorf("a link without an org: %q", got)
 	}
+	const id = "0123456789abcdef0123456789abcdef"
+	at := CloudLinks{Org: "an org", URL: "https://cloud.example/base/"}
+	for _, x := range []struct {
+		links               CloudLinks
+		trace, handle, want string
+	}{
+		{c, id, "MIGURQQC", "https://dagger.cloud/acme/traces/" + id + "?agent=MIGURQQC"},
+		{at, id, "a/b&c=(d)#e", "https://cloud.example/base/an%20org/traces/" + id + "?agent=a%2Fb%26c%3D%28d%29%23e"},
+		{at, id, "", "https://cloud.example/base/an%20org/traces/" + id},
+		{at, "", "MIGURQQC", ""},
+		{CloudLinks{URL: "https://dagger.cloud"}, id, "MIGURQQC", ""},
+	} {
+		if got := x.links.Agent(x.trace, x.handle); got != x.want {
+			t.Errorf("agent link %q; want %q", got, x.want)
+		}
+	}
 	base, org, trace, ok := parseTraceURL("https://dagger.cloud/dagger/traces/62f2119abf8095929bb2a8e8fe903aef")
 	if !ok || base != "https://dagger.cloud" || org != "dagger" || trace != "62f2119abf8095929bb2a8e8fe903aef" {
 		t.Errorf("parsed %q %q %q %v", base, org, trace, ok)

@@ -82,7 +82,10 @@ let runRule(source: Workspace!, name: String!): Void {
     "gate-incomplete" => print(checkFactoryGateIncomplete(f))
     # Failures in every phase become a question; retry and abandon.
     "failures" => print(checkFactoryFailures(f))
-    "footer" => print(checkPublicFindings(f))
+    "footer" => {
+      print(checkPublicFindings(f))
+      print(checkFooterLinks(f))
+    }
     "handoff" => {
       checkHandoff(f)
       checkSettlement(source, f)

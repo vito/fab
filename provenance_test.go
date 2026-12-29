@@ -182,7 +182,7 @@ func TestProvenance(t *testing.T) {
 	}
 	for _, a := range pa {
 		a := a.(map[string]any)
-		if a["handle"] == "" || a["role"] == "" || a["url"] != "https://dagger.cloud/acme/traces/"+a["traceId"].(string) {
+		if a["handle"] == "" || a["role"] == "" || a["url"] != "https://dagger.cloud/acme/traces/"+a["traceId"].(string)+"?agent="+a["handle"].(string) {
 			t.Errorf("agent %v", a)
 		}
 		if _, ok := a["spanId"]; ok {
@@ -369,5 +369,62 @@ func TestStepResultAgents(t *testing.T) {
 	}
 	if roles["F1"] != "gate r2/finder-general" || roles["X1"] != "other helper" {
 		t.Errorf("provenance agents %v", roles)
+	}
+}
+
+// Agents sharing a trace each link to their own transcript in it, with no
+// span known, and still do once a later session has reported them again.
+func TestAgentLinks(t *testing.T) {
+	r, ctx := provenanceRunner(t, newFakeGQL(t, DemoFactory{}))
+	w, ev, err := r.Store.CreateWorkstream(ctx, Workstream{ID: "x", Title: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const first, second = "11111111111111111111111111111111", "22222222222222222222222222222222"
+	res := StepResult{State: State(`{"workstream":{"id":"x","phase":"gate"},"round":{"build":1,"gate":1}}`), Agents: []StepAgent{
+		{Handle: "BUILDER", Role: "builder"},
+		{Handle: "GENERAL", Name: "general", Role: "gate"},
+		{Handle: "BEHAVIOR", Name: "behavior", Role: "gate"},
+	}}
+	t0 := time.Now().Add(-time.Hour)
+	for i, trace := range []string{first, second} {
+		if err := r.Store.NoteSession(ctx, w.ID, HolderInfo{PID: i + 1, TraceID: trace, Started: t0.Add(time.Duration(i) * time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+		if i > 0 {
+			if ev, err = r.Store.AppendEvent(ctx, w.ID, map[string]any{"kind": "tick"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := r.Store.ApplyStep(WithTrace(ctx, trace, ""), ev, nil, res, nil); err != nil {
+			t.Fatal(err)
+		}
+		p, err := r.Provenance(ctx, w.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(p.Traces) != i+1 || p.Traces[i].URL != "https://dagger.cloud/acme/traces/"+trace {
+			t.Errorf("traces %+v; want %s last, trace-only", p.Traces, trace)
+		}
+		if len(p.Agents) != 3 {
+			t.Fatalf("agents %+v; want 3", p.Agents)
+		}
+		for _, a := range p.Agents {
+			if a.SpanID != "" || a.URL != "https://dagger.cloud/acme/traces/"+first+"?agent="+a.Handle {
+				t.Errorf("after session %d: %+v", i+1, a)
+			}
+		}
+	}
+
+	// Without a Cloud org nothing links.
+	r.Cloud = &CloudConfig{ConfigHome: t.TempDir(), Getenv: func(string) string { return "" }}
+	p, err := r.Provenance(ctx, w.ID)
+	if err != nil || p.Cloud != nil || len(p.Agents) != 3 {
+		t.Fatalf("no org: %+v, %v", p, err)
+	}
+	for _, a := range p.Agents {
+		if a.URL != "" {
+			t.Errorf("no org, but %+v", a)
+		}
 	}
 }

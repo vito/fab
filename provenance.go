@@ -32,8 +32,8 @@ type ProvenanceTrace struct {
 
 // ProvenanceAgent is an agent and where it lives. Role is builder, gate,
 // deliver, report or other; a gate sub-agent's name is r<N>/<name>. SpanID
-// (its loop span) is left out while the engine can't say it; URL is then
-// its trace's link.
+// (its loop span) is left out while the engine can't say it. URL is its
+// transcript's link (CloudLinks.Agent), which needs no span.
 type ProvenanceAgent struct {
 	Handle  string `json:"handle"`
 	Name    string `json:"name"`
@@ -80,7 +80,7 @@ func (r *Runner) Provenance(ctx context.Context, ws string) (Provenance, error) 
 		if name == "" {
 			name = a.Role
 		}
-		p.Agents = append(p.Agents, ProvenanceAgent{Handle: a.Handle, Name: name, Role: role, TraceID: a.TraceID, SpanID: a.SpanID, URL: links.Trace(a.TraceID, a.SpanID)})
+		p.Agents = append(p.Agents, ProvenanceAgent{Handle: a.Handle, Name: name, Role: role, TraceID: a.TraceID, SpanID: a.SpanID, URL: links.Agent(a.TraceID, a.Handle)})
 	}
 	return p, nil
 }
