@@ -7,20 +7,22 @@ permanent effects, available cleanup choices and confirmation requirements.
 import Api
 import Html exposing (Html, a, div, h2, span, text)
 import Html.Attributes exposing (attribute, class, href, rel, target)
-import Html.Events exposing (onClick, stopPropagationOn)
+import Html.Events exposing (on, onClick)
 import Icon exposing (Icon)
 import Json.Decode as D
 import Ui exposing (Tone(..))
 
 
-modal : Icon -> String -> String -> msg -> msg -> List (Html msg) -> Html msg
-modal icon title root close ignore body =
-    div [ class "modal-backdrop", onClick close ]
+{-| boot.js turns a click on the backdrop into cancel.
+-}
+modal : Icon -> String -> String -> msg -> List (Html msg) -> Html msg
+modal icon title root close body =
+    Html.node "modal-backdrop"
+        [ class "modal-backdrop", on "cancel" (D.succeed close) ]
         [ div
             [ class "modal"
             , attribute "role" "dialog"
             , attribute "aria-label" (String.toLower title ++ " " ++ root)
-            , stopPropagationOn "click" (D.succeed ( ignore, True ))
             ]
             [ div [ class "modal-head" ]
                 [ span [ class "modal-icon tone-red" ] [ Ui.icon icon ]

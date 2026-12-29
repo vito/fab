@@ -1,7 +1,7 @@
 // The image viewer over a question's screenshots, and images as evidence.
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
-import { test } from '../fixtures.mjs';
+import { doubleClick, test } from '../fixtures.mjs';
 import { notesPage } from '../notes.mjs';
 
 test('previews by keyboard, mouse and touch, back to the answer beneath', async ({ browser, fab: url }) => {
@@ -200,6 +200,8 @@ test('previews by keyboard, mouse and touch, back to the answer beneath', async 
   });
   const beforeDismiss = mutations.length;
   const touchBackdrop = () => cdp.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [spot]});
+  // Dismissing guards the spot against a second click for 600ms (repeat-click.js).
+  const unguarded = () => page.waitForTimeout(650);
   for (const reducedMotion of ['reduce', 'no-preference']) {
     await page.emulateMedia({ reducedMotion });
     await thumb.click();
@@ -219,9 +221,19 @@ test('previews by keyboard, mouse and touch, back to the answer beneath', async 
     if (reducedMotion === 'no-preference') await touch('touchEnd');
     assert.equal((await read('gallery/layout')).note.kind, 'QUESTION');
     assert.deepEqual(mutations.slice(beforeDismiss), [], 'backdrop tap must not submit an answer');
+    await unguarded();
   }
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await cdp.detach();
+  // Closed before the second click, which then lands on the answer itself.
+  for (const touch of [false, true]) {
+    await thumb.click();
+    await image.waitFor();
+    await doubleClick(page, spot, () => viewer.waitFor({state: 'detached'}), { touch });
+    assert.equal((await read('gallery/layout')).note.kind, 'QUESTION');
+    assert.deepEqual(mutations.slice(beforeDismiss), [], 'a double-click must not submit an answer');
+    await unguarded();
+  }
   await Promise.all([
     page.waitForResponse(r => r.url().endsWith('/answer') && r.ok()),
     lastLayout.click(),
@@ -230,6 +242,23 @@ test('previews by keyboard, mouse and touch, back to the answer beneath', async 
   await page.locator('.history .private-thumb').first().waitFor();
   await expect(page.locator('.history .private-thumb')).toHaveCount(32);
   assert.deepEqual(errors, []);
+});
+
+test('double-clicking the viewer closed keeps the reader beneath', async ({ browser, fab: url }) => {
+  const { page, uploads, viewer, image, reader, visit, note } = await gallery(browser, url);
+  await note({ id: 'gallery', kind: 'TASK', text: 'Review screenshots', uploads: uploads.slice(0, 1) });
+  await visit('/memory?note=gallery');
+  for (const place of ['backdrop', 'Close']) {
+    await reader.locator('.private-thumb').click();
+    await image.waitFor();
+    const close = await viewer.getByRole('button', { name: 'Close' }).boundingBox();
+    const spot = place === 'Close' ? { x: close.x + close.width / 2, y: close.y + close.height / 2 } : { x: 60, y: 940 };
+    await doubleClick(page, spot, () => viewer.waitFor({state: 'detached'}));
+    await expect(reader).toBeVisible();
+  }
+  // Not a double-click: the reader's own backdrop still closes it.
+  await page.mouse.click(60, 300);
+  await reader.waitFor({state: 'detached'});
 });
 
 test('an image stays evidence after its note is revised and moved', async ({ browser, fab: url }) => {

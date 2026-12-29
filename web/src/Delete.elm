@@ -56,7 +56,6 @@ type Event
     | Deleted (Result Api.Error Api.DeleteResult)
     | Close
     | Finish
-    | Ignore
 
 
 type Out
@@ -189,7 +188,7 @@ view (Model generation dialog) =
 
 modal : Dialog -> Html Event
 modal model =
-    Cleanup.modal Icon.trash2 ("Delete " ++ model.kind) model.root Close Ignore (body model)
+    Cleanup.modal Icon.trash2 ("Delete " ++ model.kind) model.root Close (body model)
 
 
 body : Dialog -> List (Html Event)
