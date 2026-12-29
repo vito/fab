@@ -47,7 +47,12 @@ type Callback {
   """
   request(fab: Service!, path: String!, body: File = null, replay: Boolean! = false,
     chief: Boolean! = false, persistent: Boolean! = false, binary: Boolean! = false, gateRead: Boolean! = false,
-    writer: String! = ""): File! @cache(policy: FunctionCachePolicy.NEVER) {
+    writer: String! = "",
+    """
+    A conversation's chief: "<conversation>/<turn>", and why it decided this
+    write itself, percent-escaped, or "" if the owner asked.
+    """
+    turn: String! = "", decision: String! = ""): File! @cache(policy: FunctionCachePolicy.NEVER) {
     let endpoints = fab.endpoints
     if (endpoints.length != 1) { raise "Expected a single fab service endpoint" }
     let name = endpoints[0]!
@@ -65,6 +70,8 @@ type Callback {
     let args = ["sh", "/callback", mode, `http://fab:${port}${path}`]
     if (chief) { args += ["-H", "X-Fab-Client: chief"] }
     if (persistent) { args += ["-H", "X-Fab-Persistent: 1"] }
+    if (turn != "") { args += ["-H", "X-Fab-Turn: " + turn] }
+    if (decision != "") { args += ["-H", "X-Fab-Decision: " + decision] }
     if (body != null) {
       if (writer != "") {
         # Keep the grant out of the command line and the request body.
