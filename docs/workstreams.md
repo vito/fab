@@ -40,15 +40,20 @@ conversation with the outcome, whether or not the page is open. A failure, an
 open question or a repair round doesn't count as finished. Cancel a watch on
 its card or under **Watching** in the header. Archiving doesn't cancel it.
 
+Fab only wakes an idle conversation. If its last turn failed or was
+interrupted, events wait until you Retry or write and that turn finishes.
+That holds with Keep going on too: Fab never repeats a failed turn itself.
+
 A watch gives no permission to act: the chief reports and recommends. To
 delegate, switch on **Keep going** in the conversation's header. Its chief can
 then make decisions, answer questions, and start, steer or notify work across
 Fab without asking you first. It also wakes for new questions and failures in
 what it watches. Give the goal and any limits in chat, such as “stop if either
-blocks”. Merging, permission prompts, secrets, abandoning work and passing a
-BLOCK stay yours. What it decides is recorded as the chief's, with its reason,
-in the conversation's header and the workstream's Activity. Switching off
-stops further decisions at once. Watches and work already started carry on.
+blocks”. Merging, permission prompts, secrets, abandoning work and accepting a
+final BLOCK (**Mark ready anyway** or **Finish with findings**) stay yours.
+What it decides is recorded as the chief's, with its reason, in the
+conversation's header and the workstream's Activity. Switching off stops
+further decisions at once. Watches and work already started carry on.
 
 **From a terminal:** with Fab serving locally, run `dagger --env chief agent`
 from the Fab checkout. Try “What needs me under atlas?” or “Show me the

@@ -217,7 +217,9 @@ identity, e.g. `GET /findings?ref=atlas%2Fexport%401%3A2` for
   409 means it had already ended or its event was delivered. The active chief
   registers them with `{turn,workstream,until,reason}` (`until` is `finished`
   or `handoff`): 201 with the `watch`, or 200 with the `outcome` and no watch
-  if it is already met.
+  if it is already met. An event starts a turn only when the latest is
+  `idle`. After a `failed` or `interrupted` one it waits for a retry or a
+  message to finish well.
 - A message with an `event` is from Fab, not the owner. In summaries,
   `automatic` means Fab started the latest turn, and `watching` counts active
   watches.
