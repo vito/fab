@@ -842,6 +842,9 @@ type StepRecord struct {
 	At       time.Time       `json:"at"`
 }
 
+// stepFailed starts the recorded reason of a step whose factory call failed.
+const stepFailed = "step failed: "
+
 // FailStep records that ev's step failed or was refused: the event is
 // consumed and the workstream's state is unchanged.
 func (s *Store) FailStep(ctx context.Context, ev Event, raw []byte, reason string) error {
@@ -1292,6 +1295,52 @@ func (s *Store) agentSettled(ctx context.Context, handle, state, errMsg, attempt
 		}
 	}
 	return ev, waiting, tx.Commit()
+}
+
+// requeueSettlements queues again each settlement a running gate still waits
+// for because a closed session refused it, as fab did before it replaced such
+// sessions. It repeats the event as first recorded: the agent's row may have
+// changed since. Any other refusal stands.
+func (s *Store) requeueSettlements(ctx context.Context, ws string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT e.body, s.error FROM workstreams w
+		JOIN json_each(w.state, '$.gateWork.agents') seat
+		JOIN events e ON e.seq = (SELECT max(seq) FROM events WHERE ws = w.id AND kind = 'agent-settled'
+			AND json_extract(body, '$.handle') = json_extract(seat.value, '$.handle'))
+		JOIN steps s ON s.event_seq = e.seq
+		WHERE w.id = ? AND json_extract(seat.value, '$.waiting') ORDER BY e.seq`, ws)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var again []map[string]any
+	for rows.Next() {
+		var raw, refusal string
+		if err := rows.Scan(&raw, &refusal); err != nil {
+			return err
+		}
+		if !strings.HasPrefix(refusal, stepFailed+closedSession) {
+			continue
+		}
+		var body map[string]any
+		if err := json.Unmarshal([]byte(raw), &body); err != nil {
+			return err
+		}
+		again = append(again, body)
+	}
+	if err := rows.Err(); err != nil || len(again) == 0 {
+		return err
+	}
+	for _, body := range again {
+		if _, err := appendEvent(ctx, tx, ws, body); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 const qCols = `n, ws, key, kind, text, options, recommended, design, answer, asked_at, answered_at, closed_at, answered_by`

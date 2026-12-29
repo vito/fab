@@ -64,6 +64,15 @@ type fakeGQL struct {
 	// lost are handles whose session ended: looking them up is an error.
 	lost map[string]bool
 
+	// closed are held sessions (their children's fakeInstanceHeader) the
+	// engine has closed; seen are all that have asked anything.
+	seen, closed map[string]bool
+	// dieAfter, if it says so of a step's event, closes the session once the
+	// step has run, before it answers.
+	dieAfter func(event string) bool
+	// hangVersion never answers { version }.
+	hangVersion bool
+
 	// promptQueues serves the engine's prompt queue (fake_prompts_test.go)
 	// to sessions that opted in (all of them, if allOptedIn).
 	promptQueues bool
@@ -82,6 +91,24 @@ func (e *fakeGQL) lose(handle string) {
 	e.lost[handle] = true
 }
 
+// crash closes every held session there is, as an engine crash does: their
+// processes live on, and answer everything with why.
+func (e *fakeGQL) crash() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for i := range e.seen {
+		e.closed[i] = true
+	}
+}
+
+// fakeInstanceHeader tells a held session from its predecessor of the same
+// name (fakeSessionMain sends it).
+const fakeInstanceHeader = "X-Fake-Instance"
+
+// fakeClosedError is the whole error of a query to a closed session, as
+// `dagger session` words it.
+const fakeClosedError = `engine closed session "x7k2": it closed this client's session attachables connection; the session and its agents are gone`
+
 type fakeCall struct {
 	Session string
 	Query   string
@@ -89,7 +116,7 @@ type fakeCall struct {
 }
 
 func newFakeGQL(t *testing.T, f Factory) *fakeGQL {
-	e := &fakeGQL{t: t, factory: f, agents: map[string]string{}, open: map[string]bool{}}
+	e := &fakeGQL{t: t, factory: f, agents: map[string]string{}, open: map[string]bool{}, seen: map[string]bool{}, closed: map[string]bool{}}
 	e.srv = httptest.NewServer(http.HandlerFunc(e.serve))
 	t.Cleanup(e.srv.Close)
 	return e
@@ -199,6 +226,22 @@ var (
 )
 
 func (e *fakeGQL) serve(w http.ResponseWriter, r *http.Request) {
+	instance := r.Header.Get(fakeInstanceHeader)
+	e.mu.Lock()
+	if instance != "" {
+		e.seen[instance] = true
+	}
+	closed := e.closed[instance]
+	e.mu.Unlock()
+	if closed {
+		if !strings.HasSuffix(r.URL.Path, "/query") {
+			http.Error(w, fakeClosedError, http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"data": nil, "errors": []map[string]any{{"message": fakeClosedError}}})
+		return
+	}
 	if m := promptsPath.FindStringSubmatch(r.URL.Path); m != nil {
 		if user, _, _ := r.BasicAuth(); user != "tok-"+m[1] {
 			http.Error(w, "bad token", http.StatusUnauthorized)
@@ -227,9 +270,21 @@ func (e *fakeGQL) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	e.mu.Lock()
 	e.calls = append(e.calls, fakeCall{Session: session, Query: req.Query, Vars: req.Variables})
+	hang := e.hangVersion && strings.Contains(req.Query, "{ version }")
+	dieAfter := e.dieAfter
 	e.mu.Unlock()
+	if hang {
+		<-r.Context().Done()
+		return
+	}
 
 	data, err := e.answer(r.Context(), session, req.Query, req.Variables)
+	if event, ok := req.Variables["event"].(string); ok && dieAfter != nil && dieAfter(event) {
+		e.mu.Lock()
+		e.closed[instance] = true
+		e.mu.Unlock()
+		panic(http.ErrAbortHandler)
+	}
 	if err == nil && strings.Contains(req.Query, "reseed(") && e.onReseed != nil {
 		e.onReseed()
 	}

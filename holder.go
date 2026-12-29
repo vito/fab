@@ -582,6 +582,9 @@ type Holder struct {
 	// StopTimeout bounds how long a released holder may take to exit before
 	// it is killed. Default 20s.
 	StopTimeout time.Duration
+	// ProbeTimeout bounds how long adopting a holder waits for its session
+	// to answer. Default 10s.
+	ProbeTimeout time.Duration
 
 	mu    sync.Mutex
 	held  map[string]*holderProc
@@ -748,10 +751,11 @@ func (h *Holder) spawn(ctx context.Context, name string) (*holderProc, error) {
 }
 
 // adopt takes over name's holder from an earlier fab, if its json names a
-// live holder whose session answers. A holder that is gone has its json
-// removed; one that is alive but whose session doesn't answer is stopped,
-// as is one still starting its session (its fab died before it was used,
-// so no agent can be in it). If ctx ends first, it leaves the holder be.
+// live holder. A holder that is gone has its json removed; one that is
+// alive but whose session is closed or can't be reached is stopped, as is
+// one still starting its session (its fab died before it was used, so no
+// agent can be in it). One merely slow to answer may hold live agents: it is
+// adopted. If ctx ends first, it leaves the holder be.
 func (h *Holder) adopt(ctx context.Context, name string) *holderProc {
 	if ctx.Err() != nil {
 		return nil
@@ -775,15 +779,22 @@ func (h *Holder) adopt(ctx context.Context, name string) *holderProc {
 		h.stop(p)
 		return nil
 	}
-	qctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	timeout := h.ProbeTimeout
+	if timeout == 0 {
+		timeout = 10 * time.Second
+	}
+	qctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	// Any answer will do: an error from the engine is an answer too.
+	// Any other answer will do: an error from the engine is an answer too.
 	var gqlErr GraphQLErrors
-	if err := p.client.Query(qctx, `{ version }`, nil, nil); err != nil && !errors.As(err, &gqlErr) {
-		if ctx.Err() != nil {
-			return nil // shutting down: not the holder's fault
-		}
-		log.Printf("session %s: holder pid %d is alive but its session doesn't answer (%v); stopping it", name, info.PID, err)
+	err = p.client.Query(qctx, `{ version }`, nil, nil)
+	switch {
+	case ctx.Err() != nil:
+		return nil // shutting down: not the holder's fault
+	case errors.Is(err, context.DeadlineExceeded):
+		log.Printf("session %s: holder pid %d's session hasn't answered in %s; keeping it", name, info.PID, timeout)
+	case sessionClosed(err) || err != nil && !errors.As(err, &gqlErr):
+		log.Printf("session %s: holder pid %d is alive but its session is gone (%v); stopping it", name, info.PID, err)
 		h.stop(p)
 		return nil
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,6 +26,22 @@ func (es GraphQLErrors) Error() string {
 		msgs[i] = e.Message
 	}
 	return strings.Join(msgs, "; ")
+}
+
+// closedSession starts the message `dagger session` answers every query
+// with once the engine has retired its session (sessionLostError in
+// dagger/dagger's engine/client). The process lives on, and nothing but the
+// text tells this from an error of the query's: it is matched only here and
+// where the ledger recorded it (requeueSettlements).
+const closedSession = `engine closed session "`
+
+// sessionClosed reports whether err is a session saying that it is over for
+// good. Such a query never reached the engine. A timeout, a lost connection
+// or an error raised while running the query (it has a path) says no such
+// thing.
+func sessionClosed(err error) bool {
+	var es GraphQLErrors
+	return errors.As(err, &es) && len(es) == 1 && len(es[0].Path) == 0 && strings.HasPrefix(es[0].Message, closedSession)
 }
 
 // Query posts a GraphQL query to the session's /query endpoint and decodes

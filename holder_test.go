@@ -76,8 +76,15 @@ func fakeSessionMain(target string, args []string) int {
 	if err != nil {
 		return 1
 	}
+	// Like a real one, each session has a token of its own.
+	instance := fmt.Sprintf("%s-%d", name, os.Getpid())
+	token := "tok-" + instance
 	go http.Serve(ln, &httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
 		pr.SetURL(u)
+		if user, _, _ := pr.In.BasicAuth(); user == token {
+			pr.Out.SetBasicAuth("tok-"+name, "")
+		}
+		pr.Out.Header.Set(fakeInstanceHeader, instance)
 		if p := pr.In.URL.Path; strings.HasPrefix(p, "/v1/prompts") {
 			pr.Out.URL.Path = "/s/" + name + p
 			if queued {
@@ -87,7 +94,7 @@ func fakeSessionMain(target string, args []string) int {
 		}
 		pr.Out.URL.Path = "/s/" + name + "/query"
 	}})
-	json.NewEncoder(os.Stdout).Encode(SessionParams{Port: ln.Addr().(*net.TCPAddr).Port, SessionToken: "tok-" + name})
+	json.NewEncoder(os.Stdout).Encode(SessionParams{Port: ln.Addr().(*net.TCPAddr).Port, SessionToken: token})
 	io.Copy(io.Discard, os.Stdin)
 	return 0
 }

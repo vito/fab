@@ -384,8 +384,16 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 		log.Printf("%s: %s event: ending its housekeeping session for a session of its own", ev.WS, ev.Kind)
 		r.release(ctx, ev.WS)
 	}
+	if ev.Kind == "tick" {
+		if err := r.Store.requeueSettlements(ctx, ev.WS); err != nil {
+			return err
+		}
+	}
 	m, err := r.Factory.Machine(ctx, ev.WS)
 	if err != nil {
+		if sessionClosed(err) {
+			r.retireClosed(ctx, ev.WS)
+		}
 		return fmt.Errorf("machine: %w", err)
 	}
 	// Old holders can still execute their queued mutations. Fence them before
@@ -443,6 +451,11 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 		// question for this event instead of redispatching its effects.
 		raw, err = r.uncertainStep(ctx, ev, State(cur))
 		if err != nil {
+			// The session that lost the result can't take the question
+			// either, if it is closed: ask in the next one.
+			if sessionClosed(err) {
+				r.retireClosed(ctx, ev.WS)
+			}
 			return err // keep the dispatch pinned until the question commits
 		}
 	}
@@ -453,8 +466,16 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	if err != nil {
 		var gqlErr GraphQLErrors
 		if errors.As(err, &gqlErr) {
+			if sessionClosed(err) && r.retireClosed(ctx, ev.WS) {
+				// Keep what a new session can take: a pure fold, or a pinned
+				// dispatch, which becomes a question there. An earlier
+				// attempt at anything else may have had effects.
+				if stepCtx.Value(dispatchKey{}) != nil || pureStep(ev.Kind, State(cur)) {
+					return err
+				}
+			}
 			// The module ran and failed: retrying the same input won't help.
-			return r.refuse(ctx, ev, nil, "step failed: "+err.Error())
+			return r.refuse(ctx, ev, nil, stepFailed+err.Error())
 		}
 		return err
 	}

@@ -115,6 +115,18 @@ func (r *Runner) uncertainStep(ctx context.Context, ev Event, state State) (json
 	return r.Factory.Step(ctx, ev.WS, state, body)
 }
 
+// pureStep reports whether stepping an event of kind is a pure fold over
+// state: a change of route, or a settlement or idle tick of a running gate.
+// With no effect to be unsure of, it can run again until ApplyStep wins.
+func pureStep(kind string, state State) bool {
+	var s struct{ GateWork *struct{ Again bool } }
+	if kind == "stages" {
+		return true
+	}
+	return json.Unmarshal(state, &s) == nil && s.GateWork != nil &&
+		(kind == "agent-settled" || kind == "tick" && !s.GateWork.Again)
+}
+
 func (r *Runner) startStep(ctx context.Context, ev *Event, state State, body json.RawMessage) (context.Context, json.RawMessage, error) {
 	if ev.Kind == "stages" {
 		// A pure change of route, repeated safely after a restart. Never
@@ -146,19 +158,13 @@ func (r *Runner) startStep(ctx context.Context, ev *Event, state State, body jso
 	if !held {
 		return ctx, nil, errors.New("no session for dispatch")
 	}
-	var gate struct {
-		GateWork *struct {
-			Run   string
-			Again bool
-		}
-	}
+	var gate struct{ GateWork *struct{ Run string } }
 	if err := json.Unmarshal(state, &gate); err != nil {
 		return ctx, nil, err
 	}
-	// Settlements and idle ticks are pure folds over the checkpoint. No
-	// ambiguous effect, so don't involve the holder or mark these as
-	// legacy interrupted steps. Recompute on restart until ApplyStep wins.
-	if g := gate.GateWork; g != nil && (ev.Kind == "agent-settled" || ev.Kind == "tick" && !g.Again) {
+	// Don't involve the holder or mark these as legacy interrupted steps.
+	// Recompute on restart.
+	if pureStep(ev.Kind, state) {
 		return ctx, body, nil
 	}
 	if info.DispatchPort == 0 {
