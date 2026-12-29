@@ -1100,6 +1100,25 @@ let checkFactoryGateIncomplete(f: Dagger.Factory!): String! {
   assert { parsed(empty).state.round.gate == 1 and parsed(empty).state.lastGate == null and phaseOf(nextState(empty)) == "failed" }
   let afterEmpty = nextState(stepOf(f, nextState(empty), answerEv("Q-2", "Retry"), none))
   assert { f.gateScope(afterEmpty).contains(`"carryFrom":"empty"`) }
+  # An engine crash loses both finders. Their settlements reach a new session,
+  # where neither exists: the review fails with a Retry, which starts new ones
+  # on the same head, with no builder.
+  let running = nextState(stepOf(f, initial, ev("tick"), `{"progress":{"run":"crash","base":"b0","scope":${f.gateScope(initial)},"decisions":"","briefing":"","environments":{},"agents":[{"name":"a","handle":"a","waiting":true},{"name":"b","handle":"b","waiting":true}]}}`))
+  let gone = ["a", "b"].map { h => JSON.encode({{kind: "agent-settled", handle: h, state: "LOST", error: "engine closed session \"x\": it closed this client's session attachables connection"}}) }
+  let one = stepOf(f, running, gone[0]!, none)
+  assert { parsed(one).waits.map { w => w.agent } == ["b"] and !parsed(one).again and parsed(one).questions.isEmpty }
+  let both = stepOf(f, nextState(one), gone[1]!, none)
+  assert { parsed(both).waits.isEmpty and parsed(both).again }
+  let noReview = stepOf(f, nextState(both), ev("tick"), `{"head":"h1","review":{"run":"crash","answered":0,"complete":false,"findings":[]}}`)
+  assert(message: noReview) { phaseOf(nextState(noReview)) == "failed" and parsed(noReview).questions.map { q => [q.kind, q.options.join("/")] } == [["failed", "Retry/Abandon"]] }
+  let retried = stepOf(f, nextState(noReview), answerEv(parsed(noReview).questions[0]!.id, "Retry"), none)
+  assert(message: retried) { phaseOf(nextState(retried)) == "gate" and parsed(retried).again and parsed(retried).sends.isEmpty and f.gateScope(nextState(retried)).contains(`"carryFrom":"crash"`) }
+  let relaunched = parsed(stepOf(f, nextState(retried), ev("tick"), `{"progress":{"run":"fresh","base":"b0","scope":${f.gateScope(initial)},"decisions":"","briefing":"","environments":{},"agents":[{"name":"a","handle":"c","waiting":true},{"name":"b","handle":"d","waiting":true}]}}`))
+  assert { relaunched.waits.map { w => w.agent } == ["c", "d"] and relaunched.sends.isEmpty and relaunched.state.round.build == parsed(noReview).state.round.build }
+  # One had finished: its findings are kept, and the owner asked about the rest.
+  let partly = nextState(stepOf(f, nextState(stepOf(f, running, settledEv("a"), none)), gone[1]!, none))
+  let partial = parsed(stepOf(f, partly, ev("tick"), `{"head":"h1","review":{"run":"crash","answered":1,"complete":false,"findings":[]}}`))
+  assert { partial.state.workstream.phase == "gate" and partial.questions[0]!.kind == "gate-incomplete" }
   "Incomplete reviews require retry"
 }
 
