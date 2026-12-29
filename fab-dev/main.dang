@@ -42,8 +42,8 @@ type FabDev {
   Agents, sessions, holders, the prompt queue and delivery on a real engine:
   an isolated one unless the case says otherwise. Run fresh every time.
   """
-  probes: Probes! {
-    Probes(names: probeNames)
+  probes: Probes! @cache(policy: FunctionCachePolicy.PER_SESSION) {
+    Probes(names: probeNames, run: Random.string)
   }
 
   """
@@ -452,12 +452,13 @@ let buildEngine(engineRef: String!): Container! {
     .withFile("/usr/local/bin/dagger", bins.file("dagger"))
 }
 
-# Keep new sessions and prompt queues off the caller's engine.
-let devClient(source: Workspace!, engineRef: String = null, provider: Service = null, base: Container! = releaseEngine): Container! {
+# Keep new sessions and prompt queues off the caller's engine. Clients with the
+# same `run` share an engine; without one, a client gets its own.
+let devClient(source: Workspace!, engineRef: String = null, provider: Service = null, base: Container! = releaseEngine, run: String = null): Container! {
   let image = if (engineRef == null) { base } else { buildEngine(engineRef!) }
   if (provider != null) { image = image.withServiceBinding("provider", provider!) }
   let engine = image
-    .withMountedCache("/var/lib/dagger", cacheVolume("fab-dev-probe-engine-" + Random.string))
+    .withMountedCache("/var/lib/dagger", cacheVolume("fab-dev-probe-engine-" + (run ?? Random.string)))
     .withExposedPort(1234)
     .asService(args: ["--addr", "tcp://0.0.0.0:1234"], useEntrypoint: true, insecureRootCapabilities: true)
   container
