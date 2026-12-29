@@ -1454,13 +1454,14 @@ reviewSteer thread action p s =
         proposal
 
 
+-- phase is its workstream's, if it has one.
 type alias Related =
-    { turn : Int, path : String, kind : String, workstream : Bool, relation : String, mentions : List String }
+    { turn : Int, path : String, kind : String, phase : Maybe String, relation : String, mentions : List String }
 
 
 related : Decoder Related
 related =
-    D.map6 Related (int "turn") (str "path") (str "kind") (D.field "workstream" D.bool) (str "relation")
+    D.map6 Related (int "turn") (str "path") (str "kind") (opt "phase" (D.map Just D.string) Nothing) (str "relation")
         (opt "mentions" (D.list D.string) [])
 
 

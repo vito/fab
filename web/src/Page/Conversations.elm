@@ -97,6 +97,11 @@ port replyFrame : (( Int, D.Value ) -> msg) -> Sub msg
 port questionChange : (String -> msg) -> Sub msg
 
 
+-- A workstream's path and its new phase. An empty path means the feed may
+-- have missed some, or that a path now names something else.
+port phaseChange : (( String, String ) -> msg) -> Sub msg
+
+
 type alias Preview =
     { base : Int, blocks : List Api.Block, tools : Int, compaction : Maybe Compaction }
 
@@ -189,6 +194,18 @@ type alias AllRelated =
     { links : Maybe (List Api.Related), loading : Bool, error : String }
 
 
+-- What the feed said of any workstream since this conversation opened. It
+-- outranks the phases in a response, which may predate it.
+type alias Phases =
+    { known : Dict String String, read : PhaseRead, serial : Int }
+
+
+type PhaseRead
+    = Followed
+    | Missed
+    | CatchingUp
+
+
 type alias Model =
     { cards : Needs.Model
     , prompts : ChiefPrompts.Model
@@ -228,6 +245,7 @@ type alias Model =
     , loadingEarlier : Bool
     , pendingHit : Bool
     , allRelated : AllRelated
+    , phases : Phases
     , detail : Maybe ConversationDetail
     , detailError : String
     , generation : Int
@@ -273,7 +291,7 @@ init flags =
     , documentId = D.decodeValue (D.field "documentId" D.string) flags |> Result.withDefault ""
     , paths = Paths.init, search = Search.init, archived = False, organizing = Dict.empty, filed = Nothing, initiative = Set.empty, initiativeError = "", choosing = Dict.empty
     , sequence = 0, sending = Dict.empty, errors = Dict.empty, models = [], modelSearch = Nothing, threads = Nothing, listError = ""
-    , review = Proposals.init, reviewSerial = 0, parkedStarts = Dict.empty, parkedInputs = Dict.empty, place = noPlace, pinned = False, loadingEarlier = False, pendingHit = False, allRelated = noRelated, preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, streamGeneration = 0, loadingList = False, loadingDetail = False, reviewing = False, atEnd = True, pendingTurn = 0
+    , review = Proposals.init, reviewSerial = 0, parkedStarts = Dict.empty, parkedInputs = Dict.empty, place = noPlace, pinned = False, loadingEarlier = False, pendingHit = False, allRelated = noRelated, phases = Phases Dict.empty Followed 0, preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, streamGeneration = 0, loadingList = False, loadingDetail = False, reviewing = False, atEnd = True, pendingTurn = 0
     }
 
 
@@ -346,6 +364,8 @@ type Msg
     | ShowEarlier String
     | RelatedOpened String
     | GotRelated String (Result Api.Error (List Api.Related))
+    | PhaseChanged ( String, String )
+    | GotPhases Int (Maybe String) (Result Api.Error (List Api.Related))
     | NoOp
 
 
@@ -361,6 +381,7 @@ subscriptions m =
         , restoreDrafts RestoreDrafts
         , replyFrame PreviewChanged
         , questionChange RefreshQuestions
+        , phaseChange PhaseChanged
         , if m.active /= Nothing then
             Time.every 5000 (always Refresh)
 
@@ -419,7 +440,7 @@ reset m =
     let
         cleared =
             invalidate { m | active = Nothing, prompts = ChiefPrompts.clear m.prompts, questionSerial = m.questionSerial + 1, recorded = Dict.empty, answers = Dict.empty, savingAnswer = Nothing, modelSearch = Nothing, initiativeError = "", paths = Paths.close m.paths, review = Proposals.init, detail = Nothing, detailError = "", pendingTurn = 0, reviewing = False, atEnd = True
-                            , place = noPlace, pinned = False, loadingEarlier = False, pendingHit = False, allRelated = noRelated }
+                            , place = noPlace, pinned = False, loadingEarlier = False, pendingHit = False, allRelated = noRelated, phases = Phases Dict.empty Followed (m.phases.serial + 1) }
     in
     case m.active of
         Just (Thread name) ->
@@ -650,11 +671,13 @@ update shared msg m =
         Refresh ->
             -- A changed detail refreshes readiness itself. For unchanged or
             -- failed reads, the next tick picks up the invalidated cursor.
-            if m.loadingDetail then
-                refresh stay
+            refresh <|
+                catchUpPhases <|
+                    if m.loadingDetail then
+                        stay
 
-            else
-                refresh (update shared (Review Proposals.PollReadiness) m)
+                    else
+                        update shared (Review Proposals.PollReadiness) m
 
         GotThreads gen result ->
             if gen /= m.generation then
@@ -1264,10 +1287,47 @@ update shared msg m =
                 in
                 case result of
                     Ok links ->
-                        ( { m | allRelated = AllRelated (Just links) False "" }, Cmd.none )
+                        ( { m | allRelated = AllRelated (Just (Related.current m.phases.known links)) False "" }, Cmd.none )
 
                     Err e ->
                         ( { m | allRelated = { all | loading = False, error = e.message } }, Cmd.none )
+
+        PhaseChanged ( path, phase ) ->
+            let
+                phases =
+                    m.phases
+            in
+            if threadName m == Nothing then
+                stay
+
+            else if path == "" then
+                catchUpPhases ( { m | phases = { phases | known = Dict.empty, read = Missed } }, Cmd.none )
+
+            else
+                ( setPhases (Dict.insert path phase phases.known) m, Cmd.none )
+
+        GotPhases serial revision result ->
+            if serial /= m.phases.serial then
+                stay
+
+            else
+                case result of
+                    Err _ ->
+                        -- The next refresh tries again.
+                        ( phasesRead Missed m, Cmd.none )
+
+                    Ok links ->
+                        let
+                            next =
+                                -- What the feed has said since is newer.
+                                setPhases (Dict.union m.phases.known (Related.phases links)) m
+                        in
+                        if Maybe.map .revision m.detail == revision then
+                            ( phasesRead Followed (relink links next), Cmd.none )
+
+                        else
+                            -- These may lack the links of what we show now.
+                            catchUpPhases ( phasesRead Missed next, Cmd.none )
 
         Prompts event ->
             let
@@ -1371,6 +1431,81 @@ loadRelated ( m, cmd ) =
             ( m, cmd )
 
 
+phasesRead : PhaseRead -> Model -> Model
+phasesRead read m =
+    let
+        phases =
+            m.phases
+    in
+    { m | phases = { phases | read = read } }
+
+
+-- Update the links we have, in place. An untouched detail stays the same
+-- value, so changes elsewhere don't draw the history again.
+setPhases : Dict String String -> Model -> Model
+setPhases known m =
+    let
+        phases =
+            m.phases
+
+        all =
+            m.allRelated
+    in
+    { m | phases = { phases | known = known }
+        , detail = Maybe.map (withPhases known) m.detail
+        , allRelated = { all | links = Maybe.map (Related.current known) all.links }
+    }
+
+
+withPhases : Dict String String -> ConversationDetail -> ConversationDetail
+withPhases known d =
+    let
+        links =
+            Related.current known d.related
+    in
+    if links == d.related then d else { d | related = links }
+
+
+-- Paths can have moved too, so take the links whole.
+relink : List Api.Related -> Model -> Model
+relink links m =
+    let
+        fresh =
+            Related.current m.phases.known links
+
+        all =
+            m.allRelated
+
+        shown d =
+            let
+                here =
+                    List.filter (\ref -> ref.turn > d.omitted.turns) fresh
+            in
+            if here == d.related then d else { d | related = here }
+    in
+    { m | detail = Maybe.map shown m.detail, allRelated = { all | links = Maybe.map (always fresh) all.links } }
+
+
+-- Read just the links again, not the messages.
+catchUpPhases : ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
+catchUpPhases ( m, cmd ) =
+    case ( threadName m, m.phases.read ) of
+        ( Just name, Missed ) ->
+            if not m.loadingDetail && Maybe.map (\d -> List.isEmpty d.related && d.omitted.related == 0) m.detail == Just True then
+                ( phasesRead Followed m, cmd )
+
+            else
+                let
+                    serial =
+                        m.phases.serial + 1
+                in
+                ( { m | phases = Phases m.phases.known CatchingUp serial }, Api.getRelated name (GotPhases serial (Maybe.map .revision m.detail)) )
+                    |> withCmd cmd
+
+        _ ->
+            ( m, cmd )
+
+
 editTitle : String -> Model -> (TitleEdit -> ( Model, Cmd Msg )) -> ( Model, Cmd Msg )
 editTitle name m change =
     case Dict.get name m.titles of
@@ -1461,7 +1596,7 @@ show d m =
                 (d.conversation.state == "waiting")
                 m.prompts
     in
-    showDetail d { m | prompts = prompts } |> withCmd (Cmd.map Prompts cmd)
+    showDetail (withPhases m.phases.known d) { m | prompts = prompts } |> withCmd (Cmd.map Prompts cmd)
 
 
 showDetail : ConversationDetail -> Model -> ( Model, Cmd Msg )

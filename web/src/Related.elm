@@ -1,4 +1,4 @@
-module Related exposing (Earlier(..), Index, actionLink, index, inline, protect, view)
+module Related exposing (Earlier(..), Index, actionLink, current, index, inline, phases, protect, view)
 
 import Api exposing (Related)
 import Dict exposing (Dict)
@@ -42,7 +42,7 @@ actionLink editing links path target =
     case Dict.get path links.byPath of
         Just ref ->
             case target of
-                "note" -> Just (objectLink editing { ref | workstream = False } path)
+                "note" -> Just (objectLink editing { ref | phase = Nothing } path)
                 "workstream" -> Just (objectLink editing ref path)
                 _ -> Nothing
 
@@ -50,26 +50,54 @@ actionLink editing links path target =
             Nothing
 
 
+-- The feed's phases are newer than those the links came with. A TASK there
+-- has just been started.
+current : Dict String String -> List Related -> List Related
+current known =
+    List.map
+        (\ref ->
+            case Dict.get ref.path known of
+                Just phase -> { ref | phase = Just phase }
+                Nothing -> ref
+        )
+
+
+phases : List Related -> Dict String String
+phases links =
+    List.filterMap (\ref -> Maybe.map (Tuple.pair ref.path) ref.phase) links |> Dict.fromList
+
+
 objectLink : Bool -> Related -> String -> Html msg
 objectLink editing ref token =
     let
-        attrs kind =
-            let
-                label = kind ++ " /" ++ ref.path
-            in
-            [ class "chat-object", title label, attribute "aria-label" label ]
-
-        leave kind icon destination =
-            a (href destination :: attrs kind ++ protect editing) [ Ui.icon icon, text token ]
+        attrs label =
+            class "chat-object" :: named label
     in
-    if ref.workstream then
-        leave "Workstream" Icon.gitBranch (Api.wsHref ref.path)
+    case ref.phase of
+        Just phase ->
+            workstreamLink editing ref.path phase [ class "inline-note chat-object" ]
+                [ span [ class "note-ref mono" ] [ Ui.icon (Ui.phaseIcon phase), span [ class "note-path" ] [ text token ] ] ]
 
-    else if ref.kind == "scope" then
-        leave "Scope" Icon.folder (Api.scopeHref ref.path)
+        Nothing ->
+            if ref.kind == "scope" then
+                a (href (Api.scopeHref ref.path) :: attrs ("Scope /" ++ ref.path) ++ protect editing) [ Ui.icon Icon.folder, text token ]
 
-    else
-        NoteRef.read ref.path (class "inline-note" :: attrs ref.kind) [ NoteRef.pair ref.kind token ]
+            else
+                NoteRef.read ref.path (class "inline-note" :: attrs (ref.kind ++ " /" ++ ref.path)) [ NoteRef.pair ref.kind token ]
+
+
+workstreamLink : Bool -> String -> String -> List (Html.Attribute msg) -> List (Html msg) -> Html msg
+workstreamLink editing path phase attrs =
+    a ([ href (Api.wsHref path), class "phase-link", class (Ui.toneClass (Ui.toneOfPhase phase)) ]
+        ++ attrs
+        ++ named ("Workstream /" ++ path ++ " · " ++ Ui.phaseLabel phase)
+        ++ protect editing
+      )
+
+
+named : String -> List (Html.Attribute msg)
+named label =
+    [ title label, attribute "aria-label" label ]
 
 
 -- Scan Markdown text leaves only. Consume URLs and whole path-like tokens
@@ -172,7 +200,9 @@ view thread opened editing earlier links =
                     a (href (Api.scopeHref primary.path) :: protect editing) [ text ("Scope /" ++ primary.path) ]
                   else
                     NoteRef.read primary.path [] [ NoteRef.pair primary.kind ("/" ++ primary.path) ]
-                , Ui.when primary.workstream (a (href (Api.wsHref primary.path) :: protect editing) [ Ui.icon Icon.gitBranch, text "Workstream" ])
+                , case primary.phase of
+                    Just phase -> workstreamLink editing primary.path phase [] [ Ui.icon (Ui.phaseIcon phase), text "Workstream" ]
+                    Nothing -> Ui.none
                 , span [ class "muted" ] [ text primary.relation ]
                 , source primary
                 , case others of

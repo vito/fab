@@ -19,7 +19,8 @@ test('images and paths in a message, and the same in its turn', async ({ chat, c
   await clock.settle(id);
   await history.getByText(/Demo chief · turn 2/).waitFor();
   const illustrated = history.locator('.mine').filter({ hasText: 'Another look' });
-  await expect(illustrated.locator('.chat-object')).toHaveCount(2);
+  await expect(illustrated.locator('a.inline-note.chat-object')).toHaveCount(2);
+  await expect(illustrated.getByRole('link', { name: 'Workstream /fab/intake/triage-box · Build', exact: true })).toBeVisible();
   const struck = illustrated.locator('del .inline-note .note-path');
   await struck.hover();
   assert.match(await struck.evaluate(el => getComputedStyle(el).textDecorationLine), /line-through/);

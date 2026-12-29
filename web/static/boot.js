@@ -812,6 +812,16 @@ document.addEventListener('keydown', e => {
           } else if (e.type === 'scope.moved' || e.type === 'deleted') {
             app.ports.questionChange.send('');
           }
+          if (['transition', 'workstream.created'].includes(e.type)) {
+            try {
+              const {ws, data} = JSON.parse(e.data);
+              const phase = data.to ?? data.phase;
+              if (ws && phase) app.ports.phaseChange.send([ws, phase]);
+            } catch (_) {}
+          } else if (['resume', 'scope.moved', 'deleted'].includes(e.type)) {
+            // Some were missed, or a path now names something else.
+            app.ports.phaseChange.send(['', '']);
+          }
           app.ports.feed.send(e.type || "message");
         };
         // A new consumer can write several events in the same batch.
