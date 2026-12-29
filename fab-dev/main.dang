@@ -77,16 +77,16 @@ type FabDev {
     if (pinned == null) { raise "web/e2e/package.json must pin @playwright/test to an exact version" }
     let version = pinned!.captures[0]
     let f = factory(ws: source)
-    let links = seeded(source, "findings_test.go", "TestSeedAgentLinks")
+    let links = fixture(source, "TestSeedAgentLinks")
     container
       .from(`mcr.microsoft.com/playwright:v${version}-noble`)
       .withFile("/usr/local/bin/fab", fabBinaryWithUi(source))
-      .withFile("/fixtures/conversations.db", seedLedger(source, "conversation_test.go", "TestSeedConversation"))
-      .withFile("/fixtures/compaction.db", seedLedger(source, "conversation_test.go", "TestSeedCompaction"))
-      .withFile("/fixtures/window.db", seedLedger(source, "conversation_test.go", "TestSeedWindow"))
-      .withFile("/fixtures/questions.db", seedLedger(source, "conversation_test.go", "TestSeedQuestions"))
-      .withFile("/fixtures/findings.db", seedLedger(source, "findings_test.go", "TestSeedFindings"))
-      .withFile("/fixtures/delivery.db", deliveryDb(source))
+      .withFile("/fixtures/conversations.db", seedLedger(source, "TestSeedConversation"))
+      .withFile("/fixtures/compaction.db", seedLedger(source, "TestSeedCompaction"))
+      .withFile("/fixtures/window.db", seedLedger(source, "TestSeedWindow"))
+      .withFile("/fixtures/questions.db", seedLedger(source, "TestSeedQuestions"))
+      .withFile("/fixtures/findings.db", seedLedger(source, "TestSeedFindings"))
+      .withFile("/fixtures/delivery.db", seedLedger(source, "TestSeedDelivery"))
       .withFile("/fixtures/links.db", links.file("/tmp/fab.db"))
       .withNewFile("/fixtures/links-footer.md", f.reviewFooter(links.file("/tmp/state.json").contents, provenance: links.file("/tmp/provenance.json").contents))
       .withEnvVariable("MACHINE", f.machine)
@@ -400,23 +400,22 @@ type FabDev {
   }
 }
 
-# fab's Go source, for the fixtures in fab-dev/testdata: they compile into
-# fab's own package (`go test -run TestSeed…` with one copied in), so they
-# seed ledgers and replay steps rather than run as tests of their own.
-let goSource(source: Workspace!): Container! {
-  container
-    .from("golang:1.26-alpine")
-    .withMountedCache("/go/pkg/mod", cacheVolume("fab-dev-go-mod"))
-    .withMountedCache("/root/.cache/go-build", cacheVolume("fab-dev-go-build"))
-    .withDirectory(
-      "/src",
-      source.directory(
-        "/",
-        include: ["go.mod", "go.sum", "**/*.go", "fab-dev/reports/*.html", "web/dist/.gitkeep", "notes/*.dang", "factory/*.dang", "delivery/*.dang", "fabapi/*.dang"],
-        exclude: ["mnt/", "tmp/"],
-      ),
-    )
-    .withWorkdir("/src")
+# The fixtures in fab-dev/testdata, which seed ledgers and replay steps. They
+# compile into fab's own package, so they are copied in as tests that ordinary
+# runs don't have. All of them make one binary, at /fixtures: each compiled
+# alone took every CPU for seconds, and there are many.
+let fixtures(source: Workspace!): Container! {
+  let with = ["conversation", "delivery", "findings"].reduce(source) { ws, name =>
+    ws.withFile(`fixture_${name}_test.go`, source.file(`fab-dev/testdata/${name}_test.go`))
+  }
+  container.from("alpine:3.22").withFile("/fixtures", fabTests(with)).withWorkdir("/tmp")
+}
+
+let fixture(source: Workspace!, test: String!, steps: String! = "", leasePin: String! = "LEASE_PIN"): Container! {
+  fixtures(source)
+    .withNewFile("steps.json", steps)
+    .withEnvVariable("LEASE_PIN", leasePin)
+    .withExec(["/fixtures", `-test.run=^${test}$`])
 }
 
 let releaseEngine: Container! = container.from("registry.dagger.io/engine:v1.0.0")
@@ -600,17 +599,9 @@ let fabTests(source: Workspace!): File! {
   fabPackages(source).get(key: ".").testBinary(ws: source)
 }
 
-# A demo ledger seeded by one of fab-dev/testdata's fixtures, which run as
-# part of fab's own package.
-let seedLedger(source: Workspace!, fixture: String!, test: String!): File! {
-  seeded(source, fixture, test).file("/tmp/fab.db")
-}
-
-# The same, with whatever else the fixture left in /tmp.
-let seeded(source: Workspace!, fixture: String!, test: String!): Container! {
-  goSource(source)
-    .withFile("seed_test.go", source.file("fab-dev/testdata/" + fixture))
-    .withExec(["go", "test", "-count=1", `-run=^${test}$`, "."])
+# A demo ledger seeded by one of fab-dev/testdata's fixtures.
+let seedLedger(source: Workspace!, test: String!): File! {
+  fixture(source, test).file("/tmp/fab.db")
 }
 
 # `fab serve --demo`, as http://fab:7070 to what binds it as fab, with a
@@ -649,5 +640,5 @@ let demoServer(
 
 # Completed and incomplete gate histories for review and follow-up checks.
 let findingsServer(source: Workspace!): Service! {
-  demoServer(source, "2s", false, Random.string, seedLedger(source, "findings_test.go", "TestSeedFindings"), manual: true)
+  demoServer(source, "2s", false, Random.string, seedLedger(source, "TestSeedFindings"), manual: true)
 }

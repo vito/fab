@@ -664,12 +664,9 @@ let checkFactoryReport(f: Dagger.Factory!): String! {
   "report: report.html from the reporter, waited on through polls; none or gone is noted; a later round gets a new one"
 }
 
-let deliveryDb(source: Workspace!): File! {
-  seedLedger(source, "delivery_test.go", "TestSeedDelivery")
-}
-
-let deliveryFixture(source: Workspace!): Service! {
-  let db = deliveryDb(source)
+# leasePin is the head that partial's PR was last seen at.
+let deliveryFixture(source: Workspace!, leasePin: String! = "LEASE_PIN"): Service! {
+  let db = fixture(source, "TestSeedDelivery", leasePin: leasePin).file("/tmp/fab.db")
   container
     .from("alpine:3.22")
     .withFile("/usr/local/bin/fab", fabBinary(source))
@@ -1607,8 +1604,7 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
   }
   let repo = git(`http://${server.hostname}:8080/cgi-bin/git/vito/dagger.git`, experimentalServiceHost: server, httpAuthUsername: "x-access-token", httpAuthToken: cred)
   let br = "fix-inline-module-receiver"
-  let seed = "fab-dev/testdata/delivery_test.go"
-  let svc = deliveryFixture(source.withNewFile(seed, source.file(seed).contents.replace("LEASE_PIN", pinned)))
+  let svc = deliveryFixture(source, leasePin: pinned)
   let base = fixture.file("/base").contents.trimSpace
   let advanced = fixture.file("/advanced").contents.trimSpace
   let followup = fixture.file("/followup").contents.trimSpace

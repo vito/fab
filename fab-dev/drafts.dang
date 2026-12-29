@@ -567,9 +567,7 @@ let checkSettlement(source: Workspace!, f: Dagger.Factory!): Void {
 }
 
 let checkLedger(source: Workspace!, cases: String!): Void {
-  print(goSource(source).withNewFile("steps.json", cases)
-    .withFile("seed_test.go", source.file("fab-dev/testdata/delivery_test.go"))
-    .withExec(["go", "test", "-count=1", "-run=^TestPRSettlement$", "."]).stdout)
+  print(fixture(source, "TestPRSettlement", steps: cases).stdout)
   null
 }
 
