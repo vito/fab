@@ -188,7 +188,69 @@ test('a mention follows its workstream to a new path', async ({ chat }) => {
   await expect(links).toHaveText('/atlas/export');
 });
 
-test('a dropped feed and a late read leave the current phase', async ({ chat, clock }) => {
+test('what Fab records names a workstream like the rest', async ({ chat }) => {
+  const { page, visit, history, shot } = chat;
+  const { msg, thread, threads, reads } = await mockThreads(page);
+  const review = thread('review', 'Tell me when the export is ready', 'idle', 1);
+  const path = 'atlas/export', at = '2026-01-05T10:00:00Z';
+  // Nothing in the conversation mentions it.
+  review.related = [];
+  review.workstreams = [{ ...link(path, 'deliver'), turn: 0, relation: 'Followed', mentions: [path] }];
+  review.watches = [{ id: 1, turn: 1, workstream: path, reason: 'Compare it with what we agreed', ended: '', delivered: 0,
+    returns: [{ turn: 2, phase: 'gate', label: 'repair limit reached' }] }];
+  review.grants = [{ onAt: at, actions: [{ turn: 2, at, verb: 'steer', target: path, workstream: path, reason: 'It drops a page' }] }];
+  review.messages.push(msg('ASSISTANT', 'I’ll watch it.'), { ...msg('USER', 'Fab event'), event: { at: '2026-01-05T12:30:00Z', items: [
+    { kind: 'question', watch: 1, workstream: path, phase: 'gate', label: 'repair limit reached', at, reason: 'Compare it with what we agreed', text: 'Repair it again?', options: ['Keep fixing', 'Leave as draft'], recommended: 'Keep fixing' },
+    { kind: 'error', workstream: 'atlas/gone', phase: 'build', label: 'a step couldn’t run', at: '2026-01-05T12:30:00Z', text: 'No such repository' },
+  ] } }, msg('ASSISTANT', 'I had it repaired.'));
+  Object.assign(review.conversation, { automatic: true, watching: 1, cause: { workstream: path, phase: 'gate', label: 'repair limit reached', more: 1 } });
+  threads.unshift(review);
+  await visit('/conversations/review');
+
+  // The event, the watch's card and panel, and the decision.
+  const links = page.locator(`.chat-thread a[href="/ws/${path}"]`);
+  const event = history.locator('.fab-wake').first();
+  const recorded = async () => {
+    await expect(event).toHaveText(/^\/atlas\/export · Gate · repair limit reached · since \w+ \d+, \d\d:\d\d.*“Compare it with what we agreed” · Turn 1.*Repair it again\?.*Keep fixing · Leave as draft/s);
+    await expect(history.locator('.chat-watch')).toContainText('Came back in Turn 2 · Gate · repair limit reached');
+    await expect(page.locator('.chat-link.current')).toHaveText(/atlas\/export · Gate · repair limit reached · \+1 more$/s);
+  };
+  await shows(links, 4, path, 'deliver');
+  await recorded();
+  await expect(event.getByRole('link', { name: 'Turn 1' })).toHaveAttribute('href', '/conversations/review?turn=1');
+  const gone = history.locator('.fab-wake').nth(1);
+  await expect(gone).toHaveText(/^\/atlas\/gone · Build · a step couldn’t run/);
+  await expect(gone).not.toContainText('since');
+  await expect(gone.locator('a')).toHaveCount(0);
+  for (const colorScheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme });
+    await page.waitForSelector(`html[data-variant="${colorScheme}"]`);
+    await shot(`event-${colorScheme}`);
+  }
+  await page.setViewportSize({ width: 375, height: 812 });
+  await event.scrollIntoViewIfNeeded();
+  await shot('event-phone-dark');
+  await page.setViewportSize({ width: 1280, height: 840 });
+
+  const feed = (type, event) => page.evaluate(([type, data]) =>
+    window.feed.dispatchEvent(new MessageEvent(type, { data })), [type, JSON.stringify(event)]);
+  await feed('transition', { ws: path, data: { to: 'build' } });
+  await shows(links, 4, path, 'build');
+  await recorded();
+
+  // A path may name something else by now, and then nothing.
+  const moved = () => feed('scope.moved', { data: { from: 'atlas/other', to: 'atlas/elsewhere' } });
+  review.workstreams[0].phase = 'done';
+  await moved();
+  await shows(links, 4, path, 'done');
+  review.workstreams = [];
+  await moved();
+  await expect(links).toHaveCount(0);
+  await expect(event).toHaveText(/^\/atlas\/export · Gate · repair limit reached/);
+  assert(reads.every(id => !id || id === 'review'));
+});
+
+test('a dropped feed and a late read leave the current phase', async ({ chat, clock, browser, fab }) => {
   const { page, visit, history, getJSON, postJSON } = chat;
   const path = 'refs/export';
   const at = '/v1/workstreams/' + encodeURIComponent(path);
@@ -214,14 +276,25 @@ test('a dropped feed and a late read leave the current phase', async ({ chat, cl
   await visit('/conversations/' + id);
   const links = history.locator(`a[href="/ws/${path}"]`);
   await shows(links, 2, path, 'build'); // the demo's reply repeats it
+  // Another names it only in its watch.
+  const { conversation: { id: watcher } } = await postJSON(api, { text: `Demo: watch ${path} Check it` });
+  await clock.settle(watcher);
+  const other = await browser.newPage({ baseURL: fab });
+  await other.route('**/v1/events?*', async route => { await reconnect.promise; return route.continue(); });
+  await other.goto('/conversations/' + watcher);
+  const card = other.locator('.chat-watch a');
+  await shows(card, 1, path, 'build');
   await dropped.promise;
   await clock.settle(path);
   await phase('gate');
   await shows(links, 2, path, 'build');
+  await shows(card, 1, path, 'build');
   // The first attempt to catch up fails too.
   await page.route(`**${api}/${id}/related`, route => route.abort(), { times: 1 });
   reconnect.resolve();
   await shows(links, 2, path, 'gate');
+  await shows(card, 1, path, 'gate');
+  await other.close();
 
   // A read of the conversation from before a transition, answered after it.
   const reading = Promise.withResolvers();

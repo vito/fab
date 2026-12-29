@@ -1,8 +1,11 @@
-module Watching exposing (archived, card, delegated, counts, event, marks, switch)
+module Watching exposing (archived, card, cause, counts, delegated, event, marks, switch)
 
 {-| A conversation's chief coming back on its own: its watches, the Fab
 events that wake it, and the owner's Keep going switch with the record of
 what was decided under it.
+
+A `link` shows a workstream in the phase it is in now. What the words beside
+it say of a phase is as it was then.
 -}
 
 import Api exposing (Conversation, ConversationDetail, Delegated, Delegation, Outcome, Wake, Watch)
@@ -18,8 +21,8 @@ import When exposing (Clock)
 {-| In the header, however long the thread: what is still watched and what the
 chief decided itself.
 -}
-counts : Clock -> (Int -> msg) -> (Int -> String) -> ConversationDetail -> List (Html msg)
-counts clock cancel turn d =
+counts : Clock -> (String -> Html msg) -> (Int -> msg) -> (Int -> String) -> ConversationDetail -> List (Html msg)
+counts clock link cancel turn d =
     let
         waiting =
             List.filter (\w -> w.ended == "") d.watches
@@ -28,9 +31,9 @@ counts clock cancel turn d =
             List.concatMap .actions d.delegations |> List.length
     in
     [ Ui.when (not (List.isEmpty waiting))
-        (Ui.countPanel Icon.eye "chat-watches" (String.fromInt (List.length waiting) ++ " watching") [] (List.map (row cancel) waiting))
+        (Ui.countPanel Icon.eye "chat-watches" (String.fromInt (List.length waiting) ++ " watching") [] (List.map (row link cancel turn) waiting))
     , Ui.when (decisions > 0)
-        (Ui.countPanel Icon.zap "chat-delegated" (Ui.plural decisions "decision") [] (List.concatMap (period clock turn) (List.reverse d.delegations)))
+        (Ui.countPanel Icon.zap "chat-delegated" (Ui.plural decisions "decision") [] (List.concatMap (period clock link turn) (List.reverse d.delegations)))
     ]
 
 
@@ -70,18 +73,11 @@ workstreams n =
     Ui.plural n "workstream"
 
 
-workstream : String -> Html msg
-workstream path =
-    a [ class "chat-object mono", href (Api.wsHref path) ] [ Ui.icon Icon.gitBranch, text ("/" ++ path) ]
-
-
-condition : String -> String
-condition until =
-    if until == "handoff" then
-        "until only your merge is left, or it finishes"
-
-    else
-        "until it finishes"
+{-| Where and why a workstream stopped: "Gate · repair limit reached".
+-}
+stopped : String -> String -> String
+stopped phase label =
+    List.filter ((/=) "") [ if phase == "" then "" else Ui.phaseLabel phase, label ] |> String.join " · "
 
 
 cancelButton : (Int -> msg) -> Watch -> Html msg
@@ -89,62 +85,90 @@ cancelButton cancel w =
     Ui.btn "ghost" [ class "btn-sm", onClick (cancel w.id), attribute "aria-label" ("Cancel watch on /" ++ w.workstream) ] [ text "Cancel" ]
 
 
-row : (Int -> msg) -> Watch -> Html msg
-row cancel w =
+row : (String -> Html msg) -> (Int -> msg) -> (Int -> String) -> Watch -> Html msg
+row link cancel turn w =
     div [ class "row", title w.title ]
-        [ workstream w.workstream
-        , span [ class "muted" ] [ text (condition w.until) ]
-        , span [] [ text w.reason ]
-        , cancelButton cancel w
-        ]
+        (link w.workstream
+            :: span [] [ text w.reason ]
+            :: (case List.reverse w.returns of
+                    [] ->
+                        []
+
+                    last :: _ ->
+                        [ span [ class "muted" ] [ text "Last back in ", turnLink turn last.turn ] ]
+               )
+            ++ [ cancelButton cancel w ]
+        )
 
 
-{-| In the turn that registered it.
+turnLink : (Int -> String) -> Int -> Html msg
+turnLink turn n =
+    a [ href (turn n) ] [ text ("Turn " ++ String.fromInt n) ]
+
+
+{-| In the turn that registered it, with each turn it has caused since.
 -}
-card : (Int -> msg) -> (Int -> String) -> Watch -> Html msg
-card cancel turn w =
+card : (String -> Html msg) -> (Int -> msg) -> (Int -> String) -> Watch -> Html msg
+card link cancel turn w =
     let
         settled icon label rest =
-            div [ class "chat-watch settled" ] (Ui.icon icon :: text (label ++ " ") :: workstream w.workstream :: rest)
+            div [ class "chat-watch settled" ] (Ui.icon icon :: text (label ++ " ") :: link w.workstream :: text rest :: returns)
+
+        returns =
+            List.map
+                (\r -> div [ class "muted" ] [ text "Came back in ", turnLink turn r.turn, text (" · " ++ stopped r.phase r.label) ])
+                w.returns
     in
     case w.ended of
         "" ->
             div [ class "chat-watch" ]
-                [ div [ class "row" ]
+                (div [ class "row" ]
                     [ Ui.icon Icon.eye
                     , strong [] [ text "Watching" ]
-                    , workstream w.workstream
-                    , span [ class "muted" ] [ text (condition w.until) ]
+                    , link w.workstream
+                    , span [ class "muted" ] [ text "until it ends" ]
                     , span [ class "grow" ] []
                     , cancelButton cancel w
                     ]
-                , div [] [ text w.reason ]
-                ]
+                    :: div [] [ text w.reason ]
+                    :: returns
+                )
 
         "met" ->
             settled Icon.check "Watched" <|
-                if w.delivered > 0 then
-                    [ text " · ", a [ href (turn w.delivered) ] [ text "came back ↓" ] ]
+                (case Maybe.map .reached w.outcome of
+                    Just "stopped" ->
+                        " · Abandoned"
 
-                else
-                    [ text " · met, waiting for its turn" ]
+                    Just "done" ->
+                        " · Done"
+
+                    _ ->
+                        ""
+                )
+                    ++ (if w.delivered > 0 then "" else " · the chief hears next")
 
         "cancelled" ->
-            settled Icon.x "Stopped watching" []
+            settled Icon.x "Stopped watching" ""
 
         _ ->
-            settled Icon.x "Watched" [ text " · the workstream was deleted" ]
+            settled Icon.x "Watched" " · the workstream was deleted"
 
 
 {-| What fab told the chief, as facts with links. Not the owner's words.
 -}
-event : Api.FabEvent -> List (Html msg)
-event e =
-    List.map wake e.items
+event : (String -> Html msg) -> (Int -> String) -> List Watch -> Int -> String -> Api.FabEvent -> List (Html msg)
+event link turn watches number state e =
+    div [ class "row" ]
+        [ strong [] [ text ("Fab" ++ state) ]
+        , a [ class "small muted", href (turn number), title ("Turn " ++ String.fromInt number) ]
+            [ if e.at == 0 then text ("Turn " ++ String.fromInt number) else Ui.localTime e.at ]
+        ]
+        :: List.map (wake link turn watches e.at) e.items
 
 
-wake : Wake -> Html msg
-wake item =
+wake : (String -> Html msg) -> (Int -> String) -> List Watch -> Int -> Wake -> Html msg
+wake link turn watches began item =
     let
         line icon tone headline body =
             div [ class "fab-wake" ]
@@ -155,13 +179,37 @@ wake item =
         muted s =
             Ui.when (s /= "") (div [ class "muted" ] [ text s ])
 
-        ws =
-            workstream item.workstream
+        happened =
+            [ link item.workstream
+            , text (List.map ((++) " · ") (List.filter ((/=) "") [ stopped item.phase item.label ]) |> String.concat)
+
+            -- The turn waited for an earlier one, a pause or a restart.
+            , Ui.when (item.at > 0 && began - item.at >= 60000)
+                (span [ class "muted" ] [ text " · since ", Ui.localTime item.at ])
+            ]
+
+        purpose =
+            Ui.when (item.reason /= "") <|
+                div []
+                    (text ("Watched to: “" ++ item.reason ++ "”")
+                        :: (List.filter (\w -> w.id == item.watch) watches
+                                |> List.concatMap (\w -> [ text " · ", turnLink turn w.turn ])
+                           )
+                    )
 
         needs =
-            [ Html.p [] [ text item.text ]
+            [ purpose
+            , Html.p []
+                (if item.kind == "note" then
+                    [ NoteRef.link "QUESTION" item.id, text (" " ++ item.text) ]
+
+                 else
+                    [ text item.text ]
+                )
+            , muted (if List.isEmpty item.options then "" else "Options: " ++ String.join " · " item.options)
             , muted (if item.recommended == "" then "" else "Recommended: " ++ item.recommended)
-            , muted (if item.last then "Asked several times. Fab won’t wake the chief for it again." else "")
+            , muted (if item.last then "Asked several times. Fab won’t wake the chief for it again until you step in." else "")
+            , muted item.now
             ]
     in
     case item.kind of
@@ -170,22 +218,23 @@ wake item =
                 o =
                     Maybe.withDefault (Outcome "done" "" "" [] []) item.outcome
 
-                ( icon, tone, said ) =
+                ( icon, tone ) =
                     case o.reached of
                         "stopped" ->
-                            ( Icon.circleStop, Ui.Muted, " was abandoned" )
+                            ( Icon.circleStop, Ui.Muted )
 
                         "handoff" ->
-                            ( Icon.gitPullRequest, Ui.Blue, " is waiting for your merge" )
+                            ( Icon.gitPullRequest, Ui.Blue )
 
                         _ ->
-                            ( Icon.circleCheck, Ui.Green, " is done" )
+                            ( Icon.circleCheck, Ui.Green )
             in
-            line icon tone [ ws, text said ]
-                [ div [] [ text ("The chief came back to: “" ++ item.reason ++ "”") ]
+            line icon tone happened
+                [ purpose
                 , muted (if o.reason == "" then "" else sentence o.reason)
                 , muted o.review
                 , Ui.when (not (List.isEmpty o.prs)) (div [ class "row" ] (List.map pull o.prs))
+                , Ui.when (not (List.isEmpty o.evidence)) (div [ class "row" ] (span [ class "muted" ] [ text "Evidence:" ] :: List.map evidence o.evidence))
                 , muted item.now
                 ]
 
@@ -193,13 +242,13 @@ wake item =
             line Icon.zap Ui.Purple [ text "You switched on Keep going" ] [ muted "The chief looks for work that is already blocked, then carries on." ]
 
         "question" ->
-            line Icon.circleQuestionMark Ui.Orange [ ws, text " is waiting on an answer" ] needs
+            line Icon.circleQuestionMark Ui.Orange happened needs
 
         "note" ->
-            line Icon.circleQuestionMark Ui.Orange [ ws, text " is held up by ", NoteRef.link "QUESTION" item.id ] needs
+            line Icon.circleQuestionMark Ui.Orange happened needs
 
         "error" ->
-            line Icon.circleAlert Ui.Red [ text "A step of ", ws, text " can’t run" ] needs
+            line Icon.circleAlert Ui.Red happened needs
 
         _ ->
             line Icon.bell Ui.Muted [ text item.text ] []
@@ -208,6 +257,18 @@ wake item =
 sentence : String -> String
 sentence s =
     String.toUpper (String.left 1 s) ++ String.dropLeft 1 s ++ "."
+
+
+evidence : String -> Html msg
+evidence ref =
+    if String.startsWith "note:" ref then
+        NoteRef.read ref [ class "mono" ] [ text ref ]
+
+    else if String.startsWith "https://" ref then
+        a [ class "mono", href ref, target "_blank" ] [ text ref ]
+
+    else
+        span [] [ text ref ]
 
 
 pull : Api.OutcomePull -> Html msg
@@ -225,8 +286,8 @@ pull p =
         ]
 
 
-period : Clock -> (Int -> String) -> Delegation -> List (Html msg)
-period clock turn g =
+period : Clock -> (String -> Html msg) -> (Int -> String) -> Delegation -> List (Html msg)
+period clock link turn g =
     div [ class "row muted" ]
         [ text
             ("On "
@@ -235,21 +296,19 @@ period clock turn g =
                 ++ (if List.isEmpty g.actions then " · nothing decided" else "")
             )
         ]
-        :: List.map (decision turn) (List.reverse g.actions)
+        :: List.map (decision link turn) (List.reverse g.actions)
 
 
-decision : (Int -> String) -> Delegated -> Html msg
-decision turn x =
+decision : (String -> Html msg) -> (Int -> String) -> Delegated -> Html msg
+decision link turn x =
     div [ class "row" ]
-        (delegated x.verb x.target x.workstream
-            ++ [ span [] [ text x.reason ], a [ href (turn x.turn) ] [ text ("Turn " ++ String.fromInt x.turn) ] ]
-        )
+        (delegated link x.verb x.target x.workstream ++ [ span [] [ text x.reason ], turnLink turn x.turn ])
 
 
 {-| A write a chief decided itself, by the API's name for it.
 -}
-delegated : String -> String -> String -> List (Html msg)
-delegated verb object ws =
+delegated : (String -> Html msg) -> String -> String -> String -> List (Html msg)
+delegated workstream verb object ws =
     let
         said label link =
             [ span [ class "muted" ] [ text label ], link ]
@@ -289,13 +348,38 @@ marks : Conversation -> List (Html msg)
 marks c =
     [ Ui.when c.keepGoing
         (span [ class "pill keep-on", title "This chief can act without asking you first" ] [ Ui.icon Icon.zap, text "Keep going" ])
-    , Ui.when (c.automatic && c.state == "idle")
-        (Ui.pill Ui.Blue [ title "The latest reply is to a Fab event, not to you" ] [ Ui.icon Icon.bell, text "Checked back" ])
     , Ui.when (c.watching > 0)
         (span [ class "icon-label", title ("Watching " ++ workstreams c.watching), attribute "aria-label" ("Watching " ++ workstreams c.watching) ]
             [ Ui.icon Icon.eye, text (String.fromInt c.watching) ]
         )
     ]
+
+
+{-| Under it, why fab started its latest turn. In a link already, so none here.
+-}
+cause : Conversation -> Html msg
+cause c =
+    case ( c.automatic, c.cause ) of
+        ( True, Just x ) ->
+            let
+                parts =
+                    String.split "/" x.workstream
+
+                -- Its scope matters less than why, and there's little room.
+                name =
+                    if List.length parts > 2 then List.drop (List.length parts - 1) parts |> String.concat else x.workstream
+            in
+            span [ class "chat-cause small muted" ]
+                [ Ui.when (name /= "") (span [ class "mono", title ("/" ++ x.workstream) ] [ text name ])
+                , text
+                    ((if name == "" then "" else " · ")
+                        ++ stopped x.phase x.label
+                        ++ (if x.more > 0 then " · +" ++ String.fromInt x.more ++ " more" else "")
+                    )
+                ]
+
+        _ ->
+            Ui.none
 
 
 {-| Archiving only files a conversation away. What is still to happen in it.

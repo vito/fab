@@ -1,4 +1,4 @@
-module Related exposing (Earlier(..), Index, actionLink, current, index, inline, phases, protect, view)
+module Related exposing (Earlier(..), Index, actionLink, current, index, inline, phases, protect, view, workstream)
 
 import Api exposing (Related)
 import Dict exposing (Dict)
@@ -48,6 +48,18 @@ actionLink editing links path target =
 
         Nothing ->
             Nothing
+
+
+-- Fab's own records name a workstream, not a TASK. The link shows the phase
+-- it is in now. There is none to one that is gone.
+workstream : Bool -> Index -> String -> Html msg
+workstream editing links path =
+    case Dict.get path links.mentions of
+        Just ref ->
+            objectLink editing ref ("/" ++ path)
+
+        Nothing ->
+            Ui.mono ("/" ++ path)
 
 
 -- The feed's phases are newer than those the links came with. A TASK there
