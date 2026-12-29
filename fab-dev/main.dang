@@ -418,6 +418,11 @@ let goSource(source: Workspace!): Container! {
 
 let releaseEngine: Container! = container.from("registry.dagger.io/engine:v1.0.0")
 
+# Dagger's main where passive sends (#15633) and compaction (#15639) are in,
+# published by its CI. Building an engine here takes minutes of every CPU, and
+# starved the suites running beside it. Use releaseEngine once it has both.
+let nextEngine: Container! = container.from("registry.dagger.io/engine:fd66fa431e5a8d164b234aa33c75ebc463ec4d26")
+
 let buildEngine(engineRef: String!): Container! {
   let engineSrc = git("https://github.com/dagger/dagger").ref(engineRef).tree
   let builder = container
@@ -442,8 +447,8 @@ let buildEngine(engineRef: String!): Container! {
 }
 
 # Keep new sessions and prompt queues off the caller's engine.
-let devClient(source: Workspace!, engineRef: String = null, provider: Service = null): Container! {
-  let image = if (engineRef == null) { releaseEngine } else { buildEngine(engineRef!) }
+let devClient(source: Workspace!, engineRef: String = null, provider: Service = null, base: Container! = releaseEngine): Container! {
+  let image = if (engineRef == null) { base } else { buildEngine(engineRef!) }
   if (provider != null) { image = image.withServiceBinding("provider", provider!) }
   let engine = image
     .withMountedCache("/var/lib/dagger", cacheVolume("fab-dev-probe-engine-" + Random.string))
