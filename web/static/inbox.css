@@ -85,8 +85,8 @@
 .inbox-destination { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 14px; font-size: 13px; font-weight: 540; }
 .inbox-destination .icon { margin-left: 6px; }
 
-/* The floor. Lanes stop at three cards, so the page keeps its height
-   however much work there is; counts open the full lists. */
+/* The floor. Lanes, Ready and Needs you show everything, so the page grows
+   and scrolls as a whole; no list scrolls on its own. */
 .floor-grid { display: grid; grid-template-columns: minmax(0, 1fr) 368px; gap: 0 28px; align-items: start; }
 .floor-main { min-width: 0; }
 .floor-rail { min-width: 0; display: flex; flex-direction: column; gap: 26px; border-left: 1px solid var(--line); padding-left: 27px; }
@@ -103,7 +103,6 @@
 .floor-chip:hover, .floor-lane-head:hover, .floor-ready-main:hover, .floor-row:hover, .floor-updates a:hover { background: var(--hover); }
 .floor-line { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12px; font-weight: 440; letter-spacing: 0; color: var(--secondary); }
 .floor-empty { display: flex; align-items: center; gap: 6px; padding: 14px; border: 1px dashed var(--line); border-radius: 9px; color: var(--secondary); font-size: 13px; }
-.floor-more { color: var(--secondary); font-size: 12px; font-weight: 500; }
 
 .floor-lanes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 13px; }
 .floor-lane { min-width: 0; border-top: 2px solid color-mix(in srgb, var(--tone) 75%, transparent); }

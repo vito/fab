@@ -55,17 +55,20 @@ page and its assets at `/static/`, from `web/dist`, embedded.
   [documentation policy](../../../AGENTS.md#documentation) in review:
   don't require a README entry or docs change for every feature.
 - **Home** (`/`): the factory floor (`Page/Home.elm`, `static/inbox.css`).
-  Build → Gate → Deliver lanes with counts and at most three recent cards
-  each (update age, waiting or working, gate round, each open PR's current
-  verdict), Intake, one summary each for Done and Failed, the top of Ready,
-  and a rail with ranked Needs you (fab's retry questions folded into one
-  row) and Latest updates. Phones put Needs you, Open PRs and Ready
-  shortcuts above the stacked lanes. Every count opens **All work**, a
-  modal with every queue and phase, a scrollable list and the selected item
-  with its answer controls (a nested dialog on phones); `#answer-<id>` and
-  `#needs-you` open it too. It gives way while a deletion or Abandon
-  preview is open. Latest updates and `/` search use workstream update
-  times. New workstream
+  Build → Gate → Deliver lanes with counts and a card for every workstream
+  in them, newest first (update age, waiting or working, gate round, each
+  open PR's current verdict), Intake, one summary each for Done and Failed,
+  every Ready row, and a rail with all of Needs you, ranked (fab's retry
+  questions folded into one row), and the five Latest updates. The page
+  grows and scrolls with the work: don't cap, fold or paginate active work
+  or give a list its own scroll area. Only history stays compact. Live
+  updates don't scroll the page, and Back returns to the card you opened.
+  Phones put Needs you, Open PRs and Ready shortcuts above the stacked
+  lanes. Every count opens **All work**, a modal with every queue and phase,
+  a scrollable list and the selected item with its answer controls (a nested
+  dialog on phones); `#answer-<id>` and `#needs-you` open it too. It gives
+  way while a deletion or Abandon preview is open. Latest updates and `/`
+  search use workstream update times. New workstream
   opens the composer (title, repo, base, brief and the **path**, prefilled
   as `<repo name>/<slug of the title>`; a suggestion not typed is sent
   `unique`, so fab suffixes it if taken). **Needs you** holds the cards
