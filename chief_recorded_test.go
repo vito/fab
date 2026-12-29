@@ -208,7 +208,7 @@ func runRecordedChief(t *testing.T, interrupt bool) {
 				// the database. Only the recording below is ever started.
 				choice = modelChoice{Model: "gpt-5", Provider: "openrouter", Effort: "low"}
 			}
-			id, err = st.acceptTurn(ctx, id, input, choice, false, uploads...)
+			id, err = st.acceptTurn(ctx, id, input, newTurn{modelChoice: choice}, false, uploads...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -539,7 +539,7 @@ func checkInterruptedChief(t *testing.T, pause, wait context.Context, st *Store,
 	send := func(pausedTurn int) {
 		t.Helper()
 		for _, text := range []string{"include events", "and prompts"} {
-			if _, err := r.sendChief(pause, id, text, modelChoice{}, pausedTurn); err != nil {
+			if _, err := r.sendChief(pause, id, text, newTurn{}, pausedTurn); err != nil {
 				t.Fatal(err)
 			}
 		}

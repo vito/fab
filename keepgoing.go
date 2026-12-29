@@ -57,6 +57,12 @@ func openGrant(ctx context.Context, q querier, id string) (int64, error) {
 	return n, err
 }
 
+func grantTo(ctx context.Context, tx *sql.Tx, id string) (int64, error) {
+	var n int64
+	err := tx.QueryRowContext(ctx, `INSERT INTO conversation_grants(conversation,on_at) VALUES(?,?) RETURNING id`, id, now()).Scan(&n)
+	return n, err
+}
+
 func (s *Store) openGrants(ctx context.Context) ([]grantRef, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id,conversation FROM conversation_grants WHERE off_at IS NULL ORDER BY id`)
 	if err != nil {
@@ -95,7 +101,7 @@ func (r *Runner) setKeepGoing(ctx context.Context, id string, on bool) error {
 		return nil
 	}
 	if on {
-		if err := tx.QueryRowContext(ctx, `INSERT INTO conversation_grants(conversation,on_at) VALUES(?,?) RETURNING id`, id, now()).Scan(&grant); err != nil {
+		if grant, err = grantTo(ctx, tx, id); err != nil {
 			return err
 		}
 		if err := addWake(ctx, tx, id, grant, wakeItem{Kind: "on", key: fmt.Sprintf("%d/on", grant)}); err != nil {
@@ -396,11 +402,20 @@ func (s *Store) permitPrompt(ctx context.Context, ws string) error {
 	return tx.Commit()
 }
 
-// keepGoing is the owner's switch: {on}. A chief or builder has no way to
-// it, whatever it was asked.
-func (s *server) keepGoing(w http.ResponseWriter, r *http.Request) {
+// ownersSwitch refuses Keep going to a chief or builder, whatever it was
+// asked.
+func ownersSwitch(w http.ResponseWriter, r *http.Request) bool {
 	if r.Header.Get("X-Fab-Persistent") != "" || r.Header.Get("X-Fab-Client") != "" || r.Header.Get("X-Fab-Writer") != "" {
 		httpError(w, http.StatusForbidden, errors.New("only the owner can switch Keep going, in fab's UI"))
+		return false
+	}
+	return true
+}
+
+// keepGoing is the owner's switch: {on}. A conversation can also start with
+// it on (sendConversation).
+func (s *server) keepGoing(w http.ResponseWriter, r *http.Request) {
+	if !ownersSwitch(w, r) {
 		return
 	}
 	id := r.PathValue("id")

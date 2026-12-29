@@ -55,7 +55,7 @@ func syntheticTurns(t *testing.T, st *Store, replies []string, launched func(thr
 			uploads = []ImageUpload{screenshot(t, 3+i)}
 		}
 		var err error
-		if id, err = st.acceptTurn(ctx, id, x.Input, modelChoice{Model: "recording/W10="}, false, uploads...); err != nil {
+		if id, err = st.acceptTurn(ctx, id, x.Input, newTurn{modelChoice: modelChoice{Model: "recording/W10="}}, false, uploads...); err != nil {
 			t.Fatal(err)
 		}
 		h, err := st.thread(ctx, id)

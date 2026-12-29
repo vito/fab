@@ -13,7 +13,7 @@ import (
 const chats = "/v1/conversations"
 
 func (s *Store) accept(ctx context.Context, id, text, model string, demo bool, uploads ...ImageUpload) (string, error) {
-	return s.acceptTurn(ctx, id, text, modelChoice{Model: model}, demo, uploads...)
+	return s.acceptTurn(ctx, id, text, newTurn{modelChoice: modelChoice{Model: model}}, demo, uploads...)
 }
 
 func chatServer(t *testing.T, db string, c chiefRuntime) (*httptest.Server, func()) {
@@ -170,7 +170,7 @@ func TestChiefRetirementBeforeSend(t *testing.T) {
 			sending := handoffContext{ctx, make(chan struct{}, 1)}
 			result := make(chan error, 1)
 			go func() {
-				_, err := r.sendChief(sending, id, "follow-up", modelChoice{}, 0)
+				_, err := r.sendChief(sending, id, "follow-up", newTurn{}, 0)
 				result <- err
 			}()
 			<-sending.waiting

@@ -136,6 +136,31 @@ func TestKeepGoingAuthority(t *testing.T) {
 			t.Error("the workstream's history doesn't say who acted")
 		}
 	})
+	t.Run("on from the first message", func(t *testing.T) {
+		open(t, false)
+		begin := map[string]any{"text": "work through these tonight", "keepGoing": true}
+		var d threadDetail
+		call(t, f.srv, "POST", chats, begin, 202, &d)
+		id := d.Conversation.ID
+		began(t, id, 1)
+		if !d.Conversation.KeepGoing || f.thread(id).latest().Event != nil || p.input != "work through these tonight" {
+			t.Fatalf("%+v began with %q", d.Conversation, p.input)
+		}
+		expect(t, "its own decision", 202, steer, text("rename it"), "the API reads better", "")
+		// Neither a chief nor a later message can switch it on that way.
+		expect(t, "another conversation of its own", 403, chats, begin, "", "only the owner")
+		call(t, f.srv, "POST", chats+"/"+id+"/messages", begin, 400, nil)
+		f.keepGoing(id, false)
+		expect(t, "off in its first turn", 403, steer, text("x"), "wise", "Keep going is off")
+		p.set("idle", textMessage("ASSISTANT", "done"))
+		f.ended(id, 1)
+		f.quiet(id, 1)
+
+		p = nil
+		other := f.say("", "just look")
+		began(t, other, 1)
+		expect(t, "a conversation started without it", 403, steer, text("x"), "wise", "Keep going is off")
+	})
 	t.Run("owner only", func(t *testing.T) {
 		id := open(t, true)
 		began(t, id, 2)

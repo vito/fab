@@ -371,10 +371,17 @@ func (s *Store) thread(ctx context.Context, id string) (thread, error) {
 // real IDs cannot have the demo prefix even when both share a database.
 const demoPrefix = "demo-"
 
+// newTurn is what only a conversation's first turn chooses; later ones have
+// ways of their own to change it.
+type newTurn struct {
+	modelChoice
+	KeepGoing bool // on from this turn
+}
+
 // currentGrant is what the turn of conversation ?1 being accepted acts under.
 const currentGrant = `COALESCE((SELECT id FROM conversation_grants WHERE conversation=?1 AND off_at IS NULL),0)`
 
-func (s *Store) acceptTurn(ctx context.Context, id, text string, choice modelChoice, demo bool, uploads ...ImageUpload) (string, error) {
+func (s *Store) acceptTurn(ctx context.Context, id, text string, choice newTurn, demo bool, uploads ...ImageUpload) (string, error) {
 	if id != "" && strings.HasPrefix(id, demoPrefix) != demo {
 		return "", ErrNotFound
 	}
@@ -392,6 +399,12 @@ func (s *Store) acceptTurn(ctx context.Context, id, text string, choice modelCho
 		}
 		runes := []rune(strings.Join(strings.Fields(text), " "))
 		title = string(runes[:min(len(runes), 80)])
+		// This turn has the owner's request, so no wake tells it of the switch.
+		if choice.KeepGoing {
+			if _, err := grantTo(ctx, tx, id); err != nil {
+				return "", err
+			}
+		}
 	} else {
 		err = tx.QueryRowContext(ctx, `SELECT turn,title,`+currentChoice+`,state
 			FROM conversation_turns t LEFT JOIN conversation_settings s USING(id) WHERE id=? ORDER BY turn DESC LIMIT 1`, id).Scan(&n, &title, &choice.Model, &choice.Provider, &choice.Effort, &state)

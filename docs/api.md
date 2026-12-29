@@ -210,7 +210,9 @@ identity, e.g. `GET /findings?ref=atlas%2Fexport%401%3A2` for
   answered until the session supplies them again. Answer each at
   `POST /prompts/{ws}/{id}` with its own `ws` and `id`.
 - `POST /conversations/{id}/keep-going` with `{"on":true}` or `{"on":false}`
-  is the owner's switch. Chief and builder clients get 403. A detail's
+  is the owner's switch. Add `"keepGoing":true` to the `POST /conversations`
+  that starts one to have it on from the first turn; `/messages` refuses the
+  field with 400. Chief and builder clients get 403 either way. A detail's
   `grants` list each period it was on, with the `actions` the chief decided.
 - `GET /conversations/{id}/watches` lists its watches, as a detail does.
   Cancel one by POSTing `{}` to `/watches/{watch}/cancel` under that path;
