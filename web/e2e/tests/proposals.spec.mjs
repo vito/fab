@@ -101,7 +101,6 @@ test('review goes on while the chief replies', async ({ chat, clock }) => {
     window.reply.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) }));
   }, count);
   await stream(60);
-  await button('Latest ↓').click();
   await page.waitForFunction(() => [...document.querySelectorAll('.chat-document')].every(el =>
     el.getBoundingClientRect().bottom < document.querySelector('.chat-history').getBoundingClientRect().top));
   await expect(pendingRefs).toHaveCount(2);

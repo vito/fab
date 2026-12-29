@@ -7,6 +7,7 @@ module Ui exposing
     , cleanupOption
     , cloudIcon
     , cloudLink
+    , countPanel
     , crumbs
     , empty
     , errorBanner
@@ -94,6 +95,15 @@ icon i =
 iconLabel : Icon -> String -> Html msg
 iconLabel i label =
     span [ class "icon-label" ] [ icon i, span [] [ text label ] ]
+
+
+{-| A count in a conversation's header, which opens what it counts over the
+thread. boot.js closes it on Escape or on using something else.
+-}
+countPanel : Icon -> String -> String -> List (Attribute msg) -> List (Html msg) -> Html msg
+countPanel i name label attrs content =
+    Html.details (class ("chat-count " ++ name) :: attribute "name" "chat-count" :: attrs)
+        [ Html.summary [] [ icon i, text label ], div [] content ]
 
 
 none : Html msg

@@ -147,7 +147,7 @@ test('live follow pauses during review and resumes on return to Latest', async (
   await page.goto(path.slice(3));
   await propose('first');
   const accept = page.locator('[data-draft="append/first"]').getByRole('button', {name:'Accept', exact:true});
-  await page.getByRole('button', {name:'Latest ↓'}).click();
+  await page.waitForFunction(atLatest);
   await accept.hover();
   await propose('second');
   assert(!await page.evaluate(atLatest));
@@ -194,6 +194,7 @@ test('a conversation shows, keeps and changes its model', async ({ browser, fab,
     await page.evaluate(() => document.fonts.ready);
     await page.screenshot({ path: `${screens}/${name}.png` });
   };
+  const chosen = title => trigger.and(page.getByTitle(title, { exact: true })).waitFor();
   const writes = [];
   page.on('request', r => { if (r.method() === 'POST') writes.push([new URL(r.url()).pathname.split('/').pop(), r.postDataJSON()]); });
 
@@ -201,7 +202,7 @@ test('a conversation shows, keeps and changes its model', async ({ browser, fab,
   await expect(trigger).toHaveText(/Default model/, { useInnerText: true });
   await box.fill('Plan the release');
   await send.click();
-  await heading.getByText('claude-opus-4-6 via anthropic', { exact: true }).waitFor();
+  await chosen('claude-opus-4-6 via anthropic');
   await heading.getByText('running').waitFor();
   await expect(trigger).toHaveText(/Claude Opus 4\.6\s+Anthropic\s+Default effort/, { useInnerText: true });
   await expect(trigger).toBeDisabled();
@@ -237,16 +238,18 @@ test('a conversation shows, keeps and changes its model', async ({ browser, fab,
   assert(await menu.isVisible() && await send.isDisabled());
   await box.evaluate(el => el.form.requestSubmit());
   held.resolve();
-  await heading.getByText('claude-opus-4-6 via anthropic · effort: medium', { exact: true }).waitFor();
+  await chosen('claude-opus-4-6 via anthropic · effort: medium');
   assert(await menu.isVisible() && await effort.evaluate(el => el === document.activeElement));
   await expect(send).toBeEnabled();
   const route = { model: 'claude-opus-4-6', provider: 'anthropic' };
   assert.deepEqual(writes.splice(0), [['model', { ...route, effort: 'none' }], ['model', { ...route, effort: 'medium' }]]);
   await effort.selectOption('');
-  await heading.getByText('claude-opus-4-6 via anthropic', { exact: true }).waitFor();
+  await chosen('claude-opus-4-6 via anthropic');
+  await expect(send).toBeEnabled(); // saved
   assert.equal((await saved()).effort, undefined);
   await effort.selectOption('high');
-  await heading.getByText(/effort: high/).waitFor();
+  await chosen(/effort: high/);
+  await expect(send).toBeEnabled();
   writes.length = 0;
   await shot('thread-model');
 
@@ -255,7 +258,7 @@ test('a conversation shows, keeps and changes its model', async ({ browser, fab,
   assert(await menu.evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)), [target.x + 5, target.y + 5]));
   await picker.fill('claude opus 4.6 openrouter');
   await page.locator('model-menu [role=option]:only-child').dblclick();
-  await heading.getByText('anthropic/claude-opus-4.6 via openrouter · effort: high', { exact: true }).waitFor();
+  await chosen('anthropic/claude-opus-4.6 via openrouter · effort: high');
   await trigger.and(page.locator('[aria-disabled=false]')).waitFor();
   assert.deepEqual(writes.splice(0).map(([path]) => path), ['model']);
   await expect(box).toHaveValue('Then the notes');
@@ -270,7 +273,7 @@ test('a conversation shows, keeps and changes its model', async ({ browser, fab,
   await expect(box).toHaveValue('Then the notes');
 
   await page.reload();
-  await heading.getByText('anthropic/claude-opus-4.6 via openrouter · effort: high', { exact: true }).waitFor();
+  await chosen('anthropic/claude-opus-4.6 via openrouter · effort: high');
   await send.click();
   await heading.getByText('running').waitFor();
   await expect(trigger).toBeDisabled();
@@ -282,12 +285,12 @@ test('a conversation shows, keeps and changes its model', async ({ browser, fab,
   // Not in the catalogue on this route: any level the server would accept.
   await page.request.post('/v1' + new URL(page.url()).pathname + '/model', { data: { model: 'gpt-5.4', provider: 'openai-codex' } });
   await page.reload();
-  await heading.getByText('gpt-5.4 via openai-codex', { exact: true }).waitFor();
+  await chosen('gpt-5.4 via openai-codex');
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.setViewportSize({ width: 375, height: 640 });
   await trigger.click();
   await effort.selectOption('max');
-  await heading.getByText(/effort: max/).waitFor({ state: 'attached' });
+  await chosen(/effort: max/);
   const bounds = await menu.boundingBox();
   assert(bounds.x >= 0 && bounds.x + bounds.width <= 375 && bounds.y >= 0 && bounds.y + bounds.height <= 640);
   await shot('thread-model-mobile');

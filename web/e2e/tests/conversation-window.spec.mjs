@@ -284,10 +284,10 @@ test('a turn link opens hidden history, and again after a reload', async ({ chat
   await button('Latest ↓').click();
   await atDefault();
 
-  // Related lists every turn's, once it's open.
-  await expect(toggleRelated).toHaveText('Related');
+  // It lists every turn's, once it's open.
+  await expect(toggleRelated).toHaveText('Referenced');
   await toggleRelated.click();
-  await expect(toggleRelated).toHaveText('Related · 2 referenced');
+  await expect(toggleRelated).toHaveText('2 referenced');
   await related.getByText('Mentions · 2').click();
   await related.locator('.row').filter({ hasText: '/atlas/manifest' }).getByRole('link', { name: 'Turn 1' }).click();
   await atFirst();

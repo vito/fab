@@ -1,4 +1,4 @@
-module Watching exposing (archived, card, delegated, event, header, keepGoing, marks)
+module Watching exposing (archived, card, delegated, counts, event, marks, switch)
 
 {-| A conversation's chief coming back on its own: its watches, the Fab
 events that wake it, and the owner's Keep going switch with the record of
@@ -7,7 +7,7 @@ what was decided under it.
 
 import Api exposing (Conversation, ConversationDetail, Delegated, Delegation, Outcome, Wake, Watch)
 import Html exposing (Html, a, button, div, span, strong, text)
-import Html.Attributes exposing (attribute, class, classList, href, id, target, title, type_)
+import Html.Attributes exposing (attribute, class, href, target, title, type_)
 import Html.Events exposing (onClick)
 import Icon
 import NoteRef
@@ -15,70 +15,49 @@ import Ui
 import When exposing (Clock)
 
 
-type alias Header msg =
-    { busy : Bool
-    , error : String
-    , switch : Bool -> msg
-    , cancel : Int -> msg
-    , turn : Int -> String -- a link to it
-    }
-
-
-active : List Watch -> List Watch
-active =
-    List.filter (\w -> w.ended == "")
-
-
-{-| Always in view, however long the thread: the switch, what is still
-watched and what the chief decided itself.
+{-| In the header, however long the thread: what is still watched and what the
+chief decided itself.
 -}
-header : Clock -> Header msg -> ConversationDetail -> Html msg
-header clock h d =
+counts : Clock -> (Int -> msg) -> (Int -> String) -> ConversationDetail -> List (Html msg)
+counts clock cancel turn d =
     let
-        on =
-            d.conversation.keepGoing
-
         waiting =
-            active d.watches
+            List.filter (\w -> w.ended == "") d.watches
 
         decisions =
             List.concatMap .actions d.delegations |> List.length
-
-        disclosure name label content =
-            -- One open at a time leaves room for the thread.
-            Html.details [ class ("chat-related small " ++ name), attribute "name" "chat-initiative" ] [ Html.summary [] [ text label ], div [] content ]
     in
-    div [ class "chat-initiative" ]
-        [ keepGoing on (h.switch (not on)) h.busy
-        , Ui.when (h.error /= "") (div [ class "chat-warning", attribute "role" "alert" ] [ text h.error ])
-        , Ui.when (not (List.isEmpty waiting))
-            (disclosure "chat-watches" ("Watching " ++ workstreams (List.length waiting)) (List.map (row h.cancel) waiting))
-        , Ui.when (not (List.isEmpty d.delegations))
-            (disclosure "chat-delegated" ("Keep going · " ++ Ui.plural decisions "decision") (List.concatMap (period clock h.turn) (List.reverse d.delegations)))
+    [ Ui.when (not (List.isEmpty waiting))
+        (Ui.countPanel Icon.eye "chat-watches" (String.fromInt (List.length waiting) ++ " watching") [] (List.map (row cancel) waiting))
+    , Ui.when (decisions > 0)
+        (Ui.countPanel Icon.zap "chat-delegated" (Ui.plural decisions "decision") [] (List.concatMap (period clock turn) (List.reverse d.delegations)))
+    ]
+
+
+{-| The owner's switch, beside the message where he sets the goal. It is the
+whole conversation's, not that message's.
+-}
+switch : Bool -> Bool -> msg -> Html msg
+switch on busy toggle =
+    let
+        means =
+            "make decisions, answer questions, and start or steer work across Fab without asking you first. Only you can merge."
+    in
+    button
+        [ type_ "button", class "switch", attribute "role" "switch", attribute "aria-checked" (flag on)
+
+        -- Not disabled, which would drop the focus of whoever pressed it.
+        , attribute "aria-disabled" (flag busy)
+        , onClick toggle
+        , title
+            (if on then
+                "On: this conversation’s chief can " ++ means
+
+             else
+                "Off: the chief checks back and recommends what to do. On, it can " ++ means
+            )
         ]
-
-
-keepGoing : Bool -> msg -> Bool -> Html msg
-keepGoing on toggle busy =
-    div [ class "keep-going", classList [ ( "on", on ) ] ]
-        [ button
-            [ type_ "button", class "switch", attribute "role" "switch", attribute "aria-checked" (flag on)
-
-            -- Not disabled, which would drop the focus of whoever pressed it.
-            , attribute "aria-disabled" (flag busy), attribute "aria-describedby" "keep-going-means"
-            , onClick toggle
-            ]
-            [ span [ class "switch-track" ] [], text "Keep going" ]
-        , span [ class "muted", id "keep-going-means" ]
-            [ text
-                (if on then
-                    "“I can make decisions, answer questions, and start or steer work across Fab without asking you first. Only you can merge.”"
-
-                 else
-                    "“I’ll check back and recommend what to do.”"
-                )
-            ]
-        ]
+        [ span [ class "switch-track" ] [], text "Keep going" ]
 
 
 flag : Bool -> String

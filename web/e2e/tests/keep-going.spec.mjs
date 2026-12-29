@@ -27,8 +27,8 @@ test('a watch brings the chief back, whoever is looking', async ({ chat, clock }
   const { page, history, link, shot } = chat;
   const id = await watching({ chat, clock }, { stages: ['build'] });
   await expect(toggle(page)).toHaveAttribute('aria-checked', 'false');
-  await expect(toggle(page)).toHaveAccessibleDescription(/I’ll check back and recommend what to do/);
-  await expect(page.locator('.chat-watches summary')).toHaveText('Watching 1 workstream');
+  await expect(toggle(page)).toHaveAccessibleDescription(/^Off: the chief checks back and recommends what to do/);
+  await expect(page.locator('.chat-watches summary')).toHaveText('1 watching');
   await expect(link(id).getByLabel('Watching 1 workstream')).toBeVisible();
 
   await page.goto('about:blank');
@@ -83,7 +83,7 @@ test('Keep going answers a blocked builder, then returns for the hand-off', asyn
 
   await toggle(page).press('Space');
   await expect(toggle(page)).toHaveAttribute('aria-checked', 'true');
-  await expect(toggle(page)).toHaveAccessibleDescription(/without asking you first\. Only you can merge/);
+  await expect(toggle(page)).toHaveAccessibleDescription(/^On: .*without asking you first\. Only you can merge/);
   await expect(link(id)).toContainText('Keep going');
   await expect(said(page, 'You switched on Keep going')).toBeVisible();
   await expect(said(page, 'is waiting on an answer')).toBeVisible();
@@ -91,7 +91,7 @@ test('Keep going answers a blocked builder, then returns for the hand-off', asyn
   await expect(history).toContainText('I chose “Rerun the gate” so it can go on');
   assert.deepEqual(await questions(chat), []);
   // Answering it leaves the watch for the hand-off.
-  await expect(page.locator('.chat-watches summary')).toHaveText('Watching 1 workstream');
+  await expect(page.locator('.chat-watches summary')).toHaveText('1 watching');
 
   await page.locator('.chat-delegated summary').click();
   await expect(page.locator('.chat-delegated')).toHaveText(/1 decision.*still on.*Answered a factory question of.*atlas\/export.*It is what was recommended/s);
@@ -164,6 +164,80 @@ test('switching off stops a turn already deciding', async ({ chat, clock }) => {
   await expect(history).toContainText('Keep going is off');
   assert.equal((await questions(chat)).length, 1);
   await expect(link(id).getByText('Keep going', { exact: true })).toHaveCount(0);
-  await expect(page.locator('.chat-delegated summary')).toHaveText('Keep going · 0 decisions');
-  await expect(page.locator('.chat-watches summary')).toHaveText('Watching 1 workstream');
+  await expect(page.locator('.chat-delegated')).toHaveCount(0);
+  await expect(page.locator('.chat-watches summary')).toHaveText('1 watching');
+});
+
+test('a conversation can start with it on, one at a time', async ({ chat, clock }) => {
+  const { page, box, send, link, reload, shot } = chat;
+  const bodies = [];
+  page.on('request', r => { if (r.method() === 'POST' && new URL(r.url()).pathname === api) bodies.push(r.postDataJSON()); });
+  await chat.visit('/conversations');
+  await expect(toggle(page)).toHaveAttribute('aria-checked', 'false');
+  await toggle(page).click();
+  await box.fill('Work through these tonight');
+  // It belongs to the draft, like the model.
+  await reload();
+  await expect(toggle(page)).toHaveAttribute('aria-checked', 'true');
+  await expect(box).toHaveValue('Work through these tonight');
+  await shot('keep-going-new');
+  await send.click();
+  await page.waitForURL(/conversations\/./);
+  const id = page.url().split('/').pop();
+  await expect(toggle(page)).toHaveAttribute('aria-checked', 'true');
+  await expect(link(id)).toContainText('Keep going');
+  assert.equal((await chat.getJSON(`${api}/${id}`)).conversation.keepGoing, true);
+  await clock.settle(id);
+
+  await chat.visit('/conversations');
+  await expect(toggle(page)).toHaveAttribute('aria-checked', 'false');
+  await box.fill('Just look');
+  await send.click();
+  await page.waitForURL(/conversations\/./);
+  await expect(toggle(page)).toHaveAttribute('aria-checked', 'false');
+  assert.deepEqual(bodies, [{ text: 'Work through these tonight', keepGoing: true }, { text: 'Just look' }]);
+});
+
+test('what the header counts opens over the thread', async ({ chat, clock }) => {
+  const { page, history, box, focused } = chat;
+  await watching({ chat, clock });
+  const panel = name => page.locator(`.chat-${name} > div`), count = name => page.locator(`.chat-${name} > summary`);
+  const place = async () => JSON.stringify([await page.locator('.chat-heading').boundingBox(), await history.boundingBox()]);
+  for (const width of [1280, 375]) {
+    await page.setViewportSize({ width, height: 800 });
+    const before = await place();
+    await count('watches').click();
+    await expect(panel('watches')).toContainText(reason);
+    assert.equal(await place(), before);
+    const thread = await history.boundingBox(), over = await panel('watches').boundingBox();
+    // It starts on the line between them.
+    assert(over.y >= thread.y - 1 && over.x >= 0 && over.x + over.width <= width);
+    // One at a time, until Escape or something else is used.
+    await count('related').click();
+    await expect(panel('related')).toBeVisible();
+    await expect(panel('watches')).toBeHidden();
+    await page.keyboard.press('Escape');
+    await expect(panel('related')).toBeHidden();
+    await focused('.chat-related > summary');
+    await count('watches').click();
+    await box.click();
+    await expect(panel('watches')).toBeHidden();
+    assert(await page.locator('.chat-heading').evaluate(el => el.scrollWidth <= el.clientWidth && el.clientHeight < 80));
+  }
+});
+
+test('Latest is there only while something is below', async ({ chat }) => {
+  const { page, history, button } = chat;
+  await chat.visit('/conversations/' + await chat.idOf('How long should we keep archived requests?'));
+  const end = () => history.evaluate(h => h.scrollTop > 0 && h.scrollTop + h.clientHeight >= h.scrollHeight - 1);
+  await expect.poll(end).toBe(true);
+  await expect(button('Latest ↓')).toBeHidden();
+  const height = (await history.boundingBox()).height;
+  await history.evaluate(h => { h.scrollTop = h.scrollHeight / 2; });
+  await button('Latest ↓').press('Enter');
+  await expect.poll(end).toBe(true);
+  await expect(button('Latest ↓')).toBeHidden();
+  assert.equal((await history.boundingBox()).height, height);
+  // The keyboard goes on from the thread, not from the top of the page.
+  await expect(history).toBeFocused();
 });

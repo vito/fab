@@ -377,12 +377,12 @@ test('pin and archive, with a draft open', async ({ chat }) => {
   assert.deepEqual(await sidebarOrder(), unpinnedOrder);
 });
 
-// The composer has one button, and it is name's.
+// Beside Keep going, the composer has one button, and it is name's.
 const primaryAction = ({ page, button }) => async name => {
   const action = button(name);
   await action.waitFor();
   await expect(action).toBeEnabled();
-  await expect(page.locator('.chat-box button')).toHaveCount(1);
+  await expect(page.locator('.chat-box button:not([role=switch])')).toHaveCount(1);
   assert(await action.evaluate(el => el.matches('.chat-composer .btn-primary')));
   await expect(button('Pause')).toHaveCount(0);
   return action;

@@ -1616,7 +1616,7 @@ cancelWatch id number =
 
 
 type ConversationAction
-    = Create String ModelChoice
+    = Create String ModelChoice Bool -- with Keep going on
     | Continue String String (Maybe Int)
     | Pause String
     | Resume String
@@ -1640,8 +1640,9 @@ actOnConversation window uploads action =
             conversationRequest (path ++ viewQuery window) (Just (E.object fields)) conversationDetail
     in
     case action of
-        Create text route ->
-            send "" (imageFields ++ (( "text", E.string text ) :: modelFields route))
+        Create text route keepGoing ->
+            send "" (imageFields ++ (( "text", E.string text ) :: modelFields route)
+                ++ (if keepGoing then [ ( "keepGoing", E.bool True ) ] else []))
 
         Continue id text pausedTurn ->
             send ("/" ++ escape id ++ "/messages")

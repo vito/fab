@@ -191,21 +191,13 @@ view thread opened editing earlier links =
                     (Html.summary [] [ text (label ++ " · " ++ String.fromInt (List.length objects)) ] :: List.map item objects)
                 )
 
-        count =
-            List.length outcomes
-
-        referenced =
-            List.length mentioned + List.length inspected
-
         -- Don't count what we know is only a part.
         labelText =
             if earlier /= Complete then
-                "Related"
+                "Referenced"
 
             else
-                "Related"
-                    ++ (if count == 0 then "" else " · " ++ String.fromInt count ++ (if count == 1 then " outcome" else " outcomes"))
-                    ++ (if referenced == 0 then "" else " · " ++ String.fromInt referenced ++ " referenced")
+                String.fromInt (List.length outcomes + List.length mentioned + List.length inspected) ++ " referenced"
 
         progress =
             case earlier of
@@ -225,10 +217,6 @@ view thread opened editing earlier links =
         Ui.none
 
     else
-        Html.details
-            [ class "chat-related small"
-            , Html.Events.on "toggle" (D.at [ "target", "open" ] D.bool |> D.andThen (\open -> if open then D.succeed opened else D.fail "closed"))
-            ]
-            [ Html.summary [] [ text labelText ]
-            , div [] (List.map item outcomes ++ [ section "Mentions" mentioned, section "Inspections" inspected, progress ])
-            ]
+        Ui.countPanel Icon.link2 "chat-related" labelText
+            [ Html.Events.on "toggle" (D.at [ "target", "open" ] D.bool |> D.andThen (\open -> if open then D.succeed opened else D.fail "closed")) ]
+            (List.map item outcomes ++ [ section "Mentions" mentioned, section "Inspections" inspected, progress ])

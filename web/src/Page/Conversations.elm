@@ -65,7 +65,9 @@ url target =
 
 
 type alias Draft =
-    { body : String, choice : Api.ModelChoice, uncertain : Bool, submission : String }
+    { body : String, choice : Api.ModelChoice, uncertain : Bool, submission : String
+    , keepGoing : Bool -- to start a conversation with
+    }
 
 
 -- A nonempty third field makes a receipt conditional on that submission.
@@ -251,11 +253,12 @@ noRelated =
 draftsDecoder : D.Decoder (Dict String Draft)
 draftsDecoder =
     D.dict
-        (D.map4 Draft (D.field "body" D.string)
+        (D.map5 Draft (D.field "body" D.string)
             -- Older tab drafts stored just the model at the top level.
             (D.oneOf [ D.field "choice" Api.modelChoice, Api.modelChoice ])
             (D.field "uncertain" D.bool)
             (D.oneOf [ D.field "submission" D.string, D.succeed "" ])
+            (D.oneOf [ D.field "keepGoing" D.bool, D.succeed False ])
         )
 
 
@@ -288,7 +291,7 @@ draftFor target m =
                 _ ->
                     ""
     in
-    Dict.get (url target) m.drafts |> Maybe.withDefault (Draft seed ModelPicker.default False "")
+    Dict.get (url target) m.drafts |> Maybe.withDefault (Draft seed ModelPicker.default False "" False)
 
 
 type Msg
@@ -987,7 +990,7 @@ update shared msg m =
                         submit target (Continue name draft.body pausedTurn) m
 
                     _ ->
-                        submit target (Create draft.body draft.choice) m
+                        submit target (Create draft.body draft.choice draft.keepGoing) m
 
         RetryFailed name revision ->
             case m.detail of
@@ -1232,7 +1235,8 @@ update shared msg m =
             ( { m | pendingTurn = 0, pendingHit = False }, revealChat "chat-result" )
 
         Latest name ->
-            showLatest name m
+            -- The button goes away at the end, and would take the focus along.
+            showLatest name m |> withCmd (Dom.focus ("history-" ++ name) |> Task.attempt (always NoOp))
 
         ShowEarlier name ->
             if m.active /= Just (Thread name) || m.loadingEarlier || Dict.member (url (Thread name)) m.sending then
@@ -1709,7 +1713,7 @@ submit target action m =
 sendsMessage : ConversationAction -> Bool
 sendsMessage action =
     case action of
-        Create _ _ ->
+        Create _ _ _ ->
             True
 
         Continue _ _ _ ->
@@ -2029,7 +2033,7 @@ threadTitle c editing titleHit =
             div [ class "chat-title" ]
                 [ div [ class "row" ]
                     [ heading
-                    , Ui.btn "ghost" [ id "chat-rename", onClick (Rename c) ] [ text "Rename" ]
+                    , Ui.btn "ghost" [ id "chat-rename", class "btn-icon", title "Rename", attribute "aria-label" "Rename", onClick (Rename c) ] [ Ui.icon Icon.pencil ]
                     ]
                 ]
 
@@ -2086,27 +2090,17 @@ threadView shared target m =
             in
             div [ class "chat-thread" ]
                 [ div [ class "chat-heading" ]
-                    [ div [ class "row" ]
-                        [ threadTitle c (Dict.get c.id m.titles) (if inTitle then hit else Nothing)
-                        ]
-                    , div [ class "row small", attribute "role" "status" ]
-                        [ status c
-                        , Ui.when c.settings.archived (span [ class "chat-archived" ] [ text "Archived" ])
-                        , Ui.when (c.choice /= ModelPicker.default)
-                            (span [ class "mono muted ellipsis", title (ModelPicker.describe c.choice) ] [ text (ModelPicker.describe c.choice) ])
-                        , span [ class "grow" ] []
-                        , Ui.when (hit /= Nothing) (Ui.btn "ghost" [ onClick BackToResults ] [ text "Back to results" ])
-                        , Ui.btn "ghost" [ onClick (Latest c.id) ] [ text "Latest ↓" ]
-                        ]
-                    , Watching.header shared.clock
-                        { busy = Set.member (c.id ++ "/keep-going") m.initiative
-                        , error = m.initiativeError
-                        , switch = SwitchKeepGoing c.id
-                        , cancel = CancelWatch c.id
-                        , turn = turnHref c.id
-                        }
-                        d
-                    , Lazy.lazy3 related d m.allRelated (not (Dict.isEmpty m.review.edits))
+                    [ threadTitle c (Dict.get c.id m.titles) (if inTitle then hit else Nothing)
+                    , div [ class "chat-counts" ] <|
+                        span [ class "row", attribute "role" "status" ]
+                            [ status c
+                            , Ui.when c.settings.archived (span [ class "chat-archived" ] [ text "Archived" ])
+                            ]
+                            :: Watching.counts shared.clock (CancelWatch c.id) (turnHref c.id) d
+                            ++ [ Lazy.lazy3 related d m.allRelated (not (Dict.isEmpty m.review.edits))
+                               , span [ class "grow" ] []
+                               , Ui.when (hit /= Nothing) (Ui.btn "ghost" [ onClick BackToResults ] [ text "Back to results" ])
+                               ]
                     ]
                 , Html.node "chat-history"
                     [ class "chat-history", id ("history-" ++ c.id), attribute "tabindex" "0", Html.Events.on "scroll" (reading c.id)
@@ -2117,6 +2111,7 @@ threadView shared target m =
                     , Lazy.lazy8 history d (replyPreview d m) hit m.review
                         m.answers m.recorded m.cards (answerAvailability m)
                     ]
+                , div [ class "chat-latest" ] [ Ui.btn "" [ onClick (Latest c.id) ] [ text "Latest ↓" ] ]
                 , div [ class "chat-foot" ]
                     [ Ui.when (m.detailError /= "") (warning ("Showing last update. Refresh failed: " ++ m.detailError))
                     , Html.map Prompts (ChiefPrompts.view shared.clock c.id (c.state == "waiting") m.prompts)
@@ -2276,6 +2271,7 @@ composer target m =
 
                 Nothing ->
                     Ui.none
+            , Ui.when (m.initiativeError /= "") (warning m.initiativeError)
             , Ui.when (draft.uncertain && not busy) (warning "Outcome unknown. Check the conversation list and messages before trying again.")
             , Ui.when m.storageFailed (warning "Can’t save drafts in this tab. Copy your text before reloading.")
             , Ui.when (fresh && ModelPicker.unsupportedEffort m.models draft.choice)
@@ -2297,6 +2293,17 @@ composer target m =
                     , Html.input [ type_ "file", attribute "multiple" "", attribute "accept" "image/png,image/jpeg", disabled busy
                         , title attachment, attribute "aria-label" attachment, attribute "data-draft" key
                         , Html.Events.on "images" (D.map (\xs -> Uploads target (imagesFor target m ++ xs)) (D.field "detail" (D.list D.string))) ] [] ]
+                , case target of
+                    Thread name ->
+                        let
+                            on =
+                                Maybe.map (.conversation >> .keepGoing) m.detail == Just True
+                        in
+                        Watching.switch on (Set.member (name ++ "/keep-going") m.initiative) (SwitchKeepGoing name (not on))
+
+                    _ ->
+                        Watching.switch draft.keepGoing busy (Edit target { draft | keepGoing = not draft.keepGoing })
+                , span [ class "grow" ] []
                 , case control target m of
                     Just action ->
                         let
