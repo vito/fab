@@ -629,6 +629,7 @@ let runLeasedPush(source: Workspace!, engineRef: String): String! {
     .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
     .withWorkdir("/fab")
     .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
+    .withFile("/usr/local/bin/fixtures", fixtureTests(source))
     .withExec(["fab", "probe", "--leased-push"], disableDaggerInDagger: true)
     .stdout
 }

@@ -282,7 +282,7 @@ let checkDrafts(source: Workspace!): Void {
   assert(message: readBack) { readBack.contains("https://example.org/uploaded") and readBack.contains(`"problem":""`) }
   let handoff = stepOf(f, nextState(readBack), settledEv(builderH), submittedPR("verified upload", "h1"))
   assert { parsed(handoff).state.workstream.phase == "gate" and inspect("grep -c upload writes") == "1" }
-  checkLedger(source, `{"corrected":[${launch},${corrected}],"screenshot":[${launch},${handoff}]}`)
+  checkLedger(fixtureTests(source), `{"corrected":[${launch},${corrected}],"screenshot":[${launch},${handoff}]}`)
   inspect("rm lose-upload; mv pr uploaded; mv prior pr")
   let unrelated = f.recoverWith(editedBuild, upload, remote)
   assert { unrelated.contains("Unresolved update") and unrelated.contains(`"receiptSeq":0`) }
@@ -563,11 +563,11 @@ let checkSettlement(source: Workspace!, f: Dagger.Factory!): Void {
   let reporting = stepOf(f, nextState(unreviewed), ev("tick"), JSON.encode({{reporter: reporterH}}))
   let reported = stepOf(f, nextState(reporting), settledEv(reporterH), `{"reporterState":"IDLE","reportSubmission":"reported"}`)
   let cases = `{"unreviewed":[${alone},${unreviewed},${reporting},${reported}],"noop":${journey(noop, seed)},"metadata":${journey(metadata, meta)},"early":[${start},${early},${checked}],"closed":${journey(close)},"merged":${journey(merged)},"denied":[${start},${denied}],"reverted":[${start},${reverted}],"unblocked":[${start},${parked},${resume},${continued}],"drift":[${start},${gate},${pass},${drift},${inspect},${recheck}],"retargeted":[${pair},${pairGate},${pairPass},${retargeted}]}`
-  checkLedger(source, cases)
+  checkLedger(fixtureTests(source), cases)
 }
 
-let checkLedger(source: Workspace!, cases: String!): Void {
-  print(fixture(source, "TestPRSettlement", steps: cases).stdout)
+let checkLedger(fixtures: File!, cases: String!): Void {
+  print(fixtureRun(fixtures, "TestPRSettlement", steps: cases).stdout)
   null
 }
 

@@ -73,12 +73,20 @@ func probeLeasedPush(ctx context.Context) error {
 		}
 	}()
 
+	// This engine has nothing cached to build these from.
+	var built struct {
+		Host struct{ Fab, Fixtures struct{ ID string } }
+	}
+	if err := held.Client.Query(ctx, `{ host { fab: file(path: "/usr/local/bin/fab") { id } fixtures: file(path: "/usr/local/bin/fixtures") { id } } }`, nil, &built); err != nil {
+		return fmt.Errorf("host { file }: %w", err)
+	}
 	var res struct {
 		FabDev struct {
 			LeasedPushSuite string `json:"leasedPushSuite"`
 		} `json:"fabDev"`
 	}
-	if err := held.Client.Query(ctx, `{ fabDev { leasedPushSuite } }`, nil, &res); err != nil {
+	if err := held.Client.Query(ctx, `query($fab: ID!, $fixtures: ID!) { fabDev { leasedPushSuite(binary: $fab, fixtures: $fixtures) } }`,
+		map[string]any{"fab": built.Host.Fab.ID, "fixtures": built.Host.Fixtures.ID}, &res); err != nil {
 		return fmt.Errorf("fabDev { leasedPushSuite }: %w", err)
 	}
 	fmt.Println("✔", res.FabDev.LeasedPushSuite)

@@ -664,12 +664,14 @@ let checkFactoryReport(f: Dagger.Factory!): String! {
   "report: report.html from the reporter, waited on through polls; none or gone is noted; a later round gets a new one"
 }
 
-# leasePin is the head that partial's PR was last seen at.
-let deliveryFixture(source: Workspace!, leasePin: String! = "LEASE_PIN"): Service! {
-  let db = fixture(source, "TestSeedDelivery", leasePin: leasePin).file("/tmp/fab.db")
+let deliveryFixture(source: Workspace!): Service! {
+  deliveryServer(fabBinary(source), seedLedger(source, "TestSeedDelivery"))
+}
+
+let deliveryServer(binary: File!, db: File!): Service! {
   container
     .from("alpine:3.22")
-    .withFile("/usr/local/bin/fab", fabBinary(source))
+    .withFile("/usr/local/bin/fab", binary)
     .withFile("/demo/fab.db", db)
     .withEnvVariable("FAB_HOME", "/demo")
     .withEnvVariable("INSTANCE", Random.string)
@@ -1523,7 +1525,7 @@ let checkFactoryDelegated(f: Dagger.Factory!): Void {
   null
 }
 
-let checkFactoryLeasedPush(source: Workspace!): String! {
+let checkFactoryLeasedPush(source: Workspace!, binary: File!, fixtures: File!): String! {
   let f = factory(ws: source)
   let fixture = container
     .from("alpine:3.22")
@@ -1604,7 +1606,7 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
   }
   let repo = git(`http://${server.hostname}:8080/cgi-bin/git/vito/dagger.git`, experimentalServiceHost: server, httpAuthUsername: "x-access-token", httpAuthToken: cred)
   let br = "fix-inline-module-receiver"
-  let svc = deliveryFixture(source, leasePin: pinned)
+  let svc = deliveryServer(binary, fixtureRun(fixtures, "TestSeedDelivery", leasePin: pinned).file("/tmp/fab.db"))
   let base = fixture.file("/base").contents.trimSpace
   let advanced = fixture.file("/advanced").contents.trimSpace
   let followup = fixture.file("/followup").contents.trimSpace
@@ -1718,7 +1720,7 @@ let checkFactoryLeasedPush(source: Workspace!): String! {
   assert { parsed(f.deliverWith(verdict, lagging)).state.synced == 2 }
   assert { parsed(f.deliverWith(verdict, lagging.withEnvVariable("ADVANCED", external))).state.synced == 2 }
   let reverted = stepOf(f, saved, settledEv(builderH), `{"builderState":"IDLE","pulls":[${pushed}]}`)
-  checkLedger(source, `{"delayed push":[${launch},${settled}],"reverted":[${launch},${reverted}]}`)
+  checkLedger(fixtures, `{"delayed push":[${launch},${settled}],"reverted":[${launch},${reverted}]}`)
 
   # Still seeing the pre-rewrite PR. Neither an old lease nor a stale
   # assignment can replace Git's last receipt, even on a fresh tool call.

@@ -77,7 +77,7 @@ type FabDev {
     if (pinned == null) { raise "web/e2e/package.json must pin @playwright/test to an exact version" }
     let version = pinned!.captures[0]
     let f = factory(ws: source)
-    let links = fixture(source, "TestSeedAgentLinks")
+    let links = fixtureRun(fixtureTests(source), "TestSeedAgentLinks")
     container
       .from(`mcr.microsoft.com/playwright:v${version}-noble`)
       .withFile("/usr/local/bin/fab", fabBinaryWithUi(source))
@@ -345,11 +345,12 @@ type FabDev {
 
   """
   Internal helper invoked inside an isolated prompt-queued engine session by
-  `fab probe --leased-push` (see leasedPush).
+  `fab probe --leased-push` (see leasedPush), with fab and the fixtures' test
+  binary: that engine has nothing cached to build them from.
   """
-  leasedPushSuite(source: Workspace = null): String! @cache(policy: FunctionCachePolicy.NEVER) {
+  leasedPushSuite(binary: File!, fixtures: File!, source: Workspace = null): String! @cache(policy: FunctionCachePolicy.NEVER) {
     if (source == null) { raise "leasedPushSuite needs a workspace" }
-    checkFactoryLeasedPush(source!)
+    checkFactoryLeasedPush(source!, binary, fixtures)
   }
 
   """
@@ -402,17 +403,20 @@ type FabDev {
 
 # The fixtures in fab-dev/testdata, which seed ledgers and replay steps. They
 # compile into fab's own package, so they are copied in as tests that ordinary
-# runs don't have. All of them make one binary, at /fixtures: each compiled
-# alone took every CPU for seconds, and there are many.
-let fixtures(source: Workspace!): Container! {
-  let with = ["conversation", "delivery", "findings"].reduce(source) { ws, name =>
+# runs don't have. All of them make one binary: each compiled alone took every
+# CPU for seconds, and there are many.
+let fixtureTests(source: Workspace!): File! {
+  fabTests(["conversation", "delivery", "findings"].reduce(source) { ws, name =>
     ws.withFile(`fixture_${name}_test.go`, source.file(`fab-dev/testdata/${name}_test.go`))
-  }
-  container.from("alpine:3.22").withFile("/fixtures", fabTests(with)).withWorkdir("/tmp")
+  })
 }
 
-let fixture(source: Workspace!, test: String!, steps: String! = "", leasePin: String! = "LEASE_PIN"): Container! {
-  fixtures(source)
+# One of them, run in /tmp. steps is what TestPRSettlement replays, and leasePin
+# the head TestSeedDelivery last saw its PR at.
+let fixtureRun(tests: File!, test: String!, steps: String! = "", leasePin: String! = "LEASE_PIN"): Container! {
+  container.from("alpine:3.22")
+    .withFile("/fixtures", tests)
+    .withWorkdir("/tmp")
     .withNewFile("steps.json", steps)
     .withEnvVariable("LEASE_PIN", leasePin)
     .withExec(["/fixtures", `-test.run=^${test}$`])
@@ -601,7 +605,7 @@ let fabTests(source: Workspace!): File! {
 
 # A demo ledger seeded by one of fab-dev/testdata's fixtures.
 let seedLedger(source: Workspace!, test: String!): File! {
-  fixture(source, test).file("/tmp/fab.db")
+  fixtureRun(fixtureTests(source), test).file("/tmp/fab.db")
 }
 
 # `fab serve --demo`, as http://fab:7070 to what binds it as fab, with a
