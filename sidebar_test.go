@@ -465,15 +465,27 @@ func TestSidebarStuckWork(t *testing.T) {
 // Whose work it is decides what needs him, not whether there is news of it:
 // started here, by the chief or from a proposal, or steered from here.
 func TestSidebarNeedsUnwatched(t *testing.T) {
-	f := newWatchFixture(t, func(p *playedTurn) string {
-		if p.n == 1 {
-			p.post("/v1/workstreams", map[string]any{"path": "a/x", "title": "X", "repo": "sample/atlas", "brief": "b"}, "")
+	var p *playedTurn
+	hold := false
+	f := newWatchFixture(t, func(q *playedTurn) string {
+		p = q
+		switch q.input {
+		case "start both":
+			for _, ws := range []string{"a/x", "a/z"} {
+				q.post("/v1/workstreams", map[string]any{"path": ws, "title": "X", "repo": "sample/atlas", "brief": "b"}, "")
+			}
+		case "see a/x through":
+			q.watch("a/x", "see it through")
+		}
+		if hold {
+			return ""
 		}
 		return "ok"
 	})
-	id := f.say("", "start a/x")
+	id := f.say("", "start both")
 	f.ended(id, 1)
 	f.settled("a/x")
+	f.settled("a/z")
 	f.start("a/other")
 	other := f.say("", "hello")
 	f.ended(other, 1)
@@ -504,6 +516,119 @@ func TestSidebarNeedsUnwatched(t *testing.T) {
 	need("the owner wrote", "Retry the push?")
 	f.answer(q, "Retry")
 	need("answered", "")
+
+	running := func(id string, n int) {
+		t.Helper()
+		eventually(t, "the turn to begin", func() bool { return p.id == id && p.n == n && f.thread(id).latest().Handle != "" })
+	}
+	finish := func(id string, n int) {
+		t.Helper()
+		p.set("idle", textMessage("ASSISTANT", "That one is yours."))
+		f.ended(id, n)
+	}
+	ask := func(ws, id, kind, text string) string {
+		t.Helper()
+		return f.question(ws, QuestionSpec{ID: id, Kind: kind, Text: text, Options: []string{"Retry", "Leave it"}})
+	}
+	hold = true
+	f.keepGoing(id, true)
+	running(id, 4)
+	q = ask("a/x", "Q-2", "failed", "Retry the build?")
+	need("its chief works, but doesn't watch a/x", "Retry the build?")
+	finish(id, 4)
+	f.keepGoing(id, false)
+	f.answer(q, "Retry")
+
+	// Another conversation's chief can answer for a/x, and only for that.
+	hold = false
+	watcher := f.say("", "see a/x through")
+	f.ended(watcher, 1)
+	f.keepGoing(watcher, true)
+	f.ended(watcher, 2)
+	both := func(what, here, there string) {
+		t.Helper()
+		need(what, here)
+		got := ""
+		if n := f.row(watcher).Sidebar.Need; n != nil {
+			got = n.Text
+		}
+		if got != there {
+			t.Fatalf("%s: the watching conversation needs %q, want %q", what, got, there)
+		}
+	}
+	hold = true
+	q = ask("a/x", "Q-3", "failed", "Retry the merge?")
+	running(watcher, 3)
+	both("the watching chief is on it", "", "")
+	z := ask("a/z", "Q-1", "failed", "Retry a/z?")
+	both("something else asks", "Retry a/z?", "")
+	f.answer(z, "Retry")
+	finish(watcher, 3)
+	both("the watching chief left it", "Retry the merge?", "Retry the merge?")
+	f.answer(q, "Retry")
+	both("answered", "", "")
+	ask("a/x", "Q-4", "changed", "Someone pushed. Keep it?")
+	running(watcher, 4)
+	both("only the owner can say", "Someone pushed. Keep it?", "Someone pushed. Keep it?")
+	finish(watcher, 4)
+}
+
+// What still needs him and what else happened are told apart, however few
+// workstreams there are: neither hides the other, nor says it again.
+func TestSidebarNewsBesideNeed(t *testing.T) {
+	reply := map[int]string{1: "Watching both.", 2: "The push of a/x failed.", 3: "The export merged.", 4: "Now its build failed.",
+		5: "I’ll carry on.", 6: "I started a/new meanwhile."}
+	f := newWatchFixture(t, func(p *playedTurn) string {
+		switch p.n {
+		case 1:
+			p.watch("a/x", "see it through")
+			p.watch("a/y", "see it through")
+		case 6:
+			p.post("/v1/workstreams", map[string]any{"path": "a/new", "title": "New", "repo": "sample/atlas", "brief": "b"}, "it can go on")
+		}
+		return reply[p.n]
+	})
+	f.start("a/x")
+	f.start("a/y")
+	id := f.say("", "see both through")
+	f.ended(id, 1)
+	says := func(what, need, text string, told bool, count int) {
+		t.Helper()
+		s := f.row(id).Sidebar
+		got := ""
+		if s.Need != nil {
+			got = s.Need.Text
+		}
+		if u := s.Updates; got != need || u == nil || u.Text != text || u.Told != told || u.Count != count || u.Again != 0 {
+			t.Fatalf("%s: need %q, %+v", what, got, u)
+		}
+	}
+	ask := func(id, text string) string {
+		t.Helper()
+		return f.question("a/x", QuestionSpec{ID: id, Kind: "failed", Text: text, Options: []string{"Retry", "Leave it"}})
+	}
+	q := ask("Q-1", "Retry the push?")
+	f.ended(id, 2)
+	says("only the question", "Retry the push?", reply[2], true, 1)
+	f.do("a/y", played{To: []string{"gate", "done"}})
+	f.ended(id, 3)
+	says("other news after it", "Retry the push?", reply[3], false, 2)
+	f.answer(q, "Retry")
+	says("answered", "", reply[3], false, 2)
+	q = ask("Q-2", "Retry the build?")
+	f.ended(id, 4)
+	says("other news before it", "Retry the build?", reply[3], false, 3)
+
+	f.dismiss(id, "k", f.row(id).Sidebar.Through)
+	if s := f.row(id).Sidebar; s.Updates != nil || s.Need == nil || s.Need.Text != "Retry the build?" {
+		t.Fatalf("dismissed: %+v", s)
+	}
+	f.answer(q, "Retry")
+	f.keepGoing(id, true)
+	f.ended(id, 5)
+	ask("Q-3", "Retry the merge?")
+	f.ended(id, 6)
+	says("what the chief did about it is news", "Retry the merge?", reply[6], false, 2)
 }
 
 // A need is the owner's while it is live, whatever he has dismissed. Under
@@ -570,6 +695,11 @@ func TestSidebarNeeds(t *testing.T) {
 	}
 	if n := f.row(other).Sidebar.Need; n == nil || n.Kind != "permission" || n.Text != "" {
 		t.Fatalf("%+v", n)
+	}
+
+	// Its first choice isn't what a question asks.
+	if text := asks("## Push\n\nIt failed. Should fab:\n- retry it\n- leave it"); text != "It failed. Should fab:" {
+		t.Errorf("%q", text)
 	}
 }
 
@@ -737,12 +867,23 @@ func TestGist(t *testing.T) {
 		{"Done.\n\nNext steps:\n\n1. [ ] merge it\n2. rest\n\nMore.", "Done.", "Merge it"},
 		{"**Next:** merge it.\n- a detail", "", "Merge it."},
 		{"Next:\n\n| a |\n\nAfter it.", "After it.", ""},
+		{"Two things happened:\n- Tiles merged\n- Storage merged", "Two things happened: Tiles merged", ""},
+		{"Here’s where things stand:\n1. Tiles merged\n2. Storage failed", "Here’s where things stand: Tiles merged", ""},
+		{"**Two things happened:**\n\n- [x] #201 *merged*\n  overnight\n- rest\n\nMore.\n\nNext: look.", "Two things happened: #201 merged overnight", "Look."},
+		{"The export merged. It changed:\n\n| a | b |", "The export merged.", ""},
+		{"Results:\n\n| a |\n\nAll merged.", "All merged.", ""},
+		{"Results:\n- ![shot](x.png)\n- ok", "", ""},
+		{"Results:\n- Tiles:\n  - merged", "", ""},
+		{"Still open:\n\n**Next steps:**\n- merge it\n- try it", "", "Merge it"},
 	} {
 		if text, next := gist(c.reply); text != c.text || next != c.next {
 			t.Errorf("%q: %q, %q", c.reply, text, next)
 		}
 	}
 	if text, _ := gist(long); !strings.HasSuffix(text, "line.") || utf8.RuneCountInString(text) > maxGist {
+		t.Errorf("%q", text)
+	}
+	if text, _ := gist("Two things happened:\n- " + strings.Repeat("word ", 80)); !strings.HasPrefix(text, "Two things happened: word") || !strings.HasSuffix(text, "word…") || utf8.RuneCountInString(text) > maxGist+1 {
 		t.Errorf("%q", text)
 	}
 	if text, _ := gist(strings.Repeat("é", 400)); utf8.RuneCountInString(text) != maxGist+1 || !utf8.ValidString(text) {

@@ -86,6 +86,7 @@ type sidebarUpdates struct {
 	Text   string `json:"text,omitempty"`
 	Next   string `json:"next,omitempty"`
 	Again  int    `json:"again,omitempty"` // later ones that only repeat a wait
+	Told   bool   `json:"told,omitempty"`  // the need says all of it
 	Latest struct {
 		updateItem
 		State string `json:"state"`
@@ -236,7 +237,7 @@ func lastReply(output []AgentMessage) string {
 var (
 	fenced     = regexp.MustCompile("(?s)```.*?(```|$)")
 	paragraphs = regexp.MustCompile(`\n[ \t]*\n`)
-	notPlain   = regexp.MustCompile(`^(#|\||!\[|>|[-*+] |\d+[.)] |<)`)
+	notPlain   = regexp.MustCompile(`^(#{1,6} |\||!\[|>|[-*+] |\d+[.)] |<)`)
 	interrupts = regexp.MustCompile(`\n[ \t]*(#{1,6} |\||>|[-*+] |1[.)] )`) // a paragraph, without a blank line
 	listItem   = regexp.MustCompile(`^([-*+]|\d+[.)])[ \t]+(\[[ xX]\][ \t]+)?`)
 	nextItem   = regexp.MustCompile(`\n[ \t]*([-*+]|\d+[.)])[ \t]`)
@@ -256,7 +257,8 @@ const (
 // no plain paragraph, no gist.
 func gist(reply string) (text, next string) {
 	labelled := false
-	for _, p := range paragraphs.Split(fenced.ReplaceAllString(reply, "\n\n"), -1) {
+	ps := paragraphs.Split(fenced.ReplaceAllString(reply, "\n\n"), -1)
+	for i, p := range ps {
 		p = strings.TrimSpace(p)
 		label := nextStep.FindString(p)
 		if label != "" {
@@ -276,10 +278,30 @@ func gist(reply string) (text, next string) {
 			}
 			labelled = false
 		case text == "" && !notPlain.MatchString(p):
-			text = sentences(plainText(lead(p)), maxGist)
+			said := lead(p)
+			list := p[len(said):]
+			if list == "" && i+1 < len(ps) {
+				list = ps[i+1]
+			}
+			text = sentences(introduced(plainText(said), strings.TrimSpace(list)), maxGist)
 		}
 	}
 	return text, next
+}
+
+// introduced is what a paragraph says, given what follows it. Words that only
+// introduce a list take its first item with them, or go.
+func introduced(said, list string) string {
+	if !strings.HasSuffix(said, ":") {
+		return said
+	}
+	if listItem.MatchString(list) {
+		step := firstStep(list)
+		if item := plainText(step); item != "" && !notPlain.MatchString(step) && !strings.HasSuffix(item, ":") {
+			return said + " " + item
+		}
+	}
+	return said[:max(strings.LastIndex(said, ". "), strings.LastIndex(said, "! "), strings.LastIndex(said, "? "))+1]
 }
 
 // lead is a paragraph up to a list or the like right under it.
@@ -422,6 +444,7 @@ func ownersView(r *http.Request) bool {
 const (
 	maxListedProposals = 4
 	maxNeedText        = 200
+	manyWork           = 3 // from here an entry has a timeline and a longer summary (Sidebar.elm)
 )
 
 // each scans every row of a query.
@@ -626,9 +649,20 @@ func (s *Store) sidebars(ctx context.Context, list []threadSummary) (map[string]
 	if err != nil {
 		return nil, err
 	}
+	// Under Keep going, what a watched workstream asks is the chief's to try
+	// first, whoever else is concerned with it. Having acted on it is no sign
+	// that a chief sees to it now.
+	trying := map[string]bool{}
+	for _, t := range all {
+		if t.KeepGoing && t.State == "running" {
+			for _, ws := range t.watches {
+				trying[ws] = true
+			}
+		}
+	}
 	out := map[string]*sidebar{}
 	for id, t := range all {
-		out[id] = t.sidebar(paths, work)
+		out[id] = t.sidebar(paths, work, trying)
 	}
 	return out, nil
 }
@@ -699,7 +733,27 @@ func (t *threadRecord) repeats(u turnUpdate) bool {
 	})
 }
 
-func (t *threadRecord) sidebar(paths formerPaths, work map[string]workNow) *sidebar {
+// tells is whether need says all that u is about: that a turn stopped, or
+// questions in asked. A turn in which the chief did something, or the owner
+// wrote, is about more.
+func (t *threadRecord) tells(u turnUpdate, need *sidebarNeed, asked map[string][]string, paths formerPaths) bool {
+	if need == nil {
+		return false
+	}
+	if need.Kind == "failed" || need.Kind == "interrupted" {
+		return u.State != "idle"
+	}
+	if u.Joined || len(u.Items) == 0 || slices.ContainsFunc(t.actions, func(a threadAction) bool { return a.turn == u.Turn }) {
+		return false
+	}
+	return !slices.ContainsFunc(u.Items, func(item updateItem) bool {
+		return !slices.ContainsFunc(asked[paths.current(item.WS)], func(text string) bool {
+			return strings.HasSuffix(item.Same, "\n"+truncate(text, 2000)) // as told (stops)
+		})
+	})
+}
+
+func (t *threadRecord) sidebar(paths formerPaths, work map[string]workNow, trying map[string]bool) *sidebar {
 	out := &sidebar{Work: []sidebarWork{}, Proposals: newest(t.proposals)}
 	for _, ws := range t.affected(paths) {
 		out.Work = append(out.Work, sidebarWork{ws, cmp.Or(work[ws].state, "deleted"), work[ws].at})
@@ -716,17 +770,28 @@ func (t *threadRecord) sidebar(paths formerPaths, work map[string]workNow) *side
 		}
 		out.Through = &through
 	}
-	out.Updates = t.summary(fresh)
-	out.Need = t.need(work)
+	var asked map[string][]string
+	out.Need, asked = t.need(work, trying)
+	news := fresh
+	if len(out.Work) < manyWork {
+		// A short entry has no room to say it twice, nor to leave out the rest.
+		news = slices.DeleteFunc(slices.Clone(fresh), func(u turnUpdate) bool { return t.tells(u, out.Need, asked, paths) })
+	}
+	out.Updates = t.summary(fresh, news)
 	return out
 }
 
-func (t *threadRecord) summary(fresh []turnUpdate) *sidebarUpdates {
+// summary is what came of fresh. Its words are from news, those that tell
+// more than the need does, if any do.
+func (t *threadRecord) summary(fresh, news []turnUpdate) *sidebarUpdates {
 	if len(fresh) == 0 {
 		return nil
 	}
 	last := fresh[len(fresh)-1]
-	out := &sidebarUpdates{Count: len(fresh), First: fresh[0].Turn, Actions: map[string]int{}, Recent: []sidebarRecent{}}
+	out := &sidebarUpdates{Count: len(fresh), First: fresh[0].Turn, Told: len(news) == 0, Actions: map[string]int{}, Recent: []sidebarRecent{}}
+	if out.Told {
+		news = fresh
+	}
 	out.Since.Why, out.Since.At = "wrote", t.owner.at
 	if t.dismissed() {
 		out.Since.Why, out.Since.At = "dismissed", t.cleared.at
@@ -736,18 +801,19 @@ func (t *threadRecord) summary(fresh []turnUpdate) *sidebarUpdates {
 	// what the turn was about.
 	from := -1
 	wordless := func(u turnUpdate) bool { return u.Text == "" && u.Next == "" }
-	for i, u := range fresh {
-		if u.State == "idle" && (from < 0 || !t.repeats(u) || wordless(fresh[from]) && !wordless(u)) {
+	for i, u := range news {
+		if u.State == "idle" && (from < 0 || !t.repeats(u) || wordless(news[from]) && !wordless(u)) {
 			from = i
 		}
 	}
-	about := last
+	about := news[len(news)-1]
 	if from >= 0 {
-		out.Text, out.Next = fresh[from].Text, fresh[from].Next
-		if wordless(fresh[from]) {
-			about = fresh[from]
+		about = last
+		out.Text, out.Next = news[from].Text, news[from].Next
+		if wordless(news[from]) {
+			about = news[from]
 		}
-		for _, u := range fresh[from+1:] {
+		for _, u := range news[from+1:] {
 			if t.repeats(u) {
 				out.Again++
 			}
@@ -771,51 +837,55 @@ func (t *threadRecord) summary(fresh []turnUpdate) *sidebarUpdates {
 
 // need is what only the owner can settle now. It comes from the work this
 // conversation watches or has acted on, not from its updates: neither
-// dismissing them nor writing here answers anything.
-func (t *threadRecord) need(work map[string]workNow) *sidebarNeed {
+// dismissing them nor writing here answers anything. With it are the
+// questions it counts, by workstream. A chief at work is trying to answer
+// those of the workstreams in trying.
+func (t *threadRecord) need(work map[string]workNow, trying map[string]bool) (*sidebarNeed, map[string][]string) {
 	switch t.State {
 	case "failed":
 		text := "The chief’s last turn failed."
 		if why := strings.TrimSpace(firstLine(t.failure)); why != "" {
 			text += " " + sentences(why, maxNeedText)
 		}
-		return &sidebarNeed{Kind: "failed", Text: text}
+		return &sidebarNeed{Kind: "failed", Text: text}, nil
 	case "interrupted":
-		return &sidebarNeed{Kind: "interrupted", Text: "The chief was interrupted. What it was doing may have taken effect."}
+		return &sidebarNeed{Kind: "interrupted", Text: "The chief was interrupted. What it was doing may have taken effect."}, nil
 	case "waiting":
 		if t.prompt != "" && t.prompt != "approval" {
-			return &sidebarNeed{Kind: "answer"}
+			return &sidebarNeed{Kind: "answer"}, nil
 		}
-		return &sidebarNeed{Kind: "permission"}
+		return &sidebarNeed{Kind: "permission"}, nil
 	}
-	asked := slices.Clone(t.questions)
-	// Under Keep going, what a workstream asks is the chief's to try first.
-	trying := t.KeepGoing && t.State == "running"
+	asked, of := slices.Clone(t.questions), map[string][]string{}
 	seen := map[string]bool{}
-	look := func(ws string) {
-		if !seen[ws] {
-			seen[ws] = true
-			for _, q := range work[ws].questions {
-				if !trying || q.owners {
-					asked = append(asked, q.sidebarQuestion)
-				}
+	for _, ws := range slices.Concat(t.watches, t.acted) {
+		if seen[ws] {
+			continue
+		}
+		seen[ws] = true
+		for _, q := range work[ws].questions {
+			if !trying[ws] || q.owners {
+				asked, of[ws] = append(asked, q.sidebarQuestion), append(of[ws], q.text)
 			}
 		}
-	}
-	for _, ws := range slices.Concat(t.watches, t.acted) {
-		look(ws)
 	}
 	asked = slices.CompactFunc(slices.SortedFunc(slices.Values(asked), func(a, b sidebarQuestion) int {
 		return cmp.Or(cmp.Compare(a.at, b.at), cmp.Compare(a.text, b.text))
 	}), func(a, b sidebarQuestion) bool { return a == b })
 	if len(asked) == 0 {
-		return nil
+		return nil, nil
 	}
-	text, _ := gist(asked[0].text)
-	if text == "" {
-		text = plainText(firstLine(asked[0].text))
+	return &sidebarNeed{Kind: "answer", Text: sentences(asks(asked[0].text), maxNeedText), More: len(asked) - 1}, of
+}
+
+// asks is a question's first plain paragraph, without its choices.
+func asks(question string) string {
+	for _, p := range paragraphs.Split(fenced.ReplaceAllString(question, "\n\n"), -1) {
+		if p = strings.TrimSpace(p); p != "" && !notPlain.MatchString(p) && !nextStep.MatchString(p) {
+			return plainText(lead(p))
+		}
 	}
-	return &sidebarNeed{Kind: "answer", Text: sentences(text, maxNeedText), More: len(asked) - 1}
+	return plainText(firstLine(question))
 }
 
 // newest are the proposals listed by name. One whose time isn't known comes
