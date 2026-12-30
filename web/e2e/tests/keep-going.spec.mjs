@@ -14,13 +14,16 @@ const watching = async ({ chat, clock }, data = {}, start = {}) => {
   await chat.postJSON('/v1/workstreams', { path: ws, title: 'Export orders', repo: 'sample/atlas', brief: 'Export orders.', ...data });
   const { conversation: { id } } = await chat.postJSON(api, { text: `Demo: watch ${ws} ${reason}`, ...start });
   await chat.visit('/conversations/' + id);
-  await expect(chat.page.locator('.chat-watch')).toHaveText(/Watching.*atlas\/export.*until it ends.*Cancel.*Check whether the review can start/s);
+  await expect(chat.page.locator('.chat-watch')).toHaveText(/^Watching.*atlas\/export$/);
+  await expect(chat.panel.locator('.watches-row')).toHaveText(/atlas\/export.*Cancel.*Check whether the review can start$/s);
   await clock.settle(id);
   await expect(chat.history).toContainText('Demo chief · turn 1');
   return id;
 };
 // What fab said of each stop, oldest first.
 const wakes = page => page.locator('.fab-wake > .grow > div:first-child');
+// The panel's button, which counts them wherever the panel is.
+const header = page => page.locator('#review-toggle');
 const toggle = page => page.getByRole('switch', { name: 'Keep going' });
 const questions = async chat => (await chat.getJSON('/v1/questions?open=1')).questions.filter(q => q.ws === ws);
 // The list as it reads: its headings in capitals, and each conversation.
@@ -41,7 +44,7 @@ test('a watch brings the chief back, whoever is looking', async ({ chat, clock }
   const id = await watching({ chat, clock }, { stages: ['build'] });
   await expect(toggle(page)).toHaveAttribute('aria-checked', 'false');
   await expect(toggle(page)).toHaveAccessibleDescription(/^Off: the chief checks back and recommends what to do/);
-  await expect(page.locator('.chat-watches summary')).toHaveText('1 watching');
+  await expect(header(page)).toHaveText('1 watching');
   await expect(link(id).getByLabel('Watching 1 workstream')).toBeVisible();
   // A watch alone moves nothing.
   const title = await link(id).locator('.chat-subject').textContent();
@@ -63,7 +66,8 @@ test('a watch brings the chief back, whoever is looking', async ({ chat, clock }
   // The event isn't the owner's, and with the switch off nothing was done.
   await expect(history.getByText('You', { exact: true })).toHaveCount(1);
   await expect(history).toContainText('I haven’t started anything');
-  await expect(history.locator('.chat-watch')).toHaveText(/Watched.*Done.*Came back in Turn 2 · Done/s);
+  await expect(history.locator('.chat-watch')).toHaveText(/^Watched.*atlas\/export · Done · Back in Turn 2$/);
+  await expect(chat.panel).toHaveCount(0);
   await expect(page.locator('.chat-delegated')).toHaveCount(0);
   await event.getByText('What the chief was told').click();
   await expect(event).toContainText('Fab event, not a message from the owner');
@@ -81,7 +85,7 @@ test('a watch brings the chief back, whoever is looking', async ({ chat, clock }
 });
 
 test('archiving keeps a watch, and only Cancel ends it', async ({ chat, clock }) => {
-  const { page, history, button } = chat;
+  const { page, history, panel, button } = chat;
   const id = await watching({ chat, clock });
   await page.locator('.chat-entry').filter({ has: chat.link(id) }).getByRole('button', { name: /^Archive/ }).click();
   const notice = page.locator('.chat-filed');
@@ -89,11 +93,12 @@ test('archiving keeps a watch, and only Cancel ends it', async ({ chat, clock })
   await expect(notice).toContainText('Archiving cancels nothing');
   await notice.getByText('Restore').click();
   await expect(notice).toHaveCount(0);
-  await expect(page.locator('.chat-watches')).toBeVisible();
+  await expect(panel.locator('.watches-row')).toHaveCount(1);
 
-  await history.getByRole('button', { name: `Cancel watch on /${ws}` }).click();
+  await panel.getByRole('button', { name: `Cancel watch on /${ws}` }).click();
   await expect(history.locator('.chat-watch')).toHaveText(/Stopped watching/);
-  await expect(page.locator('.chat-watches')).toHaveCount(0);
+  await expect(panel).toHaveCount(0);
+  await expect(header(page)).toHaveCount(0);
   await expect(button(`Cancel watch on /${ws}`)).toHaveCount(0);
   assert.equal((await chat.getJSON(`${api}/${id}/watches`)).watches[0].ended, 'cancelled');
 });
@@ -101,7 +106,7 @@ test('archiving keeps a watch, and only Cancel ends it', async ({ chat, clock })
 // The same stops wake it, whatever it may do about them.
 for (const on of [false, true]) {
   test(`one watch lasts from the repair limit to Done, Keep going ${on ? 'on' : 'off'}`, async ({ chat, clock }) => {
-    const { page, history, link, shot, box, send } = chat;
+    const { page, history, panel, link, shot, box, send } = chat;
     const id = await watching({ chat, clock }, { brief: 'Export orders. Demo: repair limit' }, on ? { keepGoing: true } : {});
     const group = () => expectFirst(page, 'LAST TURN STARTED BY FAB · 1');
     await clock.settle(ws); // build
@@ -119,8 +124,9 @@ for (const on of [false, true]) {
     }
     assert.deepEqual(await questions(chat), []);
 
+    await expect(panel.locator('.watches-row')).toContainText('Last back in Turn 2 · Gate · repair limit reached');
     await clock.settle(ws); // the repair
-    await expect(page.locator('.chat-watches summary')).toHaveText('1 watching');
+    await expect(header(page)).toHaveText('1 watching');
     await clock.settle(ws); // and a review that passes
     await expect(link(id)).toHaveText(/running.*atlas\/export · Deliver · was waiting for your merge$/s);
     await group();
@@ -141,9 +147,7 @@ for (const on of [false, true]) {
       '/atlas/export · Gate · repair limit reached', '/atlas/export · Deliver · was waiting for your merge', '/atlas/export · Done',
     ]);
     await expect.poll(() => wakes(page).locator('a').evaluateAll(all => all.map(a => a.title))).toEqual(Array(3).fill('Workstream /atlas/export · Done'));
-    await expect(history.locator('.chat-watch')).toHaveText(new RegExp([
-      'Watched.*atlas/export · Done', 'Turn 2 · Gate · repair limit reached', 'Turn 3 · Deliver · was waiting for your merge', 'Turn 4 · Done',
-    ].join('.*'), 's'));
+    await expect(history.locator('.chat-watch')).toHaveText(/^Watched.*atlas\/export · Done · Back in Turn 2, Turn 3, Turn 4$/);
     await expect(page.locator('.chat-delegated summary')).toHaveCount(on ? 1 : 0);
     if (on) {
       await page.locator('.chat-delegated summary').click();
@@ -175,7 +179,7 @@ test('Keep going answers what the chief could only recommend', async ({ chat, cl
   await clock.settle(id);
   await expect(history).toContainText('I chose “Rerun the gate” so it can go on');
   assert.deepEqual(await questions(chat), []);
-  await expect(page.locator('.chat-watches summary')).toHaveText('1 watching');
+  await expect(header(page)).toHaveText('1 watching');
 
   await page.locator('.chat-delegated summary').click();
   await expect(page.locator('.chat-delegated')).toHaveText(/1 decision.*still on.*Answered a factory question of.*atlas\/export.*It is what was recommended/s);
@@ -247,7 +251,58 @@ test('switching off stops a turn already deciding', async ({ chat, clock }) => {
   assert.equal((await questions(chat)).length, 1);
   await expect(link(id).getByText('Keep going', { exact: true })).toHaveCount(0);
   await expect(page.locator('.chat-delegated')).toHaveCount(0);
-  await expect(page.locator('.chat-watches summary')).toHaveText('1 watching');
+  await expect(header(page)).toHaveText('1 watching');
+});
+
+test('watches have the panel, or a line of it, at every size', async ({ chat, clock }) => {
+  const { page, history, panel, button, rows, shot, postJSON } = chat;
+  const id = await watching({ chat, clock });
+  const watches = panel.locator('.watches-row'), line = panel.getByRole('button', { name: 'Watching 1' });
+  const index = page.locator('.chat-index'), bar = page.locator('#review-bar');
+  await modes(page, shot, 'watching');
+  // Closed for this conversation until its button brings it back.
+  await button('Close panel').click();
+  await expect(panel).toBeHidden();
+  await chat.reload();
+  await expect(header(page)).toHaveAttribute('aria-expanded', 'false');
+  await expect(panel).toBeHidden();
+  await header(page).click();
+  await expect(watches).toBeVisible();
+
+  // Narrower, it takes the conversation's place. The list stays.
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await chat.reload();
+  await expect(history).toBeVisible();
+  await expect(panel).toBeHidden();
+  await header(page).click();
+  await expect(watches).toBeVisible();
+  await expect(history).toBeHidden();
+  await expect(index).toBeVisible();
+  await button('Close panel').click();
+  await expect(history).toBeVisible();
+  await page.setViewportSize({ width: 375, height: 800 });
+  await expect(bar).toHaveText('1 watching');
+  await bar.click();
+  await expect(watches).toBeVisible();
+  await shot('watching-phone');
+  await button('Close panel').click();
+  await page.setViewportSize({ width: 1280, height: 840 });
+
+  // With something to review it is one line, above that.
+  await postJSON(`${api}/${id}/messages`, { text: 'Which format?' });
+  await postJSON(`${api}/${id}/proposals`, { turn: 2, note: { id: 'export/format', kind: 'DECISION', text: 'Use CSV.' } });
+  await expect(rows).toHaveCount(1);
+  await expect(header(page)).toHaveText('1 proposal · 1 watching');
+  await expect(line).toHaveAttribute('aria-expanded', 'false');
+  await expect(line.locator('.watches-names svg')).toHaveCount(1);
+  await expect(watches).toHaveCount(0);
+  await line.click();
+  await expect(watches).toContainText(reason);
+  await modes(page, shot, 'watching-and-proposals');
+  await watches.getByRole('button', { name: `Cancel watch on /${ws}` }).click();
+  await expect(header(page)).toHaveText('1 proposal');
+  await expect(line).toHaveCount(0);
+  await expect(button('Close panel')).toBeVisible();
 });
 
 // A mocked conversation whose last turn Fab started.
@@ -399,28 +454,30 @@ test('a conversation can start with it on, one at a time', async ({ chat, clock 
 
 test('what the header counts opens over the thread', async ({ chat, clock }) => {
   const { page, history, box, focused } = chat;
-  await watching({ chat, clock });
+  await deciding({ chat, clock });
+  await clock.settle(page.url().split('/').pop());
+  await expect(page.locator('.chat-delegated')).toBeVisible();
   const panel = name => page.locator(`.chat-${name} > div`), count = name => page.locator(`.chat-${name} > summary`);
   const place = async () => JSON.stringify([await page.locator('.chat-heading').boundingBox(), await history.boundingBox()]);
   for (const width of [1280, 375]) {
     await page.setViewportSize({ width, height: 800 });
     const before = await place();
-    await count('watches').click();
-    await expect(panel('watches')).toContainText(reason);
+    await count('delegated').click();
+    await expect(panel('delegated')).toContainText('Answered a factory question');
     assert.equal(await place(), before);
-    const thread = await history.boundingBox(), over = await panel('watches').boundingBox();
+    const thread = await history.boundingBox(), over = await panel('delegated').boundingBox();
     // It starts on the line between them.
     assert(over.y >= thread.y - 1 && over.x >= 0 && over.x + over.width <= width);
     // One at a time, until Escape or something else is used.
     await count('related').click();
     await expect(panel('related')).toBeVisible();
-    await expect(panel('watches')).toBeHidden();
+    await expect(panel('delegated')).toBeHidden();
     await page.keyboard.press('Escape');
     await expect(panel('related')).toBeHidden();
     await focused('.chat-related > summary');
-    await count('watches').click();
+    await count('delegated').click();
     await box.click();
-    await expect(panel('watches')).toBeHidden();
+    await expect(panel('delegated')).toBeHidden();
     assert(await page.locator('.chat-heading').evaluate(el => el.scrollWidth <= el.clientWidth && el.clientHeight < 80));
   }
 });

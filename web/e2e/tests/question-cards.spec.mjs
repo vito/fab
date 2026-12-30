@@ -14,7 +14,10 @@ async function open(browser, fab, title) {
   const { id } = conversations.find(c => c.title.startsWith(title));
   const path = '/v1/conversations/' + id;
   const writes = [];
-  page.on('request', r => { if (r.method() !== 'GET') writes.push(new URL(r.url()).pathname); });
+  page.on('request', r => {
+    const { pathname } = new URL(r.url());
+    if (r.method() !== 'GET' && !pathname.endsWith('/proposals/seen')) writes.push(pathname);
+  });
   const history = page.locator('.chat-history');
   const note = async key => (await page.request.get('/v1/notes/' + encodeURIComponent(key))).json();
   const post = async data => {
@@ -37,11 +40,12 @@ test('reads and mentions stay links; only the proposal has a form', async ({ bro
   const noteReads = [];
   page.on('request', r => { if (r.url().includes('/v1/notes/')) noteReads.push(r.url()); });
   await visit();
-  await history.locator('[data-draft="export/name"]').getByRole('button', { name: 'Save question for later' }).waitFor();
+  const draft = page.locator('#review-panel [data-draft="export/name"]');
+  await draft.getByRole('button', { name: 'Save question for later' }).waitFor();
   const related = (await detail()).related.filter(r => r.kind === 'QUESTION');
   assert.equal(related.length, 5);
-  await expect(history.locator('.chat-document')).toHaveCount(1);
-  await expect(history.locator('[data-question]')).toHaveCount(0);
+  await expect(history.locator('.chat-document')).toHaveCount(0);
+  await expect(page.locator('[data-question]')).toHaveCount(0);
   assert.deepEqual(noteReads, []); // links need no question histories
   await history.getByText('Read 5 notes').waitFor();
   await page.locator('.chat-related > summary').click();
@@ -67,12 +71,14 @@ test('reads and mentions stay links; only the proposal has a form', async ({ bro
   assert.equal((await note('export/header')).note.text, 'Drop');
 
   // A proposal saved for later keeps its one form, and says why it's there.
-  const draft = history.locator('[data-draft="export/name"]');
   await draft.getByRole('button', { name: 'Save question for later' }).click();
   await draft.getByText(/^Saved for later here · r1/).waitFor();
   await page.reload();
+  const mention = history.locator('.chat-ref[data-ref="export/name"]');
+  await expect(mention).toContainText('Unanswered');
+  await mention.click();
   await draft.getByText(/^Saved for later here · r1/).waitFor();
-  await expect(history.locator('[data-question]')).toHaveCount(1);
+  await expect(page.locator('[data-question]')).toHaveCount(1);
   assert.deepEqual(writes.slice(1), [new URL(path + '/proposals/accept', fab).pathname]);
 });
 
@@ -141,7 +147,7 @@ test('a presented question is live beside its reason, then moves to the latest r
   await expect(card(q)).toHaveCount(1);
   await expect(card(q).getByRole('radio', { name: 'Semicolon' })).toBeChecked();
   await expect(card(q).getByLabel('Answer', { exact: true })).toHaveValue('For Europe only');
-  const earlier = history.getByRole('button', { name: `Asked again below · /${q} ↓` });
+  const earlier = history.getByRole('button', { name: `Asked again · /${q} →` });
   await expect(earlier).toHaveCount(1);
   assert(await earlier.evaluate((el, id) => !!(el.compareDocumentPosition(document.getElementById(id)) & Node.DOCUMENT_POSITION_FOLLOWING), 'question-' + q));
   await earlier.click();

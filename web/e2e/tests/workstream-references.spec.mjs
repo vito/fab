@@ -109,7 +109,7 @@ test('each phase has its icon, and a chip like a note’s', async ({ chat }) => 
 });
 
 test('an idle conversation follows its workstreams', async ({ chat, clock }) => {
-  const { page, visit, shot, history, related, toggleRelated, noteText, getJSON, postJSON, idOf } = chat;
+  const { page, button, visit, shot, history, related, toggleRelated, noteText, getJSON, postJSON, idOf } = chat;
   const path = 'shipping/csv-2', other = 'shipping/labels';
   const at = id => '/v1/workstreams/' + encodeURIComponent(id);
   for (const id of [path, other]) {
@@ -125,7 +125,7 @@ test('an idle conversation follows its workstreams', async ({ chat, clock }) => 
   await history.getByText(/Demo chief · turn 2/).waitFor();
 
   // Reading further up, with a proposal half edited and the details open.
-  await history.getByText('Edit', { exact: true }).click();
+  await button('Edit').click();
   await noteText.fill('Keep my unsaved rule');
   await history.locator('.chat-activity > summary').click();
   await history.evaluate(el => { el.scrollTop = 40; });
@@ -135,7 +135,7 @@ test('an idle conversation follows its workstreams', async ({ chat, clock }) => 
   await both('build', 'build');
   const place = () => page.evaluate(() => [
     document.querySelector('.chat-history').scrollTop, document.querySelector('.chat-history').scrollHeight,
-    document.querySelectorAll('.chat-thread details[open]').length, document.querySelector('.chat-document textarea').value,
+    document.querySelectorAll('.chat-thread details[open]').length, document.querySelector('.review textarea').value,
   ]);
   const before = await place();
   assert.equal(before[0], 40);
@@ -189,7 +189,7 @@ test('a mention follows its workstream to a new path', async ({ chat }) => {
 });
 
 test('what Fab records names a workstream like the rest', async ({ chat }) => {
-  const { page, visit, history, shot } = chat;
+  const { page, visit, history, panel, shot } = chat;
   const { msg, thread, threads, reads } = await mockThreads(page);
   const review = thread('review', 'Tell me when the export is ready', 'idle', 1);
   const path = 'atlas/export', at = '2026-01-05T10:00:00Z';
@@ -207,12 +207,13 @@ test('what Fab records names a workstream like the rest', async ({ chat }) => {
   threads.unshift(review);
   await visit('/conversations/review');
 
-  // The event, the watch's card and panel, and the decision.
-  const links = page.locator(`.chat-thread a[href="/ws/${path}"]`);
+  // The event, the watch's line and panel, and the decision.
+  const links = page.locator(`.chats a[href="/ws/${path}"]`);
   const event = history.locator('.fab-wake').first();
   const recorded = async () => {
     await expect(event).toHaveText(/^\/atlas\/export · Gate · repair limit reached · since \w+ \d+, \d\d:\d\d.*“Compare it with what we agreed” · Turn 1.*Repair it again\?.*Keep fixing · Leave as draft/s);
-    await expect(history.locator('.chat-watch')).toContainText('Came back in Turn 2 · Gate · repair limit reached');
+    await expect(history.locator('.chat-watch')).toHaveText(/^Watching.*atlas\/export · Back in Turn 2$/);
+    await expect(panel.locator('.watches-row')).toContainText('Last back in Turn 2 · Gate · repair limit reached');
     await expect(page.locator('.chat-link.current')).toHaveText(/atlas\/export · Gate · repair limit reached · \+1 more$/s);
   };
   await shows(links, 4, path, 'deliver');

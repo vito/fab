@@ -30,9 +30,9 @@ test('images and paths in a message, and the same in its turn', async ({ chat, c
 });
 
 test('links to notes and other turns leave a proposal edit in its tab', async ({ chat, clock }) => {
-  const { page, history, box, related, toggleRelated, noteText } = chat;
+  const { page, button, history, box, related, toggleRelated, noteText } = chat;
   const { savedID } = await twoTurns(chat, clock);
-  await history.getByText('Edit', { exact: true }).click();
+  await button('Edit').click();
   await noteText.fill('Not saved yet');
   await box.fill('Unsent follow-up');
   const original = page.url();
@@ -71,9 +71,9 @@ test('links to notes and other turns leave a proposal edit in its tab', async ({
 });
 
 test('jumps within a thread, and moved paths, keep a proposal edit', async ({ chat, clock }) => {
-  const { page, history, related, toggleRelated, noteText, postJSON } = chat;
+  const { page, button, history, related, toggleRelated, noteText, postJSON } = chat;
   await twoTurns(chat, clock);
-  await history.getByText('Edit', { exact: true }).click();
+  await button('Edit').click();
   await noteText.fill('Not saved yet');
   await toggleRelated.click();
   await related.getByText('Mentions · 2').click();
@@ -97,9 +97,9 @@ test('jumps within a thread, and moved paths, keep a proposal edit', async ({ ch
 });
 
 test('a late Save receipt keeps newer edits', async ({ chat, clock }) => {
-  const { page, button, history, toggleRelated, noteText } = chat;
+  const { page, button, panel, toggleRelated, noteText } = chat;
   await twoTurns(chat, clock);
-  await history.getByText('Edit', { exact: true }).click();
+  await button('Edit').click();
   await noteText.fill('Not saved yet');
   // Save commits before the receipt reaches this tab. Opening Related
   // refreshes the version under the still-open editor.
@@ -113,20 +113,20 @@ test('a late Save receipt keeps newer edits', async ({ chat, clock }) => {
   await button('Save draft').click();
   const version = await savedVersion.promise;
   await toggleRelated.click();
-  await history.locator(`[data-version="${version}"]`).waitFor();
+  await panel.locator(`[data-version="${version}"]`).waitFor();
   await expect(noteText).toBeDisabled();
-  await expect(history.getByText('Cancel', { exact: true })).toBeDisabled();
+  await expect(button('Discard edits')).toBeDisabled();
   // Even an input event already in flight must survive the late receipt.
   await noteText.evaluate(el => {
     el.value = 'Newer local changes';
     el.dispatchEvent(new Event('input', { bubbles: true }));
   });
   releaseSave.resolve();
-  await history.getByText(/The draft changed/).waitFor();
   await expect(noteText).toBeEnabled();
   await expect(noteText).toHaveValue('Newer local changes');
-  await button('Cancel').click();
-  await history.locator('.proposal-text').getByText('Not saved yet').waitFor();
+  await expect(button('Save draft')).toBeEnabled(); // his own save is nobody's change
+  await button('Discard edits').click();
+  await panel.locator('.markdown').getByText('Not saved yet').waitFor();
 });
 
 test('Related reaches a turn the page has not loaded', async ({ chat, clock }) => {

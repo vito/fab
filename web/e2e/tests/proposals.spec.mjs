@@ -1,35 +1,33 @@
 // Reviewing what the chief proposes: drafts, revisions, moves and deletions.
 import assert from 'node:assert/strict';
-import { expect } from '@playwright/test';
-import { api, height, inFooter, saved, startDraft, test } from '../chat.mjs';
+import { api, expect, height, inFooter, saved, startDraft, test } from '../chat.mjs';
 
-test('a draft reviewed elsewhere must be reviewed again', async ({ chat }) => {
-  const { page, visit, reload, button, shot, history, box, checkGrowth, refs, draftCard, pendingCount, reference, getJSON } = chat;
+test('a draft changed elsewhere is read as it is now', async ({ chat }) => {
+  const { page, visit, reload, button, shot, history, box, checkGrowth, panel, openDraft, noteText, pendingCount, getJSON } = chat;
   await visit('/conversations');
   const exportsLink = page.locator('.chat-link').filter({ hasText: 'before imports?' });
   const backupLink = page.locator('.chat-link').filter({ hasText: 'weekly snapshots?' });
   await exportsLink.getByText('2 pending').click();
   await backupLink.getByText('1 pending').waitFor();
-  const taskCard = draftCard('atlas/export');
   await pendingCount(2);
-  await reference('atlas/export').press('Enter');
-  await taskCard.locator('.draft-heading:focus').waitFor();
-  await taskCard.getByText('Revision of r1').waitFor();
-  await expect(taskCard).toHaveText(/− atlas\/import/, { useInnerText: true });
-  await expect(taskCard).toHaveText(/− Include all fields/, { useInnerText: true });
-  assert(await taskCard.evaluate(el => el.contains(document.activeElement)));
-  await expect(page.locator('.proposal-panel, #proposal-toggle')).toHaveCount(0);
+  const taskCard = await openDraft('atlas/export');
+  await button('Revision of r1: compare').click();
+  await taskCard.locator('del.diff').getByText('/atlas/import').waitFor();
+  await taskCard.locator('del.diff').getByText('Include all fields').waitFor();
+  await expect(button('Accept')).toHaveCount(0);
   await shot('proposals-desktop');
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.waitForSelector('html[data-variant="dark"]');
   await page.setViewportSize({ width: 375, height: 812 });
-  assert(await refs.evaluate(el => el.scrollWidth <= el.clientWidth));
   assert(await history.evaluate(el => el.scrollWidth <= el.clientWidth));
+  assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
   await shot('proposals-phone');
-  await taskCard.getByText('Collapse').click();
-  await taskCard.locator('.draft-heading[aria-expanded=false]:focus').waitFor();
+  await button('All proposals').click();
+  await button('Close panel').click();
   await page.setViewportSize({ width: 1280, height: 840 });
   await page.emulateMedia({ colorScheme: 'light' });
+  await expect(button('Back to latest')).toHaveCount(0); // closing it ended that look
+  const accept = await button('Accept').boundingBox();
   // A second reviewer changes the draft without changing the count.
   const exportsID = new URL(page.url()).pathname.split('/').pop();
   const proposalsURL = `${api}/${exportsID}/proposals`;
@@ -38,19 +36,10 @@ test('a draft reviewed elsewhere must be reviewed again', async ({ chat }) => {
     version: pending.version, note: { ...pending.note, text: 'Changed title\n' + 'Requirement\n'.repeat(92) },
   } });
   assert.equal(changed.status(), 200);
-  await taskCard.getByText('Draft changed').waitFor();
-  await expect(taskCard.locator('.draft-review')).toHaveCount(0);
-  await reference('atlas/export').press('Enter');
-  await taskCard.getByText('Review update ↑').waitFor();
-  await expect(taskCard.getByText('Accept', { exact: true })).toHaveCount(0);
-  await taskCard.getByText('Review update ↑').click();
-  await page.waitForFunction(() => {
-    const heading = document.querySelector('.draft-heading');
-    return heading === document.activeElement && heading.getBoundingClientRect().top >= 0;
-  });
-  assert((await taskCard.getByText('Accept', { exact: true }).boundingBox()).y > 840);
-  await taskCard.getByText('Edit', { exact: true }).click();
-  const noteText = taskCard.getByLabel('Note text');
+  await taskCard.locator('.markdown').getByText('Changed title').waitFor();
+  await taskCard.locator('.draft-changed').getByText('Rewritten just now').waitFor();
+  assert.deepEqual(await button('Accept').boundingBox(), accept);
+  await button('Edit').click();
   const restoredHeight = await height(noteText);
   await checkGrowth(noteText);
   assert(await height(noteText) < restoredHeight);
@@ -61,29 +50,28 @@ test('a draft reviewed elsewhere must be reviewed again', async ({ chat }) => {
   await expect(noteText).toHaveValue('Local changes');
   await noteText.fill('Export orders\n\nInclude public orders only.\nKeep the totals.');
   await button('Save draft').click();
-  await taskCard.locator('.proposal-text').getByText(/Keep the totals/).waitFor();
+  await taskCard.locator('.markdown').getByText(/Keep the totals/).waitFor();
   await backupLink.click();
   await history.getByText(/weekly snapshots\?/).waitFor();
   await reload();
   await pendingCount(1);
   await button('Dismiss').click();
-  await history.locator('.proposal-receipt').filter({hasText:'Dismissed /'}).waitFor();
+  await panel.locator('.proposal-receipt').getByText('Dismissed /').waitFor();
   await backupLink.locator('.proposal-count').waitFor({ state: 'detached' });
   await exportsLink.getByText('2 pending').click();
   await pendingCount(2);
-  await taskCard.locator('.proposal-text').getByText(/Keep the totals/).waitFor();
-  const exportNote = () => getJSON('/v1/notes/atlas%2Fexport');
-  assert.equal((await exportNote()).history.length, 1);
+  await openDraft('atlas/export');
+  await taskCard.locator('.markdown').getByText(/Keep the totals/).waitFor();
+  assert.equal((await getJSON('/v1/notes/atlas%2Fexport')).history.length, 1);
 });
 
 test('review goes on while the chief replies', async ({ chat, clock }) => {
-  const { page, visit, button, link, history, box, send, pendingRefs, draftCard, pendingCount, getJSON } = chat;
+  const { page, visit, button, link, history, box, send, panel, mention, openDraft, pendingCount, getJSON } = chat;
   await visit('/conversations');
   const exportsLink = page.locator('.chat-link').filter({ hasText: 'before imports?' });
   await exportsLink.getByText('2 pending').click();
   await pendingCount(2);
   const exportsID = new URL(page.url()).pathname.split('/').pop();
-  const taskCard = draftCard('atlas/export');
   const exportNote = () => getJSON('/v1/notes/atlas%2Fexport');
   await box.fill('What about returns?');
   await send.click();
@@ -95,25 +83,23 @@ test('review goes on while the chief replies', async ({ chat, clock }) => {
     window.reply.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) }));
   });
   await history.getByText('Checking returns…').waitFor();
-  // A long, unannounced continuation hides both documents, not their paths.
+  // A long, unannounced continuation. The thread follows it, whatever happens
+  // in the panel.
   const stream = count => page.evaluate(n => {
     const frame = { base: 3, tools: 0, blocks: [{ kind: 'TEXT', text: 'Checking returns…\n\n' + 'More on refunds.\n\n'.repeat(n) }] };
     window.reply.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) }));
   }, count);
   await stream(60);
-  await page.waitForFunction(() => [...document.querySelectorAll('.chat-document')].every(el =>
-    el.getBoundingClientRect().bottom < document.querySelector('.chat-history').getBoundingClientRect().top));
-  await expect(pendingRefs).toHaveCount(2);
+  const atEnd = () => page.waitForFunction(() => {
+    const el = document.querySelector('.chat-history');
+    return el.scrollHeight - el.scrollTop - el.clientHeight < 2;
+  });
+  await expect(mention('atlas/export')).not.toBeInViewport();
   await box.fill('Not sent');
-  await pendingRefs.first().press('Enter');
-  await taskCard.locator('.draft-heading:focus').waitFor();
+  await openDraft('atlas/export');
   await stream(80);
   await history.locator('.chat-preview p').nth(80).waitFor();
-  assert(await taskCard.evaluate(el => el.getBoundingClientRect().top >= el.closest('.chat-history').getBoundingClientRect().top));
-  await button('Latest ↓').click();
-  // Latest hands its focus to the thread in the next frame. A fill before that
-  // would clear nothing: it presses Delete wherever the focus is.
-  await expect(history).toBeFocused();
+  await atEnd();
   await expect(box).toHaveValue('Not sent');
   await box.fill('');
   await expect(box).toHaveValue('');
@@ -125,28 +111,33 @@ test('review goes on while the chief replies', async ({ chat, clock }) => {
   await expect(button('Interrupt')).toBeEnabled();
   await expect(history.getByText('Checking returns…')).toBeVisible();
   assert(await page.evaluate(() => window.reply === window.beforeReview));
-  await taskCard.getByText('Accept', { exact: true }).click();
+  await button('Accept').click();
   await link(exportsID).getByText('1 pending').waitFor();
-  await history.getByRole('link', {name:/Accepted TASK/}).waitFor();
-  await expect(history.getByText('Checking returns…')).toBeVisible();
+  await panel.locator('.proposal-receipt').getByText('Accepted as r2').waitFor();
+  await expect(mention('atlas/export')).toContainText('Accepted');
+  await stream(90);
+  await history.locator('.chat-preview p').nth(90).waitFor();
+  await atEnd();
   assert(await page.evaluate(() => window.reply === window.beforeReview));
   assert.equal((await exportNote()).history.length, 2);
   assert.deepEqual((await exportNote()).note.blockedBy, []);
+  await button('Next').click();
   await button('Dismiss').click();
-  await history.locator('.proposal-receipt').filter({hasText:'Dismissed /'}).waitFor();
+  await panel.locator('.proposal-receipt').getByText('Dismissed /').waitFor();
   await clock.settle(exportsID);
   await history.getByText(/Demo chief · turn 2/).waitFor();
 });
 
 test('Discussions find what accepted a note, and what read it', async ({ chat }) => {
-  const { page, visit, reload, button, shot, focused, history, search, hits, toggleRelated, draftCard, idOf } = chat;
+  const { page, visit, reload, button, shot, focused, panel, search, hits, toggleRelated, openDraft, idOf } = chat;
   const savedID = await idOf(saved);
   await visit('/conversations');
   const exportsLink = page.locator('.chat-link').filter({ hasText: 'before imports?' });
   await exportsLink.getByText('2 pending').click();
   const exportsID = new URL(page.url()).pathname.split('/').pop();
-  await draftCard('atlas/export').getByText('Accept', { exact: true }).click();
-  await history.getByRole('link', {name:/Accepted TASK/}).waitFor();
+  await openDraft('atlas/export');
+  await button('Accept').click();
+  await panel.getByRole('link', { name: 'Open note →' }).waitFor();
   await toggleRelated.click();
   await shot('demo-related');
   await page.locator('.chat-related').getByRole('link', {name: 'TASK /atlas/export', includeHidden:true}).click();
@@ -184,17 +175,18 @@ test('Discussions find what accepted a note, and what read it', async ({ chat })
 });
 
 test('a brief changed after acceptance needs another look', async ({ chat }) => {
-  const { page, otherWrites, visit, button, history, postJSON, probe } = chat;
+  const { page, otherWrites, visit, button, panel, openMention, postJSON, probe } = chat;
   const reviewed = 'Include public orders only.\nKeep the totals.';
   const proposalsURL = await probe([{ ...startDraft, id: 'orders/export', text: 'Export orders\n\n' + reviewed }]);
   await button('Accept').click();
-  await history.getByText('Check readiness →').click();
+  await panel.getByText('Check readiness →').click();
   await page.locator('[data-start="orders/export"]').click();
   await expect(page.getByLabel('Brief', { exact: true })).toHaveValue(reviewed);
   assert.deepEqual(otherWrites, []);
   await postJSON('/v1/notes', { id: 'orders/export', kind: 'TASK', text: 'Export orders\nAnother version' });
   await visit(proposalsURL.replace('/v1', '').replace('/proposals', ''));
-  await history.getByText('Check readiness →').click();
+  await openMention('orders/export');
+  await panel.getByText('Check readiness →').click();
   await page.setViewportSize({ width: 375, height: 812 });
   const selectedScope = page.locator('.selected[data-scope="orders/export"]');
   assert.match(await selectedScope.getAttribute('href'), /reviewed=/);
@@ -214,10 +206,10 @@ test('a brief changed after acceptance needs another look', async ({ chat }) => 
 });
 
 test('answering from the reader keeps a proposal edit', async ({ chat, fab }) => {
-  const { page, otherWrites, history, documents, noteText, reader, probe } = chat;
+  const { page, otherWrites, button, history, noteText, reader, probe } = chat;
   await probe([{ id: 'probe/csv', kind: 'TASK', text: 'Export CSV only' }], 'Review probe/csv and /fab/intake/triage-box/shape');
-  await documents.first().getByText('Edit', { exact: true }).click();
-  await history.getByLabel('Note text').fill('Unsaved words');
+  await button('Edit').click();
+  await noteText.fill('Unsaved words');
   // Inspection, including an answer receipt, must never throw away the editor.
   await history.locator('.mine .inline-note').filter({hasText:'triage-box/shape'}).click();
   await reader.getByRole('radio', {name:/One box/}).check();
@@ -239,39 +231,40 @@ test('answering from the reader keeps a proposal edit', async ({ chat, fab }) =>
 });
 
 test('a withdrawn draft keeps unsaved edits and its history', async ({ chat }) => {
-  const { page, button, history, refs, draftCard, pendingCount, documents, getJSON, withdraw, probe } = chat;
+  const { page, button, history, panel, rows, row, mention, openMention, noteText, pendingCount, getJSON, withdraw, probe } = chat;
   const drafts = await probe([
     { id: 'probe/csv', kind: 'TASK', text: 'Export CSV only' },
     { id: 'probe/export', kind: 'TASK', text: 'Support both formats' },
   ]);
   const [csv] = await getJSON(drafts);
-  await documents.first().getByText('Edit', { exact: true }).click();
-  await history.getByLabel('Note text').fill('Unsaved words');
+  await button('Edit').click();
+  await noteText.fill('Unsaved words');
   await withdraw(drafts, csv, 'Covered by the combined export.');
-  await history.getByRole('alert').filter({ hasText: 'Withdrawn by chief' }).waitFor();
-  await expect(history.getByLabel('Note text')).toHaveValue('Unsaved words');
+  await panel.getByRole('alert').filter({ hasText: 'Withdrawn by chief' }).waitFor();
+  await expect(noteText).toHaveValue('Unsaved words');
   await expect(button('Save draft')).toHaveCount(0);
+  await expect(row('probe/csv')).toContainText('Unsaved edits');
   await button('Discard local edits').click();
-  await refs.locator('.recovery').waitFor({state: 'detached'});
-  const receipt = draftCard('probe/csv');
-  await receipt.locator('.proposal-receipt').getByText(/Covered by/).waitFor();
-  await expect(receipt.locator('button:not(.draft-heading,.draft-collapse)')).toHaveCount(0);
+  await expect(row('probe/csv')).toContainText('Withdrawn');
+  await panel.locator('.proposal-receipt').getByText(/Covered by/).waitFor();
+  await expect(panel.locator('.draft-acts button')).toHaveText(['Next']);
   await page.reload();
   await pendingCount(1);
-  const withdrawn = documents.filter({hasText:'Withdrawn by chief'});
-  await withdrawn.locator('.note-path').getByText('/probe/csv').waitFor();
-  await withdrawn.getByText('Covered by the combined export.').waitFor();
-  await history.locator('[data-draft="probe/csv"] .markdown').getByText('Export CSV only').waitFor();
-  await expect(withdrawn.locator('button:not(.draft-heading,.draft-collapse)')).toHaveCount(0);
+  await expect(rows).toHaveCount(1);
+  await panel.locator('.markdown').getByText('Support both formats').waitFor();
+  await expect(mention('probe/csv')).toContainText('Withdrawn');
+  const withdrawn = await openMention('probe/csv');
+  await withdrawn.getByText('Withdrawn by chief. Covered by the combined export.').waitFor();
+  await withdrawn.locator('.markdown').getByText('Export CSV only').waitFor();
+  await expect(panel.locator('.draft-acts button')).toHaveText(['Next']);
   await pendingCount(1);
-  await history.locator('.proposal-text').getByText('Support both formats').waitFor();
-  await expect(documents).toHaveCount(2);
+  await expect(history.locator('.chat-ref')).toHaveCount(2);
 });
 
-test('every pending path stays above the composer', async ({ chat }) => {
-  const { page, box, send, upload, refs, pendingRefs, draftCard, pendingCount, documents, getJSON, postJSON, withdraw, probe } = chat;
-  // Appending and retiring drafts must not replace the composer or hide the
-  // survivors behind a count. Include a path wider than the phone.
+test('a pile of proposals leaves the composer alone', async ({ chat }) => {
+  const { page, button, box, send, upload, panel, history, openDraft, getJSON, postJSON, withdraw, probe } = chat;
+  // Appending and retiring drafts must not replace the composer or take its
+  // room. Include a path wider than the phone.
   const alternatives = ['csv', 'receipts', 'archive-' + 'a'.repeat(48)].map(name =>
     ({ id: 'shipping-options/' + name, kind: 'TASK', text: 'Explore ' + name }));
   const pile = await probe(alternatives);
@@ -281,153 +274,191 @@ test('every pending path stays above the composer', async ({ chat }) => {
   const originalDrafts = await getJSON(pile);
   const combined = { id: 'shipping-options/together', kind: 'TASK', text: 'Share one implementation' };
   await postJSON(pile, { turn: 1, note: combined });
-  const remaining = [...alternatives, combined].map(n => '/' + n.id);
-  const checkPile = async () => {
-    await pendingCount(remaining.length);
-    await expect(pendingRefs.locator('.note-path')).toHaveText(remaining);
-    assert(await refs.evaluate(el => el.scrollWidth <= el.clientWidth && el.nextElementSibling.classList.contains('chat-composer')));
+  const bar = page.locator('#review-bar');
+  const checkPile = async label => {
+    await expect(bar).toHaveText(label);
     assert(await box.evaluate(el => document.activeElement === el && el.getBoundingClientRect().bottom <= innerHeight));
     assert(await send.evaluate(inFooter));
     assert(await upload.evaluate(inFooter));
-    assert(await refs.evaluate(el => el.clientHeight >= 38 && el.closest('.chat-foot').scrollTop === 0));
-    await expect(documents).toHaveCount(4);
+    assert(await bar.evaluate(el => el.clientHeight >= 38 && el.closest('.chat-foot').scrollTop === 0));
+    assert(await history.evaluate(el => el.scrollWidth <= el.clientWidth));
+    await expect(panel).toBeHidden();
   };
-  await checkPile();
-  assert(await refs.evaluate(el => el.scrollHeight > el.clientHeight));
+  await checkPile('4 proposals');
+  let left = 4;
   for (const draft of originalDrafts) {
     await withdraw(pile, draft, 'Covered by the shared implementation.');
-    remaining.shift();
-    await checkPile();
+    left--;
+    await checkPile(left === 1 ? '1 proposal' : left + ' proposals');
   }
-  await pendingRefs.first().press('Enter');
-  await draftCard(combined.id).getByText('Dismiss', { exact: true }).click();
-  await refs.waitFor({state:'detached'});
+  await bar.click();
+  assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await openDraft(combined.id);
+  await panel.getByLabel('Edit or dismiss').click();
+  await button('Dismiss').click();
+  await panel.locator('.proposal-receipt').getByText('Dismissed /').waitFor();
+  await button('All proposals').click();
+  await button('Close panel').click();
+  await expect(bar).toHaveText('4 reviewed');
   await expect(box).toHaveValue(deciding);
-  await expect(documents).toHaveCount(4);
-  await page.setViewportSize({ width: 1280, height: 840 });
+  await expect(history.locator('.chat-ref')).toHaveCount(4);
 });
 
 test('a double click reviews nothing it did not show', async ({ chat }) => {
-  const { page, button, history, documents, getJSON, postJSON, probe } = chat;
+  const { page, button, panel, noteText, getJSON, probe } = chat;
   const double = await probe([
     { id: 'probe/one', kind: 'TASK', text: 'Small task\nShort brief' },
     { id: 'probe/two', kind: 'DECISION', text: 'Use red.' },
   ]);
-  await documents.first().getByText('Edit', { exact: true }).click();
-  await history.getByLabel('Note text').fill('Edited Small task\nShort brief');
-  await button('Save draft').scrollIntoViewIfNeeded();
+  await button('Edit').click();
+  await noteText.fill('Edited Small task\nShort brief');
   const saveBox = await button('Save draft').boundingBox();
   await page.mouse.dblclick(saveBox.x + 27, saveBox.y + 15, { delay: 120 });
-  await history.locator('.proposal-text').getByText(/Edited Small task/).waitFor();
-  const readDouble = () => getJSON(double);
-  const afterSave = await readDouble();
-  assert.deepEqual(afterSave.map(p => p.state), ['pending', 'pending']);
-  await postJSON(double + '/edit', { version: afterSave[1].version, note: { ...afterSave[1].note, text: 'Use blue.' } });
-  await button('Review update ↑').dblclick({ delay: 120 });
-  await documents.last().getByText('Accept').waitFor();
-  assert.deepEqual((await readDouble()).map(p => p.state), ['pending', 'pending']);
+  await panel.locator('.markdown').getByText(/Edited Small task/).waitFor();
+  const pending = async () => assert.deepEqual((await getJSON(double)).map(p => p.state), ['pending', 'pending']);
+  await pending();
+  // On a phone the note replaces the list under the pointer.
+  await page.setViewportSize({ width: 375, height: 740 });
+  await page.locator('#review-bar').click();
+  await panel.locator('.review-open').last().dblclick({ delay: 120 });
+  await expect(button('Accept')).toBeEnabled();
+  await pending();
+});
+
+test('a click as the text changes accepts nothing', async ({ chat }) => {
+  const { page, button, panel, getJSON, postJSON, probe } = chat;
+  const path = await probe([{ id: 'probe/one', kind: 'DECISION', text: 'Use red.' }]);
+  const [one] = await getJSON(path);
+  // The click he was already making when the new text replaced the old.
+  await page.evaluate(() => new MutationObserver((_, watch) => {
+    if (!document.querySelector('.draft[data-fresh="true"]')) return;
+    watch.disconnect();
+    [...document.querySelectorAll('.draft-acts button')].find(b => b.textContent === 'Accept').click();
+  }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-fresh'] }));
+  await postJSON(path + '/edit', { version: one.version, note: { ...one.note, text: 'Use blue.' } });
+  await panel.getByRole('alert').getByText('Changed as you clicked. The latest is shown.').waitFor();
+  assert.deepEqual((await getJSON(path)).map(p => p.state), ['pending']);
+  await panel.locator('.draft[data-fresh="false"] .markdown').getByText('Use blue.').waitFor();
+  await button('Accept').click();
+  await panel.locator('.proposal-receipt').getByText('Accepted as r1').waitFor();
 });
 
 test('local edits outlive a review elsewhere', async ({ chat }) => {
-  const { button, history, refs, pendingCount, documents, getJSON, postJSON, probe } = chat;
+  const { button, panel, row, openDraft, noteText, pendingCount, getJSON, postJSON, probe } = chat;
   const path = await probe([
     { id: 'probe/one', kind: 'TASK', text: 'Small task\nShort brief' },
     { id: 'probe/two', kind: 'DECISION', text: 'Use red.' },
   ]);
   const [one, two] = await getJSON(path);
-  await documents.first().getByText('Edit', { exact: true }).click();
-  await history.getByLabel('Note text').fill('Keep these local edits');
+  await button('Edit').click();
+  await noteText.fill('Keep these local edits');
   await postJSON(path + '/edit', { version: two.version, note: { ...two.note, text: 'Long brief\n' + 'Requirement\n'.repeat(92) } });
   await postJSON(path + '/dismiss', one);
-  const warning = documents.first().getByRole('alert');
-  await warning.filter({ hasText: 'reviewed elsewhere' }).waitFor();
-  await documents.first().getByText('Collapse').click();
+  const warning = panel.getByRole('alert').filter({ hasText: 'reviewed elsewhere' });
+  await warning.waitFor();
   await pendingCount(1);
-  await refs.getByText(/Unsaved edits/).click();
-  await documents.first().locator('.draft-heading:focus[aria-expanded=true]').waitFor();
-  await expect(documents.first().getByLabel('Note text')).toHaveValue('Keep these local edits');
-  assert(await warning.evaluate(el => el.getBoundingClientRect().top >= 0 && el.getBoundingClientRect().bottom <= innerHeight));
+  await openDraft('probe/two');
+  await expect(noteText).toHaveCount(0);
+  await expect(row('probe/one')).toContainText('Unsaved edits');
+  await openDraft('probe/one');
+  await expect(noteText).toHaveValue('Keep these local edits');
+  await expect(warning).toBeInViewport();
   await button('Discard local edits').click();
+  await expect(row('probe/one')).toContainText('Dismissed');
 });
 
 test('labels are kept, and a new branch replaces the old', async ({ chat }) => {
-  const { button, history, getJSON, postJSON, probe } = chat;
+  const { button, panel, getJSON, postJSON, probe } = chat;
   const labeled = { id: 'probe/labels', kind: 'TASK', text: 'Example', labels: ['repo:sample/atlas', 'branch:old'] };
   await postJSON('/v1/notes', labeled);
   const labelsPath = await probe([{ ...labeled, text: 'Revised task' }]);
   await button('Edit').click();
-  await history.locator('.retained-labels').getByText('repo:sample/atlas').waitFor();
+  await panel.locator('.retained-labels').getByText('repo:sample/atlas').waitFor();
   await expect(button('Remove')).toHaveCount(0);
   await button('+ Labels').click();
-  await history.getByLabel('Labels 1').fill('branch:new');
+  await panel.getByLabel('Labels 1').fill('branch:new');
   await button('Save draft').click();
-  await history.locator('.proposal-diff').filter({hasText:'Changes from recorded note'}).locator('ins').getByText(/branch:new/).waitFor();
+  await button('Revision of r1: compare').click();
+  await panel.locator('.draft-fields ins').getByText('branch:new').waitFor();
   assert.deepEqual((await getJSON(labelsPath))[0].note.labels, ['repo:sample/atlas', 'branch:new']);
 });
 
 test('a double click accepts one of two proposals', async ({ chat }) => {
-  const { page, button, history, refs, documents, getJSON, postJSON, probe } = chat;
+  const { page, button, panel, row, draftCard, noteText, pendingCount, getJSON, postJSON, probe } = chat;
   const pair = await probe(['a', 'b'].map(id => ({ kind: 'TASK', id: 'probe/' + id, text: 'Small task' })));
-  await history.waitFor();
-  const [firstCard, nextCard] = await documents.all();
-  assert.equal((await firstCard.boundingBox()).height, (await nextCard.boundingBox()).height);
-  await firstCard.getByText('Accept').scrollIntoViewIfNeeded();
-  const acceptBox = await firstCard.getByText('Accept').boundingBox();
+  const acceptBox = await button('Accept').boundingBox();
   await page.mouse.dblclick(acceptBox.x + 25, acceptBox.y + 15, { delay: 120 });
-  await history.locator('.draft-heading').getByText('Accepted', { exact: true }).waitFor();
+  await panel.locator('.proposal-receipt').getByText('Accepted as r1').waitFor();
+  // Next is the only way on, and out from under the click.
+  await expect(row('probe/a')).toContainText('Accepted');
+  await draftCard('probe/a').waitFor();
+  assert((await button('Next').boundingBox()).x > acceptBox.x + acceptBox.width);
   const pairAfter = await getJSON(pair);
   assert.deepEqual(pairAfter.map(p => p.state), ['accepted', 'pending']);
+  await button('Next').click();
+  await draftCard('probe/b').waitFor();
   await button('Edit').click();
-  await history.getByLabel('Note text').fill('More unsaved words');
+  await noteText.fill('More unsaved words');
   await postJSON(pair + '/accept', pairAfter[1]);
-  await history.getByRole('alert').filter({ hasText: 'reviewed elsewhere' }).waitFor();
-  await refs.getByText(/Unsaved edits/).click();
-  await expect(history.getByLabel('Note text')).toHaveValue('More unsaved words');
+  await panel.getByRole('alert').filter({ hasText: 'reviewed elsewhere' }).waitFor();
+  await expect(noteText).toHaveValue('More unsaved words');
   await button('Discard local edits').click();
-  await refs.waitFor({state:'detached'});
-  await expect(documents).toHaveCount(2);
+  await pendingCount(0);
+  await expect(row('probe/b')).toContainText('Accepted');
+  await expect(button('Next')).toHaveCount(0);
 });
 
 test('options of several lines, compared and edited', async ({ chat }) => {
-  const { page, button, history, checkGrowth, getJSON, postJSON, probe } = chat;
+  const { page, button, panel, openDraft, noteText, checkGrowth, getJSON, postJSON, probe } = chat;
   await postJSON('/v1/notes', { id: 'probe/a', kind: 'TASK', text: 'Small task' });
   const format = { kind: 'QUESTION', id: 'probe/a/format', text: 'Format?' };
   await postJSON('/v1/notes', { ...format, options: ['CSV', 'JSON'] });
   await probe([{ ...format, options: ['CSV\nJSON'] }]);
-  await history.locator('ins .proposal-item').waitFor();
-  await expect(history.locator('del .proposal-item')).toHaveCount(2);
+  const compare = button('Revision of r1: compare');
+  await compare.click();
+  await panel.locator('.draft-fields ins .proposal-item').waitFor();
+  await expect(panel.locator('.draft-fields del .proposal-item')).toHaveCount(2);
+  await button('Back to latest').click();
   await button('Edit').click();
-  const option = history.getByLabel('Options 1');
+  const option = panel.getByLabel('Options 1');
   await expect(option).toHaveValue('CSV\nJSON');
   await page.setViewportSize({ width: 375, height: 640 });
+  await page.locator('#review-bar').click();
+  await openDraft(format.id);
   await checkGrowth(option);
   await option.fill('CSV\nJSON');
-  assert(await history.evaluate(el => el.scrollWidth <= el.clientWidth));
+  assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
   await page.setViewportSize({ width: 1280, height: 840 });
-  await history.getByLabel('Note text').fill('Which ~~old~~ **format**?');
+  await noteText.fill('Which ~~old~~ **format**?');
   await button('Save draft').click();
-  await expect(history.locator('.proposal-text p strong')).toHaveText('format', { useInnerText: true });
-  const strike = history.locator('.proposal-text del');
-  assert.equal(await strike.evaluate(el => getComputedStyle(el).display), 'inline');
+  await expect(panel.locator('.markdown p strong')).toHaveText('format', { useInnerText: true });
+  // A word the note strikes out is not one it lost.
+  const strike = panel.locator('.markdown del');
+  await expect(strike).toHaveText('old');
+  await expect(strike).not.toHaveClass(/diff/);
   assert.equal(await strike.evaluate(el => getComputedStyle(el).textDecorationLine), 'line-through');
-  assert.equal(await history.locator('.draft-changes del').last().evaluate(el => getComputedStyle(el).display), 'block');
-  assert.equal((await history.locator('.draft-changes ins').last().innerText()).trim(), '+ Which ~~old~~ **format**?');
+  await compare.click();
+  await expect(panel.locator('.markdown ins.diff').first()).toBeVisible();
+  await button('Back to latest').click();
   await button('Accept').press('Enter'); // where Save draft was just clicked
-  await history.getByRole('link', {name:/Accepted QUESTION/}).waitFor();
+  await panel.locator('.proposal-receipt').getByText('Accepted as r2').waitFor();
   assert.deepEqual((await getJSON('/v1/notes/probe%2Fa%2Fformat')).note.options, ['CSV\nJSON']);
 });
 
 test('a question waits for the task it belongs to', async ({ chat }) => {
-  const { history, probe } = chat;
+  const { button, row, openDraft, draftCard, probe } = chat;
   await probe([{ kind: 'TASK', id: 'probe/b/child', text: 'Export' },
     { kind: 'QUESTION', id: 'probe/b/child/q', text: 'Format?', blocking: true }]);
-  const questionCard = history.locator('[data-draft="probe/b/child/q"]');
-  await questionCard.getByText('Accept TASK /probe/b/child first.').waitFor();
-  await expect(questionCard.getByRole('button', { name: 'Save question for later' })).toBeDisabled();
+  await expect(row('probe/b/child/q').getByLabel('Waits for child')).toHaveText('1');
+  const questionCard = await openDraft('probe/b/child/q');
+  await expect(questionCard.locator('.review-needs')).toContainText('Accept child first.');
+  await expect(button('Save question for later')).toBeDisabled();
+  await questionCard.getByRole('button', { name: 'child', exact: true }).click();
+  await draftCard('probe/b/child').waitFor();
 });
 
 test('moves a subtree, and deletes one note after a preview', async ({ chat, fab }) => {
-  const { page, otherWrites, visit, button, history, related, refs, draftCard, pendingCount, reference, getJSON, postJSON } = chat;
+  const { page, otherWrites, visit, button, related, openDraft, pendingCount, getJSON, postJSON } = chat;
   const { conversation: cleanup } = await postJSON(api, { text: 'Organize the order notes' });
   const ops = `${api}/${cleanup.id}`;
   await postJSON(ops + '/pause', {});
@@ -439,20 +470,21 @@ test('moves a subtree, and deletes one note after a preview', async ({ chat, fab
   await postJSON(ops + '/proposals', { turn: 1, note: { id: 'orders/draft' }, operation: 'deletion', reason: 'The spreadsheet experiment was superseded by CSV.' });
   await visit('/conversations/' + cleanup.id);
   await pendingCount(2);
-  await reference('orders/draft').click();
-  await draftCard('orders/draft').locator('.draft-heading:focus').waitFor();
-  await history.getByText('/orders/export/privacy → /reports/orders/privacy').waitFor();
-  await expect(draftCard('orders/draft').getByText('Edit')).toHaveCount(0);
+  const move = await openDraft('orders/export');
+  await move.getByText('/orders/export/privacy → /reports/orders/privacy').waitFor();
+  const deletion = await openDraft('orders/draft');
+  await expect(button('Edit')).toHaveCount(0);
   await expect(button('Accept and delete')).toHaveCount(0);
   await button('Preview deletion').click();
-  await history.getByText('orders/ship stops waiting on orders/draft').waitFor();
+  await deletion.getByText('orders/ship stops waiting on orders/draft').waitFor();
   assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/orders%2Fdraft?preview=1']);
   assert.equal((await page.request.get('/v1/notes/orders%2Fdraft')).status(), 200);
   await button('Accept and delete').click();
   await pendingCount(1);
   assert.equal((await page.request.get('/v1/notes/orders%2Fdraft')).status(), 404);
+  await openDraft('orders/export');
   await button('Accept move').click();
-  await refs.waitFor({state:'detached'});
+  await pendingCount(0);
   assert.equal((await page.request.get('/v1/notes/reports%2Forders%2Fprivacy')).status(), 200);
   assert.deepEqual((await getJSON(ops + '/proposals')).map(p => p.state), ['accepted', 'accepted']);
   await related.getByRole('link', {name: 'TASK /reports/orders', includeHidden:true}).waitFor({ state: 'attached' });
