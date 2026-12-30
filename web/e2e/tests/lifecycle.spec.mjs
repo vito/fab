@@ -215,7 +215,7 @@ test('How it works against the machine, then the demo through the owner merge', 
     if (to === 'deliver') await override('Owner choice · BLOCK');
     if (to === 'build') assert((await pathLabels()).includes('Kick back'));
   }
-  const pullUrl = number => `https://github.com/sample/atlas/pull/${number}`;
+  const pull = number => `sample/atlas#${number}`;
   for (const [action, number] of [['Retry after reopening', 42]]) {
     await press('PR closed');
     await expect(activity.locator('.chip-closed')).toHaveText('atlas #42', { useInnerText: true });
@@ -225,9 +225,9 @@ test('How it works against the machine, then the demo through the owner merge', 
     await press('Merge on GitHub');
     await press('Next frame');
     await phase('done');
-    await expect(guide.locator('.origin .evidence')).toHaveText(`sample/atlas#${number}`, { useInnerText: true });
+    await expect(guide.locator('.origin .evidence')).toHaveText(pull(number), { useInnerText: true });
     await press('Notes');
-    assert.deepEqual((await inspect('atlas/export')).stored.evidence, [pullUrl(number)]);
+    assert.deepEqual((await inspect('atlas/export')).stored.evidence, [pull(number)]);
     await press('Workstreams');
   }
   for (const [scenario, action, to] of [['Waiting on you','Yes','build'], ['No verdict','Rerun the gate','gate'],
@@ -350,7 +350,7 @@ test('How it works against the machine, then the demo through the owner merge', 
   const completedTask = await schema();
   assert.equal(completedTask.stored.text, title);
   assert.equal(completedTask.computed.workstream, true);
-  assert.deepEqual(completedTask.stored.evidence, [pullUrl(42), pullUrl(43)]);
+  assert.deepEqual(completedTask.stored.evidence, ['sample/atlas#42', 'sample/atlas#43']);
   await page.setViewportSize({width: 375, height: 800});
   await press('Scopes');
   await expect(scopeTask.getByText('done', { exact: true })).toBeVisible();

@@ -491,11 +491,8 @@ verdict result =
 pullBadge : (List (Html.Attribute msg) -> List (Html msg) -> Html msg) -> Pull -> Html msg
 pullBadge tag pr =
     let
-        repo =
-            pr.repo |> String.replace "github.com/" ""
-
         name =
-            String.split "/" repo |> List.drop 1 |> List.head |> Maybe.withDefault repo
+            String.split "/" pr.repo |> List.reverse |> List.head |> Maybe.withDefault pr.repo
 
         state =
             String.toUpper pr.state

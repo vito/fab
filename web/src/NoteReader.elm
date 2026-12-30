@@ -2,6 +2,7 @@ module NoteReader exposing (Field(..), author, reader, embedded, noteBody, fullC
 
 import Images
 import Api exposing (Note)
+import Dict
 import Discuss
 import Html exposing (Html, a, button, details, div, span, summary, text)
 import Html.Attributes exposing (attribute, class, href, rel, target, title, type_)
@@ -77,25 +78,16 @@ evidence n ev =
                     ]
 
         [] ->
-            otherEvidence ev
+            if String.startsWith "http://" ev || String.startsWith "https://" ev then
+                a [ href ev, target "_blank", rel "noopener" ] [ text (String.replace "https://" "" ev |> String.replace "http://" "") ]
 
+            else
+                case Dict.get ev n.evidenceUrls of
+                    Just url ->
+                        a [ href url, target "_blank", rel "noopener" ] [ text ev ]
 
-otherEvidence : String -> Html msg
-otherEvidence ev =
-    if String.startsWith "http://" ev || String.startsWith "https://" ev then
-        a [ href ev, target "_blank", rel "noopener" ] [ text (String.replace "https://" "" ev |> String.replace "http://" "") ]
-
-    else
-        case String.split "#" ev of
-            [ repo, num ] ->
-                if String.contains "/" repo && String.toInt num /= Nothing then
-                    a [ href ("https://github.com/" ++ repo ++ "/pull/" ++ num), target "_blank", rel "noopener" ] [ text ev ]
-
-                else
-                    Ui.mono ev
-
-            _ ->
-                Ui.mono ev
+                    Nothing ->
+                        Ui.mono ev
 
 
 -- One question/answer layout for the guide and the reader.

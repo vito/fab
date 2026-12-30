@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -163,7 +164,8 @@ func TestNoteRevisionLinks(t *testing.T) {
 			t.Fatal(got)
 		}
 		for _, d := range []Note{get(answer, "").Note.Note, get(decision.ID, "").History[0]} {
-			if d.Text != decision.Text || !slices.Equal(d.Evidence, decision.Evidence) || len(d.Links) != 1 || d.Links[0].ID != current.Note.ID || d.Links[0].Image != 2 {
+			if d.Text != decision.Text || !slices.Equal(d.Evidence, decision.Evidence) || len(d.Links) != 1 || d.Links[0].ID != current.Note.ID || d.Links[0].Image != 2 ||
+				!maps.Equal(d.EvidenceURLs, map[string]string{"org/repo#7": "https://github.com/org/repo/pull/7"}) {
 				t.Fatal(d)
 			}
 		}

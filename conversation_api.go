@@ -170,6 +170,7 @@ func (s *Store) fullThread(ctx context.Context, t thread) (*threadDetail, error)
 	d.Proposals = make([]threadProposal, len(ps))
 	for i, p := range ps {
 		p.StartCandidate = p.startCandidate()
+		p.Note.EvidenceURLs = evidenceURLs(p.Note.Evidence)
 		d.Proposals[i] = threadProposal{proposal: p, draftHistory: histories[i], Slot: i}
 		if p.State == "pending" {
 			d.Conversation.Pending++

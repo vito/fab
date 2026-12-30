@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 )
@@ -88,6 +89,40 @@ func TestForgeNames(t *testing.T) {
 		"https://tangled.org/tangled.org/core/pulls/1", "https://github.com.evil.test/vito/fab/pull/1"} {
 		if repo, n, ok := parsePRSelectorNumber(in); ok {
 			t.Errorf("%q = %s#%d", in, repo, n)
+		}
+	}
+}
+
+// The UI builds no link of its own: whichever forge has it says where a
+// pull request is.
+func TestForgeLinks(t *testing.T) {
+	withForge(t, testForgeRefs{})
+	urls := evidenceURLs([]string{"vito/fab#7", testRepo + "#8", "https://github.com/vito/fab/pull/9", "tangled.org/core#1", "#10", "note:3@1", "go test #11"})
+	if want := map[string]string{"vito/fab#7": "https://github.com/vito/fab/pull/7", testRepo + "#8": "https://" + testRepo + "/changes/8"}; !maps.Equal(urls, want) {
+		t.Errorf("evidence links to %v, want %v", urls, want)
+	}
+	for url, want := range map[string]string{
+		"https://github.com/vito/fab/pull/7":    "vito/fab#7",
+		"https://" + testRepo + "/changes/8":    testRepo + "#8",
+		"https://elsewhere.test/a/b/requests/9": "https://elsewhere.test/a/b/requests/9",
+	} {
+		// As one from before outcomes were named is stored.
+		var p outcomePull
+		if err := json.Unmarshal([]byte(`{"url":"`+url+`","state":"OPEN","draft":true,"owned":true}`), &p); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(watchOutcome{PRs: []outcomePull{p}})
+		var got struct {
+			PRs []struct {
+				URL, Name string
+				Draft     bool
+			}
+		}
+		if err == nil {
+			err = json.Unmarshal(raw, &got)
+		}
+		if err != nil || len(got.PRs) != 1 || got.PRs[0].Name != want || got.PRs[0].URL != url || !got.PRs[0].Draft {
+			t.Errorf("%s: %s, %v", url, raw, err)
 		}
 	}
 }

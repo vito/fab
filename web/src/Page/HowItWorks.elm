@@ -6,6 +6,7 @@ product; see web/e2e/tests/lifecycle.spec.mjs and the lifecycle walkthrough in
 -}
 
 import Api exposing (Note)
+import Dict
 import Html exposing (Html, button, div, h1, span, strong, text)
 import Html.Attributes exposing (attribute, class, classList, disabled, style, title)
 import Html.Events exposing (onClick)
@@ -145,7 +146,7 @@ update msg current =
 export : Note
 export =
     { id = "atlas/export", scope = "atlas", kind = "TASK", text = "Export orders", status = "OPEN"
-    , rev = 1, by = "AGENT", agent = "", images = [], files = [], answeredQuestion = "", labels = [], citation = "", links = [], evidence = [], options = [], recommended = ""
+    , rev = 1, by = "AGENT", agent = "", images = [], files = [], answeredQuestion = "", labels = [], citation = "", links = [], evidenceUrls = Dict.empty, evidence = [], options = [], recommended = ""
     , createdAtRaw = "", createdAt = 60000, updatedAt = 60000, design = False, workstream = False, ready = False
     , blocking = False, blocked = False, blockedOn = [], blockedBy = [], context = [], blocks = [], leverage = 0
     }
@@ -207,7 +208,7 @@ taskAt m =
         original = if m.accepted then m.proposal else export
         -- Choosing a repo changes the labels, so adoption writes a revision.
         n = { original | by = "USER", labels = [ "repo:" ++ m.repo ], rev = if List.member Reopened m.frames then 4 else 2 }
-        evidence = (pulls m.frames).merged |> List.map (\num -> "https://github.com/" ++ m.repo ++ "/pull/" ++ String.fromInt num)
+        evidence = (pulls m.frames).merged |> List.map (\num -> m.repo ++ "#" ++ String.fromInt num)
     in
     case m.frames of
         Done :: _ -> { n | status = "DONE", rev = n.rev + 1, evidence = evidence }
@@ -323,14 +324,9 @@ pressed yes =
     attribute "aria-pressed" (if yes then "true" else "false")
 
 
-cardEvidence : String -> Html msg
-cardEvidence url =
-    Ui.mono (url |> String.replace "https://github.com/" "" |> String.replace "/pull/" "#")
-
-
 note : Note -> Html Model
 note n =
-    NoteReader.card n [] cardEvidence (revisionText n)
+    NoteReader.card n [] Ui.mono (revisionText n)
 
 
 revisionText : Note -> Html msg
@@ -585,7 +581,7 @@ inspectNote : Model -> Note -> Html Model
 inspectNote m n =
     div [ class "anatomy" ]
         [ div [ class "latest" ]
-            [ NoteReader.annotatedCard (leader "Revision") n [] cardEvidence (revisionText n)
+            [ NoteReader.annotatedCard (leader "Revision") n [] Ui.mono (revisionText n)
             ]
         , if n.blocking then
             Ui.btn "ghost" [ class "to-task", onClick { m | scene = if n.id == cancelledId then Workstreams else Unblock } ] [ text "Answer", Ui.icon Icon.arrowRight ]

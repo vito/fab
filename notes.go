@@ -73,6 +73,9 @@ type Note struct {
 	// Read-only. Links resolve explicit Evidence entries at read time.
 	Citation string      `json:"citation,omitempty"`
 	Links    []*noteLink `json:"links,omitempty"`
+	// EvidenceURLs are the web pages of the pull requests Evidence names
+	// as <repo>#N, by entry.
+	EvidenceURLs map[string]string `json:"evidenceUrls,omitempty"`
 
 	Files       []FileRef  `json:"files,omitempty"`
 	Images      []ImageRef `json:"images,omitempty"`
@@ -786,7 +789,7 @@ func putRevision(ctx context.Context, tx *sql.Tx, n Note, feedType, askSource st
 			return n, ErrInvalidNote{"note revision or image unavailable: " + ev}
 		}
 	}
-	n.Citation, n.Links = "", nil
+	n.Citation, n.Links, n.EvidenceURLs = "", nil, nil
 	n.Rev++
 	n.CreatedAt, n.UpdatedAt = parseT(created), parseT(t)
 	ev, _ := json.Marshal(n.Evidence)
