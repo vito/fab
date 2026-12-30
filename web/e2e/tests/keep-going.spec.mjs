@@ -28,7 +28,7 @@ const toggle = page => page.getByRole('switch', { name: 'Keep going' });
 const questions = async chat => (await chat.getJSON('/v1/questions?open=1')).questions.filter(q => q.ws === ws);
 // What the list says of a conversation.
 const working = entry => entry.getByLabel('Working now');
-const updates = entry => entry.locator('.r-count');
+const updates = entry => entry.locator('.upd .mark');
 const keepsGoing = entry => entry.getByLabel('Keep going is on');
 const modes = async (page, shot, name) => {
   for (const colorScheme of ['light', 'dark']) {
@@ -55,7 +55,7 @@ test('a watch brings the chief back, whoever is looking', async ({ chat, clock }
   await expect(working(entry)).toBeVisible();
   await expect(updates(entry)).toHaveCount(0);
   await clock.settle(id);
-  await expect(updates(entry)).toHaveText('1 update');
+  await expect(updates(entry)).toHaveCount(1);
   await expect(working(entry)).toHaveCount(0);
   await link(id).click();
   const event = history.locator('.fab-event');
@@ -76,7 +76,7 @@ test('a watch brings the chief back, whoever is looking', async ({ chat, clock }
   await box.fill('Thanks. Write it up.');
   await reload();
   await expect(box).toHaveValue('Thanks. Write it up.');
-  await expect(updates(entry)).toHaveText('1 update');
+  await expect(updates(entry)).toHaveCount(1);
   await send.click();
   await expect(updates(entry)).toHaveCount(0);
 });
@@ -110,7 +110,7 @@ for (const on of [false, true]) {
     await clock.settle(ws); // a review that blocks after the last repair fab starts itself
     await expect(working(entry)).toBeVisible();
     await clock.settle(id);
-    await expect(updates(entry)).toHaveText('1 update');
+    await expect(updates(entry)).toHaveCount(1);
     await expect(wakes(page)).toHaveText(['/atlas/export · Gate · repair limit reached']);
     if (on) {
       await expect(history).toContainText('I chose “Keep fixing” so it can go on');
@@ -132,15 +132,15 @@ for (const on of [false, true]) {
     await box.fill('Does it handle refunds?');
     await send.click();
     await expect(history).toContainText('Does it handle refunds?');
-    await expect(updates(entry)).toHaveText('1 update');
+    await expect(updates(entry)).toHaveCount(1);
     await clock.settle(id);
-    await expect(updates(entry)).toHaveText('2 updates');
+    await expect(updates(entry)).toHaveCount(2);
 
     // The demo's owner merges it 20s after it opened. What stopped it before
     // stays as it was.
     await expect(wakes(page).last()).toHaveText('/atlas/export · Done', { timeout: 40000 });
     await clock.settle(id);
-    await expect(updates(entry)).toHaveText('3 updates');
+    await expect(updates(entry)).toHaveCount(3);
     await expect(working(entry)).toHaveCount(0);
     await expect(wakes(page)).toHaveText([
       '/atlas/export · Gate · repair limit reached', '/atlas/export · Deliver · was waiting for your merge', '/atlas/export · Done',

@@ -26,12 +26,13 @@ func TestSeedSidebar(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	when := func(clock string) string { return "2025-" + clock[:5] + "T" + clock[6:] + ":00.000000000Z" }
 	// at runs f as if it were then: what it stamped now moves there.
 	at := func(clock string, f func()) {
 		t.Helper()
 		from := now()
 		f()
-		then := "2025-" + clock[:5] + "T" + clock[6:] + ":00.000000000Z"
+		then := when(clock)
 		for table, columns := range map[string][]string{
 			"conversation_turns": {"updated_at", "started_at", "completed_at"}, "conversation_updates": {"ended"}, "conversation_actions": {"at"},
 			"conversation_grants": {"on_at"}, "conversation_watches": {"created_at"}, "proposal_versions": {"at"}, "workstreams": {"created_at", "updated_at"},
@@ -114,11 +115,18 @@ func TestSeedSidebar(t *testing.T) {
 		end(id, state, reply)
 		return turn
 	}
-	done := func(ws string) wakeItem {
-		return wakeItem{Kind: "watch", WS: ws, Title: ws, Outcome: &watchOutcome{Reached: "done"}}
+	// How work ended, or came to wait for the merge, and when.
+	ended := func(ws, clock string, review string, prs ...outcomePull) wakeItem {
+		return wakeItem{Kind: "watch", WS: ws, Title: ws, At: when(clock), Outcome: &watchOutcome{Reached: "done", Review: review, PRs: prs}}
 	}
-	merge := func(ws string) wakeItem {
-		return wakeItem{Kind: "watch", WS: ws, Title: ws, Outcome: &watchOutcome{Reached: "handoff", Review: "Passed review.", PRs: []outcomePull{{URL: "https://github.com/sample/tidepool/pull/1", State: "OPEN", Owned: true}}}}
+	done := func(ws, clock string) wakeItem { return ended(ws, clock, "") }
+	merged := func(ws, clock string) wakeItem {
+		return ended(ws, clock, "Gate round 1: PASS.", outcomePull{URL: "https://github.com/sample/tidepool/pull/1", State: "MERGED", Owned: true})
+	}
+	merge := func(ws, clock string) wakeItem {
+		x := ended(ws, clock, "Gate round 1: PASS.", outcomePull{URL: "https://github.com/sample/tidepool/pull/1", State: "OPEN", Owned: true})
+		x.Phase, x.Label, x.Outcome.Reached = "deliver", "was waiting for your merge", "handoff"
+		return x
 	}
 	did := func(id string, turn int, verb, target, ws, why string) {
 		_, err := st.db.ExecContext(ctx, `INSERT INTO conversation_actions(grant_id,conversation,turn,at,verb,target,ws,reason)
@@ -166,15 +174,29 @@ func TestSeedSidebar(t *testing.T) {
 	}
 	at("05-31 10:20", func() { propose(id, "TASK", ideas[:9]...) })
 	at("06-01 16:45", func() { propose(id, "TASK", ideas[9:]...) })
-	at("06-01 11:30", func() { id = say("", "What would a winter mode need?", "Five separate things. I’ve proposed each.", false) })
+	at("06-01 11:30", func() {
+		id = say("", "What would a winter mode need?", "Five separate things. I’ve proposed each.", false)
+	})
 	at("06-01 11:31", func() {
 		propose(id, "TASK", "tidepool/winter/darkness", "tidepool/winter/gloves", "tidepool/winter/ice", "tidepool/winter/battery", "tidepool/winter/hours")
 	})
-	at("06-02 14:05", func() { id = say("", "Split the station page into smaller parts", "It falls into four. Take them in any order.", false) })
+	at("06-02 14:05", func() {
+		id = say("", "Split the station page into smaller parts", "It falls into four. Take them in any order.", false)
+	})
 	at("06-02 14:06", func() { propose(id, "TASK", "tidepool/station/header", "tidepool/station/tides") })
 	at("06-02 14:09", func() { propose(id, "TASK", "tidepool/station/photos", "tidepool/station/history") })
-	at("06-03 17:18", func() { id = say("", "Plan the field trial with the volunteers", "I’ve drafted the invitation as a task.", false) })
+	at("06-03 17:18", func() {
+		id = say("", "Plan the field trial with the volunteers", "I’ve drafted the invitation as a task.", false)
+	})
 	at("06-03 17:20", func() { propose(id, "TASK", "tidepool/trial/invite") })
+
+	// From before fab kept when a proposal was made.
+	at("05-28 12:10", func() { id = say("", "Draw every chart from the station’s own log", "Three pieces.", false) })
+	at("05-28 12:12", func() {
+		propose(id, "TASK", "tidepool/charts/render-section", "tidepool/station-delivery/chart-sections", "tidepool/chart-sections/on-error")
+	})
+	_, err = st.db.ExecContext(ctx, `DELETE FROM proposal_versions WHERE proposal IN (SELECT seq FROM conversation_proposals WHERE conversation=?)`, id)
+	must(err)
 
 	// The long night.
 	at("06-03 22:04", func() {
@@ -213,24 +235,24 @@ func TestSeedSidebar(t *testing.T) {
 		items     []wakeItem
 	}{
 		{"22:11", "I’m starting with what needs a signal today.", []wakeItem{{Kind: "on"}}},
-		{"22:41", "Four things need a signal today: tiles, storage, sending sightings and the first download.", []wakeItem{done(jobs[0].path)}},
+		{"22:41", "Four things need a signal today: tiles, storage, sending sightings and the first download.", []wakeItem{done(jobs[0].path, day(jobs[0].to))}},
 		{"22:58", "Tiles and storage can go side by side.", []wakeItem{{Kind: "note", WS: jobs[1].path, Title: jobs[1].title, ID: "tidepool/offline/tiles/size", Text: "How far should it zoom?"}}},
 		{"00:02", "The review of tiles asked for one more test.", []wakeItem{{Kind: "question", WS: jobs[1].path, Title: jobs[1].title, ID: "Q-1", Ask: "gate-cap", Text: "Keep fixing?"}}},
-		{"00:31", "Tiles are merged. Sending sightings comes next.", []wakeItem{done(jobs[1].path)}},
-		{"01:12", "Storage is merged. The chart’s zoom had the same bug, so I started that too.", []wakeItem{done(jobs[2].path)}},
+		{"00:31", "Tiles are merged. Sending sightings comes next.", []wakeItem{merged(jobs[1].path, day(jobs[1].to))}},
+		{"01:12", "Storage is merged. The chart’s zoom had the same bug, so I started that too.", []wakeItem{merged(jobs[2].path, day(jobs[2].to))}},
 		{"01:50", "The build machine was busy. The step has since run.", []wakeItem{{Kind: "error", WS: jobs[3].path, Title: jobs[3].title, Text: "GitHub timed out"}}},
-		{"02:20", "Sending sightings passed its review.", []wakeItem{merge(jobs[3].path)}},
-		{"02:45", "Sightings are sent once there is a signal. Battery and the first download are left.", []wakeItem{done(jobs[3].path)}},
-		{"03:20", "The chart zooms smoothly again.", []wakeItem{done(jobs[4].path)}},
+		{"02:20", "Sending sightings passed its review.", []wakeItem{merge(jobs[3].path, day("02:20"))}},
+		{"02:45", "Sightings are sent once there is a signal. Battery and the first download are left.", []wakeItem{merged(jobs[3].path, day(jobs[3].to))}},
+		{"03:41", "The chart zooms smoothly again.", []wakeItem{merged(jobs[4].path, day(jobs[4].to))}},
 		{"04:10", "Battery needs a real phone to measure. I asked for a recorded trip instead.", []wakeItem{{Kind: "note", WS: jobs[5].path, Title: jobs[5].title, ID: "tidepool/offline/battery/phone", Text: "Which phone?"}}},
-		{"04:50", "The battery change is ready for you to merge.", []wakeItem{merge(jobs[5].path)}},
-		{"05:12", "Nothing has changed.", []wakeItem{merge(jobs[5].path)}},
-		{"05:35", "The first download is ready for you to merge.", []wakeItem{merge(jobs[6].path)}},
-		{"05:41", "The trial build and the trip recorder are under way.", []wakeItem{merge(jobs[6].path)}},
+		{"04:50", "The battery change is ready for you to merge.", []wakeItem{merge(jobs[5].path, day(jobs[5].to))}},
+		{"05:12", "Nothing has changed.", []wakeItem{merge(jobs[5].path, day(jobs[5].to))}},
+		{"05:35", "The first download is ready for you to merge.", []wakeItem{merge(jobs[6].path, day(jobs[6].to))}},
+		{"05:41", "The trial build and the trip recorder are under way.", []wakeItem{merge(jobs[6].path, day(jobs[6].to))}},
 		{"06:20", "The recorder can replay a morning’s walk.", []wakeItem{{Kind: "note", WS: jobs[8].path, Title: jobs[8].title, ID: "tidepool/offline/recorder/length", Text: "How long a trip?"}}},
 		{"06:48", "The trial build is in review.", []wakeItem{{Kind: "note", WS: jobs[7].path, Title: jobs[7].title, ID: "tidepool/offline/trial/name", Text: "What should it be called?"}}},
-		{"07:05", "I drafted two follow-ups for you to decide.", []wakeItem{merge(jobs[6].path)}},
-		{"07:31", "The label cleanup is done, and with it everything but the trial build. The map now works without a signal: tiles, storage and sending sightings are merged.\n\n**Next:** merge the battery and download changes, then try the trial build on a phone.\n\n- Two proposals are waiting too.", []wakeItem{done(jobs[9].path)}},
+		{"07:05", "I drafted two follow-ups for you to decide.", []wakeItem{merge(jobs[6].path, day(jobs[6].to))}},
+		{"07:31", "The label cleanup is done, and with it everything but the trial build. The map now works without a signal: tiles, storage and sending sightings are merged.\n\n**Next:** merge the battery and download changes, then try the trial build on a phone.\n\n- Two proposals are waiting too.", []wakeItem{done(jobs[9].path, day(jobs[9].to))}},
 	}
 	type step struct {
 		at string
@@ -284,17 +306,59 @@ func TestSeedSidebar(t *testing.T) {
 	at("06-03 23:10", func() {
 		wake(id, "idle", "A step failed and is being tried again.", wakeItem{Kind: "error", WS: "tidepool/alerts", Title: "Alerts", Text: "GitHub timed out"})
 	})
-	at("06-04 00:40", func() { wake(id, "idle", "It passed review and waits for your merge.", merge("tidepool/alerts")) })
-	at("06-04 01:55", func() { wake(id, "idle", "Nothing has changed.", merge("tidepool/alerts")) })
+	at("06-04 00:40", func() {
+		wake(id, "idle", "It passed review and waits for your merge.", merge("tidepool/alerts", "06-04 00:40"))
+	})
+	at("06-04 01:55", func() { wake(id, "idle", "Nothing has changed.", merge("tidepool/alerts", "06-04 00:40")) })
 	at("06-04 05:05", func() {
 		move("tidepool/alerts", "done")
-		wake(id, "idle", "It merged. Alerts now arrive an hour before the harbour closes.", done("tidepool/alerts"))
+		wake(id, "idle", "It merged. Alerts now arrive an hour before the harbour closes.", merged("tidepool/alerts", "06-04 05:05"))
 	})
-	// Needs an answer.
+	// One pull request, between proposals.
+	const harbour = "tidepool/observations/harbour"
+	at("06-03 10:50", func() {
+		id = say("", "Wake up the harbour sensors", "I’ll watch the harbour and note what else I find.", false)
+		start(harbour, "Wake up the harbour sensors")
+	})
+	at("06-03 11:08", func() { propose(id, "TASK", "tidepool/observations/legend-review") })
+	at("06-03 14:54", func() { propose(id, "TASK", "tidepool/stations/bounded-resampling") })
+	at("06-03 15:08", func() {
+		wake(id, "idle", "It has used up its repairs. I gave it one more round.", wakeItem{Kind: "question", WS: harbour, Title: "Harbour", ID: harbour + ":Q-1", Ask: "gate-cap", Text: "Keep fixing?"})
+	})
+	at("06-03 15:39", func() { wake(id, "idle", "It passed review and waits for your merge.", merge(harbour, "06-03 15:39")) })
+	at("06-03 15:41", func() {
+		move(harbour, "done")
+		wake(id, "idle", "It merged.", merged(harbour, "06-03 15:41"))
+	})
+	at("06-03 15:42", func() { propose(id, "TASK", "tidepool/observations/harbour-spacing") })
+	// Names that are long, or alike but for their folders, and a turn that was
+	// told of two of them.
+	const drift, gaps = "tidepool/stations/calibration/drift", "tidepool/observations/interpolate-gaps-between-readings"
+	at("06-03 12:20", func() {
+		id = say("", "Calibrate what the sensors report", "I’ll take the stations and the buoys side by side.", false)
+		start(drift, "Station drift")
+		start("tidepool/buoys/calibration/drift", "Buoy drift")
+		start(gaps, "Fill the gaps")
+	})
+	at("06-03 20:14", func() {
+		move(drift, "done")
+		move("tidepool/buoys/calibration/drift", "deliver")
+		wake(id, "idle", "Both came through.", merged(drift, "06-03 19:50"), merge("tidepool/buoys/calibration/drift", "06-03 20:14"))
+	})
+	at("06-03 20:40", func() {
+		wake(id, "idle", "The gaps change was closed on GitHub.", wakeItem{Kind: "question", WS: gaps, Title: "Gaps", ID: gaps + ":Q-1", Ask: "pr-closed", Text: "It was closed. Go on without it?"})
+	})
+	// Needs an answer: what it was told before is no advice any more.
 	at("06-03 18:22", func() {
 		id = say("", "Why do the sync tests fail on Fridays?", "The clock moves in one of them. I’ll have it fixed.", true)
 		start("tidepool/sync/clock", "Fix the clock in the sync tests")
 		did(id, 1, "startWorkstream", "tidepool/sync/clock", "tidepool/sync/clock", "He wants it fixed.")
+		start("tidepool/sync/retries", "Retry a failed sync")
+	})
+	at("06-03 21:30", func() { wake(id, "idle", "It is ready to merge.", merge("tidepool/sync/clock", "06-03 21:30")) })
+	at("06-03 23:45", func() {
+		move("tidepool/sync/retries", "done")
+		wake(id, "idle", "The retries merged.", merged("tidepool/sync/retries", "06-03 23:45"))
 	})
 	at("06-04 06:12", func() {
 		q := QuestionSpec{ID: "Q-1", Kind: "changed", Text: "Someone else pushed to the pull request. Review their change, or put it back?", Options: []string{"Review it", "Put it back"}, Recommended: "Review it"}
@@ -308,19 +372,20 @@ func TestSeedSidebar(t *testing.T) {
 	})
 	at("06-04 02:30", func() {
 		move("tidepool/stations/export", "deliver")
-		wake(id, "idle", "The export is ready for you to merge.", merge("tidepool/stations/export"))
+		wake(id, "idle", "The export is ready for you to merge.", merge("tidepool/stations/export", "06-04 02:30"))
 	})
-	at("06-04 03:15", func() { wake(id, "failed", "Looking at the second step.", merge("tidepool/stations/export")) })
+	at("06-04 03:15", func() {
+		wake(id, "failed", "Looking at the second step.", merge("tidepool/stations/export", "06-04 02:30"))
+	})
 	at("06-03 15:00", func() {
 		id = say("", "Check the spelling of the beach names", "I’ll look.", false)
 		start("tidepool/names", "Check the beach names")
 	})
 	at("06-04 01:20", func() {
 		move("tidepool/names", "finished")
-		wake(id, "interrupted", "Reading the list.", done("tidepool/names"))
+		wake(id, "interrupted", "Reading the list.", done("tidepool/names", "06-04 01:20"))
 	})
-	// Two workstreams make no timeline. One has asked since before the
-	// other's news.
+	// One has asked since before the other's news.
 	at("06-03 14:10", func() {
 		id = say("", "Make the station search forgiving", "I’ll start with accents.", true)
 		start("tidepool/search/accents", "Ignore accents")
@@ -334,16 +399,15 @@ func TestSeedSidebar(t *testing.T) {
 	})
 	at("06-04 04:22", func() {
 		move("tidepool/search/accents", "done")
-		wake(id, "idle", "Search ignores accents now.\n\nNext: try it with a few station names.", done("tidepool/search/accents"))
+		wake(id, "idle", "Search ignores accents now.\n\nNext: try it with a few station names.", merged("tidepool/search/accents", "06-04 04:22"))
 	})
-	// A list makes no summary.
 	at("06-03 13:00", func() {
 		id = say("", "Tidy the settings page", "I’ll watch it.", false)
 		start("tidepool/settings", "Tidy the settings page")
 	})
 	at("06-04 00:15", func() {
 		move("tidepool/settings", "deliver")
-		wake(id, "idle", "- one\n- two", merge("tidepool/settings"))
+		wake(id, "idle", "- one\n- two", merge("tidepool/settings", "06-04 00:15"))
 	})
 	// News in the archive.
 	at("06-02 09:00", func() {
@@ -353,6 +417,6 @@ func TestSeedSidebar(t *testing.T) {
 	})
 	at("06-04 02:05", func() {
 		move("tidepool/photos", "done")
-		wake(id, "idle", "The old upload is gone.", done("tidepool/photos"))
+		wake(id, "idle", "The old upload is gone.", merged("tidepool/photos", "06-04 02:05"))
 	})
 }
