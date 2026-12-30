@@ -36,6 +36,7 @@ module Proposals exposing
     , stale
     , step
     , target
+    , ticked
     , uncertain
     , unmet
     , update
@@ -74,7 +75,8 @@ type alias Model =
     , polling : Maybe Int
     , open : Maybe Int
     , kept : Set Int -- pending at some point of this visit
-    , selected : Set Int
+    , selected : Dict Int String -- slot to the version he ticked: it approves no other
+    , answering : Set Int -- with an answer he hasn't sent, as the page says
     , run : Maybe Run
     , shown : Dict Int ( String, Api.DraftContent ) -- the version he last had open here
     , session : Maybe Session
@@ -166,7 +168,7 @@ init : Model
 init =
     { edits = Dict.empty, errors = Dict.empty, busy = Dict.empty, settling = Dict.empty, previews = Dict.empty
     , starts = Dict.empty, readiness = Dict.empty, targets = Dict.empty, finished = Dict.empty, cursor = "", polling = Nothing
-    , open = Nothing, kept = Set.empty, selected = Set.empty, run = Nothing
+    , open = Nothing, kept = Set.empty, selected = Dict.empty, answering = Set.empty, run = Nothing
     , shown = Dict.empty, session = Nothing, marks = Dict.empty, fresh = Nothing, inline = False, theirs = Nothing
     , menu = False, versions = Nothing, viewing = Nothing, folded = False, watching = False, over = False, pane = ListPane
     }
@@ -338,6 +340,9 @@ separate m p =
     else if Dict.member p.slot m.edits then
         "unsaved edits"
 
+    else if Set.member p.slot m.answering then
+        "unsent answer"
+
     else
         case outcomeOf m p of
             Just (Refused _ False) ->
@@ -363,7 +368,18 @@ type alias Bulk =
     { all : List Proposal, picked : List Proposal
     , missing : List Proposal -- needed, and not selected
     , apart : List ( Proposal, String )
+    , changed : List Proposal -- replaced since he ticked them, so not selected
     }
+
+
+ticked : Model -> Proposal -> Bool
+ticked m p =
+    Dict.get p.slot m.selected == Just p.version
+
+
+tick : Proposal -> Dict Int String -> Dict Int String
+tick p =
+    Dict.insert p.slot p.version
 
 
 bulk : Model -> List Proposal -> Bulk
@@ -376,7 +392,7 @@ bulk m proposals =
             List.filter (separate m >> (==) "") waiting
 
         picked =
-            List.filter (\p -> Set.member p.slot m.selected) all
+            List.filter (ticked m) all
 
         needed =
             List.concatMap (chain proposals) picked |> Set.fromList
@@ -385,6 +401,7 @@ bulk m proposals =
     , picked = picked
     , missing = List.filter (\p -> Set.member p.slot needed && not (List.member p picked)) proposals
     , apart = List.map (\p -> ( p, separate m p )) waiting |> List.filter (Tuple.second >> (/=) "")
+    , changed = List.filter (\p -> Dict.member p.slot m.selected && not (ticked m p)) waiting
     }
 
 
@@ -565,9 +582,12 @@ the open proposal, note what he saw of it, and keep apart what he hadn't.
 visible: the page and the note are. A panel he closes ends the visit; a tab
 he leaves for a while does not.
 -}
-present : { panel : Bool, visible : Bool } -> String -> List Proposal -> Model -> ( Model, Cmd Msg )
-present { panel, visible } thread proposals old =
+present : { panel : Bool, visible : Bool, answering : Set Int } -> String -> List Proposal -> Model -> ( Model, Cmd Msg )
+present { panel, visible, answering } thread proposals before =
     let
+        old =
+            { before | answering = answering }
+
         opened =
             case current old proposals of
                 Just _ ->
@@ -827,17 +847,6 @@ reconcileRun proposals m =
 
                 _ ->
                     ( sent, outcome )
-
-        again ( _, outcome ) =
-            case outcome of
-                Refused _ worth ->
-                    worth
-
-                Held _ ->
-                    True
-
-                _ ->
-                    False
     in
     case m.run of
         Just r ->
@@ -853,10 +862,29 @@ reconcileRun proposals m =
                     m
 
                 else
-                    { m | run = Just { r | results = results }, selected = Dict.filter (always again) results |> Dict.keys |> Set.fromList }
+                    selectAgain results { m | run = Just { r | results = results } }
 
         Nothing ->
             m
+
+
+{-| Those worth another try, in the versions sent.
+-}
+selectAgain : Dict Int ( Proposal, Outcome ) -> Model -> Model
+selectAgain results m =
+    let
+        again _ ( _, outcome ) =
+            case outcome of
+                Refused _ worth ->
+                    worth
+
+                Held _ ->
+                    True
+
+                _ ->
+                    False
+    in
+    { m | selected = Dict.union (Dict.filter again results |> Dict.map (\_ ( sent, _ ) -> sent.version)) m.selected }
 
 
 {-| Finishing changes what an approval means. If that happens in front of the
@@ -919,7 +947,7 @@ detail serial thread previous proposals old =
                 | settling = Dict.filter settled old.settling
                 , kept = List.foldl (.slot >> Set.insert) old.kept (pending proposals)
                 , edits = Dict.filter unsaved old.edits
-                , selected = Set.intersect old.selected (Set.fromList (List.map .slot (pending proposals)))
+                , selected = Dict.filter (\slot _ -> List.any (\p -> p.slot == slot) (pending proposals)) old.selected
             }
     in
     if Maybe.map (List.map .version) previous /= Just (List.map .version proposals) then
@@ -1011,7 +1039,19 @@ update serial thread proposals msg m =
             ( { m | watching = not m.watching }, Cmd.none )
 
         ToggleMenu ->
-            ( { m | menu = not m.menu }, Cmd.none )
+            ( { m
+                | menu = not m.menu
+                , versions =
+                    case Maybe.andThen .loaded m.versions of
+                        Just (Err _) ->
+                            -- Opening it again asks again.
+                            if m.menu then m.versions else Nothing
+
+                        _ ->
+                            m.versions
+              }
+            , Cmd.none
+            )
 
         View which ->
             ( { m | menu = False, viewing = Just ( which, viewed which proposals m ) }, Cmd.none )
@@ -1041,13 +1081,23 @@ update serial thread proposals msg m =
             ( if m.fresh == Just ( slot, version ) then { m | fresh = Nothing } else m, Cmd.none )
 
         Select slot on ->
-            ( { m | selected = (if on then Set.insert else Set.remove) slot m.selected }, Cmd.none )
+            ( { m
+                | selected =
+                    case ( on, find proposals slot ) of
+                        ( True, Just p ) ->
+                            tick p m.selected
+
+                        _ ->
+                            Dict.remove slot m.selected
+              }
+            , Cmd.none
+            )
 
         SelectAlso slots ->
-            ( { m | selected = List.foldl Set.insert m.selected (List.concatMap (find proposals >> Maybe.map (chain proposals) >> Maybe.withDefault []) slots) }, Cmd.none )
+            ( { m | selected = List.filterMap (find proposals) slots |> List.concatMap (chain proposals) |> List.filterMap (find proposals) |> List.foldl tick m.selected }, Cmd.none )
 
         SelectAll on ->
-            ( { m | selected = if on then Set.fromList (List.map .slot (bulk m proposals).all) else Set.empty }, Cmd.none )
+            ( { m | selected = if on then List.foldl tick Dict.empty (bulk m proposals).all else Dict.empty }, Cmd.none )
 
         AcceptSelected ->
             let
@@ -1057,9 +1107,12 @@ update serial thread proposals msg m =
             if Maybe.map .done (run m) == Just False || List.isEmpty picked || not (List.isEmpty missing) then
                 ( m, Cmd.none )
 
+            else if List.any (changedNow m) picked then
+                ( { m | errors = List.filter (changedNow m) picked |> List.foldl (\p -> Dict.insert p.slot changedText) m.errors }, Cmd.none )
+
             else
                 { m
-                    | selected = Set.empty
+                    | selected = List.foldl (.slot >> Dict.remove) m.selected picked
                     , errors = List.foldl (.slot >> Dict.remove) m.errors picked
                     , run =
                         Just
@@ -1106,7 +1159,7 @@ update serial thread proposals msg m =
             case m.run of
                 Just r ->
                     if r.sending == Nothing && List.isEmpty r.queue then
-                        ( { m | run = Nothing, selected = Set.empty, kept = Dict.foldl (\slot ( _, o ) -> if o == Accepted then Set.remove slot else identity) m.kept r.results }, Cmd.none )
+                        ( { m | run = Nothing, selected = Dict.empty, kept = Dict.foldl (\slot ( _, o ) -> if o == Accepted then Set.remove slot else identity) m.kept r.results }, Cmd.none )
 
                     else
                         ( m, Cmd.none )
@@ -1165,7 +1218,7 @@ update serial thread proposals msg m =
                 ( m, Cmd.none )
 
             else
-                ( { m | edits = Dict.insert p.slot (Edited (prepare p) (prepare p) Nothing) m.edits, viewing = Nothing, menu = False, selected = Set.remove p.slot m.selected }, Cmd.none )
+                ( { m | edits = Dict.insert p.slot (Edited (prepare p) (prepare p) Nothing) m.edits, viewing = Nothing, menu = False, selected = Dict.remove p.slot m.selected }, Cmd.none )
 
         Edit p ->
             ( { m | edits = Dict.update p.slot (Maybe.map (\edit -> { edit | draft = p })) m.edits }, Cmd.none )
@@ -1261,7 +1314,7 @@ update serial thread proposals msg m =
                         { m | busy = Dict.remove p.slot m.busy, starts = Dict.remove p.slot m.starts }
 
                     settled =
-                        { done | settling = Dict.insert p.slot p.version done.settling, selected = Set.remove p.slot done.selected }
+                        { done | settling = Dict.insert p.slot p.version done.settling, selected = Dict.remove p.slot done.selected }
                 in
                 case result of
                     Ok saved ->
@@ -1420,7 +1473,7 @@ sendNext serial thread m =
                             sendNext serial thread { m | run = Just { r | queue = rest, results = Dict.insert p.slot ( p, Held (List.map .slot waits) ) r.results } }
 
                 [] ->
-                    ( m, Cmd.none )
+                    ( selectAgain r.results m, Cmd.none )
 
         Nothing ->
             ( m, Cmd.none )
@@ -1452,7 +1505,7 @@ submit serial thread proposals m start action p =
         ( m, Cmd.none )
 
     else if now.version /= p.version || action /= "edit" && changedNow m now then
-        ( { m | errors = Dict.insert p.slot "Changed as you clicked. The latest is shown." m.errors }, Cmd.none )
+        ( { m | errors = Dict.insert p.slot changedText m.errors }, Cmd.none )
 
     else if action == "accept" && not (List.isEmpty (unmet proposals p)) then
         ( m, Cmd.none )
@@ -1466,6 +1519,11 @@ submit serial thread proposals m start action p =
             _ ->
                 Api.reviewProposal thread action p token receive
         )
+
+
+changedText : String
+changedText =
+    "Changed as you clicked. The latest is shown."
 
 
 changedNow : Model -> Proposal -> Bool

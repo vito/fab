@@ -691,8 +691,15 @@ present ( m, cmd ) =
                 shown =
                     panelShown m
 
+                unsent p =
+                    (replyKey p |> Maybe.andThen (\key -> Dict.get key m.answers) |> Maybe.map answerBody |> Maybe.withDefault "") /= ""
+
                 ( review, seen ) =
-                    Proposals.present { panel = shown && (m.width > 800 || m.review.pane == Proposals.NotePane), visible = not m.away } name d.proposals m.review
+                    Proposals.present
+                        { panel = shown && (m.width > 800 || m.review.pane == Proposals.NotePane), visible = not m.away
+                        , answering = List.filter unsent d.proposals |> List.map .slot |> Set.fromList
+                        }
+                        name d.proposals m.review
 
                 next =
                     { m | review = review }
@@ -2178,8 +2185,13 @@ reviewPanel shared d m =
         links =
             Related.index d.workstreams
 
-        availability =
-            answerAvailability m
+        availability p =
+            case ( answerAvailability m, Proposals.unmet d.proposals p ) of
+                ( Available, first :: rest ) ->
+                    Unavailable ("Accept " ++ String.join " and " (List.map (\x -> "/" ++ x.note.id) (first :: rest)) ++ " first.")
+
+                ( other, _ ) ->
+                    other
     in
     ProposalView.panel
         { send = Review
@@ -2196,7 +2208,7 @@ reviewPanel shared d m =
         , answer =
             \p ->
                 replyKey p
-                    |> Maybe.map (\key -> { form = draftControls m.answers availability p key, later = SaveQuestion key False, ready = availability == Available })
+                    |> Maybe.map (\key -> { form = draftControls m.answers (availability p) p key, later = SaveQuestion key False, ready = availability p == Available })
         , extra = questionExtra d m
         , unsaved = editing
         }
@@ -2225,6 +2237,9 @@ questionExtra d m p =
 
             else if p.acceptedFrom == version && a.recovery /= "" then
                 a.recovery
+
+            else if p.acceptedFrom == version then
+                "Saved without your answer. For copying:"
 
             else
                 "Question or parent changed. Your unsaved answer for copying:"

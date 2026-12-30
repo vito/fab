@@ -22,7 +22,6 @@ import NoteRef
 import Prose
 import Proposals as P exposing (Compared, Model, Msg(..), Outcome(..), Pane(..), Start(..), Version(..))
 import Related
-import Set
 import Ui
 import When exposing (Clock)
 
@@ -198,7 +197,7 @@ row said m proposals p =
     in
     div [ class "review-row", class tone, classList [ ( "on", m.open == Just p.slot ), ( "read", Dict.member p.slot m.shown || p.seen == p.version ) ], attribute "data-slot" (String.fromInt p.slot) ]
         [ if pickable then
-            Html.input [ type_ "checkbox", checked (Set.member p.slot m.selected), onCheck (Select p.slot), attribute "aria-label" ("Select /" ++ path) ] []
+            Html.input [ type_ "checkbox", checked (P.ticked m p), onCheck (Select p.slot), attribute "aria-label" ("Select /" ++ path) ] []
 
           else
             span [ class "review-nobox" ] []
@@ -384,7 +383,7 @@ reference open on said verb proposals =
 bulkFoot : Model -> List Proposal -> Html Msg
 bulkFoot m proposals =
     let
-        { all, picked, missing, apart } =
+        { all, picked, missing, apart, changed } =
             P.bulk m proposals
 
         n =
@@ -426,6 +425,24 @@ bulkFoot m proposals =
 
         again =
             m.run /= Nothing
+
+        since =
+            Ui.when (not (List.isEmpty changed))
+                (div [ class "review-needs", attribute "role" "status" ]
+                    [ Ui.icon Icon.refreshCw
+                    , span []
+                        (List.intersperse (text ", ") (List.map link changed)
+                            ++ [ text
+                                    (if List.length changed == 1 then
+                                        " changed after you selected it. Read it, then select it again."
+
+                                     else
+                                        " changed after you selected them. Read them, then select them again."
+                                    )
+                               ]
+                        )
+                    ]
+                )
     in
     case P.run m of
         Just run ->
@@ -435,7 +452,8 @@ bulkFoot m proposals =
 
             else
                 div [ class "review-bulk" ]
-                    [ needs
+                    [ since
+                    , needs
                     , div [ class "review-says", attribute "role" "status" ]
                         [ strong [] [ text (String.fromInt run.accepted ++ " accepted.") ]
                         , text
@@ -454,18 +472,19 @@ bulkFoot m proposals =
                     ]
 
         Nothing ->
-            Ui.when (n > 0)
+            Ui.when (n > 0 || not (List.isEmpty changed))
                 (div [ class "review-bulk" ]
-                    [ needs
+                    [ since
+                    , needs
                     , div [ class "review-says" ]
-                        [ text (String.join " " consequences)
-                        , Ui.when (n == List.length all && not (List.isEmpty apart))
+                        [ text (if n == 0 then "Nothing is selected now." else String.join " " consequences)
+                        , Ui.when (n > 0 && n == List.length all && not (List.isEmpty apart))
                             (div []
                                 [ text ("Left out, each needs its own decision: " ++ String.join ", " (List.map (\( p, why ) -> leaf (Api.proposalPath p) ++ " (" ++ why ++ ")") apart) ++ ".") ]
                             )
                         ]
                     , div [ class "row" ]
-                        [ Ui.btn "primary" [ class "btn-sm", disabled (not (List.isEmpty missing)), onClick AcceptSelected ] [ text ("Accept " ++ String.fromInt n) ]
+                        [ Ui.when (n > 0) (Ui.btn "primary" [ class "btn-sm", disabled (not (List.isEmpty missing)), onClick AcceptSelected ] [ text ("Accept " ++ String.fromInt n) ])
                         , Ui.btn "ghost" [ class "btn-sm", onClick (SelectAll False) ] [ text "Clear" ]
                         ]
                     ]
@@ -674,13 +693,18 @@ changes : Clock -> Model -> Proposal -> Html Msg
 changes clock m p =
     case ( p.state, sessionOf m p |> Maybe.andThen (\s -> Maybe.map (Tuple.pair s.live) s.compared) ) of
         ( "pending", Just ( live, c ) ) ->
+            let
+                -- Its passing isn't news to a screen reader.
+                edited =
+                    span [ attribute "aria-live" "off" ] [ when clock p.editedAt ]
+            in
             Html.button [ type_ "button", class "draft-changed", onClick ToggleInline, attribute "aria-pressed" (yes m.inline) ]
                 [ span [ attribute "role" "status" ]
                     (if c.rewritten then
-                        text "Rewritten " :: (if live then [ text "just now" ] else [ when clock p.editedAt ])
+                        [ text "Rewritten ", edited ]
 
                      else if live then
-                        [ text ("Updated just now: " ++ Ui.plural c.count "change") ]
+                        [ text "Updated ", edited, text (": " ++ Ui.plural c.count "change") ]
 
                      else
                         [ text (Ui.plural c.count "change" ++ " since you last opened this") ]
@@ -814,6 +838,9 @@ versionBar clock m p version =
 
                     Nothing ->
                         [ span [ class "grow" ] [], latest ]
+
+            ( _, Just (Err e) ) ->
+                [ problem ("Can’t load its history: " ++ e.message), span [ class "grow" ] [], latest ]
 
             _ ->
                 [ Ui.spinner, span [ class "grow" ] [], latest ]
