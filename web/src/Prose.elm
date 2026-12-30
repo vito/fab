@@ -218,10 +218,10 @@ changed kind blocks =
                 | link =
                     \info children enabled ->
                         if info.destination == Changes.ins then
-                            Html.ins [] (inside children enabled)
+                            Html.ins [ class "diff" ] (inside children enabled)
 
                         else if info.destination == Changes.del then
-                            Html.del [] (inside children enabled)
+                            Html.del [ class "diff" ] (inside children enabled)
 
                         else
                             base.link info children enabled

@@ -500,14 +500,14 @@ button.watches-line:hover { background: var(--hover); }
 .markdown li:has(> .gone) { list-style: none; height: 0; margin: 0; }
 .markdown li:is(:has(> .gone), :has(> .was)) { counter-increment: list-item 0; }
 .markdown li:has(> .was)::marker { content: '– '; }
-:is(.draft-body, .draft-theirs) :is(ins, del) { border-radius: 3px; padding: .05em .1em; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
-:is(.draft-body, .draft-theirs) ins { text-decoration: none; background: color-mix(in srgb, var(--green) 30%, transparent); }
-:is(.draft-body, .draft-theirs) del { background: color-mix(in srgb, var(--red) 22%, transparent); text-decoration-color: color-mix(in srgb, var(--red) 75%, transparent); }
-.chg :is(ins, del) code { background: none; }
+.diff { border-radius: 3px; padding: .05em .1em; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+ins.diff { text-decoration: none; background: color-mix(in srgb, var(--green) 30%, transparent); }
+del.diff { background: color-mix(in srgb, var(--red) 22%, transparent); text-decoration-color: color-mix(in srgb, var(--red) 75%, transparent); }
+.diff code { background: none; }
 .chat-code > p { margin: 0; }
 .draft-fields { margin-bottom: 18px; padding: 4px 12px; border: 1px solid var(--border-soft); border-left: 3px solid var(--orange); border-radius: 8px; font-size: 13.5px; }
 .draft-fields .proposal-field:first-child { border-top: 0; }
-.draft-fields :is(ins, del) { display: block; width: fit-content; margin-block: 2px; }
+.draft-fields .diff { display: block; width: fit-content; margin-block: 2px; }
 .draft-fields .proposal-item { border: 0; padding: 0; margin: 0; }
 .draft-theirs { max-height: 24vh; overflow: auto; border: 1px solid var(--border-soft); border-radius: 8px; padding: 8px 14px 8px 26px; font-size: 13.5px; }
 .draft-face { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; font-size: 12px; background: var(--green); color: var(--bg); flex: none; }

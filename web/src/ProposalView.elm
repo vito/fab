@@ -98,13 +98,16 @@ listHead m proposals =
 
         some =
             List.length picked
+
+        label =
+            if n > 0 then Ui.plural n "proposal" else String.fromInt (List.length (P.rows m proposals)) ++ " reviewed"
     in
     div [ class "review-tools" ]
         [ Html.button
             [ type_ "button", class "review-fold", onClick Fold, attribute "aria-expanded" (yes (not m.folded))
             , title (if m.folded then "Show the list" else "Fold the list, for more room to read")
             ]
-            [ Ui.icon Icon.chevronDown, Html.h2 [] [ text (Ui.plural n "proposal") ] ]
+            [ Ui.icon Icon.chevronDown, Html.h2 [] [ text label ] ]
         , span [ class "grow" ] []
         , Ui.when (m.run == Nothing && not (List.isEmpty all))
             (Html.label [ class "review-all" ]
@@ -770,12 +773,12 @@ fieldChanges c =
                 , case f.images of
                     Just ( before, after ) ->
                         div []
-                            [ Html.del [] (items f.before), Images.gallery before
-                            , Html.ins [] (items f.after), Images.gallery after
+                            [ Html.del [ class "diff" ] (items f.before), Images.gallery before
+                            , Html.ins [ class "diff" ] (items f.after), Images.gallery after
                             ]
 
                     Nothing ->
-                        div [] [ Html.del [] (items f.before), Html.ins [] (items f.after) ]
+                        div [] [ Html.del [ class "diff" ] (items f.before), Html.ins [ class "diff" ] (items f.after) ]
                 ]
     in
     Ui.when (not (List.isEmpty c.fields)) (div [ class "draft-fields" ] (List.map change c.fields))
