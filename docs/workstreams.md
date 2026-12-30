@@ -8,15 +8,20 @@ pick up an old discussion, name the topic or note path and ask the chief
 to look it up. Past chat is context, not permission to act. A new builder
 gets scoped decisions, not your chat history.
 
-Ask for proposals if you want to review changes first. Accepting a TASK
-records work; it **doesn't start it**. Accept the TASK before its questions.
+Ask for proposals if you want to review changes first. They open in a panel
+beside the conversation, always at their latest version, with a mark beside
+what changed since you last read them. Accepting a TASK records work; it
+**doesn't start it**. Accept the TASK before its questions. You can also select
+several and accept them at once. Steers, deletions and possible duplicates each
+need their own decision.
+
 The chief can withdraw a superseded draft in the same conversation. The
-draft and reason stay in the chat; nothing changes in Notes. You can
-also dismiss a stale proposal and ask for a new one, or explicitly ask
-the chief to write or start directly.
+draft and reason stay there; nothing changes in Notes. You can also dismiss a
+stale proposal and ask for a new one, or explicitly ask the chief to write or
+start directly.
 
 To change work already under way, ask the chief to propose a steer. Review
-or edit the complete message in the conversation, then **Send steer**. Fab
+or edit the complete message there, then **Send steer**. Fab
 records exactly that text and its images; the chief doesn't rewrite it, and
 nothing reaches the workstream before you send.
 
@@ -39,8 +44,8 @@ starts a turn in the same conversation, whether or not the page is open, and
 says where it stopped and why: a question, a review at its repair limit or
 without a verdict, a failure, or pull requests waiting for your merge. One
 watch lasts through all of that until the workstream is done or abandoned.
-Cancel it on its card or under the header's **watching** count. Archiving
-doesn't cancel it.
+Cancel it under **Watching**, at the top of the panel beside the conversation.
+Archiving doesn't cancel it.
 
 While Fab started a conversation's last turn, the list keeps it at the top
 under **Last turn started by Fab**, with the reason. Reading it doesn't move
