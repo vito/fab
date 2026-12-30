@@ -212,7 +212,7 @@ func TestSeedDelivery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			state = state[:len(state)-1] + `,"prs":[{"repo":"dagger/dagger","headRepo":"vito/dagger","number":7,"branch":"fix-inline-module-receiver","base":"main","head":"LEASE_PIN","state":"OPEN","draft":false,"assigned":true}]}`
+			state = state[:len(state)-1] + `,"prs":[{"repo":"dagger/dagger","headRepo":"vito/dagger","number":7,"branch":"fix-inline-module-receiver","base":"main","head":"` + os.Getenv("LEASE_PIN") + `","state":"OPEN","draft":false,"assigned":true}]}`
 		}
 		if id == "shots" {
 			_, err := st.db.Exec(`INSERT INTO submissions(ws,handle,attempt,nonce,slot,payload) VALUES('shots','B-shots','2:1','seed','receipt:seed','{"key":"seed","kind":"push","actor":"owner","sha":"h1","target":{"repo":"vito/fab","branch":"fab/shots/demo"},"observed":{"repo":"vito/fab","headRepo":"vito/fab","branch":"fab/shots/demo","head":"h1"}}')`)

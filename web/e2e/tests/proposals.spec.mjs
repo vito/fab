@@ -111,8 +111,12 @@ test('review goes on while the chief replies', async ({ chat, clock }) => {
   await history.locator('.chat-preview p').nth(80).waitFor();
   assert(await taskCard.evaluate(el => el.getBoundingClientRect().top >= el.closest('.chat-history').getBoundingClientRect().top));
   await button('Latest ↓').click();
+  // Latest hands its focus to the thread in the next frame. A fill before that
+  // would clear nothing: it presses Delete wherever the focus is.
+  await expect(history).toBeFocused();
   await expect(box).toHaveValue('Not sent');
   await box.fill('');
+  await expect(box).toHaveValue('');
   await button('Rename').click();
   const titleInput = page.getByRole('textbox', { name: 'Conversation title' });
   await titleInput.fill('Exports and returns');

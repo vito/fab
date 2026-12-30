@@ -348,18 +348,17 @@ func TestKeepGoingOvernight(t *testing.T) {
 	f.settled("engine/fix")
 	f.builderAsks("engine/fix/shape", "A flag or a new field?", "A flag", "A field")
 	f.parks("engine/fix", "engine/fix/shape")
-	eventually(t, "its design question answered", func() bool { return f.note("engine/fix/shape").Kind == "DECISION" })
+	// An answer is recorded before it is steered to its builder.
+	eventually(t, "its design question answered", func() bool { return len(f.told("engine/fix")) > 0 })
 	d := f.note("engine/fix/shape")
 	if d.By != "AGENT" {
 		t.Error("the decision reads as the owner's")
 	}
 	has(t, "decision", d.Text, "A flag", "Decided by the owner's chief under Keep going: smallest API that serves app/a")
-	f.settled("engine/fix")
 	has(t, "builder", strings.Join(f.told("engine/fix"), "\n"), "steer by chief: "+chiefMark, "The owner's chief, not the owner, decided", "Why: smallest API")
 	// Resolving a blocker leaves the watch for the end.
 	f.do("engine/fix", played{To: []string{"gate", "done"}})
-	eventually(t, "app/a told", func() bool { return f.note("app/a/engine").Kind == "DECISION" })
-	f.settled("app/a")
+	eventually(t, "app/a told", func() bool { return len(f.told("app/a")) > 0 })
 	has(t, "builder", strings.Join(f.told("app/a"), "\n"), "It is fixed: use the flag")
 	n := len(f.thread(id))
 	f.ended(id, n)

@@ -357,19 +357,24 @@ type Probes @collection {
   """
   names: [String!]! @keys
 
+  # Names the engine that a session's probes share (devClient).
+  let run: String!
+
   """
   The probe with this name.
   """
   probe(name: String!): Probe! @get {
     if (!names.contains(name)) { raise `no probe ${name}: ${names.join(", ")}` }
-    Probe(name: name)
+    Probe(name: name, run: run)
   }
 }
 
 """
 A probe of agents, sessions, holders, the prompt queue or delivery on a real
-engine: a fresh isolated one, unless the case says otherwise. Run fresh every
-time.
+engine: an isolated one, unless the case says otherwise. Probes that only need
+an engine share one per session, as each loads the same modules into it; those
+that bind a provider to it, or restart or empty it, have their own. Run fresh
+every time.
 """
 type Probe {
   """
@@ -377,38 +382,40 @@ type Probe {
   """
   name: String!
 
+  let run: String!
+
   """
   Engine and session probes, on an isolated engine unless the case says otherwise.
   """
   test(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
-    runProbe(source, name)
+    runProbe(source, name, run)
   }
 }
 
-let runProbe(source: Workspace!, name: String!): Void {
+let runProbe(source: Workspace!, name: String!, run: String!): Void {
   case (name) {
     # Agent verbs over plain GraphQL in this session (not isolated: the
     # same-session baseline for cross-session).
     "session" => print(runSessionProbe(source))
     # An agent spawned in one session is addressable from another.
-    "cross-session" => print(runCrossSessionProbe(source, null))
+    "cross-session" => print(runCrossSessionProbe(source, null, run))
     # Held sessions and their agents outlive fab.
-    "restart" => print(runRestartProbe(source, null))
+    "restart" => print(runRestartProbe(source, null, run))
     # `fab serve` restarts under a workstream without losing it.
-    "restart-serve" => print(runRestartServe(source, null))
+    "restart-serve" => print(runRestartServe(source, null, run))
     # fab records sessions' traces and passes provenance.
-    "provenance" => print(runProvenanceProbe(source, null))
+    "provenance" => print(runProvenanceProbe(source, null, run))
     # The session holder loads the factory.
-    "holder-loads-factory" => print(runHolderLoadsFactory(source, null))
+    "holder-loads-factory" => print(runHolderLoadsFactory(source, null, run))
     # The factory spawns a builder with working tools, under a recorded model.
-    "holder-spawns-builder" => print(runHolderSpawnsBuilder(source, null))
+    "holder-spawns-builder" => print(runHolderSpawnsBuilder(source, null, run))
     # The prompt queue end to end.
-    "prompt-queue" => print(runPromptQueueProbe(source, null))
+    "prompt-queue" => print(runPromptQueueProbe(source, null, run))
     # GitRef.push leased delivery against a local Git HTTP fixture.
-    "leased-push" => print(runLeasedPush(source, null))
+    "leased-push" => print(runLeasedPush(source, null, run))
     # The gate on an empty recording keeps both finders' diagnostics.
     "review-spawn" => print(
-      devClient(source)
+      devClient(source, run: run)
         .withExec(["apk", "add", "git"])
         .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
         .withWorkdir("/fab")
@@ -421,7 +428,7 @@ let runProbe(source: Workspace!, name: String!): Void {
     "gate-restart" => print(
       gateRestartContainer(source).withExec(["sh", "fab-dev/gate-restart.sh"], disableDaggerInDagger: true).stdout,
     )
-    # Recover a real profile after a restart on a clean independent engine.
+    # Recover an attached file after a restart on a clean independent engine.
     "note-files" => {
       let run = ["dagger", "api", "with-session", "sh", "/probe"]
       let probe = Random.string
@@ -517,21 +524,21 @@ let runSessionProbe(source: Workspace!): String! {
     .stdout
 }
 
-let runCrossSessionProbe(source: Workspace!, engineRef: String): String! {
-  devClient(source, engineRef)
+let runCrossSessionProbe(source: Workspace!, engineRef: String, run: String = null): String! {
+  devClient(source, engineRef, run: run)
     .withExec(["fab", "probe"], disableDaggerInDagger: true)
     .stdout
 }
 
-let runRestartProbe(source: Workspace!, engineRef: String): String! {
-  devClient(source, engineRef)
+let runRestartProbe(source: Workspace!, engineRef: String, run: String = null): String! {
+  devClient(source, engineRef, run: run)
     .withEnvVariable("FAB_HOME", "/var/lib/fab")
     .withExec(["fab", "probe", "--restart"], disableDaggerInDagger: true)
     .stdout
 }
 
-let runRestartServe(source: Workspace!, engineRef: String): String! {
-  devClient(source, engineRef)
+let runRestartServe(source: Workspace!, engineRef: String, run: String = null): String! {
+  devClient(source, engineRef, run: run)
     .withExec(["apk", "add", "--no-cache", "git", "curl", "jq"])
     .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
     .withWorkdir("/fab")
@@ -542,8 +549,8 @@ let runRestartServe(source: Workspace!, engineRef: String): String! {
     .stdout
 }
 
-let runProvenanceProbe(source: Workspace!, engineRef: String): String! {
-  devClient(source, engineRef)
+let runProvenanceProbe(source: Workspace!, engineRef: String, run: String = null): String! {
+  devClient(source, engineRef, run: run)
     .withExec(["apk", "add", "--no-cache", "git", "curl", "jq"])
     .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
     .withWorkdir("/fab")
@@ -554,8 +561,8 @@ let runProvenanceProbe(source: Workspace!, engineRef: String): String! {
     .stdout
 }
 
-let runHolderLoadsFactory(source: Workspace!, engineRef: String): String! {
-  devClient(source, engineRef)
+let runHolderLoadsFactory(source: Workspace!, engineRef: String, run: String = null): String! {
+  devClient(source, engineRef, run: run)
     .withExec(["apk", "add", "git"])
     .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
     .withWorkdir("/fab")
@@ -564,8 +571,8 @@ let runHolderLoadsFactory(source: Workspace!, engineRef: String): String! {
     .stdout
 }
 
-let runHolderSpawnsBuilder(source: Workspace!, engineRef: String): String! {
-  devClient(source, engineRef)
+let runHolderSpawnsBuilder(source: Workspace!, engineRef: String, run: String = null): String! {
+  devClient(source, engineRef, run: run)
     .withExec(["apk", "add", "git"])
     .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
     .withWorkdir("/fab")
@@ -617,18 +624,19 @@ let runNotifyProbe(source: Workspace!, engine: Container!, passive: Boolean!): S
     .stdout
 }
 
-let runPromptQueueProbe(source: Workspace!, engineRef: String): String! {
-  devClient(source, engineRef)
+let runPromptQueueProbe(source: Workspace!, engineRef: String, run: String = null): String! {
+  devClient(source, engineRef, run: run)
     .withExec(["fab", "probe", "--prompts"], disableDaggerInDagger: true)
     .stdout
 }
 
-let runLeasedPush(source: Workspace!, engineRef: String): String! {
-  devClient(source, engineRef)
+let runLeasedPush(source: Workspace!, engineRef: String, run: String = null): String! {
+  devClient(source, engineRef, run: run)
     .withExec(["apk", "add", "--no-cache", "git"])
     .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
     .withWorkdir("/fab")
     .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
+    .withFile("/usr/local/bin/fixtures", fixtureTests(source))
     .withExec(["fab", "probe", "--leased-push"], disableDaggerInDagger: true)
     .stdout
 }

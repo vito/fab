@@ -44,11 +44,9 @@ let profileScript: String! = '''
   if [ "$1" = write ]; then op='touch /check/written'; fi
   gql "$marker" "$(jq -n --arg cache "$cache" --arg op "$op" '{cache:$cache,op:$op}')" >/dev/null
   if [ "$1" = write ]; then
-    # Generate a real compressed heap profile as an exec output. Neither
+    # Binary and compressed, as a heap profile is, and an exec output. Neither
     # client ever sees its contents through GraphQL or in the checkout.
-    go='package main; import ("os"; "runtime/pprof"); func main(){ if err:=pprof.WriteHeapProfile(os.Stdout); err!=nil {panic(err)} }'
-    src=$(jq -n --arg src "$go" '{src:$src}')
-    result=$(gql 'query($src:String!) {container {from(address:"golang:1.26-alpine") {withNewFile(path:"/main.go",contents:$src) {withExec(args:["sh","-ec","go run /main.go >/heap.pprof; sha256sum /heap.pprof"]) {stdout file(path:"/heap.pprof"){id}}}}}}' "$src" | jq -e '.container.from.withNewFile.withExec')
+    result=$(gql '{container {from(address:"alpine:3.22") {withExec(args:["sh","-ec","head -c 100000 /dev/urandom | gzip >/heap.pprof; sha256sum /heap.pprof"]) {stdout file(path:"/heap.pprof"){id}}}}}' | jq -e '.container.from.withExec')
     printf '%s' "$result" | jq -er '.stdout | split(" ")[0]' >/expected
     post='query($fab:ID!, $file:ID!) {notes(fab:$fab){writeNote(id:"profile",kind:DECISION,text:"Heap sample",files:[$file],fileCaptions:["Heap"])}}'
     attach() {
@@ -67,9 +65,8 @@ let profileScript: String! = '''
     vars=$(printf '%s' "$vars" | jq --arg pin "$pin" '.pin=$pin')
     id=$(gql 'query($fab:ID!, $pin:String!){notes(fab:$fab){noteFile(citation:$pin,index:1){id name}}}' "$vars" | jq -er '.notes.noteFile | select(.name=="heap.pprof") | .id')
     vars=$(jq -n --arg file "$id" '{file:$file}')
-    gql 'query($file:ID!){container{from(address:"golang:1.26-alpine"){withMountedFile(path:"/heap.pprof",source:$file){withExec(args:["sh","-ec","sha256sum /heap.pprof; gzip -t /heap.pprof; go tool pprof -top /heap.pprof"]){stdout}}}}}' "$vars" | jq -er .container.from.withMountedFile.withExec.stdout >/result
+    gql 'query($file:ID!){container{from(address:"alpine:3.22"){withMountedFile(path:"/heap.pprof",source:$file){withExec(args:["sh","-ec","sha256sum /heap.pprof; gzip -t /heap.pprof"]){stdout}}}}}' "$vars" | jq -er .container.from.withMountedFile.withExec.stdout >/result
     grep -F "$(cat /expected)  /heap.pprof" /result
-    grep 'Type:' /result
   fi
   kill "$pid"
   wait "$pid"

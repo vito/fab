@@ -695,7 +695,30 @@ document.addEventListener('keydown', e => {
         list.querySelector('[aria-selected=true]')?.scrollIntoView({block:'nearest'});
       }
       app.ports.revealNoteOption.subscribe(() => requestAnimationFrame(revealNoteOption));
+      // An Elm port runs a timer after the update that sent it, or many on a
+      // busy page, which can be unloaded first. So keep what was typed until
+      // its save arrives, and store it on the way out if it hasn't.
+      let typed = null;
+      document.addEventListener("input", ({target}) => {
+        if (!target.matches(".chat-composer textarea")) return;
+        typed = { key: target.form.querySelector("[data-draft]").dataset.draft, draft: { body: target.value } };
+      }, true);
+      // Sent by now, for all this page will know: come back with a warning.
+      for (const name of ["submit", "keydown"]) document.addEventListener(name, e => {
+        if (name === "keydown" && !(e.key === "Enter" && e.ctrlKey)) return;
+        if (typed && e.target.closest?.(".chat-composer")) typed.draft.uncertain = true;
+      }, true);
+      window.addEventListener("pagehide", function () {
+        const current = drafts();
+        if (!typed || !current) return;
+        const { key, draft } = typed;
+        typed = null;
+        current[key] = { choice: {}, uncertain: false, ...current[key], ...draft, submission: "" };
+        try { sessionStorage.setItem(DRAFTS, JSON.stringify(current)); }
+        catch (e) { /* the page is going, with nobody to tell */ }
+      });
       app.ports.saveDraft.subscribe(function ([key, draft, expected]) {
+        if (typed?.key === key && (!draft || draft.body === typed.draft.body)) typed = null;
         try {
           var current = drafts();
           // A receipt may run before pageshow restores the newer document's edits.

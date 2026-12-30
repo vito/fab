@@ -156,6 +156,7 @@ test('live follow pauses during review and resumes on return to Latest', async (
   const saved = await (await page.request.get(path + '/proposals')).json();
   assert.deepEqual(saved.map(p => p.state), ['accepted', 'pending']);
   await page.getByRole('button', {name:'Latest ↓'}).click();
+  await expect(page.locator('.chat-history')).toBeFocused(); // before moving it on
   const next = page.locator('[data-draft="append/second"]').getByRole('button', {name:'Accept', exact:true});
   await page.mouse.move(0, 0);
   await next.focus();
@@ -163,6 +164,7 @@ test('live follow pauses during review and resumes on return to Latest', async (
   assert(await next.evaluate(el => el === document.activeElement));
   assert(!await page.evaluate(atLatest));
   await page.getByRole('button', {name:'Latest ↓'}).click();
+  await expect(page.locator('.chat-history')).toBeFocused();
   await page.waitForFunction(atLatest);
 
   // Scrolling away from a reference jump and back to the end opts into

@@ -759,6 +759,14 @@ test('jumps scroll the queue, refreshes do not', async ({ browser, fab }) => {
     const row = document.querySelector('#inbox-selection').getBoundingClientRect();
     return row.top >= document.querySelector('#needs-you').getBoundingClientRect().bottom - 1 &&
       row.bottom <= document.querySelector('#inbox-list').getBoundingClientRect().bottom + 1;
+  }).catch(async error => {
+    // Seen once, unexplained: say where everything was.
+    console.log('[inbox] row out of view:', await page.evaluate(() => JSON.stringify({
+      at: location.href, focus: document.activeElement.outerHTML.slice(0, 120), scrollTop: document.querySelector('#inbox-list').scrollTop,
+      ...Object.fromEntries(['inbox-selection', 'needs-you', 'inbox-list'].map(id => [id, document.getElementById(id)?.getBoundingClientRect()])),
+      row: document.getElementById('inbox-selection')?.innerText,
+    })));
+    throw error;
   });
   for (const i of [0,12]) {
     await jump('answer-example/q' + i);

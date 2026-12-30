@@ -273,7 +273,7 @@ let checkStackLookups(source: Workspace!): Void {
 
   # A real fab answers, for a branch whose name needs escaping.
   let odd = "layer-1+a&b#c%25;d"
-  let fab = demoServer(source, "1h", false, Random.string, seedLedger(source, "delivery_test.go", "TestSeedStack"), manual: true).start
+  let fab = demoServer(source, "1h", false, Random.string, seedLedger(source, "TestSeedStack"), manual: true).start
   let real = factory(ws: source, fab: fab)
   let named = chainOf(2)
   named.sh(`mv refs/layer-1 'refs/${odd}'`)
