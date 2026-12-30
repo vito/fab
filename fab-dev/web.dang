@@ -12,7 +12,7 @@ let webSchemesCommit: String! = "6f92e2d42f1ecff784a7a7b2e1dc9da00a97b8b6"
 # library (demos/http) of the same commit. Its web target is experimental, so
 # move this on purpose, and run the dang-findings browser specs when you do.
 let webDangRepo: String! = "https://github.com/vito/dang"
-let webDangCommit: String! = "1eebdbc5313f1431cd174a43c184c77df3b4d7fc"
+let webDangCommit: String! = "099ada392ef7913e9f9c91e455a501aa0dd6d486"
 
 # The pages written in Dang, each a document of its own under web/dist/dang: its
 # index.html, the app compiled to JS and the client that runs it. The site's own
