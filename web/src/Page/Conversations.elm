@@ -242,6 +242,7 @@ type alias Model =
     , archived : Bool
     , side : Sidebar.Model
     , listing : Bool -- on a phone, where the list and a conversation take turns
+    , listTop : Float -- how far down the page he left it
     , opening : Maybe ( String, Int ) -- a proposal of a conversation still to be read
     , organizing : Dict String OrganizationState
     , filed : Maybe String -- just archived, while it can still act
@@ -313,7 +314,7 @@ init flags =
     { cards = Needs.init, prompts = ChiefPrompts.init, questionSerial = 0, recorded = Dict.empty, answers = Dict.empty, savingAnswer = Nothing
     , active = Nothing, titles = Dict.empty, uploads = Dict.empty, drafts = Result.withDefault Dict.empty stored, storageFailed = Result.toMaybe stored == Nothing
     , documentId = D.decodeValue (D.field "documentId" D.string) flags |> Result.withDefault ""
-    , paths = Paths.init, search = Search.init, archived = False, side = Sidebar.init, listing = True, opening = Nothing, organizing = Dict.empty, filed = Nothing, initiative = Set.empty, initiativeError = "", choosing = Dict.empty
+    , paths = Paths.init, search = Search.init, archived = False, side = Sidebar.init, listing = True, listTop = 0, opening = Nothing, organizing = Dict.empty, filed = Nothing, initiative = Set.empty, initiativeError = "", choosing = Dict.empty
     , sequence = 0, sending = Dict.empty, errors = Dict.empty, models = [], modelSearch = Nothing, threads = Nothing, listError = ""
     , review = Proposals.init, reviewSerial = 0, parked = Dict.empty, parkedInputs = Dict.empty, marks = noMarks, closed = Set.fromList (flag "closedPanels" (D.list D.string) []), width = flag "width" D.int 1280, away = False, place = noPlace, pinned = False, loadingEarlier = False, pendingHit = False, allRelated = noRelated, phases = Phases Dict.empty Followed 0, preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, streamGeneration = 0, loadingList = False, loadingDetail = False, reviewing = False, atEnd = True, pendingTurn = 0
     }
@@ -394,6 +395,7 @@ type Msg
     | RelatedOpened String
     | GotRelated String (Result Api.Error Api.Links)
     | PhaseChanged ( String, String )
+    | ListAt Float
     | GotPhases Int (Maybe String) (Result Api.Error Api.Links)
     | NoOp
 
@@ -502,8 +504,15 @@ reset m =
 enter : Target -> Int -> String -> Model -> ( Model, Cmd Msg )
 enter target turn path before =
     let
+        listing =
+            target == New && turn <= 0
+
+        -- Back from a conversation, the list is where he left it.
+        returning =
+            listing && path == "" && before.active /= Nothing && not before.listing
+
         old =
-            { before | listing = target == New && turn <= 0 }
+            { before | listing = listing, listTop = if listing && not returning then 0 else before.listTop }
     in
     if target == New && path /= "" then
         let
@@ -587,7 +596,7 @@ openTarget target turn old =
                 _ ->
                     ( { m | active = Just target }, Api.getModels GotModels )
     in
-    refresh load |> withCmd (watchReply Nothing) |> withCmd (Task.perform (always NoOp) (Dom.setViewport 0 0))
+    refresh load |> withCmd (watchReply Nothing) |> withCmd (Task.perform (always NoOp) (Dom.setViewport 0 (if m.listing then m.listTop else 0)))
 
 
 withCmd : Cmd Msg -> ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
@@ -1037,6 +1046,9 @@ step shared msg m =
 
         StorageFailed ->
             ( { m | storageFailed = True }, Cmd.none )
+
+        ListAt top ->
+            ( { m | listTop = top }, Cmd.none )
 
         ShowArchived archived ->
             ( { m | archived = archived }, Cmd.none )
@@ -2221,7 +2233,7 @@ view shared target m =
                 , ( "listing", m.listing )
                 ]
             ]
-            [ Html.aside [ class "chat-index" ]
+            [ Html.aside [ class "chat-index", Html.Events.on "click" (D.map ListAt (D.at [ "view", "scrollY" ] D.float)) ]
                 [ div [ class "chat-index-head" ]
                     [ Html.h2 [ class "grow" ] [ text "Conversations" ]
                     , a [ class "btn", href (url New ++ "?new=1") ] [ Ui.icon Icon.plus, text "New" ]

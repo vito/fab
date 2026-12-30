@@ -363,14 +363,19 @@ test.describe('the morning after', () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const { at, id } = await open(chat);
     const entry = at('Split the station');
-    await press(listed(entry).getByText('tides'));
-    await draftCard('tidepool/station/tides').waitFor();
+    // Opened with the keyboard, a proposal takes the focus. The page's fixed
+    // clock can put that well after it is drawn: wait for it, or it takes the
+    // next key too.
+    const look = async name => {
+      await press(listed(entry).getByText(name));
+      await expect(draftCard('tidepool/station/' + name).locator('.draft-scroll')).toBeFocused();
+    };
+    await look('tides');
     // An unsaved edit survives looking at another.
     await button('Edit').click();
     await noteText.fill('Tides first\n\nThen the rest.');
-    await press(listed(entry).getByText('photos'));
-    await draftCard('tidepool/station/photos').waitFor();
-    await press(listed(entry).getByText('tides'));
+    await look('photos');
+    await look('tides');
     await expect(noteText).toHaveValue('Tides first\n\nThen the rest.');
     await button('Discard edits').click();
 
@@ -378,8 +383,7 @@ test.describe('the morning after', () => {
     await button('Accept').click();
     await expect(listed(entry)).toHaveText(['history', 'photos', 'header']);
     await expect(lines(entry)).toHaveCount(3);
-    await press(listed(entry).getByText('photos'));
-    await draftCard('tidepool/station/photos').waitFor();
+    await look('photos');
     await page.route('**/v1/workstreams', route => route.fulfill({ status: 503, json: { error: 'Try again shortly' } }), { times: 1 });
     await acceptStart.click();
     await panel.getByText('Start failed: Try again shortly').waitFor();
@@ -390,8 +394,7 @@ test.describe('the morning after', () => {
     await expect(listed(entry)).toHaveText(['history', 'header']);
 
     // Dismissed by him, or withdrawn by the chief.
-    await press(listed(entry).getByText('header'));
-    await draftCard('tidepool/station/header').waitFor();
+    await look('header');
     await panel.getByRole('button', { name: 'Dismiss', exact: true }).click();
     await expect(listed(entry)).toHaveText(['history']);
     const path = `${api}/${id('Split the station')}/proposals`;
@@ -443,6 +446,22 @@ test.describe('the morning after', () => {
     await page.locator('.chat-back').tap();
     await expect(entry).toBeVisible();
     await expect(composer).toBeHidden();
+    // The list is where he left it, by the arrow as by Back.
+    const last = page.locator('.r').last(), top = () => page.evaluate(() => scrollY);
+    await last.scrollIntoViewIfNeeded();
+    const left = await top();
+    assert(left > 0);
+    for (const back of [() => page.locator('.chat-back').tap(), () => page.goBack()]) {
+      await last.locator('.r-title').tap();
+      await expect(composer).toBeVisible();
+      await expect.poll(top).toBe(0);
+      await back();
+      await expect(last).toBeInViewport();
+      await expect.poll(top).toBe(left);
+    }
+    // Going to Conversations again starts at the top.
+    await page.getByRole('link', { name: 'Conversations', exact: true }).tap();
+    await expect.poll(top).toBe(0);
     await page.getByRole('link', { name: 'New', exact: true }).tap();
     await expect(composer).toBeVisible();
     assert(await fits(page));
