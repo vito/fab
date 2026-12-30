@@ -1,6 +1,7 @@
 // Coming back to the very document of the Findings page in Dang, which the
 // browser kept in its back/forward cache.
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { answered, card, count, dang, expect, fields, hold, leave, ledger, place, scroll, search, seeded, shown, test } from '../dang.mjs';
 import { painted } from '../fixtures.mjs';
 
@@ -238,7 +239,81 @@ test('from the keyboard, deep in the list: a save, what follows it, and a second
   assert.equal(posts.length, 2);
 });
 
-test('left while it saves, and shown again: not known, and not sent again', async ({ open, fab, posts }) => {
+// fab, but for its answer to a POST, which waits: `give` passes it on, or cuts the
+// connection, that of each delivery if the browser repeats it. Real requests, so it
+// is as free as ever to keep the page with one on its way.
+async function slow(fab) {
+  const first = Promise.withResolvers(), given = Promise.withResolvers();
+  const server = http.createServer((req, res) => {
+    const up = http.request(fab + req.url, { method: req.method, headers: req.headers }, async answer => {
+      if (req.method === 'POST') {
+        first.resolve(answer.statusCode);
+        if (await given.promise) return res.destroy();
+      }
+      res.writeHead(answer.statusCode, answer.headers);
+      answer.pipe(res);
+    });
+    up.on('error', () => res.destroy());
+    res.on('close', () => { if (req.method === 'GET') up.destroy(); });
+    req.pipe(up);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  return { url: `http://127.0.0.1:${server.address().port}`, posted: first.promise, give: given.resolve, close: () => { server.closeAllConnections(); server.close(); } };
+}
+
+for (const [how, { back: late, cut }] of Object.entries({
+  'answered meanwhile': {}, 'answered after': { back: true }, 'cut off after': { back: true, cut: true },
+})) test(`left while it saves, and Back, ${how}: sent once, and the truth about it`, async ({ open, fab, posts }, testInfo) => {
+  const slowly = await slow(fab);
+  try {
+    const page = await open({ baseURL: slowly.url });
+    await page.addInitScript(() => addEventListener('pageshow', e => { window.kept = e.persisted; }));
+    await page.goto(dang);
+    const threads = card(page, 'Expired threads');
+    await search(page).fill('half-typed');
+    await threads.getByRole('button', { name: 'Promote to TASK' }).click();
+    await threads.locator('form input').fill('atlas/expiry');
+    await threads.locator('form textarea').fill('Keep\ndrafts');
+    await threads.locator('form input').press('Enter');
+    assert.equal(await slowly.posted, 200);
+    await expect(threads.locator('form [type=submit]')).toHaveText('Saving…');
+    await threads.locator('a.mono').click();
+    await page.waitForURL(/\/ws\//);
+    await page.locator('.nav-link').first().waitFor();
+    if (!late) slowly.give(cut);
+    await back(page);
+    const kept = await page.waitForFunction(() => 'kept' in window && { kept: window.kept }).then(async seen => (await seen.jsonValue()).kept);
+    testInfo.annotations.push({ type: 'kept', description: String(kept) });
+    console.log(`[kept] ${how}: ${kept}`);
+    const link = threads.getByRole('link', { name: 'Linked · TASK atlas/expiry' });
+    // The browser decides. Another document has the link, and no draft.
+    if (kept) await expect(search(page)).toHaveValue('half-typed');
+    if (late) {
+      await expect(link).toBeVisible();
+      await expect(threads.locator('form [type=submit]')).toHaveText(kept ? ['Saving…'] : []);
+      slowly.give(cut);
+    }
+    await expect(link).toBeVisible();
+    if (kept && cut) {
+      await expect(threads.getByText('Save outcome unknown.')).toBeVisible();
+      await expect(threads.getByText('This finding is now linked to /atlas/expiry, the path in this draft.')).toBeVisible();
+      await expect(threads.locator('form textarea')).toHaveValue('Keep\ndrafts');
+      await threads.locator('form input').press('Enter');
+      await painted(page);
+    } else {
+      await expect(page.locator('.follow-up')).toHaveCount(0);
+      await expect(threads.getByText('Save outcome unknown.')).toHaveCount(0);
+    }
+    assert.equal(posts.length, 1);
+    const { links, tasks } = await ledger(fab);
+    assert.deepEqual(links['atlas/conversations/streaming@3:3'], ['atlas/expiry']);
+    assert.equal(tasks['atlas/expiry'].rev, 1);
+  } finally {
+    slowly.close();
+  }
+});
+
+test('a draft, and then its saved link, are there on Back to the kept page', async ({ open, fab, posts }) => {
   const page = await open();
   await page.addInitScript(() => addEventListener('pageshow', e => { window.kept = e.persisted; }));
   await page.goto(dang);

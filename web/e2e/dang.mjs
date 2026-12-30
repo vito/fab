@@ -30,7 +30,7 @@ export const test = base.extend({
       page.on('pageerror', e => errors.push(e.message));
       page.on('request', r => {
         if (r.method() === 'GET') return;
-        if (r.method() === 'POST' && r.url() === `${fab}/v1/findings`) wrote.posts.push(r.postDataJSON());
+        if (r.method() === 'POST' && r.url() === `${options.baseURL ?? fab}/v1/findings`) wrote.posts.push(r.postDataJSON());
         else others.push(`${r.method()} ${r.url()}`);
       });
       return page;

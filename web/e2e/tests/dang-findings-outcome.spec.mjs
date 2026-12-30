@@ -72,6 +72,193 @@ test('saved, and the list can’t be read: both are said, and only the reading i
   assert.equal(posts.length, 1);
 });
 
+const isSaved = async (finding, words) => {
+  await expect(finding.getByText(words)).toBeVisible();
+  await expect(finding.getByRole('button', { name: /Link existing|Promote to TASK/ })).toHaveCount(0);
+};
+const reading = 'Saved. Reading the link…', unread = 'Saved. The link can’t be shown, as reading it failed.';
+
+test('each save stays one while the next finding is followed up, until its link is read', async ({ open, fab, posts }) => {
+  const page = await open();
+  const lists = await hold(page), looks = await hold(page, { of: 'ref' });
+  await page.goto(dang);
+  const real = await seeded(fab, '');
+  await answered(page, await lists(), { json: real });
+  await search(page).fill('half-typed');
+  const flickers = card(page, 'cursor flickers'), tabs = page.locator('.finding', { hasText: /Inactive tabs can still miss/ });
+  const save = async (finding, action, path) => {
+    await finding.getByRole('button', { name: action }).click();
+    await finding.locator('form input').fill(path);
+    await finding.locator('form input').press('Enter');
+  };
+  // One made, and another taken up before the list is read.
+  await save(threads(page), 'Promote to TASK', 'atlas/expiry');
+  const first = await lists();
+  await isSaved(threads(page), reading);
+  await flickers.getByRole('button', { name: 'Link existing' }).click();
+  await isSaved(threads(page), reading);
+  await answered(page, first, locked);
+  await expect(page.getByRole('alert')).toContainText('database is locked');
+  await isSaved(threads(page), unread);
+  await expect(threads(page).locator('.scope-actions button')).toHaveText(['Check again']);
+  await expect(flickers.locator('form input')).toHaveValue('atlas/cursor');
+  // The other linked, and a third taken up: both are saved, whatever fails.
+  await flickers.locator('form input').press('Enter');
+  const second = await lists();
+  await tabs.getByRole('button', { name: 'Promote to TASK' }).click();
+  await tabs.locator('form input').fill('atlas/wake');
+  await tabs.locator('form textarea').fill('Wake them\nall');
+  for (const finding of [threads(page), flickers]) await isSaved(finding, reading);
+  await answered(page, second, locked);
+  for (const finding of [threads(page), flickers]) await isSaved(finding, unread);
+  // Either can be looked up by itself.
+  await button(page, 'Check again').click();
+  const look = await looks();
+  assert.equal(new URL(look.request().url()).searchParams.get('ref'), expired);
+  await isSaved(threads(page), reading);
+  await answered(page, look, locked);
+  await isSaved(threads(page), unread);
+  await button(page, 'Check again').click();
+  await answered(page, await looks(), await alone(fab));
+  await expect(linked(page, 'atlas/expiry')).toBeVisible();
+  await isSaved(flickers, unread);
+  // Or all with the list.
+  await again(page).click();
+  await answered(page, await lists(), { json: await seeded(fab, '') });
+  await expect(linked(page, 'atlas/expiry')).toBeVisible();
+  await expect(flickers.getByRole('link', { name: 'Linked · TASK atlas/cursor' })).toBeVisible();
+  await expect(page.getByText(/^Saved\./)).toHaveCount(0);
+  await expect(tabs.locator('form input')).toHaveValue('atlas/wake');
+  await expect(tabs.locator('form textarea')).toHaveValue('Wake them\nall');
+  await expect(search(page)).toHaveValue('half-typed');
+  assert.deepEqual(posts.map(p => [p.action, p.task]), [['create', 'atlas/expiry'], ['link', 'atlas/cursor']]);
+  await tabs.locator('form input').press('Enter');
+  await answered(page, await lists(), { json: await seeded(fab, '') });
+  await expect(tabs.getByRole('link', { name: 'Linked · TASK atlas/wake' })).toBeVisible();
+  assert.equal(posts.length, 3);
+  // Read since the save, a list with no link is the last word.
+  await shown(page);
+  await answered(page, await lists(), { json: real });
+  await expect(button(page, 'Promote to TASK')).toBeVisible();
+});
+
+test('a save outlives a list from before it, and one its finding isn’t in', async ({ open, fab, posts }) => {
+  const page = await open();
+  const lists = await hold(page), looks = await hold(page, { of: 'ref' });
+  await page.goto(dang);
+  const real = await seeded(fab, ''), without = { ...real, findings: real.findings.filter(f => f.ref !== expired) };
+  await answered(page, await lists(), { json: real });
+  await button(page, 'Promote to TASK').click();
+  await field(page).fill('atlas/expiry');
+  await shown(page);
+  const early = await lists();
+  await field(page).press('Enter');
+  await isSaved(threads(page), reading);
+  const flickers = card(page, 'cursor flickers');
+  await flickers.getByRole('button', { name: 'Link existing' }).click();
+  await flickers.locator('form input').fill('atlas/draft');
+  await answered(page, early, { json: real });
+  await isSaved(threads(page), reading);
+  // What the list doesn't have is looked up, with the other draft open.
+  await answered(page, await lists(), { json: without });
+  await isSaved(threads(page), reading);
+  await answered(page, await looks(), locked);
+  await isSaved(threads(page), unread);
+  await button(page, 'Check again').click();
+  await answered(page, await looks(), await alone(fab));
+  await expect(linked(page, 'atlas/expiry')).toBeVisible();
+  await expect(flickers.locator('form input')).toHaveValue('atlas/draft');
+  await shown(page);
+  await answered(page, await lists(), { json: without });
+  await expect(threads(page)).toHaveCount(0);
+  await expect(flickers.locator('form input')).toHaveValue('atlas/draft');
+  assert.equal(looks.waiting(), 0);
+  assert.equal(posts.length, 1);
+});
+
+test('what was typed since a save can’t be sent until its link is read, and leaves the save when it goes', async ({ open, fab, posts }) => {
+  const page = await open();
+  const lists = await hold(page), looks = await hold(page, { of: 'ref' }), next = await hold(page, { of: 'post' });
+  await page.goto(dang);
+  const real = await seeded(fab, ''), without = { json: { ...real, findings: real.findings.filter(f => f.ref !== expired) } };
+  await answered(page, await lists(), { json: real });
+  await button(page, 'Promote to TASK').click();
+  await field(page).fill('atlas/expiry');
+  await shown(page);
+  await answered(page, await lists(), without);
+  await answered(page, await looks(), await alone(fab));
+  await field(page).press('Enter');
+  const post = await next();
+  await threads(page).locator('form textarea').evaluate(el => { el.value = 'More to say'; });
+  await post.continue();
+  await isSaved(threads(page), reading);
+  await expect(threads(page).locator('form [type=submit]')).toHaveAttribute('aria-disabled', 'true');
+  await field(page).press('Enter');
+  await threads(page).locator('form [type=submit]').click({ force: true });
+  await painted(page);
+  assert.equal(posts.length, 1);
+  await expect(threads(page).locator('form textarea')).toHaveValue('More to say');
+  await button(page, 'Cancel').click();
+  await expect(threads(page).locator('form')).toHaveCount(0);
+  await isSaved(threads(page), reading);
+  await answered(page, await lists(), without);
+  await answered(page, await looks(), await alone(fab));
+  await expect(linked(page, 'atlas/expiry')).toBeVisible();
+  assert.equal(posts.length, 1);
+});
+
+for (const [what, lost] of [['a refusal', false], ['an unknown outcome', true]]) for (const first of ['finding', 'list']) {
+  test(`${what} stays in sight when the finding turns out fixed, the ${first} read first`, async ({ open, fab, posts }) => {
+    const page = await open();
+    const lists = await hold(page), looks = await hold(page, { of: 'ref' });
+    if (lost) await writes(page, route => route.abort('connectionreset'));
+    await page.goto(dang);
+    const real = await seeded(fab, ''), without = { json: { ...real, findings: real.findings.filter(f => f.ref !== expired) } };
+    const fixed = { json: { ...real, findings: [{ ...real.findings.find(f => f.ref === expired), response: 'FIXED' }] } };
+    await answered(page, await lists(), { json: real });
+    await button(page, 'Promote to TASK').click();
+    await field(page).fill('Not A Path');
+    const brief = threads(page).locator('form textarea');
+    await brief.fill('Keep\ndrafts');
+    await field(page).press('Enter');
+    const look = await looks();
+    if (!lost) await shown(page);
+    const list = await lists();
+    await brief.focus();
+    await brief.evaluate(el => el.setSelectionRange(2, 6, 'backward'));
+    const inSight = async () => {
+      const says = lost ? unknown(page) : threads(page).locator('.banner-error').getByText('segment');
+      await expect(says).toBeVisible();
+      await expect(brief).toHaveValue('Keep\ndrafts');
+      await expect(brief).toBeFocused();
+      assert.deepEqual(await brief.evaluate(el => [el.selectionStart, el.selectionEnd, el.selectionDirection]), [2, 6, 'backward']);
+    };
+    if (first === 'finding') {
+      await answered(page, look, fixed);
+      await inSight();
+      await answered(page, list, without);
+      await answered(page, await looks(), fixed);
+    } else {
+      await answered(page, list, without);
+      await inSight();
+      await answered(page, look, fixed);
+    }
+    await inSight();
+    const fold = page.locator('details.finding', { hasText: 'Expired threads' });
+    await expect(fold).toHaveCount(1);
+    await expect(threads(page).getByText('Not in the latest list.')).toBeVisible();
+    // Closed by the reader, it stays closed, as others do.
+    const settled = page.locator('details.finding[open]');
+    await expect(settled).toHaveCount(1);
+    await fold.locator(':scope > summary').click({ position: { x: 5, y: 5 } });
+    await shown(page);
+    await answered(page, await lists(), without);
+    await expect(settled).toHaveCount(0);
+    await expect(brief).toHaveValue('Keep\ndrafts');
+    assert.equal(posts.length, 1);
+  });
+}
+
 test('a list read before the save doesn’t undo it', async ({ open, fab, posts }) => {
   const page = await open();
   const next = await hold(page);
