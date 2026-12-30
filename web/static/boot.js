@@ -267,12 +267,7 @@ customElements.define('model-options', class extends HTMLElement {
 function reviewing(history) {
   if (history.querySelector('.chat-document :is(button, input, select, textarea, summary, a[href], label):hover')) return true;
   const focus = document.activeElement;
-  if (!history.contains(focus) || !focus.closest('.chat-document')) return false;
-  if (!focus.matches('.draft-heading')) return true;
-  // A reference jump focuses the heading. Once the reader scrolls
-  // back to Latest it may still have focus far above the viewport.
-  const heading = focus.getBoundingClientRect(), view = history.getBoundingClientRect();
-  return heading.bottom > view.top && heading.top < view.bottom;
+  return history.contains(focus) && !!focus.closest('.chat-document');
 }
 
 // Earlier messages were added above what's being read, or left out: hold
@@ -314,9 +309,9 @@ customElements.define('chat-history', class extends HTMLElement {
     // the top or a reply's name, which stay above the messages that come
     // and go.
     const rows = [];
-    for (const el of this.querySelectorAll('.chat-transcript .chat-message:not(.chat-source:first-of-type) > :not(strong), .chat-document')) {
+    for (const el of this.querySelectorAll('.chat-transcript .chat-message:not(.chat-source:first-of-type) > :not(strong), .chat-document, .chat-refs')) {
       const box = el.getBoundingClientRect();
-      if (box.height && box.bottom > view && !el.closest('.chat-carried')) rows.push([el, box.top]);
+      if (box.height && box.bottom > view) rows.push([el, box.top]);
     }
     const below = this.scrollHeight - this.scrollTop;
     const focus = this.contains(document.activeElement) ? document.activeElement : null;
@@ -337,6 +332,69 @@ customElements.define('chat-history', class extends HTMLElement {
       requestAnimationFrame(() => { this.style.overflowAnchor = ''; });
     });
   }
+});
+
+// The open proposal. Elm sets data-view (what it shows, and which version)
+// before it touches the text, so measure here. A new version, or its edits
+// shown in place, keep the passage being read where it is. The history and
+// the editor start at the top, and leave the text where it was.
+customElements.define('draft-scroll', class extends HTMLElement {
+  static observedAttributes = ['data-view'];
+  place = 0;
+  attributeChangedCallback(_, previous, view) {
+    if (!previous || previous === view || !this.isConnected) return;
+    const kind = value => value.slice(0, value.indexOf('/'));
+    if (kind(previous) !== kind(view)) {
+      if (kind(previous) === 'reading') this.place = this.scrollTop;
+      queueMicrotask(() => { this.scrollTop = kind(view) === 'reading' ? this.place : 0; });
+      return;
+    }
+    if (kind(view) !== 'reading') return;
+    const passages = () => [...this.querySelectorAll('.markdown :is(p, h1, h2, h3, h4, li, tr, pre)')].filter(el => el.textContent.trim());
+    const top = this.getBoundingClientRect().top;
+    const before = passages().map(el => ({ text: el.textContent, box: el.getBoundingClientRect() }))
+      .filter(({ box }) => box.bottom > top).map(({ text, box }) => [text, box.top]);
+    const atTop = this.scrollTop === 0;
+    this.style.overflowAnchor = 'none';
+    queueMicrotask(() => {
+      const after = passages().map(el => [el.textContent, el.getBoundingClientRect().top]);
+      for (const [text, y] of atTop ? [] : before) {
+        const same = after.filter(([t]) => t === text).map(([, now]) => now - y).sort((a, b) => Math.abs(a) - Math.abs(b));
+        if (!same.length) continue;
+        this.scrollTop += same[0];
+        break;
+      }
+      requestAnimationFrame(() => { this.style.overflowAnchor = ''; });
+    });
+  }
+});
+
+// Deciding, saving or closing something in the panel removes the control
+// that did it. Leave the focus with the proposal, not on the page.
+let reviewed = null;
+const reviewLeft = new MutationObserver(() => {
+  if (!reviewed || reviewed.isConnected || document.activeElement !== document.body) return;
+  reviewed = null;
+  document.querySelector('.review .draft-scroll')?.focus({ preventScroll: true });
+});
+document.addEventListener('focusin', ({target}) => {
+  const panel = target.closest('.review');
+  reviewed = panel && target;
+  reviewLeft.disconnect();
+  if (panel) reviewLeft.observe(panel, { childList: true, subtree: true });
+});
+
+// Its two menus close on using anything else, and on Escape.
+function closeDraftMenus(target) {
+  for (const more of document.querySelectorAll('.draft-more[open]')) if (!more.contains(target) || target.closest('.menu')) more.open = false;
+  const history = document.querySelector('.draft-history[aria-expanded=true]');
+  if (history && !history.parentElement.contains(target)) history.click();
+}
+document.addEventListener('click', ({target, isTrusted}) => { if (isTrusted && target.isConnected) closeDraftMenus(target); });
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || document.querySelector('dialog[open]')) return;
+  const open = document.querySelector('.draft-more[open] > summary, .draft-history[aria-expanded=true]');
+  if (open) { open.focus(); closeDraftMenus(document.body); }
 });
 
 // Keyed reorders preserve the link, but moving it via remove/insert can
@@ -646,20 +704,29 @@ document.addEventListener('keydown', e => {
     catch (e) { return null; }
   }
 
+  const PANELS = 'fab-closed-panels';
+  function closedPanels() {
+    try { return JSON.parse(localStorage.getItem(PANELS) || '[]'); }
+    catch (e) { return []; }
+  }
+
   window.fab = {
     start: function () {
       // Review controls can move between the clicks of one double-click
-      // (Save collapses an editor, Review update reveals Accept, accepting
-      // leaves a link to the note, answering the chief reveals its next
-      // request). Browsers
+      // (saving an edit reveals Accept, accepting leaves a link to the note,
+      // answering the chief reveals its next request). Browsers
       // can reset click.detail when the target changes. Also check position
       // and time across controls. Keyboard clicks have no pointer detail.
+      // Paging and picking from the list are meant to be clicked quickly, but
+      // opening one can put its Accept under the second click.
       let reviewClick;
       document.addEventListener("click", function (e) {
         const previous = reviewClick;
         reviewClick = null;
-        if (!e.detail || !e.target.closest?.(".chat-document :is(button, .proposal-receipt a), button.proposal-ref, .chat-prompts .need button")) return;
+        const opens = e.target.closest?.(".review-open, .chat-ref, #review-toggle, #review-bar");
+        if (!e.detail || !opens && !e.target.closest?.(".chat-document button, .review :is(button:not(.draft-pager *, .draft-viewing *), .proposal-receipt a), .chat-prompts .need button")) return;
         reviewClick = { x: e.clientX, y: e.clientY, at: e.timeStamp };
+        if (opens) return;
         if (e.detail > 1 || (previous && e.timeStamp - previous.at < 600 &&
             Math.hypot(e.clientX - previous.x, e.clientY - previous.y) < 12)) {
           e.preventDefault();
@@ -670,6 +737,7 @@ document.addEventListener('keydown', e => {
       var app = window.Elm.Main.init({
         node: document.getElementById("app"),
         flags: { readerDepth: history.state?.readerDepth || 0, themes: themes, theme: choice, dark: dark.matches, now: Date.now(), drafts: drafts(),
+          width: innerWidth, closedPanels: closedPanels(),
           documentId: crypto.getRandomValues(new Uint32Array(4)).join("-") },
       });
       // Reader pushes retain the public deep link. Traversing an entry
@@ -793,17 +861,24 @@ document.addEventListener('keydown', e => {
             if (node.tagName === 'DETAILS') node.open = true;
           }
           target.focus({ preventScroll: true });
-          if (target.matches('.draft-heading')) {
-            // Scroll the history, not the phone page (where the sticky
-            // navigation would cover the folded row and hide Latest).
-            const history = target.closest('.chat-history');
-            history.scrollTop += target.getBoundingClientRect().top - history.getBoundingClientRect().top - 24;
-            target.closest('.chat-thread').scrollIntoView({ block: 'nearest' });
-          } else {
-            target.scrollIntoView({ block: 'center' });
-          }
+          target.scrollIntoView({ block: 'center' });
         });
       });
+
+      app.ports.savePanels.subscribe(ids => {
+        try { localStorage.setItem(PANELS, JSON.stringify(ids)); } catch (e) { /* for this page only */ }
+      });
+
+      // Scroll the list, never the page around it.
+      app.ports.revealDraft.subscribe(([slot, focus]) => requestAnimationFrame(() => {
+        const row = document.querySelector(`.review-row[data-slot="${slot}"]`), list = row?.closest('.review-rows');
+        if (list) {
+          const at = row.getBoundingClientRect(), view = list.getBoundingClientRect();
+          if (at.top < view.top) list.scrollTop += at.top - view.top - 30; // its group's name
+          else if (at.bottom > view.bottom) list.scrollTop += at.bottom - view.bottom + 6;
+        }
+        if (focus) document.getElementById('draft-' + slot)?.focus({ preventScroll: true });
+      }));
 
       // Keep the requested scope even when navigating in a hidden tab.
       var source = null, stream = null, catchUp = false;

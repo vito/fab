@@ -24,10 +24,15 @@ module Api exposing
     , Related
     , Proposal
     , Operation(..)
+    , DraftContent
+    , DraftVersion
     , Steer
     , SteerContent
     , SteerTarget
     , Readiness
+    , getDraftVersions
+    , markSeen
+    , proposalContent
     , proposalPath
     , reviewProposal
     , reviewSteer
@@ -1110,14 +1115,14 @@ tokenUsage =
 
 type ToolActivity
     = Read String
-    | Proposed String
+    | Proposed String Bool -- its current version, and whether the draft already existed
     | Changed String String String
 
 
 toolActivity : Decoder ToolActivity
 toolActivity =
     D.oneOf
-        [ D.map Proposed (D.field "proposal" D.string)
+        [ D.map2 Proposed (D.field "proposal" D.string) (bool "revised")
         , D.map Read (D.field "read" D.string)
         , D.map3 Changed (D.field "verb" D.string) (D.field "path" D.string) (str "target")
         ]
@@ -1308,7 +1313,7 @@ type Operation
 -- A message for an existing workstream, not a note: its proposal has an
 -- empty note.
 type alias Steer =
-    { workstream : String, text : String, images : List Images.Image, event : Int, previous : Maybe SteerContent }
+    { workstream : String, text : String, images : List Images.Image, event : Int }
 
 
 type alias SteerContent =
@@ -1317,8 +1322,51 @@ type alias SteerContent =
 
 steerDraft : Decoder Steer
 steerDraft =
-    D.map5 Steer (D.field "workstream" D.string) (D.field "text" D.string) (D.field "images" Images.decoder) (int "event")
-        (opt "previous" (D.map Just (D.map2 SteerContent (D.field "text" D.string) (D.field "images" Images.decoder))) Nothing)
+    D.map4 Steer (D.field "workstream" D.string) (D.field "text" D.string) (D.field "images" Images.decoder) (int "event")
+
+
+-- What the owner reads of a proposal, at any of its versions.
+type alias DraftContent =
+    { note : Note, steer : Maybe SteerContent, to : String, reason : String }
+
+
+draftContent : Decoder DraftContent
+draftContent =
+    D.map4 DraftContent (D.field "note" note)
+        (opt "steer" (D.map Just (D.map2 SteerContent (D.field "text" D.string) (D.field "images" Images.decoder))) Nothing)
+        (str "to")
+        (str "reason")
+
+
+proposalContent : Proposal -> DraftContent
+proposalContent p =
+    case p.operation of
+        SteerWorkstream s ->
+            DraftContent p.note (Just (SteerContent s.text s.images)) "" p.reason
+
+        MoveNote to _ _ ->
+            DraftContent p.note Nothing to p.reason
+
+        _ ->
+            DraftContent p.note Nothing "" p.reason
+
+
+-- author is "chief", "owner" or "" if unknown; at is 0 if unknown.
+type alias DraftVersion =
+    { version : String, author : String, at : Int, content : DraftContent }
+
+
+getDraftVersions : String -> Int -> (Result Error (List DraftVersion) -> msg) -> Cmd msg
+getDraftVersions thread slot =
+    conversationRequest ("/" ++ escape thread ++ "/proposals/" ++ String.fromInt slot ++ "/versions") Nothing
+        (D.field "versions" (D.list (D.map4 DraftVersion (D.field "version" D.string) (str "author") (time "at") draftContent)))
+
+
+markSeen : String -> Int -> String -> (Result Error () -> msg) -> Cmd msg
+markSeen thread slot version =
+    conversationRequest ("/" ++ escape thread ++ "/proposals/seen")
+        (Just (E.object [ ( "slot", E.int slot ), ( "version", E.string version ) ]))
+        (D.succeed ())
 
 
 proposalPath : Proposal -> String
@@ -1334,9 +1382,13 @@ proposalPath p =
 type alias Proposal =
     { slot : Int, version : String, state : String, turns : List Int, base : Maybe Note, note : Note, prerequisite : String
     , operation : Operation, reason : String, withdrawal : String, suggested : List String, snapshot : String, startCandidate : Bool, acceptedFrom : String
-    , draftMoves : List ( String, String ), previous : Maybe Note, ownerEdit : Bool
+    , draftMoves : List ( String, String ), ownerEdit : Bool
     , parentTask : String, parentSince : String
     , earlier : Bool -- drafted before the messages we have
+    , edits : Int
+    , editedAt : Int -- 0 if never, or unknown
+    , seen : String -- the version the owner last had open
+    , seenContent : Maybe DraftContent -- if it has changed since
     }
 
 
@@ -1374,11 +1426,14 @@ proposal =
         |> andMap (bool "startCandidate")
         |> andMap (str "acceptedFrom")
         |> andMap (opt "draftMoves" (D.list (D.map2 Tuple.pair (str "from") (str "reason"))) [])
-        |> andMap (opt "previous" (D.map Just note) Nothing)
         |> andMap (bool "ownerEdit")
         |> andMap (str "parentTask")
         |> andMap (str "parentSince")
         |> andMap (bool "earlier")
+        |> andMap (int "edits")
+        |> andMap (time "editedAt")
+        |> andMap (str "seen")
+        |> andMap (opt "seenContent" (D.map Just draftContent) Nothing)
 
 
 type alias Readiness =

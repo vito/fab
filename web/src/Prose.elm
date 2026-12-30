@@ -1,6 +1,7 @@
-module Prose exposing (compact, compactString, heading, inlineText, lead, markdown, note, noteSummary, prose, scopeTitle, summary, summaryText, task, titleText, visibleText)
+module Prose exposing (changed, compact, compactString, compare, heading, inlineText, lead, markdown, note, noteSummary, prose, scopeTitle, summary, summaryText, task, titleText, visibleText)
 
 import Api
+import Changes
 import Html exposing (Html, a, div, span, text)
 import Html.Attributes exposing (attribute, class, href)
 import Html.Lazy
@@ -154,6 +155,92 @@ note editing n =
 
     else
         Html.Lazy.lazy2 document editing n.text
+
+
+-- What the reader would show of these two texts of a note, compared. Text
+-- that it shows as written, unrendered, is compared as written.
+compare : String -> String -> String -> Changes.Diff
+compare kind before after =
+    let
+        plain =
+            renderer True (Related.index [])
+
+        blocks source =
+            if String.trim source == "" then
+                Just []
+
+            else
+                (if kind == "TASK" then
+                    let
+                        ( title, body ) = taskParts source
+                    in
+                    taskBlocks title body
+
+                 else
+                    Markdown.Parser.parse source |> Result.toMaybe
+                )
+                    |> Maybe.andThen
+                        (\found ->
+                            case Markdown.render plain found of
+                                Ok (_ :: _) ->
+                                    Just found
+
+                                _ ->
+                                    Nothing
+                        )
+
+        written source =
+            if source == "" then [] else [ Block.CodeBlock { body = source, language = Nothing } ]
+    in
+    case ( blocks before, blocks after ) of
+        ( Just old, Just new ) ->
+            Changes.compare old new
+
+        _ ->
+            Changes.compare (written before) (written after)
+
+
+-- The marks in it are nodes no source can produce (see Changes).
+changed : String -> List Block.Block -> Html msg
+changed kind blocks =
+    let
+        base =
+            renderer True (Related.index [])
+
+        inside children enabled =
+            List.map (\child -> child enabled) children
+
+        mark name tag =
+            Markdown.Html.tag name (\children enabled -> tag (inside children enabled))
+
+        rules =
+            { base
+                | link =
+                    \info children enabled ->
+                        if info.destination == Changes.ins then
+                            Html.ins [] (inside children enabled)
+
+                        else if info.destination == Changes.del then
+                            Html.del [] (inside children enabled)
+
+                        else
+                            base.link info children enabled
+                , html =
+                    Markdown.Html.oneOf
+                        [ mark Changes.changed (div [ class "chg" ])
+                        , mark Changes.was (div [ class "chg was" ])
+                        , mark Changes.gone (div [ class "gone", Html.Attributes.title "Something was removed here" ])
+                        , mark Changes.lines (Html.pre [ class "chat-code" ])
+                        ]
+            }
+    in
+    case Markdown.render rules blocks of
+        Ok shown ->
+            div [ class (if kind == "TASK" then "task-prose" else "") ]
+                [ div [ class "prose markdown" ] (inside shown True) ]
+
+        Err message ->
+            text message
 
 
 -- Search the same blocks as the reader. Flatten only after rendering so
