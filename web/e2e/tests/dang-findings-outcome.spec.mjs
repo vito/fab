@@ -212,7 +212,7 @@ const isSettled = f => !f.open || (f.response === 'FIXED' && f.status !== 'Reope
 // A draft on a finding with others above and below it, or on the first, submitted,
 // and both reads after that held. `where` makes the list's answer of what fab has:
 // the finding is fixed in both.
-async function sent(page, fab, { lost, where, first = false }) {
+async function sent(page, fab, { lost, where, first = false, y = 90 }) {
   const lists = await hold(page), looks = await hold(page, { of: 'ref' });
   if (lost) await writes(page, route => route.abort('connectionreset'));
   await page.goto(dang + '?all=1');
@@ -228,7 +228,7 @@ async function sent(page, fab, { lost, where, first = false }) {
   const brief = threads(page).locator('form textarea');
   await brief.fill('Keep\ndrafts');
   // Its warning takes more room than the draft has now.
-  if (!first) await threads(page).locator('form').evaluate(el => scrollBy(0, el.getBoundingClientRect().top - 90));
+  if (!first) await threads(page).locator('form').evaluate((el, y) => scrollBy(0, el.getBoundingClientRect().top - y), y);
   await threads(page).locator('form [type=submit]').click();
   const asked = { look: await looks() };
   if (!lost) await shown(page);
@@ -246,6 +246,9 @@ async function sent(page, fab, { lost, where, first = false }) {
       finding: () => answered(page, asked.look, look),
       list: () => answered(page, asked.list, list),
     },
+    fail: async () => { for (const read of [asked.list, asked.look]) await answered(page, read, locked); },
+    // Another list, the finding in it still open.
+    listed: async how => answered(page, await lists(), { json: { ...real, findings: listings[how](real.findings, about) } }),
     index: () => page.locator('.finding').evaluateAll(all => all.findIndex(el => el.querySelector('.follow-up'))),
   };
 }
@@ -370,6 +373,62 @@ for (const [how, first] of [['searching, the draft still in the window', true], 
     await draft.answers.list();
     await expect(page.getByText('New 4')).toHaveCount(1);
     assert.deepEqual(await at(), was);
+    assert.equal(posts.length, 1);
+  });
+}
+
+const changes = ['listed with others fixed', 'listed under new ones'];
+for (const [i, how] of changes.entries()) {
+  test(`the draft stays in the window when the reads fail, and when trying again finds it ${how}`, async ({ open, fab, posts }) => {
+    const page = await open({ viewport: windows.ordinary });
+    const draft = await sent(page, fab, { lost: true, where: listings[how], y: 200 });
+    const stays = async said => {
+      await inWindow(draft.says, `what is said, ${said}`);
+      await inWindow(draft.brief, `the field, ${said}`);
+      assert(Math.abs(await draft.top() - draft.at) <= 1, `${said}: from ${draft.at} to ${await draft.top()}`);
+      await expect(draft.brief).toHaveValue('Keep\ndrafts');
+    };
+    await draft.fail();
+    await inWindow(again(page), 'Try again');
+    await expect(draft.brief).toBeFocused();
+    await stays('failed');
+    // By mouse or keyboard, and failing once more.
+    const retry = () => i ? again(page).press('Enter') : again(page).click();
+    await retry();
+    await answered(page, await draft.lists(), locked);
+    await stays('failed again');
+    await retry();
+    await draft.listed(how);
+    await expect(page.getByRole('alert').filter({ hasText: 'database is locked' })).toHaveCount(0);
+    await expect(count(page)).toBeFocused();
+    await stays('listed');
+    // Where the page itself left the focus isn't somewhere the reader went.
+    await shown(page);
+    await draft.listed(changes[1 - i]);
+    await stays('listed once more');
+    assert.equal(posts.length, 1);
+  });
+}
+
+for (const [how, first] of [['searching, the draft still in the window', true], ['back at the top', false]]) {
+  test(`reads that fail, and trying again, don’t bring back a reader who is ${how}`, async ({ open, fab, posts }) => {
+    const page = await open({ viewport: windows.ordinary });
+    const draft = await sent(page, fab, { lost: true, where: listings['still listed'], first });
+    if (first) await search(page).click();
+    else await page.evaluate(() => scrollTo(0, 0));
+    await painted(page);
+    const at = () => search(page).evaluate(el => [scrollY, el.getBoundingClientRect().top]);
+    const was = await at();
+    await draft.fail();
+    assert.deepEqual(await at(), was);
+    if (first) {
+      await expect(search(page)).toBeFocused();
+    } else {
+      await again(page).click();
+      await draft.listed('listed under new ones');
+      await expect(page.getByText('New 4')).toHaveCount(1);
+      assert.deepEqual(await at(), was);
+    }
     assert.equal(posts.length, 1);
   });
 }

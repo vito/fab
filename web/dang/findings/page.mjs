@@ -25,7 +25,8 @@ export const drafted = () => {
   const el = Array.from(form.elements).find(el => el === on);
   const at = el && { on: part(el), from: el.selectionStart ?? null, to: el.selectionEnd ?? null, way: el.selectionDirection ?? null };
   const { top, bottom } = form.getBoundingClientRect();
-  const seen = form.checkVisibility() && bottom > 0 && top < innerHeight && (on === document.body || form.closest('.finding').contains(on));
+  const here = on === document.body || form.closest('.finding').contains(on) || retryFocused() || on.matches('.finding-count');
+  const seen = form.checkVisibility() && bottom > 0 && top < innerHeight && here;
   return { task: form.querySelector('input').value, text: form.querySelector('textarea')?.value ?? null, at: at ?? null, top: seen ? top : null };
 };
 

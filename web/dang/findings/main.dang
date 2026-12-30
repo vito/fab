@@ -74,6 +74,8 @@ type Page implements Component[Msg!] {
         if (again) { return look }
         loading = false
         problem = f.why
+        # The notice comes above the draft.
+        if (d.top != null) { emit steady(d.top!) }
       }
 
       e: Edit! => {
