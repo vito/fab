@@ -77,7 +77,7 @@ test('a revision keeps the passage being read where it is', async ({ chat }) => 
     .replace('Paragraph 14 says what', 'Paragraph 14 says exactly what') + '\n\nAnd a last word.';
   await revise(chat, path, { ...long, text: edited });
   const changed = panel.locator('.draft-changed');
-  await expect(changed).toContainText('Updated just now: 3 changes');
+  await expect(changed).toContainText(/Updated .+: 3 changes/);
   assert(Math.abs(await top(reading) - place) <= 1, `${place} → ${await top(reading)}`);
   assert.deepEqual(await box(button('Accept')), accept);
   // The text as it is, marked where it changed. The words are a click away.
@@ -91,10 +91,68 @@ test('a revision keeps the passage being read where it is', async ({ chat }) => 
 
   // Replaced whole: say so, not where.
   await revise(chat, path, { ...long, text: 'Drop the export\n\nNobody has asked for it since the spring. Remove its page, its job and its settings.' });
-  await expect(changed).toContainText('Rewritten just now');
+  await expect(changed).toContainText('Rewritten');
   await expect(panel.locator('.chg')).toHaveCount(0);
   await passage(panel, 'Nobody has asked for it').waitFor();
   await expect(noteText).toHaveCount(0);
+});
+
+test('a removed passage leaves a mark, not a hole', async ({ chat }) => {
+  const { panel, probe } = chat;
+  const note = { ...long, text: long.text + '\n\n- First bullet\n- Second bullet\n- Third bullet\n- Fourth bullet' };
+  const path = await probe([note]);
+  // Between two passages, and what is usual between two like them.
+  const gap = async (from, to) => {
+    const above = await box(passage(panel, from));
+    return await top(passage(panel, to)) - above.y - above.height;
+  };
+  const usual = await gap('Paragraph 7 says', 'Paragraph 8 says'), bullets = await gap('First bullet', 'Second bullet');
+  await revise(chat, path, { ...note, text: note.text.replace(/Paragraph 5 says.*\n\n/, '').replace('- Second bullet\n', '') });
+  await expect(panel.locator('.draft-changed')).toContainText('2 changes');
+  await expect(panel.locator('.chg-gone')).toHaveCount(2);
+  assert(Math.abs(await gap('Paragraph 4 says', 'Paragraph 6 says') - usual) <= 1);
+  assert(Math.abs(await gap('First bullet', 'Third bullet') - bullets) <= 1);
+});
+
+test('adding to a short draft marks what was added', async ({ chat }) => {
+  const { panel, probe } = chat;
+  const note = task('orders/short', { text: 'Export orders\n\nOne file a day.' });
+  const path = await probe([note]);
+  await revise(chat, path, { ...note, text: note.text + '\n\n' + paragraphs(4) });
+  await expect(panel.locator('.draft-changed')).toContainText(/Updated .+: 4 changes/);
+  await expect(panel.locator('.chg')).toHaveText([/^Paragraph 0/, /^Paragraph 1/, /^Paragraph 2/, /^Paragraph 3/]);
+});
+
+test('a revision that Markdown hides is shown all the same', async ({ chat }) => {
+  const { panel, row, openDraft, probe } = chat;
+  const a = { ...long, id: 'orders/a' }, b = { ...long, id: 'orders/b' };
+  const path = await probe([a, b, task('orders/c')]);
+  await openDraft('orders/b');
+  await openDraft('orders/c');
+  // Alone, and beside a change that he can see.
+  await revise(chat, path, { ...a, text: a.text + '\n\n[INFO]: completed\n[WARN]: skipped' });
+  await revise(chat, path, { ...b, text: b.text.replace('Paragraph 1 says', 'Paragraph 1 repeats') + '\n\n<!-- Drop the table first -->' });
+  const changed = panel.locator('.draft-changed'), added = panel.locator('ins.diff');
+  await expect(row('orders/a')).toContainText('Updated');
+  await openDraft('orders/a');
+  await expect(changed).toContainText('1 change since');
+  await expect(panel.locator('.chg')).toHaveText(/\[INFO\]: completed\s+\[WARN\]: skipped/);
+  await passage(panel, 'Paragraph 1 says').waitFor(); // the rest as ever
+  await openDraft('orders/b');
+  await expect(changed).toContainText('2 changes since');
+  await changed.click();
+  await expect(added).toHaveText(['repeats', /<!-- Drop the table first -->/]);
+});
+
+test('a change in front of him is not just now for ever', async ({ chat }) => {
+  const { page, panel, probe } = chat;
+  await page.clock.install();
+  const path = await probe([long]);
+  await revise(chat, path, { ...long, text: long.text + '\n\nAnd a last word.' });
+  const changed = panel.locator('.draft-changed');
+  await expect(changed).toContainText(/Updated .+: 1 change/);
+  await page.clock.fastForward('03:00:30');
+  await expect(changed).toContainText('Updated 3h ago: 1 change');
 });
 
 test('one that changed out of sight says so in the list, and since when inside', async ({ chat }) => {
@@ -160,8 +218,18 @@ test('the history says who wrote each version and when', async ({ chat }) => {
   await button('Back to latest').click();
   await passage(panel, 'Paragraph 5 tells').waitFor();
 
-  // A draft from before fab kept them.
+  // Opening it again asks again.
   const { versions: kept } = await getJSON(`${path}/0/versions`);
+  await page.route('**/proposals/0/versions', route => route.fulfill({ status: 503, json: { error: 'busy' } }), { times: 1 });
+  await reload();
+  await menu.click();
+  await panel.getByText('Can’t load its history: busy').waitFor();
+  await menu.press('Enter'); // clicks as quick as these would count as one
+  await expect(menu).toHaveAttribute('aria-expanded', 'false');
+  await menu.press('Enter');
+  await expect(versions).toHaveCount(3);
+
+  // A draft from before fab kept them.
   await page.route('**/proposals/0/versions', route => route.fulfill({ json: { versions: [{ ...kept[0], author: '', at: undefined }, kept[2]] } }));
   await reload();
   await menu.click();
@@ -281,6 +349,69 @@ test('a refusal and a lost reply are told apart, and only the first is tried aga
   await expect(foot).toContainText('4 accepted. Nothing was started.');
   assert.deepEqual(sent, ['orders/refused', 'orders/after']);
   assert((await getJSON(path)).every(p => p.state === 'accepted'));
+});
+
+test('a tick approves only the version it was put on', async ({ chat }) => {
+  const { page, panel, row, button, openDraft, getJSON, probe } = chat;
+  const notes = ['a', 'b', 'c', 'd'].map(name => task('orders/' + name));
+  const path = await probe(notes);
+  const pick = id => row(id).getByRole('checkbox'), foot = panel.locator('.review-bulk');
+  await openDraft('orders/b');
+  for (const id of ['orders/a', 'orders/b', 'orders/c']) await pick(id).check();
+  await panel.locator('.review-fold').click();
+  await revise(chat, path, { ...notes[0], text: 'Delete the export and all its data' });
+  await revise(chat, path, { ...notes[3], text: 'Not selected, so not named' });
+  await expect(foot).toContainText('a changed after you selected it. Read it, then select it again.');
+  await page.route('**/proposals/accept', route => route.request().postDataJSON().note.id === 'orders/b'
+    ? route.fulfill({ status: 409, json: { error: 'Its scope is being moved' } }) : route.continue());
+  await button('Accept 2').click();
+  await expect(foot).toContainText('1 accepted. 1 needs another look.');
+  await expect(button('Accept 1 again')).toBeEnabled();
+  // Trying again is no approval of what replaced it either.
+  await revise(chat, path, { ...notes[1], text: 'Delete the archive too' });
+  await expect(foot).toContainText('a, b changed after you selected them.');
+  await expect(button('Accept 1 again')).toHaveCount(0);
+  assert.deepEqual((await getJSON(path)).map(p => p.state), ['pending', 'pending', 'accepted', 'pending']);
+  await panel.locator('.review-fold').click();
+  await expect(pick('orders/a')).not.toBeChecked();
+  await foot.getByRole('button', { name: 'a', exact: true }).click();
+  await passage(panel, 'Delete the export and all its data').waitFor();
+  await pick('orders/a').check();
+  await expect(foot).toContainText('b changed after you selected it.');
+  await button('Accept 1 again').click();
+  await expect(row('orders/a')).toContainText('Accepted');
+});
+
+test('a question he has begun to answer, or that waits, is not saved unanswered', async ({ chat }) => {
+  const { panel, row, button, openDraft, getJSON, postJSON, probe } = chat;
+  await postJSON('/v1/notes', { id: 'book', kind: 'TASK', text: 'Publish the book' });
+  const question = { kind: 'QUESTION', text: 'Include color?', options: ['Yes', 'No'] };
+  const path = await probe([{ ...question, id: 'book/color' }, { ...question, id: 'book/cover', blockedBy: ['book/paper'] }, task('book/paper')]);
+  const color = await openDraft('book/color');
+  await color.getByRole('radio', { name: /^Yes/ }).check();
+  const answer = color.getByLabel('Answer', { exact: true });
+  await answer.fill('But only hard cover');
+
+  // Its own form waits for the other as well.
+  const cover = await openDraft('book/cover');
+  await expect(cover.getByText('Accept /book/paper first.')).toBeVisible();
+  await expect(cover.getByText('Save answer', { exact: true })).toBeDisabled();
+  await openDraft('book/paper');
+  await button('Accept').click();
+  await expect(row('book/paper')).toContainText('Accepted');
+  await openDraft('book/cover');
+  await cover.getByRole('radio', { name: /^No/ }).check();
+  await expect(cover.getByText('Save answer', { exact: true })).toBeEnabled();
+
+  await expect(row('book/cover').getByRole('checkbox')).toHaveCount(0);
+  await openDraft('book/color');
+  await answer.fill('');
+  await color.getByRole('radio', { name: /^Other/ }).check();
+  await panel.getByLabel('Select all 1').check();
+  await expect(panel.locator('.review-bulk')).toContainText('Left out, each needs its own decision: cover (unsent answer).');
+  await button('Accept 1').click();
+  await expect(row('book/color')).toContainText('Unanswered');
+  assert.deepEqual((await getJSON(path)).map(p => p.state), ['accepted', 'pending', 'accepted']);
 });
 
 test('the keyboard reads, decides and goes on', async ({ chat }) => {

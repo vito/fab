@@ -219,7 +219,7 @@ test('a question made blocking says so where it is read', async ({ chat, fab }) 
   const later = format.getByRole('button', { name: 'Save question for later' });
   await format.getByText('Nonblocking').waitFor();
   await postJSON(drafts, { turn: 1, version: initial.version, note: { ...wording, blocking: true } });
-  await format.locator('.draft-changed').getByText('Updated just now: 1 change').waitFor();
+  await format.locator('.draft-changed').getByText(/^Updated .+: 1 change$/).waitFor();
   await expect(format.locator('.draft-fields')).toHaveText(/Blocking\s*No\s*Yes/, { useInnerText: true });
   await format.getByText('Blocks this task until answered').waitFor();
   await expect(format).toHaveAttribute('data-fresh', 'false');

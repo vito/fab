@@ -14,7 +14,7 @@ test('an unseen revision stops Accept and start', async ({ chat, fab }) => {
   }, { times: 1 });
   await acceptStart.click();
   await panel.getByText(/proposal changed/).waitFor();
-  await panel.locator('.draft-changed').getByText(/just now/).waitFor();
+  await panel.locator('.draft-changed').getByText(/^(Updated|Rewritten) /).waitFor();
   assert.deepEqual(otherWrites, []);
   assert.equal((await page.request.get('/v1/workstreams/orders%2Fsummary')).status(), 404);
   // Markdown can silently consume log lines as reference definitions.

@@ -270,9 +270,11 @@ blindly. If the base note changed, dismiss and propose again.
 `GET /conversations/{id}/proposals/{slot}/versions` returns every version of a
 note or steer proposal, oldest first: `version`, `author` (`chief` or `owner`),
 `at`, and its `note` or `steer`, with `to` and `reason` for moves and deletions.
-Versions stored before these were kept have an empty `author` and no `at`. The
-owner's UI records what he has open by POSTing `{slot,version}` to
-`/proposals/seen`. It only moves forward, and doesn't count as activity.
+A draft from before versions were kept starts with what was stored then: the
+text it was last compared with, if any, with an empty `author`, and its
+current text. Neither has an `at`. The owner's UI records what he has open by
+POSTing `{slot,version}` to `/proposals/seen`. It only moves forward, and
+doesn't count as activity.
 
 ## Review proposed steers
 

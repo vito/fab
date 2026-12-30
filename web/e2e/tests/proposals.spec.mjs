@@ -37,7 +37,7 @@ test('a draft changed elsewhere is read as it is now', async ({ chat }) => {
   } });
   assert.equal(changed.status(), 200);
   await taskCard.locator('.markdown').getByText('Changed title').waitFor();
-  await taskCard.locator('.draft-changed').getByText('Rewritten just now').waitFor();
+  await taskCard.locator('.draft-changed').getByText(/^Rewritten /).waitFor();
   assert.deepEqual(await button('Accept').boundingBox(), accept);
   await button('Edit').click();
   const restoredHeight = await height(noteText);

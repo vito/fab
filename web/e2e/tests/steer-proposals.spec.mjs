@@ -153,7 +153,7 @@ test.describe('while the builder works', () => {
       { oldText: 'Align `transcript` with it.', newText: 'Align `transcript` with it, on both LLM and Agent.' }] });
     await expect(message).toContainText('on both LLM and Agent. Update this PR in place, no second PR.');
     await expect(message).toContainText('keep messages(includeCompacted:)');
-    await card(id).locator('.draft-changed').getByText('Updated just now: 1 change').click();
+    await card(id).locator('.draft-changed').getByText(/^Updated .+: 1 change$/).click();
     await expect(message.locator('ins.diff')).toContainText('on both LLM and Agent');
     await expect(message.locator('.diff').filter({ hasText: 'no second PR' })).toHaveCount(0);
     await shots(page, screens, 'revised');
