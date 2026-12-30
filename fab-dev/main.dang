@@ -84,6 +84,7 @@ type FabDev {
       .withFile("/fixtures/conversations.db", seedLedger(source, "TestSeedConversation"))
       .withFile("/fixtures/compaction.db", seedLedger(source, "TestSeedCompaction"))
       .withFile("/fixtures/window.db", seedLedger(source, "TestSeedWindow"))
+      .withFile("/fixtures/sidebar.db", seedLedger(source, "TestSeedSidebar"))
       .withFile("/fixtures/questions.db", seedLedger(source, "TestSeedQuestions"))
       .withFile("/fixtures/findings.db", seedLedger(source, "TestSeedFindings"))
       .withFile("/fixtures/delivery.db", seedLedger(source, "TestSeedDelivery"))
@@ -129,6 +130,14 @@ type FabDev {
   """
   findingsDemo(source: Workspace!): Service! {
     findingsServer(source)
+  }
+
+  """
+  The conversations of the sidebar's specs, as of 2025-06-04 07:40 UTC: a long
+  night, some that need the owner, and proposals.
+  """
+  sidebarDemo(source: Workspace!): Service! {
+    demoServer(source, "2s", false, Random.string, seedLedger(source, "TestSeedSidebar"), manual: true, held: true)
   }
 
   """
@@ -406,7 +415,7 @@ type FabDev {
 # runs don't have. All of them make one binary: each compiled alone took every
 # CPU for seconds, and there are many.
 let fixtureTests(source: Workspace!): File! {
-  fabTests(["conversation", "delivery", "findings"].reduce(source) { ws, name =>
+  fabTests(["conversation", "delivery", "findings", "sidebar"].reduce(source) { ws, name =>
     ws.withFile(`fixture_${name}_test.go`, source.file(`fab-dev/testdata/${name}_test.go`))
   })
 }
