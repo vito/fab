@@ -120,29 +120,18 @@ type Factory {
     replayChief(chief, history.contents, f).spawn(name: "chief").handle
   }
 
-  # All three stages' GitHub tools (contributor's read-only role), with this
-  # factory's GitHub token. Composed directly rather than found in the tools
-  # workspace like the editor's and committer's: that workspace is
-  # synthetic, with no origin remote, so no user-level settings
-  # ([workspaces."<remote>"] in the Dagger config) ever reach its modules'
-  # constructors, and its contributor would have no token. One setting,
-  # factory's githubToken, serves both.
-  let builderGithub: Contributor! {
-    Dagger.contributor(githubToken: token)
-  }
-
   """
   Bind a conversation to a checkout with its own tools, then add the
-  factory's read-only GitHub tools shared by all three stages.
+  read-only tools of repo's forge, shared by all three stages.
   """
-  project(base: LLM!, target: Workspace!, stage: String!): LLM! {
+  project(base: LLM!, target: Workspace!, stage: String!, repo: String! = ""): LLM! {
     let environment = case (stage) {
       "build" => environments.build
       "gate" => environments.gate
       "report" => environments.report
       else => raise `unknown agent stage ${stage}`
     }
-    builderGithub.readonly(repoBase(base, target, environment, toolsWs))
+    forge.agentTools(repo, repoBase(base, target, environment, toolsWs))
   }
 
   # fab's agent modules; see toolsWorkspace.
@@ -456,7 +445,8 @@ type Factory {
   preflight(state: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let s = decodeState(state)
     let tw = toolsWs.id
-    # Builders' GitHub tools are builderGithub's, reported as builderGithub.
+    # Builders get their GitHub tools from forge/ instead, reported as
+    # builderGithub.
     let uris = ["dag://editor/agent", "dag://reviewer/finder", "dag://reviewer/editor", "dag://committer/readonly", "dag://contributor/readonly"]
     let found = uris.filter { u => !expertiseIn(tw, u).isEmpty }
     # A head git could not read says why (a bad token, say).
@@ -476,19 +466,17 @@ type Factory {
   # Who builders' GitHub tools act as, asked through them as a builder's gh
   # call would be: "@<login>", or why they can't.
   let builderGithubLogin(s: State!, baseAt: String!): String! {
-    if (token == null) {
-      return "none: the factory has no githubToken (dagger settings --global factory githubToken 'cmd://gh auth token --hostname github.com')"
-    }
-    # Use the live SHA when available. The gh tool still needs a Git
-    # workspace to diagnose a bad token or a missing base.
-    let login = {
+    {
+      let problem = forge.agentProblem(s.workstream.repo)
+      if (problem != null) { return "none: " + problem.summary }
+      # Use the live SHA when available. The tools still need a Git
+      # workspace to diagnose a bad token or a missing base.
       let repo = workstreamRepo(s)
       let target = if (baseAt == "" or baseAt.hasPrefix("error:")) { repo.head } else { repo.ref(baseAt) }
-      builderGithub.gh(source: target.asWorkspace, args: ["api", "user", "--jq", ".login"])
+      forge.agentLogin(s.workstream.repo, target.asWorkspace)
     } rescue {
       err: Error! => return "none: " + plain(err.message).replace("\r", "").split("\n").map { l => l.trimSpace }.filter { l => l != "" }.join(" ")
     }
-    "@" + login.trimSpace
   }
 
   """
@@ -792,9 +780,10 @@ type Factory {
     # Compose just the local git tools before adding project or agent prompts.
     # The standalone readonly role's harvest-only guidance doesn't apply.
     let gitTools = agentLLM(s.workstream.models.build).compose(expertiseIn(tw, "dag://committer/readonly")).withoutSystemPrompts
-    let base = project(gitTools, ws, "build")
-    if (token == null) {
-      base = base.withSystemPrompt(noTokenPrompt)
+    let base = project(gitTools, ws, "build", s.workstream.repo)
+    let problem = forge.agentProblem(s.workstream.repo)
+    if (problem != null) {
+      base = base.withSystemPrompt(problem.prompt)
     }
     let f = fabSvc
     if (f != null) {
@@ -918,7 +907,7 @@ type Factory {
       since: since,
       previous: previous,
       maxRounds: gateMaxRounds(s),
-      project: project(agentLLM(s.workstream.models.gate), tip.asWorkspace, "gate"),
+      project: project(agentLLM(s.workstream.models.gate), tip.asWorkspace, "gate", s.workstream.repo),
       scopeNote: gateScopeNote(s, scope),
       rebaseFrom: rebaseFrom,
       rebaseNew: rebaseNew,
@@ -926,10 +915,9 @@ type Factory {
   }
 
   let github(s: State!, fakeGh: Container = null): Dagger.Delivery! {
-    let gh = if (fakeGh == null) { ghTools } else { fakeGh! }
     let auth = if (fakeGh == null) { token } else { setSecret(name: "fixture", plaintext: "fixture") }
     Dagger.delivery(workstream: s.workstream.wsid, base: s.workstream.base, fab: fabSvc, writer: writer,
-      repo: repoSlug(s.workstream.repo), headRepo: builderHeadRepo(s), gh: gh, token: auth)
+      repo: repoSlug(s.workstream.repo), headRepo: builderHeadRepo(s), gh: fakeGh, token: auth)
   }
 
   # Disposable recovery seam, like deliverWith. Never supplies real credentials.
@@ -1180,7 +1168,7 @@ type Factory {
     let ws = if (head != "") { repoFor(s, checkoutSlug).ref(start).asWorkspace } else { workstreamRepo(s).ref(start).asWorkspace }
     let tw = toolsWs.id
     let exp = expertiseIn(tw, "dag://editor/agent") + expertiseIn(tw, "dag://committer/readonly")
-    let reporting = project(agentLLM(s.workstream.models.report), ws, "report")
+    let reporting = project(agentLLM(s.workstream.models.report), ws, "report", s.workstream.repo)
     let base = Dagger.delivery(workstream: s.workstream.wsid, fab: fabSvc, writer: writer).reportTools.agent(base: reporting)
     let handle = base.spawn(name: "reporter-" + s.workstream.wsid, expertise: exp).handle
     let opened = Dagger.agent(handle: handle).send(reporterTask(s, pulls, briefFold(s, "notifications"))).ref
@@ -1296,15 +1284,6 @@ let configuredLLM(model: String!, provider: String!, effort: String!): LLM! {
   if (effort == "") { base } else { base.withReasoningEffort(effort) }
 }
 
-# A builder's GitHub tools without the factory's token: contributor's own
-# error names contributor's setting, which never reaches builders.
-let noTokenPrompt: String! = """
-  Your GitHub tools have no token: fab's factory has no githubToken
-  setting, so gh calls fail. If you need GitHub, say so in your reply: the
-  owner sets it with `dagger settings --global factory githubToken
-  'cmd://gh auth token --hostname github.com'` in fab's checkout (not contributor's setting).
-"""
-
 let toolsConfig: String! = """
   [modules.editor]
   source = "github.com/vito/editor@main"
@@ -1325,31 +1304,6 @@ let expertiseIn(workspace: ID!, uri: String!): [Expertise!]! {
     .filterUri(uri: uri)
     .asExpertise.{{ id }}.map { x => node(id: x.id).{{ ... on Expertise! }} }
 }
-
-# gh for pull requests: a release recent enough for `--attach` (2.101, as
-# contributor pins).
-let ghVersion: String! = "2.101.0"
-
-let ghTools: Container! {
-  container
-    .from("alpine:3.22")
-    .withExec(["apk", "add", "--no-cache", "git", "jq"])
-    .withEnvVariable("GH_VERSION", ghVersion)
-    .withExec(["sh", "-ec", installGhScript])
-}
-
-let installGhScript: String! = """
-  case "$(uname -m)" in
-    x86_64) arch=amd64 ;;
-    aarch64) arch=arm64 ;;
-    *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
-  esac
-  name=$(printf 'gh_%s_linux_%s' "$GH_VERSION" "$arch")
-  wget -qO /tmp/gh.tgz "https://github.com/cli/cli/releases/download/v$GH_VERSION/$name.tar.gz"
-  tar -xzf /tmp/gh.tgz -C /tmp
-  install -m 0755 "/tmp/$name/bin/gh" /usr/local/bin/gh
-  rm -rf /tmp/gh.tgz "/tmp/$name"
-"""
 
 # Print why to the calling span's log, for a failure that is survivable:
 # "" (nothing came of it).

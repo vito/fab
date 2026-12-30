@@ -10,7 +10,8 @@ engineVersion = "latest"
   name = "callback"
   source = "../callback"
 
-# Where repositories and pull requests live: names, links and Git access.
+# Where repositories and pull requests live: names, links, Git access and
+# agents' read-only tools.
 [[dependencies]]
   name = "forge"
   source = "../forge"
@@ -34,10 +35,3 @@ engineVersion = "latest"
 [[dependencies]]
   name = "delivery"
   source = "../delivery"
-
-# Agents' read-only GitHub tools, constructed with the factory's own
-# githubToken: the tools workspace's contributor gets no user-level
-# settings (it has no origin remote to match them by).
-[[dependencies]]
-  name = "contributor"
-  source = "github.com/vito/agents/contributor@322af2b1bd70168d4f02790e80e902518eb307fc"
