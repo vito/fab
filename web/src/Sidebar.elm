@@ -592,8 +592,8 @@ type alias Line msg =
 
 
 {-| Oldest first, whatever it is: updates, proposals, and work that no update
-tells of. What goes on comes after them, and one from before its time was kept
-before them.
+tells of. One from before its time was kept comes before them, and what goes on
+after them, even those the page's clock has yet to reach.
 -}
 timeline : Config msg -> Conversation -> Entry -> List (Html msg)
 timeline config c e =
@@ -603,11 +603,16 @@ timeline config c e =
 
         more =
             c.pending - List.length e.proposals
+
+        ( going, past ) =
+            List.partition goesOn e.work
     in
-    (List.map (proposal config c.id name) (List.sortBy .slot e.proposals)
+    ((List.map (proposal config c.id name) (List.sortBy .slot e.proposals)
         ++ List.map (told config.clock c.id name) e.updates
-        ++ List.map (work config.clock name) e.work
+        ++ List.map (work config.clock name) past
         |> List.sortBy .at
+     )
+        ++ List.map (work config.clock name) going
         |> List.concatMap .view
     )
         ++ (if more > 0 && not (List.isEmpty e.proposals) then [ others config c more ] else [])
@@ -703,12 +708,14 @@ tone what =
         ""
 
 
+goesOn : WorkLine -> Bool
+goesOn w =
+    List.member w.state [ "running", "review" ]
+
+
 work : Clock -> Name msg -> WorkLine -> Line msg
 work clock name w =
     let
-        running =
-            List.member w.state [ "running", "review" ]
-
         ends =
             case w.state of
                 "review" ->
@@ -726,11 +733,11 @@ work clock name w =
                 other ->
                     other
     in
-    { at = if running then clock.now + 1 else w.at
+    { at = w.at
     , view =
-        [ li [ class ("work " ++ tone ends), classList [ ( "is-running", running ) ] ]
+        [ li [ class ("work " ++ tone ends), classList [ ( "is-running", goesOn w ) ] ]
             [ span [ class "mark" ] []
-            , if running then Html.time [] [ text "now" ] else time clock w.at
+            , if goesOn w then Html.time [] [ text "now" ] else time clock w.at
             , name False w.workstream
             , if w.state == "deleted" then
                 span [ class "end" ] [ text ends ]

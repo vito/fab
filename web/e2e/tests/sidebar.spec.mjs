@@ -9,9 +9,9 @@ const night = 'Get the map ready', alerts = 'Send tide alerts', style = 'House s
 const morning = new Date('2025-06-04T07:40:00Z');
 
 // The seeded page, with its conversations by title.
-const open = async (chat, path = '/conversations') => {
+const open = async (chat, path = '/conversations', set = clock => clock.setFixedTime(morning)) => {
   const { page, getJSON } = chat;
-  await page.clock.setFixedTime(morning);
+  await set(page.clock);
   const { conversations } = await getJSON(api);
   const id = title => conversations.find(c => c.title.startsWith(title)).id;
   await chat.visit(path);
@@ -86,6 +86,29 @@ test.describe('the morning after', () => {
     await page.goBack();
     await line(entry, /recorderrunning/).locator('.go').click();
     await page.waitForURL('/ws/tidepool/offline/recorder');
+  });
+
+  // The page's clock ticks every ten seconds, so news can be ahead of it.
+  test('what goes on stays last, whatever the page’s clock says', async ({ chat }) => {
+    const { page } = chat;
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const { at } = await open(chat, undefined, clock => clock.install({ time: new Date('2025-06-04T07:20:00Z') }));
+    const entry = at(night), active = entry.getByTitle(/^Last active/);
+    const end = ['07:31 charts/labels done', '07:32 offline/limits to review', 'now offline/recorder running', 'now offline/trial in review'];
+    const last = async () => (await lines(entry).allInnerTexts()).slice(-4).map(s => s.trim().replace(/\s+/g, ' '));
+    await expect(lines(entry)).toHaveCount(23);
+    await page.clock.pauseAt(new Date('2025-06-04T07:30:55Z'));
+    await page.clock.runFor(50); // to draw what that ticked
+    assert.deepEqual(await last(), end);
+    for (let tick = 0; tick < 10; tick++) {
+      await page.clock.runFor(10_000);
+      assert.deepEqual(await last(), end, `after tick ${tick + 1}`);
+    }
+    // It did tick, past both.
+    await expect(active).not.toHaveText('8m');
+    await page.clock.runFor('07:30');
+    await expect(active).toHaveText('8m');
+    assert.deepEqual(await last(), end);
   });
 
   test('updates, proposals and work share one timeline', async ({ chat }) => {
