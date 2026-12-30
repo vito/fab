@@ -294,6 +294,7 @@ func TestSeedSidebar(t *testing.T) {
 	at("06-03 18:22", func() {
 		id = say("", "Why do the sync tests fail on Fridays?", "The clock moves in one of them. I’ll have it fixed.", true)
 		start("tidepool/sync/clock", "Fix the clock in the sync tests")
+		did(id, 1, "startWorkstream", "tidepool/sync/clock", "tidepool/sync/clock", "He wants it fixed.")
 	})
 	at("06-04 06:12", func() {
 		q := QuestionSpec{ID: "Q-1", Kind: "changed", Text: "Someone else pushed to the pull request. Review their change, or put it back?", Options: []string{"Review it", "Put it back"}, Recommended: "Review it"}

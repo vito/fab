@@ -136,8 +136,8 @@ func (item wakeItem) update() updateItem {
 	case item.Kind == "error":
 		same = cause(item.Text)
 	}
-	if item.Label == "" {
-		same = "" // how work ends is never a repeat
+	if item.Label == "" || item.Kind == "on" {
+		same = "" // neither how work ends nor the owner's switch is a wait
 	} else {
 		same = strings.Join([]string{item.Kind, item.WS, item.Phase, item.Ask, item.ID, same}, "\n")
 	}
@@ -237,6 +237,9 @@ var (
 	fenced     = regexp.MustCompile("(?s)```.*?(```|$)")
 	paragraphs = regexp.MustCompile(`\n[ \t]*\n`)
 	notPlain   = regexp.MustCompile(`^(#|\||!\[|>|[-*+] |\d+[.)] |<)`)
+	interrupts = regexp.MustCompile(`\n[ \t]*(#{1,6} |\||>|[-*+] |1[.)] )`) // a paragraph, without a blank line
+	listItem   = regexp.MustCompile(`^([-*+]|\d+[.)])[ \t]+(\[[ xX]\][ \t]+)?`)
+	nextItem   = regexp.MustCompile(`\n[ \t]*([-*+]|\d+[.)])[ \t]`)
 	nextStep   = regexp.MustCompile(`(?i)^(\*\*)?(next( steps?)?|recommended|recommendation)(\*\*)?\s*:(\*\*)?\s*`)
 	mdLink     = regexp.MustCompile(`\[([^\]]+)\]\([^)]*\)`)
 	mdEmphasis = regexp.MustCompile(`(^|\W)_([^_]+)_(\W|$)`)
@@ -249,23 +252,57 @@ const (
 )
 
 // gist is what a reply says first, in a sentence or two, and the next step if
-// it labels one. Nothing here is written for the chief: no plain paragraph,
-// no gist.
+// it labels one, the first of a list. Nothing here is written for the chief:
+// no plain paragraph, no gist.
 func gist(reply string) (text, next string) {
+	labelled := false
 	for _, p := range paragraphs.Split(fenced.ReplaceAllString(reply, "\n\n"), -1) {
 		p = strings.TrimSpace(p)
-		if label := nextStep.FindString(p); label != "" {
+		label := nextStep.FindString(p)
+		if label != "" {
+			labelled = true
+			p = p[len(label):]
+		}
+		if p == "" { // a label can stand over its list
+			continue
+		}
+		switch {
+		case labelled:
 			if next == "" {
-				next = sentences(plainText(p[len(label):]), maxNext)
+				next = sentences(plainText(firstStep(p)), maxNext)
 				if first, size := utf8.DecodeRuneInString(next); size > 0 {
 					next = string(unicode.ToUpper(first)) + next[size:]
 				}
 			}
-		} else if text == "" && p != "" && !notPlain.MatchString(p) {
-			text = sentences(plainText(p), maxGist)
+			labelled = false
+		case text == "" && !notPlain.MatchString(p):
+			text = sentences(plainText(lead(p)), maxGist)
 		}
 	}
 	return text, next
+}
+
+// lead is a paragraph up to a list or the like right under it.
+func lead(p string) string {
+	if at := interrupts.FindStringIndex(p); at != nil {
+		return p[:at[0]]
+	}
+	return p
+}
+
+// firstStep is what follows a label: a sentence, or the first item of a list.
+func firstStep(p string) string {
+	if marker := listItem.FindString(p); marker != "" {
+		p = p[len(marker):]
+		if at := nextItem.FindStringIndex(p); at != nil {
+			p = p[:at[0]]
+		}
+		return p
+	}
+	if notPlain.MatchString(p) {
+		return ""
+	}
+	return lead(p)
 }
 
 func plainText(md string) string {
@@ -417,7 +454,8 @@ type threadRecord struct {
 	updates        []turnUpdate // since the owner's turn, dismissed or not
 	actions        []threadAction
 	watches        []string
-	started        []sidebarStart
+	acted          []string       // the workstreams it ever started or decided something for
+	started        []sidebarStart // from its proposals, since the owner's turn
 	proposals      []sidebarProposal
 	questions      []sidebarQuestion // the chief's own
 	failure        string
@@ -495,6 +533,14 @@ func (s *Store) sidebars(ctx context.Context, list []threadSummary) (map[string]
 			t.actions = append(t.actions, a)
 			return err
 		}},
+		{`SELECT DISTINCT conversation,ws,verb FROM conversation_actions WHERE ws!=''`, func(rows *sql.Rows) error {
+			var id, ws, verb string
+			err := rows.Scan(&id, &ws, &verb)
+			if t := of(id); !slices.Contains(asides, verb) {
+				t.acted = append(t.acted, paths.current(ws))
+			}
+			return err
+		}},
 		{`SELECT conversation,ws FROM conversation_watches WHERE ended='' ORDER BY id`, func(rows *sql.Rows) error {
 			var id, ws string
 			err := rows.Scan(&id, &ws)
@@ -516,16 +562,20 @@ func (s *Store) sidebars(ctx context.Context, list []threadSummary) (map[string]
 			return err
 		}},
 		// Accepting alone starts nothing. This is work there is now.
-		{`SELECT p.conversation,w.id,w.created_at FROM conversation_proposals p LEFT JOIN former_paths f ON f.old=p.target
+		{`SELECT p.conversation,w.id,w.created_at,o.started_at!='' AND w.created_at>o.started_at FROM conversation_proposals p LEFT JOIN former_paths f ON f.old=p.target
 			JOIN workstreams w ON w.id=coalesce(f.id,p.target)
 			JOIN (SELECT id,max(turn),started_at FROM conversation_turns WHERE event='' GROUP BY id) o ON o.id=p.conversation
-			WHERE NOT p.pending AND o.started_at!='' AND w.created_at>o.started_at
+			WHERE NOT p.pending AND w.created_at>(SELECT min(nullif(started_at,'')) FROM conversation_turns WHERE id=p.conversation)
 				AND p.record->>'$.state'='accepted' AND p.record->>'$.operation' IS NULL`, func(rows *sql.Rows) error {
 			var id string
 			var x sidebarStart
-			err := rows.Scan(&id, &x.ws, &x.created)
+			var recent bool
+			err := rows.Scan(&id, &x.ws, &x.created, &recent)
 			t := of(id)
-			t.started = append(t.started, x)
+			t.acted = append(t.acted, x.ws)
+			if recent {
+				t.started = append(t.started, x)
+			}
 			return err
 		}},
 		{`SELECT DISTINCT a.conversation,n.text,n.created_at FROM conversation_actions a LEFT JOIN former_paths f ON f.old=a.target
@@ -568,7 +618,7 @@ func (s *Store) sidebars(ctx context.Context, list []threadSummary) (map[string]
 
 	named := map[string]bool{}
 	for _, t := range all {
-		for _, ws := range slices.Concat(t.watches, t.affected(paths, true)) {
+		for _, ws := range slices.Concat(t.watches, t.acted, t.affected(paths)) {
 			named[ws] = true
 		}
 	}
@@ -608,22 +658,18 @@ func (t *threadRecord) newStarts() []sidebarStart {
 // Telling a workstream something, or looking at it again, doesn't affect it.
 var asides = []string{"notify", "withdrawNotification", "tick", "writeNote", "answerPrompt"}
 
-// affected are the workstreams to list, each once, or with all those he has
-// dismissed too.
-func (t *threadRecord) affected(paths formerPaths, all bool) []string {
-	fresh, starts := t.fresh(), t.newStarts()
-	if all {
-		fresh, starts = t.updates, t.started
-	}
+// affected are the workstreams to list, each once.
+func (t *threadRecord) affected(paths formerPaths) []string {
 	var out []string
 	add := func(ws string) {
 		if ws != "" && !slices.Contains(out, ws) {
 			out = append(out, ws)
 		}
 	}
-	for _, x := range starts {
+	for _, x := range t.newStarts() {
 		add(x.ws)
 	}
+	fresh := t.fresh()
 	if len(fresh) == 0 {
 		return out
 	}
@@ -633,29 +679,29 @@ func (t *threadRecord) affected(paths formerPaths, all bool) []string {
 		}
 	}
 	for _, a := range t.actions {
-		if !slices.Contains(asides, a.verb) && (all || a.turn >= fresh[0].Turn || !t.dismissed()) {
+		if !slices.Contains(asides, a.verb) && (a.turn >= fresh[0].Turn || !t.dismissed()) {
 			add(a.ws)
 		}
 	}
 	return out
 }
 
-// repeats is whether u only told the chief again of waits it knew, and it
-// did nothing about them.
+// repeats is whether u only told the chief again of waits it had dealt with,
+// and it did nothing about them. A turn that stopped halfway dealt with none.
 func (t *threadRecord) repeats(u turnUpdate) bool {
 	if u.Joined || u.State != "idle" || len(u.Items) == 0 || slices.ContainsFunc(t.actions, func(a threadAction) bool { return a.turn == u.Turn }) {
 		return false
 	}
 	return !slices.ContainsFunc(u.Items, func(item updateItem) bool {
 		return item.Same == "" || !slices.ContainsFunc(t.updates, func(b turnUpdate) bool {
-			return b.Turn < u.Turn && slices.ContainsFunc(b.Items, func(x updateItem) bool { return x.Same == item.Same })
+			return b.Turn < u.Turn && b.State == "idle" && slices.ContainsFunc(b.Items, func(x updateItem) bool { return x.Same == item.Same })
 		})
 	})
 }
 
 func (t *threadRecord) sidebar(paths formerPaths, work map[string]workNow) *sidebar {
 	out := &sidebar{Work: []sidebarWork{}, Proposals: newest(t.proposals)}
-	for _, ws := range t.affected(paths, false) {
+	for _, ws := range t.affected(paths) {
 		out.Work = append(out.Work, sidebarWork{ws, cmp.Or(work[ws].state, "deleted"), work[ws].at})
 	}
 	fresh := t.fresh()
@@ -671,7 +717,7 @@ func (t *threadRecord) sidebar(paths formerPaths, work map[string]workNow) *side
 		out.Through = &through
 	}
 	out.Updates = t.summary(fresh)
-	out.Need = t.need(t.affected(paths, true), work)
+	out.Need = t.need(work)
 	return out
 }
 
@@ -681,32 +727,36 @@ func (t *threadRecord) summary(fresh []turnUpdate) *sidebarUpdates {
 	}
 	last := fresh[len(fresh)-1]
 	out := &sidebarUpdates{Count: len(fresh), First: fresh[0].Turn, Actions: map[string]int{}, Recent: []sidebarRecent{}}
-	out.Latest.State, out.Latest.More = last.State, max(0, len(last.Items)-1)
-	if len(last.Items) > 0 {
-		out.Latest.updateItem = last.Items[0]
-		out.Latest.Same = "" // for telling repeats, here
-	}
 	out.Since.Why, out.Since.At = "wrote", t.owner.at
 	if t.dismissed() {
 		out.Since.Why, out.Since.At = "dismissed", t.cleared.at
 	}
-	// The latest reply that says something new, else the latest at all.
+	// The latest reply about something new, else the first at all. One that
+	// can't be summed up still outdates those before it: then the list says
+	// what the turn was about.
 	from := -1
+	wordless := func(u turnUpdate) bool { return u.Text == "" && u.Next == "" }
 	for i, u := range fresh {
-		if u.Text == "" && u.Next == "" {
-			continue
-		}
-		if again := t.repeats(u); !again || from < 0 {
+		if u.State == "idle" && (from < 0 || !t.repeats(u) || wordless(fresh[from]) && !wordless(u)) {
 			from = i
 		}
 	}
+	about := last
 	if from >= 0 {
 		out.Text, out.Next = fresh[from].Text, fresh[from].Next
+		if wordless(fresh[from]) {
+			about = fresh[from]
+		}
 		for _, u := range fresh[from+1:] {
 			if t.repeats(u) {
 				out.Again++
 			}
 		}
+	}
+	out.Latest.State, out.Latest.More = about.State, max(0, len(about.Items)-1)
+	if len(about.Items) > 0 {
+		out.Latest.updateItem = about.Items[0]
+		out.Latest.Same = "" // for telling repeats, here
 	}
 	for _, a := range t.actions {
 		if a.own && a.turn >= fresh[0].Turn && a.turn <= last.Turn {
@@ -719,8 +769,10 @@ func (t *threadRecord) summary(fresh []turnUpdate) *sidebarUpdates {
 	return out
 }
 
-// need is what only the owner can settle now, whatever he has dismissed.
-func (t *threadRecord) need(affected []string, work map[string]workNow) *sidebarNeed {
+// need is what only the owner can settle now. It comes from the work this
+// conversation watches or has acted on, not from its updates: neither
+// dismissing them nor writing here answers anything.
+func (t *threadRecord) need(work map[string]workNow) *sidebarNeed {
 	switch t.State {
 	case "failed":
 		text := "The chief’s last turn failed."
@@ -750,10 +802,7 @@ func (t *threadRecord) need(affected []string, work map[string]workNow) *sidebar
 			}
 		}
 	}
-	for _, ws := range t.watches {
-		look(ws)
-	}
-	for _, ws := range affected {
+	for _, ws := range slices.Concat(t.watches, t.acted) {
 		look(ws)
 	}
 	asked = slices.CompactFunc(slices.SortedFunc(slices.Values(asked), func(a, b sidebarQuestion) int {
@@ -815,9 +864,10 @@ func (s *Store) workNow(ctx context.Context, named map[string]bool) (map[string]
 		ORDER BY 4`, in); err != nil {
 		return nil, err
 	}
-	return out, each(ctx, s.db, func(rows *sql.Rows) error {
-		var ws, phase, prs, moved, merge string
-		if err := rows.Scan(&ws, &phase, &prs, &moved, &merge); err != nil {
+	var erring []string
+	if err := each(ctx, s.db, func(rows *sql.Rows) error {
+		var ws, phase, prs, moved, merge, failure string
+		if err := rows.Scan(&ws, &phase, &prs, &moved, &merge, &failure); err != nil {
 			return err
 		}
 		w := out[ws]
@@ -846,10 +896,28 @@ func (s *Store) workNow(ctx context.Context, named map[string]bool) (map[string]
 		default:
 			w.state = "running"
 		}
+		if failure != "" && slices.Contains([]string{"running", "review"}, w.state) {
+			erring = append(erring, ws)
+		}
 		out[ws] = w
 		return nil
 	}, `SELECT id,phase,iif(phase='done',coalesce(state->'$.prs','[]'),'[]'),
 			coalesce((SELECT at FROM feed WHERE ws=w.id AND type='transition' ORDER BY seq DESC LIMIT 1),created_at),
-			iif(merge_since=0,'',coalesce((SELECT at FROM steps WHERE event_seq=merge_since),updated_at))
-		FROM workstreams w WHERE id IN (SELECT value FROM json_each(?))`, in)
+			iif(merge_since=0,'',coalesce((SELECT at FROM steps WHERE event_seq=merge_since),updated_at)),coalesce(error,'')
+		FROM workstreams w WHERE id IN (SELECT value FROM json_each(?))`, in); err != nil {
+		return nil, err
+	}
+	// Not one fab may still get past, as for waking a chief.
+	for _, ws := range erring {
+		items, err := s.stops(ctx, s.db, ws)
+		if err != nil {
+			return nil, err
+		}
+		if i := slices.IndexFunc(items, func(item wakeItem) bool { return item.Kind == "error" }); i >= 0 {
+			w := out[ws]
+			w.state, w.at = "failed", items[i].At
+			out[ws] = w
+		}
+	}
+	return out, nil
 }

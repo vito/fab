@@ -1,6 +1,7 @@
 package fab
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -379,6 +380,132 @@ func TestSidebarRepeatedWait(t *testing.T) {
 	}
 }
 
+// A reply that can't be summed up still outdates the one before it, a retry
+// is no repeat of the turn that failed, and neither is switching Keep going.
+func TestSidebarLatestReply(t *testing.T) {
+	reply := map[int]string{}
+	f := newWatchFixture(t, func(p *playedTurn) string {
+		if p.n == 1 {
+			p.watch("a/x", "see it through")
+		}
+		return cmp.Or(reply[p.n], "ok")
+	})
+	f.start("a/x")
+	id := f.say("", "see a/x through")
+	f.ended(id, 1)
+	says := func(n int, text, about string, again int) {
+		t.Helper()
+		f.ended(id, n)
+		if u := f.row(id).Sidebar.Updates; u.Text != text || u.Latest.Label != about || u.Again != again {
+			t.Fatalf("turn %d: %+v", n, u)
+		}
+	}
+	reply[2] = "Review passed. It is waiting for your merge."
+	f.do("a/x", mergeWait(1, "gate", "deliver"))
+	says(2, reply[2], "was waiting for your merge", 0)
+	reply[3] = "## Still\n\n- waiting"
+	f.do("a/x", played{To: []string{"build"}})
+	f.do("a/x", mergeWait(1, "gate", "deliver"))
+	says(3, reply[2], "was waiting for your merge", 1)
+
+	// Another pull request: the turn fails, and its retry concludes.
+	reply[4], reply[5] = "FAIL", "Review found a risk."
+	f.do("a/x", played{To: []string{"build"}})
+	wait := mergeWait(2, "gate", "deliver")
+	wait.Set["prs"] = []any{pull(2, "OPEN", false, "owned")}
+	f.do("a/x", wait)
+	says(4, reply[2], "was waiting for your merge", 1)
+	call(t, f.srv, "POST", chats+"/"+id+"/retry", map[string]any{"failedAt": f.detail(id).Conversation.UpdatedAt}, 202, nil)
+	says(5, reply[5], "was waiting for your merge", 0)
+
+	reply[6] = "## Merged\n\n- the export"
+	f.do("a/x", played{To: []string{"done"}, Reason: "merged", Set: map[string]any{"prs": []any{pull(1, "MERGED", false, "owned")}}})
+	says(6, "", "", 0)
+	if u := f.row(id).Sidebar.Updates; u.Latest.WS != "a/x" || u.Latest.Phase != "done" {
+		t.Fatalf("%+v", u)
+	}
+
+	reply[7], reply[8] = "I take on a/x.", "And now a/y."
+	f.keepGoing(id, true)
+	says(7, reply[7], "Keep going enabled", 0)
+	f.keepGoing(id, false)
+	f.keepGoing(id, true)
+	says(8, reply[8], "Keep going enabled", 0)
+}
+
+// A step fab can't get past isn't work under way; one it may still is.
+func TestSidebarStuckWork(t *testing.T) {
+	f := newWatchFixture(t, func(p *playedTurn) string {
+		if p.n == 1 {
+			p.watch("a/x", "see it through")
+		}
+		return "ok"
+	})
+	f.start("a/x")
+	id := f.say("", "see a/x through")
+	f.ended(id, 1)
+	f.wake(id, "a/x", "watch/2")
+	f.ended(id, 2)
+	is := func(what, want string) {
+		t.Helper()
+		if w := f.row(id).Sidebar.Work; len(w) != 1 || w[0].State != want || w[0].At == "" {
+			t.Fatalf("%s: %+v, want %s", what, w, want)
+		}
+	}
+	f.refuse("a/x", "a hiccup")
+	is("refused once", "running")
+	f.refuse("a/x", "a hiccup")
+	is("refused again", "failed")
+	f.ended(id, 3)
+	f.play("a/x", played{})
+	f.cleared("a/x")
+	is("a step that worked", "running")
+}
+
+// Whose work it is decides what needs him, not whether there is news of it:
+// started here, by the chief or from a proposal, or steered from here.
+func TestSidebarNeedsUnwatched(t *testing.T) {
+	f := newWatchFixture(t, func(p *playedTurn) string {
+		if p.n == 1 {
+			p.post("/v1/workstreams", map[string]any{"path": "a/x", "title": "X", "repo": "sample/atlas", "brief": "b"}, "")
+		}
+		return "ok"
+	})
+	id := f.say("", "start a/x")
+	f.ended(id, 1)
+	f.settled("a/x")
+	f.start("a/other")
+	other := f.say("", "hello")
+	f.ended(other, 1)
+	need := func(what string, want string) {
+		t.Helper()
+		got := ""
+		if n := f.row(id).Sidebar.Need; n != nil {
+			got = n.Text
+		}
+		if got != want {
+			t.Fatalf("%s: need %q, want %q", what, got, want)
+		}
+		if n := f.row(other).Sidebar.Need; n != nil {
+			t.Fatalf("%s: another conversation needs him too: %+v", what, n)
+		}
+	}
+	f.question("a/other", QuestionSpec{ID: "Q-1", Kind: "failed", Text: "Not from here?", Options: []string{"Retry"}})
+	need("nothing asked here", "")
+	q := f.question("a/x", QuestionSpec{ID: "Q-1", Kind: "failed", Text: "Retry the push?", Options: []string{"Retry", "Abandon"}})
+	need("without updates", "Retry the push?")
+	f.wake(id, "a/other", "watch/2")
+	f.ended(id, 2)
+	need("with others", "Retry the push?")
+	f.dismiss(id, "k", f.row(id).Sidebar.Through)
+	need("dismissed", "Retry the push?")
+	f.say(id, "Thanks")
+	f.ended(id, 3)
+	need("the owner wrote", "Retry the push?")
+	f.answer(q, "Retry")
+	need("answered", "")
+}
+
 // A need is the owner's while it is live, whatever he has dismissed. Under
 // Keep going a workstream's question is the chief's to try first.
 func TestSidebarNeeds(t *testing.T) {
@@ -546,6 +673,10 @@ func TestSidebarProposals(t *testing.T) {
 	if s := f.row(id).Sidebar; len(s.Proposals) != 1 || len(s.Work) != 0 || s.Through != nil {
 		t.Fatalf("dismissing took a proposal, or left the start: %+v", s)
 	}
+	f.question("ideas/n4-01", QuestionSpec{ID: "Q-1", Kind: "failed", Text: "Retry the push?", Options: []string{"Retry"}})
+	if n := f.row(id).Sidebar.Need; n == nil || n.Text != "Retry the push?" {
+		t.Errorf("what it started needs him: %+v", n)
+	}
 
 	// One from before versions were kept has no time, and none is made up.
 	if _, err := f.r.Store.db.ExecContext(ctx, `DELETE FROM proposal_versions WHERE proposal=(SELECT max(seq) FROM conversation_proposals WHERE conversation=?)`, many[12]); err != nil {
@@ -600,6 +731,12 @@ func TestGist(t *testing.T) {
 		{"**Recommendation**: merge it", "", "Merge it"},
 		{"| a | b |\n|---|---|\n\n> quoted\n\n1. one", "", ""},
 		{"", "", ""},
+		{"Two things happened.\n- Tiles merged\n- Storage merged", "Two things happened.", ""},
+		{"Wrapped, since\n2025. Then more.", "Wrapped, since 2025. Then more.", ""},
+		{"Done.\n\n**Next steps:**\n- merge the battery\n  change\n- Try the trial build", "Done.", "Merge the battery change"},
+		{"Done.\n\nNext steps:\n\n1. [ ] merge it\n2. rest\n\nMore.", "Done.", "Merge it"},
+		{"**Next:** merge it.\n- a detail", "", "Merge it."},
+		{"Next:\n\n| a |\n\nAfter it.", "After it.", ""},
 	} {
 		if text, next := gist(c.reply); text != c.text || next != c.next {
 			t.Errorf("%q: %q, %q", c.reply, text, next)
