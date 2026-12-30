@@ -171,7 +171,7 @@ How a phase reacts to an event:
   - The catch: user-level settings match workspaces by git origin, and the
     synthetic workspace has none. So tools that need personal settings get
     them from the factory instead. The GitHub tools are contributor's
-    **read-only** role, built with the factory's `githubToken`.
+    **read-only** role, built by `forge/` with the factory's `githubToken`.
 - **Also:** notes (scoped to the workstream's path, labelled with the
   branch) and `delivery/` (`openPullRequest`, `push`,
   `updatePullRequest`, `closePullRequest`, `answerFinding`, `submit`, `finishWithResults`).

@@ -55,7 +55,7 @@ in the README. Explain shortcuts in context.
   which uses a recorded model, no real one.
 - **Settings and secrets.** `githubToken` comes from user config, and user
   config matches a workspace by its git origin. Synthetic workspaces have none.
-  Pass the factory's own token on explicitly (`contributor(githubToken:
+  Pass the factory's own token on explicitly (`Dagger.forge(githubToken:
   token)`). The check must configure the token the way the owner does (a
   `cmd://` setting), not as a literal.
 - **Host.service ports.** Use `callback.request` for calls back to fab. It
@@ -81,7 +81,7 @@ in the README. Explain shortcuts in context.
 - **Builder** (`spawnBuilder`): bound to `git(repo).ref(head).asWorkspace`.
   - Expertise from the tools workspace: `dag://editor/agent`,
     `dag://committer/readonly` (scoped `push` comes from delivery).
-  - Read-only GitHub, from `builderGithub`.
+  - Read-only tools for the repository's forge, from `forge.agentTools`.
   - `notes(fab:, scope: <ws path>, labels: ["branch:…"])` (note ids
     relative to the workstream's path) and `delivery(workstream:, fab:)`
     tools.
@@ -160,5 +160,6 @@ dagger check playwright/projects/tests/test --playwright-test-file=tests/deliver
 
 Add a canned case for every new rule, a fake-`gh` case (`Factory.deliverWith`)
 for every new gh behaviour, and a real-path case whenever agent composition
-changes. A case is a name in a suite's list and an arm in its run function
-(`fab-dev/suites.dang`).
+changes. A change to `forge/`'s interface needs the `forges` api case, which
+runs `forge/` and `delivery/` with a second forge. A case is a name in a
+suite's list and an arm in its run function (`fab-dev/suites.dang`).
