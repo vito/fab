@@ -7,7 +7,7 @@ import { api, mockThreads, test } from '../chat.mjs';
 test('proposals show where the chief made them, once', async ({ chat }) => {
   const { page, visit, reload, history, rows, openDraft } = chat;
   await visit('/conversations');
-  await page.locator('.chat-link').getByText('Why did the invoice retries spike?').click();
+  await page.locator('.r-title').getByText('Why did the invoice retries spike?').click();
   await expect(rows).toHaveCount(3);
   const lines = history.locator('.chat-ref');
   assert.deepEqual(await lines.evaluateAll(nodes => nodes.map(n => n.dataset.ref)),
@@ -22,7 +22,7 @@ test('proposals show where the chief made them, once', async ({ chat }) => {
 test('36 turns group by outcome, mention and inspection', async ({ chat }) => {
   const { page, visit, shot, history, related, toggleRelated } = chat;
   await visit('/conversations');
-  await page.locator('.chat-link').getByText('How long should we keep archived requests?').click();
+  await page.locator('.r-title').getByText('How long should we keep archived requests?').click();
   const longThread = history.locator('.chat-source');
   await longThread.nth(35).waitFor();
   const lastOwner = longThread.last();

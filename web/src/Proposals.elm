@@ -22,6 +22,7 @@ module Proposals exposing
     , held
     , init
     , invalidate
+    , openSlot
     , isDone
     , outcomeOf
     , park

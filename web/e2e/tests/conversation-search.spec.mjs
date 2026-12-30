@@ -25,11 +25,15 @@ test('search opens matches in dialogue, tools and reasoning', async ({ chat }) =
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.waitForSelector('html[data-variant="dark"]');
   await shot('search-result');
+  // On a phone the results and the conversation take turns.
+  const results = button('Back to results');
   await page.setViewportSize({ width: 375, height: 812 });
+  await results.click();
   await hits.getByText('Reasoning').click();
   await focused('.reasoning[open] #chat-match');
+  await expect(hits.first()).toBeHidden();
   await shot('search-mobile');
-  await button('Back to results').click();
+  await results.click();
   await focused('#chat-result');
   await expect(include).toBeChecked();
   await expect(search).toHaveValue('totals');
@@ -37,20 +41,23 @@ test('search opens matches in dialogue, tools and reasoning', async ({ chat }) =
   await hits.getByText('Tool call · Arguments').click();
   await focused('.chat-detail[open] #chat-match');
   await expect(match).toHaveText('workstream');
+  await results.click();
   await search.fill('events');
   await hits.getByText('Tool call', { exact: true }).click();
   await focused('.chat-detail[open] summary #chat-match');
+  await results.click();
   await include.uncheck();
   await search.fill('the export going');
   await hits.getByText('Title').click();
   await focused('h1 #chat-match');
+  await results.click();
   await hits.getByText('You').click();
   await focused('.mine #chat-match');
-  await search.clear();
   await page.emulateMedia({ colorScheme: 'light' });
   await page.setViewportSize({ width: 1280, height: 840 });
+  await search.clear();
   await page.getByRole('link', { name: 'New', exact: true }).click();
-  await page.waitForURL('/conversations');
+  await page.waitForURL('/conversations?new=1');
   await page.locator('.chat-new textarea').waitFor();
   assert.deepEqual(posts, []);
 });
@@ -72,6 +79,7 @@ test('a late response cannot replace a newer search', async ({ chat }) => {
     return route.fulfill({ json: { hits: [hit], more: false } });
   });
   await visit('/conversations');
+  await search.fill('?');
   await include.check();
   const oldRequest = page.waitForRequest('**/search?q=old&*');
   await search.fill('old');
@@ -97,11 +105,10 @@ test('a late response cannot replace a newer search', async ({ chat }) => {
 });
 
 test('a hit follows its queued message past a new step', async ({ chat }) => {
-  const { page, visit, focused, history, search, include, hits } = chat;
+  const { page, visit, focused, history, search, hits } = chat;
   const mock = await mockThreads(page);
   const { msg, thread, threads } = mock;
   await visit('/conversations');
-  await include.check();
   // The result was captured with two receipts immediately after the input.
   // By the time it opens a step has landed ahead of both identical sends.
   const moved = thread('moved', 'Check timings', 'idle', 1);

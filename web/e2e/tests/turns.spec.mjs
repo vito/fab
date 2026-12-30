@@ -159,7 +159,7 @@ test('Interrupt, Send and Resume take turns as the one primary action', async ({
 });
 
 test('a refused, lost or failed turn keeps the draft', async ({ chat }) => {
-  const { page, visit, reload, button, link, history, box, send } = chat;
+  const { page, visit, reload, button, link, entry, history, box, send } = chat;
   const mock = await mockThreads(page);
   const { msg, a, writes } = mock;
   const primary = primaryAction(chat);
@@ -179,14 +179,15 @@ test('a refused, lost or failed turn keeps the draft', async ({ chat }) => {
   await link('b_2').click();
   await history.getByText(/slow test/).waitFor();
   mock.hold.resolve();
-  await link('a-1').getByText('running', { exact: true }).waitFor();
+  const working = entry('a-1').getByLabel('Working now');
+  await working.waitFor();
   await expect(box).toHaveValue('Only integration tests');
   assert(!(await history.innerText()).includes('totals'));
   assert.deepEqual(writes.at(-1), { id: 'a-1', action: 'messages', body: { text: 'Include totals' } });
   a.conversation.state = 'interrupted';
   a.messages.push({ ...msg('USER', 'What about the fees?'), sendState: 'uncertain', ref: '#4' });
   a.error = 'Connection closed';
-  await link('a-1').getByText('interrupted').waitFor(); // polling, no SSE
+  await working.waitFor({ state: 'detached' }); // polling, no SSE
   await link('a-1').click();
   await page.getByText(/Turn interrupted/).waitFor();
   await history.getByText('Include totals', { exact: true }).waitFor();
@@ -237,7 +238,7 @@ test('a refused, lost or failed turn keeps the draft', async ({ chat }) => {
 test('a saved conversation shows its blocks, and goes on after a reload', async ({ chat, clock }) => {
   const { page, messagesSent, visit, reload, shot, history, box, send } = chat;
   await visit('/conversations');
-  await page.locator('.chat-link').getByText(saved).click();
+  await page.locator('.r-title').getByText(saved).click();
   await history.getByText(saved).waitFor();
   const savedID = new URL(page.url()).pathname.split('/').pop();
   const checkSaved = async () => {
@@ -281,7 +282,7 @@ test('renaming keeps the draft, and what was typed when it fails', async ({ chat
   const renamed = 'Today’s priorities';
   const checkTitle = async (name, title) => {
     await page.locator('.chat-heading').getByRole('heading', { name: title, exact: true }).waitFor({ timeout: 2000 });
-    await link(name).getByText(title, { exact: true }).waitFor({ timeout: 2000 });
+    await expect(link(name)).toHaveText(title, { timeout: 2000 });
     assert.equal(new URL(page.url()).pathname, `/conversations/${name}`);
   };
   await rename.click();
@@ -318,7 +319,7 @@ test('renaming keeps the draft, and what was typed when it fails', async ({ chat
   await button('Save').click();
   await page.getByRole('alert').filter({ hasText: 'Try again' }).waitFor();
   await expect(titleInput).toHaveValue('Export status');
-  await expect(link(id).locator('.chat-subject')).toHaveText(renamed);
+  await expect(link(id)).toHaveText(renamed);
   await search.fill('export status');
   await page.getByText('No matches.', { exact: true }).waitFor();
   await button('Save').click();
@@ -329,24 +330,25 @@ test('renaming keeps the draft, and what was typed when it fails', async ({ chat
 });
 
 test('pin and archive, with a draft open', async ({ chat }) => {
-  const { page, visit, reload, button, link, history, box, search, hits, idOf } = chat;
+  const { page, visit, reload, link, entry, organize, archive, history, box, search, hits, idOf } = chat;
   const savedID = await idOf(saved);
   await visit(`/conversations/${savedID}`);
   await history.getByText(saved).waitFor();
   await link(savedID).waitFor();
   // The older thread is open. Keep the draft and the URL even when its
   // own row disappears; restore it through search from another thread.
-  const sidebarOrder = () => page.locator('.chat-list a.chat-link').evaluateAll(links => links.map(a => a.pathname));
+  const sidebarOrder = () => page.locator('.chat-list .r-title').evaluateAll(links => links.map(a => a.pathname));
   const unpinnedOrder = await sidebarOrder();
   const older = `/conversations/${savedID}`;
   const newer = unpinnedOrder[0];
   assert(newer !== older);
   const pinnedOrder = [older, ...unpinnedOrder.filter(p => p !== older)];
   await box.fill('Not ready to send');
-  await button('Pin: ' + saved).click();
-  await button('Unpin: ' + saved).waitFor();
-  assert.deepEqual(await sidebarOrder(), pinnedOrder);
-  await button('Archive: ' + saved).click();
+  await organize(savedID, 'Pin');
+  await expect.poll(sidebarOrder).toEqual(pinnedOrder);
+  // The menu has what applies now, and gives the focus back.
+  await expect(entry(savedID).locator('.r-more')).toBeFocused();
+  await organize(savedID, 'Archive');
   await link(savedID).waitFor({ state: 'detached' });
   await page.locator('.chat-heading').getByText('Archived').waitFor();
   assert.equal(new URL(page.url()).pathname, older);
@@ -355,26 +357,29 @@ test('pin and archive, with a draft open', async ({ chat }) => {
   await page.locator('.chat-heading').getByText('Archived').waitFor();
   await expect(box).toHaveValue('Not ready to send');
   await box.clear();
-  await page.locator(`.chat-list a[href="${newer}"]`).waitFor();
+  await page.locator(`.r-title[href="${newer}"]`).waitFor();
   await expect(link(savedID)).toHaveCount(0);
-  await button('Archived').click();
-  await button('Restore: ' + saved).waitFor();
-  assert.deepEqual(await sidebarOrder(), [older]);
-  await button('Inbox').click();
-  await page.locator(`.chat-list a[href="${newer}"]`).click();
+  await expect(archive).toHaveText('Archived1');
+  await archive.click();
+  await expect.poll(sidebarOrder).toEqual([older]);
+  await expect(archive).toHaveText('Back to conversations');
+  // A second click this soon would count as a double click.
+  await archive.press('Enter');
+  await page.locator(`.r-title[href="${newer}"]`).click();
   await page.waitForURL(newer);
   await search.fill('the export going');
   await hits.getByText(/Archived/).first().waitFor();
   // Both the title and the first message match.
-  await button('Restore: ' + saved).first().click();
-  await button('Archive: ' + saved).first().waitFor();
+  const found = page.locator('.r-hit').first();
+  await found.hover();
+  await found.locator('.r-more').click();
+  await page.getByRole('menuitem', { name: 'Restore', exact: true }).click();
   await expect(hits.getByText(/Archived/)).toHaveCount(0);
   assert.equal(new URL(page.url()).pathname, newer);
   await search.clear();
   assert.deepEqual(await sidebarOrder(), pinnedOrder);
-  await button('Unpin: ' + saved).click();
-  await button('Pin: ' + saved).waitFor();
-  assert.deepEqual(await sidebarOrder(), unpinnedOrder);
+  await organize(savedID, 'Unpin');
+  await expect.poll(sidebarOrder).toEqual(unpinnedOrder);
 });
 
 // Beside Keep going, the composer has one button, and it is name's.

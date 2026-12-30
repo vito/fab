@@ -5,10 +5,11 @@ import { api, expect, height, inFooter, saved, startDraft, test } from '../chat.
 test('a draft changed elsewhere is read as it is now', async ({ chat }) => {
   const { page, visit, reload, button, shot, history, box, checkGrowth, panel, openDraft, noteText, pendingCount, getJSON } = chat;
   await visit('/conversations');
-  const exportsLink = page.locator('.chat-link').filter({ hasText: 'before imports?' });
-  const backupLink = page.locator('.chat-link').filter({ hasText: 'weekly snapshots?' });
-  await exportsLink.getByText('2 pending').click();
-  await backupLink.getByText('1 pending').waitFor();
+  const exportsLink = page.locator('.r').filter({ hasText: 'before imports?' });
+  const backupLink = page.locator('.r').filter({ hasText: 'weekly snapshots?' });
+  await expect(exportsLink.locator('.prop-open')).toHaveCount(2);
+  await expect(backupLink.locator('.prop-open')).toHaveCount(1);
+  await exportsLink.locator('.r-title').click();
   await pendingCount(2);
   const taskCard = await openDraft('atlas/export');
   await button('Revision of r1: compare').click();
@@ -51,14 +52,14 @@ test('a draft changed elsewhere is read as it is now', async ({ chat }) => {
   await noteText.fill('Export orders\n\nInclude public orders only.\nKeep the totals.');
   await button('Save draft').click();
   await taskCard.locator('.markdown').getByText(/Keep the totals/).waitFor();
-  await backupLink.click();
+  await backupLink.locator('.r-title').click();
   await history.getByText(/weekly snapshots\?/).waitFor();
   await reload();
   await pendingCount(1);
   await button('Dismiss').click();
   await panel.locator('.proposal-receipt').getByText('Dismissed /').waitFor();
-  await backupLink.locator('.proposal-count').waitFor({ state: 'detached' });
-  await exportsLink.getByText('2 pending').click();
+  await expect(backupLink.locator('.prop-open')).toHaveCount(0);
+  await exportsLink.locator('.r-title').click();
   await pendingCount(2);
   await openDraft('atlas/export');
   await taskCard.locator('.markdown').getByText(/Keep the totals/).waitFor();
@@ -66,10 +67,9 @@ test('a draft changed elsewhere is read as it is now', async ({ chat }) => {
 });
 
 test('review goes on while the chief replies', async ({ chat, clock }) => {
-  const { page, visit, button, link, history, box, send, panel, mention, openDraft, pendingCount, getJSON } = chat;
+  const { page, visit, button, link, entry, history, box, send, panel, mention, openDraft, pendingCount, getJSON } = chat;
   await visit('/conversations');
-  const exportsLink = page.locator('.chat-link').filter({ hasText: 'before imports?' });
-  await exportsLink.getByText('2 pending').click();
+  await page.locator('.r-title').filter({ hasText: 'before imports?' }).click();
   await pendingCount(2);
   const exportsID = new URL(page.url()).pathname.split('/').pop();
   const exportNote = () => getJSON('/v1/notes/atlas%2Fexport');
@@ -107,12 +107,12 @@ test('review goes on while the chief replies', async ({ chat, clock }) => {
   const titleInput = page.getByRole('textbox', { name: 'Conversation title' });
   await titleInput.fill('Exports and returns');
   await titleInput.press('Enter');
-  await link(exportsID).getByText('Exports and returns', { exact: true }).waitFor();
+  await expect(link(exportsID)).toHaveText('Exports and returns');
   await expect(button('Interrupt')).toBeEnabled();
   await expect(history.getByText('Checking returns…')).toBeVisible();
   assert(await page.evaluate(() => window.reply === window.beforeReview));
   await button('Accept').click();
-  await link(exportsID).getByText('1 pending').waitFor();
+  await expect(entry(exportsID).locator('.prop-open')).toHaveCount(1);
   await panel.locator('.proposal-receipt').getByText('Accepted as r2').waitFor();
   await expect(mention('atlas/export')).toContainText('Accepted');
   await stream(90);
@@ -132,8 +132,8 @@ test('Discussions find what accepted a note, and what read it', async ({ chat })
   const { page, visit, reload, button, shot, focused, panel, search, hits, toggleRelated, openDraft, idOf } = chat;
   const savedID = await idOf(saved);
   await visit('/conversations');
-  const exportsLink = page.locator('.chat-link').filter({ hasText: 'before imports?' });
-  await exportsLink.getByText('2 pending').click();
+  await page.locator('.r-title').filter({ hasText: 'before imports?' }).click();
+  await page.waitForURL(/conversations\/./);
   const exportsID = new URL(page.url()).pathname.split('/').pop();
   await openDraft('atlas/export');
   await button('Accept').click();

@@ -2,7 +2,7 @@
 // and the owner's Keep going switch.
 import assert from 'node:assert/strict';
 import { expect as base } from '@playwright/test';
-import { api, mockThreads, test } from '../chat.mjs';
+import { api, test } from '../chat.mjs';
 
 // The page reads a conversation every five seconds.
 const expect = base.configure({ timeout: 15000 });
@@ -26,11 +26,10 @@ const wakes = page => page.locator('.fab-wake > .grow > div:first-child');
 const header = page => page.locator('#review-toggle');
 const toggle = page => page.getByRole('switch', { name: 'Keep going' });
 const questions = async chat => (await chat.getJSON('/v1/questions?open=1')).questions.filter(q => q.ws === ws);
-// The list as it reads: its headings in capitals, and each conversation.
-const listed = page => page.locator('.chat-list').evaluate(list =>
-  [...list.querySelectorAll('h3, .chat-subject')].map(el => el.matches('h3') ? el.textContent.toUpperCase() : el.textContent));
-const expectList = (page, rows) => expect.poll(() => listed(page)).toEqual(rows);
-const expectFirst = (page, ...rows) => expect.poll(async () => (await listed(page)).slice(0, rows.length)).toEqual(rows);
+// What the list says of a conversation.
+const working = entry => entry.getByLabel('Working now');
+const updates = entry => entry.locator('.r-count');
+const keepsGoing = entry => entry.getByLabel('Keep going is on');
 const modes = async (page, shot, name) => {
   for (const colorScheme of ['light', 'dark']) {
     await page.emulateMedia({ colorScheme });
@@ -41,24 +40,23 @@ const modes = async (page, shot, name) => {
 
 test('a watch brings the chief back, whoever is looking', async ({ chat, clock }) => {
   const { page, history, link, shot, box, send, reload } = chat;
-  const id = await watching({ chat, clock }, { stages: ['build'] });
+  const id = await watching({ chat, clock }, { stages: ['build'] }), entry = chat.entry(id);
   await expect(toggle(page)).toHaveAttribute('aria-checked', 'false');
   await expect(toggle(page)).toHaveAccessibleDescription(/^Off: the chief checks back and recommends what to do/);
   await expect(header(page)).toHaveText('1 watching');
-  await expect(link(id).getByLabel('Watching 1 workstream')).toBeVisible();
-  // A watch alone moves nothing.
-  const title = await link(id).locator('.chat-subject').textContent();
-  await expectFirst(page, title);
+  // A watch alone is no update.
+  await expect(entry.locator('.r-when')).toHaveText(/\S/);
+  await expect(updates(entry)).toHaveCount(0);
 
   await page.goto('about:blank');
   await clock.settle(ws);
-  // The turn fab started, listed as such while it runs.
+  // The turn fab started is an update once it ends.
   await chat.visit('/conversations');
-  await expect(link(id)).toHaveText(/running.*atlas\/export · Done$/s);
-  await expectFirst(page, 'LAST TURN STARTED BY FAB · 1', title);
+  await expect(working(entry)).toBeVisible();
+  await expect(updates(entry)).toHaveCount(0);
   await clock.settle(id);
-  await expect(link(id)).toContainText('idle');
-  await expect(link(id).getByLabel(/^Watching/)).toHaveCount(0);
+  await expect(updates(entry)).toHaveText('1 update');
+  await expect(working(entry)).toHaveCount(0);
   await link(id).click();
   const event = history.locator('.fab-event');
   await expect(event).toHaveText(/^Fab\w{3} \d+, \d\d:\d\d\/atlas\/export · Done.*Watched to: “Check whether the review can start” · Turn 1.*Not reviewed: no gate round ran\..*open draft/s);
@@ -78,16 +76,15 @@ test('a watch brings the chief back, whoever is looking', async ({ chat, clock }
   await box.fill('Thanks. Write it up.');
   await reload();
   await expect(box).toHaveValue('Thanks. Write it up.');
-  await expectFirst(page, 'LAST TURN STARTED BY FAB · 1', title);
+  await expect(updates(entry)).toHaveText('1 update');
   await send.click();
-  await expectFirst(page, title);
-  await expect(link(id)).not.toContainText('Done');
+  await expect(updates(entry)).toHaveCount(0);
 });
 
 test('archiving keeps a watch, and only Cancel ends it', async ({ chat, clock }) => {
   const { page, history, panel, button } = chat;
   const id = await watching({ chat, clock });
-  await page.locator('.chat-entry').filter({ has: chat.link(id) }).getByRole('button', { name: /^Archive/ }).click();
+  await chat.organize(id, 'Archive');
   const notice = page.locator('.chat-filed');
   await expect(notice).toContainText('still watches 1 workstream');
   await expect(notice).toContainText('Archiving cancels nothing');
@@ -106,21 +103,23 @@ test('archiving keeps a watch, and only Cancel ends it', async ({ chat, clock })
 // The same stops wake it, whatever it may do about them.
 for (const on of [false, true]) {
   test(`one watch lasts from the repair limit to Done, Keep going ${on ? 'on' : 'off'}`, async ({ chat, clock }) => {
-    const { page, history, panel, link, shot, box, send } = chat;
+    const { page, history, panel, shot, box, send } = chat;
     const id = await watching({ chat, clock }, { brief: 'Export orders. Demo: repair limit' }, on ? { keepGoing: true } : {});
-    const group = () => expectFirst(page, 'LAST TURN STARTED BY FAB · 1');
+    const entry = chat.entry(id);
     await clock.settle(ws); // build
     await clock.settle(ws); // a review that blocks after the last repair fab starts itself
-    await expect(link(id)).toHaveText(/running.*atlas\/export · Gate · repair limit reached$/s);
-    await group();
+    await expect(working(entry)).toBeVisible();
     await clock.settle(id);
+    await expect(updates(entry)).toHaveText('1 update');
     await expect(wakes(page)).toHaveText(['/atlas/export · Gate · repair limit reached']);
     if (on) {
       await expect(history).toContainText('I chose “Keep fixing” so it can go on');
     } else {
       await expect(history).toContainText('I’d choose “Keep fixing”');
       const [{ id: question }] = await questions(chat);
+      await expect(entry.locator('.r-need')).toContainText('Needs your answer.');
       await chat.postJSON(`/v1/questions/${encodeURIComponent(question)}/answer`, { answer: 'Keep fixing' });
+      await expect(entry.locator('.r-need')).toHaveCount(0);
     }
     assert.deepEqual(await questions(chat), []);
 
@@ -128,21 +127,21 @@ for (const on of [false, true]) {
     await clock.settle(ws); // the repair
     await expect(header(page)).toHaveText('1 watching');
     await clock.settle(ws); // and a review that passes
-    await expect(link(id)).toHaveText(/running.*atlas\/export · Deliver · was waiting for your merge$/s);
-    await group();
-    // A follow-up joins the turn fab started.
+    await expect(working(entry)).toBeVisible();
+    // A follow-up joins the turn fab started, and clears nothing.
     await box.fill('Does it handle refunds?');
     await send.click();
     await expect(history).toContainText('Does it handle refunds?');
-    await group();
+    await expect(updates(entry)).toHaveText('1 update');
     await clock.settle(id);
+    await expect(updates(entry)).toHaveText('2 updates');
 
     // The demo's owner merges it 20s after it opened. What stopped it before
     // stays as it was.
     await expect(wakes(page).last()).toHaveText('/atlas/export · Done', { timeout: 40000 });
     await clock.settle(id);
-    await expect(link(id)).toHaveText(/idle.*atlas\/export · Done$/s);
-    await group();
+    await expect(updates(entry)).toHaveText('3 updates');
+    await expect(working(entry)).toHaveCount(0);
     await expect(wakes(page)).toHaveText([
       '/atlas/export · Gate · repair limit reached', '/atlas/export · Deliver · was waiting for your merge', '/atlas/export · Done',
     ]);
@@ -161,8 +160,9 @@ for (const on of [false, true]) {
 }
 
 test('Keep going answers what the chief could only recommend', async ({ chat, clock }) => {
-  const { page, history, link, shot } = chat;
-  const id = await watching({ chat, clock });
+  const { page, history, shot } = chat;
+  const id = await watching({ chat, clock }), entry = chat.entry(id);
+  await expect(keepsGoing(entry)).toHaveCount(0);
   await clock.settle(ws); // build
   await clock.settle(ws); // the first review, without a verdict
   await clock.settle(id);
@@ -173,7 +173,7 @@ test('Keep going answers what the chief could only recommend', async ({ chat, cl
   await toggle(page).press('Space');
   await expect(toggle(page)).toHaveAttribute('aria-checked', 'true');
   await expect(toggle(page)).toHaveAccessibleDescription(/^On: .*without asking you first\. Only you can merge/);
-  await expect(link(id)).toHaveText(/Keep going.*Keep going enabled$/s);
+  await expect(keepsGoing(entry)).toBeVisible();
   // The question isn't news.
   await expect(wakes(page)).toHaveText(['/atlas/export · Gate · review incomplete', 'You switched on Keep going']);
   await clock.settle(id);
@@ -241,15 +241,16 @@ test('what the chief did is never yours', async ({ chat, clock }) => {
 });
 
 test('switching off stops a turn already deciding', async ({ chat, clock }) => {
-  const { page, history, link } = chat;
+  const { page, history } = chat;
   const id = await deciding({ chat, clock });
+  await expect(keepsGoing(chat.entry(id))).toBeVisible();
 
   await toggle(page).click();
   await expect(toggle(page)).toHaveAttribute('aria-checked', 'false');
   await clock.settle(id);
   await expect(history).toContainText('Keep going is off');
   assert.equal((await questions(chat)).length, 1);
-  await expect(link(id).getByText('Keep going', { exact: true })).toHaveCount(0);
+  await expect(keepsGoing(chat.entry(id))).toHaveCount(0);
   await expect(page.locator('.chat-delegated')).toHaveCount(0);
   await expect(header(page)).toHaveText('1 watching');
 });
@@ -305,124 +306,8 @@ test('watches have the panel, or a line of it, at every size', async ({ chat, cl
   await expect(button('Close panel')).toBeVisible();
 });
 
-// A mocked conversation whose last turn Fab started.
-const startedByFab = ({ thread, msg }) => (id, title, state, age, cause) => {
-  const t = thread(id, title, state, age);
-  t.messages.push(msg('ASSISTANT', 'Looked at it.'));
-  Object.assign(t.conversation, { automatic: true, cause });
-  return t;
-};
-
-test('the open conversation stays listed when others come back', async ({ chat }) => {
-  const { page, visit, link, button, history } = chat;
-  const mock = await mockThreads(page), { threads } = mock;
-  const wake = { kind: 'watch', workstream: ws, phase: 'done' };
-  const [one, two, open, four, five] = ['One', 'Two', 'Open', 'Four', 'Five'].map((title, i) => startedByFab(mock)(title.toLowerCase(), title, 'idle', 10 * (i + 1), wake));
-  threads.splice(0, 3, one, two, open, four, five);
-  const newest = t => {
-    t.conversation.updatedAt = new Date().toISOString();
-    threads.splice(threads.indexOf(t), 1);
-    threads.unshift(t);
-  };
-  const heading = n => 'LAST TURN STARTED BY FAB · ' + n;
-  const more = page.locator('.chat-more');
-
-  await visit('/conversations');
-  await expectList(page, [heading(5), 'One', 'Two', 'Open']);
-  await link('open').click();
-  await expect(history).toContainText('Looked at it.');
-  await expect(more).toHaveText('Show 2 more');
-
-  // Another wakes: the open one is fourth now, still there with its controls.
-  newest(five);
-  await expectList(page, [heading(5), 'Five', 'One', 'Two', 'Open']);
-  await expect(link('open')).toHaveClass(/current/);
-  await expect(button('Pin: Open')).toBeVisible();
-  await expect(button('Archive: Open')).toBeVisible();
-  await expect(more).toHaveText('Show 1 more');
-  // Fifth, it keeps its place in the order.
-  newest(four);
-  await expectList(page, [heading(5), 'Four', 'Five', 'One', 'Open']);
-  await more.click();
-  await expectList(page, [heading(5), 'Four', 'Five', 'One', 'Two', 'Open']);
-  await more.click();
-  await expectList(page, [heading(5), 'Four', 'Five', 'One', 'Open']);
-
-  // With nothing left out, there is nothing more to show.
-  threads.splice(threads.indexOf(two), 1);
-  await expectList(page, [heading(4), 'Four', 'Five', 'One', 'Open']);
-  await expect(more).toHaveCount(0);
-  await link('one').click();
-  await expectList(page, [heading(4), 'Four', 'Five', 'One']);
-  await expect(more).toHaveText('Show 1 more');
-});
-
-test('conversations whose last turn Fab started come first', async ({ chat }) => {
-  const { page, visit, link, shot, button, history } = chat;
-  const mock = await mockThreads(page);
-  const { a, b, c, threads } = mock, started = startedByFab(mock);
-  const generics = 'lang/checker/boolean-assert';
-  const cap = started('cap', 'Web playground', 'running', 0, { kind: 'question', workstream: 'web/385', phase: 'gate', label: 'repair limit reached' });
-  const merge = started('merge', 'Continuing the generics', 'idle', 12, { kind: 'watch', workstream: generics, phase: 'deliver', label: 'was waiting for your merge', more: 2 });
-  const on = started('on', 'Tidy the examples', 'failed', 30, { kind: 'on', label: 'Keep going enabled' });
-  const done = started('done', 'Faster startup', 'idle', 50, { kind: 'watch', workstream: 'web/390', phase: 'done' });
-  const paused = started('paused', 'Release notes', 'paused', 70, { kind: 'error', workstream: 'web/391', phase: 'build', label: 'a step couldn’t run' });
-  merge.conversation.pinned = c.conversation.pinned = true;
-  threads.splice(0, 3, cap, a, b, merge, c, on, done, paused);
-  const heading = n => 'LAST TURN STARTED BY FAB · ' + n;
-  const titles = (...threads) => threads.map(t => t.conversation.title);
-  const others = ['PINNED', ...titles(c), 'RECENT', ...titles(a, b)];
-
-  await visit('/conversations');
-  await expect(link('cap')).toHaveText(/running.*web\/385 · Gate · repair limit reached$/s);
-  await expect(link('merge')).toHaveText(/idle.*boolean-assert · Deliver · was waiting for your merge · \+2 more$/s);
-  await expect(link('on')).toHaveText(/failed.*Keep going enabled$/s);
-  await expect(page.locator('.chat-list')).toContainText('Stays here until you start a new turn.');
-  await expectList(page, [heading(5), ...titles(cap, merge, on), ...others]);
-  await expect(page.locator('.chat-link').locator('a, button')).toHaveCount(0);
-  await modes(page, shot, 'started-by-fab');
-  await page.setViewportSize({ width: 375, height: 812 });
-  await modes(page, shot, 'started-by-fab-phone');
-  await page.setViewportSize({ width: 1280, height: 840 });
-
-  await button('Show 2 more').click();
-  await expect(button('Show fewer')).toHaveAttribute('aria-expanded', 'true');
-  await expectList(page, [heading(5), ...titles(cap, merge, on, done, paused), ...others]);
-  await button('Show fewer').click();
-
-  // Opened, it stays where it was. Another wake updates the same row.
-  await link('merge').click();
-  await expect(history).toContainText('Looked at it.');
-  await expectList(page, [heading(5), ...titles(cap, merge, on), ...others]);
-  Object.assign(merge.conversation, { state: 'running', updatedAt: new Date().toISOString(), cause: { kind: 'watch', workstream: generics, phase: 'done' } });
-  threads.splice(threads.indexOf(merge), 1);
-  threads.unshift(merge);
-  await expect(link('merge')).toHaveText(/running.*boolean-assert · Done$/s);
-  await expectList(page, [heading(5), ...titles(merge, cap, on), ...others]);
-
-  // The owner's turn takes each back to where it belongs.
-  for (const t of [merge, cap]) {
-    t.conversation.automatic = false;
-    delete t.conversation.cause;
-  }
-  await expectList(page, [heading(3), ...titles(on, done, paused), 'PINNED', ...titles(merge, c), 'RECENT', ...titles(cap, a, b)]);
-  await expect(link('merge')).not.toContainText('Done');
-  await expect(page.locator('.chat-more')).toHaveCount(0);
-
-  // Archived, they say why, and are under no heading.
-  on.conversation.archived = done.conversation.archived = true;
-  paused.conversation.automatic = false;
-  await expectList(page, ['PINNED', ...titles(merge, c), 'RECENT', ...titles(cap, a, b, paused)]);
-  await button('Archived').click();
-  await expect(link('done')).toHaveText(/web\/390 · Done$/s);
-  await expectList(page, titles(on, done));
-  on.conversation.archived = false;
-  await button('Inbox').click();
-  await expectFirst(page, heading(1), ...titles(on), 'PINNED');
-});
-
 test('a conversation can start with it on, one at a time', async ({ chat, clock }) => {
-  const { page, box, send, link, reload, shot } = chat;
+  const { page, box, send, reload, shot } = chat;
   const bodies = [];
   page.on('request', r => { if (r.method() === 'POST' && new URL(r.url()).pathname === api) bodies.push(r.postDataJSON()); });
   await chat.visit('/conversations');
@@ -439,7 +324,7 @@ test('a conversation can start with it on, one at a time', async ({ chat, clock 
   await page.waitForURL(/conversations\/./);
   const id = page.url().split('/').pop();
   await expect(toggle(page)).toHaveAttribute('aria-checked', 'true');
-  await expect(link(id)).toContainText('Keep going');
+  await expect(keepsGoing(chat.entry(id))).toBeVisible();
   assert.equal((await chat.getJSON(`${api}/${id}`)).conversation.keepGoing, true);
   await clock.settle(id);
 
@@ -465,9 +350,9 @@ test('what the header counts opens over the thread', async ({ chat, clock }) => 
     await count('delegated').click();
     await expect(panel('delegated')).toContainText('Answered a factory question');
     assert.equal(await place(), before);
-    const thread = await history.boundingBox(), over = await panel('delegated').boundingBox();
-    // It starts on the line between them.
-    assert(over.y >= thread.y - 1 && over.x >= 0 && over.x + over.width <= width);
+    const heading = await page.locator('.chat-heading').boundingBox(), over = await panel('delegated').boundingBox();
+    // It starts on the line under the heading.
+    assert(over.y >= heading.y + heading.height - 1 && over.x >= 0 && over.x + over.width <= width);
     // One at a time, until Escape or something else is used.
     await count('related').click();
     await expect(panel('related')).toBeVisible();

@@ -249,7 +249,7 @@ test('a late answer belongs to the conversation it left', async ({ browser, fab,
   };
   await visit(one);
   await field.fill(PRIVATE);
-  await page.locator(`.chat-link[href="/conversations/${two}"]`).click();
+  await page.locator(`.r-title[href="/conversations/${two}"]`).click();
   await shown('Demo: ask secret string');
   await expect(field).toHaveValue('');
   await page.goBack();
@@ -262,7 +262,7 @@ test('a late answer belongs to the conversation it left', async ({ browser, fab,
   await page.route('**/v1/prompts/**', route => inFlight.resolve(route), { times: 1 });
   await field.press('Enter');
   const route = await inFlight.promise;
-  await page.locator(`.chat-link[href="/conversations/${two}"]`).click();
+  await page.locator(`.r-title[href="/conversations/${two}"]`).click();
   await shown('Demo: ask secret string');
   await field.fill('still typing');
   await route.fulfill({ status: 502, json: { error: 'late failure' } });

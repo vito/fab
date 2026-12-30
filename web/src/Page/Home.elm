@@ -737,7 +737,7 @@ view shared model =
                     , title "Give running work context without waking or redirecting it"
                     ]
                     [ Ui.icon Icon.bell, span [] [ text "Notify…" ] ]
-                , a [ class "chief-link btn", href "/conversations", attribute "aria-label" "Talk to a chief" ] [ Ui.icon Icon.messageCircle, span [] [ text "Talk to a chief" ] ]
+                , a [ class "chief-link btn", href "/conversations?new=1", attribute "aria-label" "Talk to a chief" ] [ Ui.icon Icon.messageCircle, span [] [ text "Talk to a chief" ] ]
                 , Ui.btn "primary" [ onClick Open, attribute "aria-label" "New workstream" ] [ Ui.icon Icon.plus, span [] [ text "New workstream" ] ]
                 ]
             , case model.composer.status of

@@ -31,6 +31,7 @@ import Proposals
 import Related
 import Set exposing (Set)
 import Shared exposing (Shared)
+import Sidebar
 import Task
 import Time
 import Ui
@@ -239,7 +240,9 @@ type alias Model =
     , modelSearch : ModelPicker.Search
     , threads : Maybe (List Conversation)
     , archived : Bool
-    , allStarted : Bool -- every thread whose last turn Fab started, not the newest few
+    , side : Sidebar.Model
+    , listing : Bool -- on a phone, where the list and a conversation take turns
+    , opening : Maybe ( String, Int ) -- a proposal of a conversation still to be read
     , organizing : Dict String OrganizationState
     , filed : Maybe String -- just archived, while it can still act
     , initiative : Set String -- switching Keep going or cancelling a watch
@@ -310,7 +313,7 @@ init flags =
     { cards = Needs.init, prompts = ChiefPrompts.init, questionSerial = 0, recorded = Dict.empty, answers = Dict.empty, savingAnswer = Nothing
     , active = Nothing, titles = Dict.empty, uploads = Dict.empty, drafts = Result.withDefault Dict.empty stored, storageFailed = Result.toMaybe stored == Nothing
     , documentId = D.decodeValue (D.field "documentId" D.string) flags |> Result.withDefault ""
-    , paths = Paths.init, search = Search.init, archived = False, allStarted = False, organizing = Dict.empty, filed = Nothing, initiative = Set.empty, initiativeError = "", choosing = Dict.empty
+    , paths = Paths.init, search = Search.init, archived = False, side = Sidebar.init, listing = True, opening = Nothing, organizing = Dict.empty, filed = Nothing, initiative = Set.empty, initiativeError = "", choosing = Dict.empty
     , sequence = 0, sending = Dict.empty, errors = Dict.empty, models = [], modelSearch = Nothing, threads = Nothing, listError = ""
     , review = Proposals.init, reviewSerial = 0, parked = Dict.empty, parkedInputs = Dict.empty, marks = noMarks, closed = Set.fromList (flag "closedPanels" (D.list D.string) []), width = flag "width" D.int 1280, away = False, place = noPlace, pinned = False, loadingEarlier = False, pendingHit = False, allRelated = noRelated, phases = Phases Dict.empty Followed 0, preview = Nothing, outgoing = Nothing, detail = Nothing, detailError = "", generation = 0, streamGeneration = 0, loadingList = False, loadingDetail = False, reviewing = False, atEnd = True, pendingTurn = 0
     }
@@ -335,12 +338,13 @@ draftFor target m =
 
 type Msg
     = Refresh
-    | GotThreads Int (Result Api.Error (List Conversation))
+    | GotThreads Int (Result Api.Error (List ( Conversation, Api.Entry )))
     | PreviewChanged ( Int, D.Value )
     | GotDetail Int String (Result Api.Error ConversationDetail)
     | GotModels (Result Api.Error (List Api.CatalogModel))
     | ShowArchived Bool
-    | ShowStarted Bool
+    | Side Sidebar.Msg
+    | ReviewOf String Int
     | Organize String Api.Organization
     | Organized String (Result Api.Error Api.ThreadSettings)
     | DismissFiled
@@ -496,7 +500,11 @@ reset m =
 
 
 enter : Target -> Int -> String -> Model -> ( Model, Cmd Msg )
-enter target turn path old =
+enter target turn path before =
+    let
+        old =
+            { before | listing = target == New && turn <= 0 }
+    in
     if target == New && path /= "" then
         let
             ( search, cmd ) =
@@ -552,8 +560,14 @@ enterThread target turn old =
 openTarget : Target -> Int -> Model -> ( Model, Cmd Msg )
 openTarget target turn old =
     let
-        m =
+        left =
             reset old
+
+        m =
+            { left
+                | side = if old.active == Just target then left.side else Sidebar.settle left.side
+                , opening = Maybe.andThen (\wanted -> if target == Thread (Tuple.first wanted) then Just wanted else Nothing) left.opening
+            }
 
         load =
             case target of
@@ -685,7 +699,11 @@ update shared msg m =
 
 -- Whatever happened, note what the owner now has in front of him.
 present : ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
-present ( m, cmd ) =
+present ( before, cmd ) =
+    let
+        m =
+            { before | side = Sidebar.trim (Maybe.withDefault [] before.threads) before.side }
+    in
     case ( threadName m, m.detail ) of
         ( Just name, Just d ) ->
             let
@@ -754,6 +772,45 @@ hasPanel m d =
     not (List.isEmpty (Proposals.rows m.review d.proposals) && List.isEmpty (Watching.live d))
 
 
+-- One proposal, or their list. Only ever to read: it decides and sends
+-- nothing. One decided meanwhile, elsewhere, has left the detail.
+openProposal : Int -> Model -> ( Model, Cmd Msg )
+openProposal slot before =
+    let
+        m =
+            { before | listing = False }
+
+        review =
+            m.review
+    in
+    if Maybe.map (.proposals >> List.any (\p -> p.slot == slot)) m.detail == Just True then
+        showPanel True { m | review = Proposals.openSlot slot review }
+            |> withCmd (revealDraft ( slot, True ))
+
+    else
+        showPanel True { m | review = { review | pane = Proposals.ListPane, folded = False } }
+            |> withCmd (Dom.focus "review-panel" |> Task.attempt (always NoOp))
+
+
+openWanted : ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
+openWanted ( m, cmd ) =
+    case m.opening of
+        Just ( name, slot ) ->
+            if m.active == Just (Thread name) then
+                openProposal slot { m | opening = Nothing } |> withCmd cmd
+
+            else
+                ( m, cmd )
+
+        Nothing ->
+            ( m, cmd )
+
+
+closeMenu : Sidebar.Model -> Sidebar.Model
+closeMenu side =
+    { side | menu = "" }
+
+
 uncovered : Model -> Model
 uncovered m =
     let
@@ -819,7 +876,7 @@ step shared msg m =
                                 { m | loadingList = False, listError = e.message }
 
                             Ok threads ->
-                                { m | loadingList = False, listError = "", threads = Just threads }
+                                { m | loadingList = False, listError = "", threads = Just (List.map Tuple.first threads), side = Sidebar.receive threads m.side }
                 in
                 case m.active of
                     Just (Thread name) ->
@@ -899,7 +956,7 @@ step shared msg m =
                             fetch name { m | loadingDetail = False }
 
                         else if d.conversation.id == name then
-                            show d { m | loadingDetail = False, review = Proposals.reconcile d.proposals m.review }
+                            show d { m | loadingDetail = False, review = Proposals.reconcile d.proposals m.review } |> openWanted
 
                         else
                             ( { m | loadingDetail = False, detailError = "Received a different conversation." }, Cmd.none )
@@ -984,15 +1041,34 @@ step shared msg m =
         ShowArchived archived ->
             ( { m | archived = archived }, Cmd.none )
 
-        ShowStarted all ->
-            ( { m | allStarted = all }, Cmd.none )
+        Side event ->
+            let
+                ( side, cmd, reread ) =
+                    Sidebar.update m.documentId event m.side
+
+                next =
+                    { m | side = side }
+            in
+            if reread then
+                -- A list already on its way can predate it.
+                updateSummary "" identity next |> withCmd (Cmd.map Side cmd)
+
+            else
+                ( next, Cmd.map Side cmd )
+
+        ReviewOf name slot ->
+            if m.active == Just (Thread name) && m.detail /= Nothing then
+                openProposal slot m
+
+            else
+                ( { m | opening = Just ( name, slot ) }, Ui.navigate shared.key (url (Thread name)) )
 
         Organize name action ->
             if Dict.get name m.organizing == Just Saving then
                 stay
 
             else
-                ( { m | organizing = Dict.insert name Saving m.organizing }
+                ( { m | organizing = Dict.insert name Saving m.organizing, side = closeMenu m.side }
                 , Api.organizeConversation name action (Organized name)
                 )
 
@@ -1426,7 +1502,7 @@ step shared msg m =
                             )
 
         BackToResults ->
-            ( { m | pendingTurn = 0, pendingHit = False }, revealChat "chat-result" )
+            ( { m | listing = True, pendingTurn = 0, pendingHit = False }, revealChat "chat-result" )
 
         Latest name ->
             -- The button goes away at the end, and would take the focus along.
@@ -2126,6 +2202,13 @@ receive shared target result m =
 
 view : Shared -> Target -> Model -> { title : String, body : List (Html Msg) }
 view shared target m =
+    let
+        config =
+            sidebarConfig shared target m
+
+        threads =
+            Maybe.withDefault [] m.threads
+    in
     { title = (Maybe.map (\d -> d.conversation.title ++ " · ") m.detail |> Maybe.withDefault "") ++ "Conversations · fab"
     , body =
         [ div
@@ -2135,22 +2218,25 @@ view shared target m =
                 , ( "closed", not (panelShown m) && roomy m )
                 , ( "over", panelShown m && not (roomy m) )
                 , ( "watching-only", Maybe.map (\d -> List.isEmpty (Proposals.rows m.review d.proposals)) m.detail == Just True )
+                , ( "listing", m.listing )
                 ]
             ]
             [ Html.aside [ class "chat-index" ]
-                [ div [ class "row" ]
+                [ div [ class "chat-index-head" ]
                     [ Html.h2 [ class "grow" ] [ text "Conversations" ]
-                    , a [ class "btn", href (url New) ] [ Ui.icon Icon.plus, text "New" ]
+                    , a [ class "btn", href (url New ++ "?new=1") ] [ Ui.icon Icon.plus, text "New" ]
                     ]
                 , Ui.when (m.listError /= "") (warning ("List refresh failed: " ++ m.listError))
                 , Html.map Search (Search.controls m.search)
-                , Ui.when (not (Search.active m.search)) (listTabs m.archived)
+                , Ui.when (not (Search.active m.search || m.archived)) (Sidebar.filters config m.side threads)
                 , filedNotice m
                 , if Search.active m.search then
-                    Lazy.lazy3 searchResults m.search m.threads m.organizing
+                    searchResults config m
 
                   else
-                    threadList shared m target
+                    threadList config m
+                , Ui.when (not (Search.active m.search) && (m.archived || List.any (.settings >> .archived) threads))
+                    (Sidebar.archive m.side m.archived (ShowArchived (not m.archived)) threads)
                 ]
             , Keyed.node "div" [ class "chat-main" ]
                 [ ( url target
@@ -2160,7 +2246,8 @@ view shared target m =
 
                         _ ->
                             div [ class "chat-new" ]
-                                [ Ui.icon Icon.messageCircle
+                                [ back
+                                , Ui.icon Icon.messageCircle
                                 , Html.h1 [] [ text "Talk to a chief" ]
                                 , Html.p [ class "muted" ] [ text "Ask a question, investigate a problem or work through a design. Each conversation starts with a fresh chief." ]
                                 , composer target m
@@ -2176,6 +2263,12 @@ view shared target m =
             ]
         ]
     }
+
+
+-- On a phone, where the list and a conversation take turns.
+back : Html msg
+back =
+    a [ class "btn btn-ghost btn-icon chat-back", href (url New), title "All conversations", attribute "aria-label" "All conversations" ] [ Ui.icon Icon.arrowLeft ]
 
 
 reviewPanel : Shared -> ConversationDetail -> Model -> Html Msg
@@ -2347,19 +2440,6 @@ warning message =
     div [ class "chat-warning", attribute "role" "alert" ] [ text message ]
 
 
-listTabs : Bool -> Html Msg
-listTabs archived =
-    let
-        tab flag icon label =
-            Html.button
-                [ class "tab", classList [ ( "on", archived == flag ) ], onClick (ShowArchived flag)
-                , attribute "aria-pressed" (if archived == flag then "true" else "false")
-                ]
-                [ Ui.icon icon, text label ]
-    in
-    div [ class "tabs" ] [ tab False Icon.inbox "Inbox", tab True Icon.archive "Archived" ]
-
-
 filedNotice : Model -> Html Msg
 filedNotice m =
     let
@@ -2382,11 +2462,11 @@ filedNotice m =
             Ui.none
 
 
-threadList : Shared -> Model -> Target -> Html Msg
-threadList shared m target =
+threadList : Sidebar.Config Msg -> Model -> Html Msg
+threadList config m =
     let
         row c =
-            ( c.id, threadEntry m.organizing c (threadLink shared m target c) )
+            ( c.id, Sidebar.row config m.side c )
 
         group label threads =
             if List.isEmpty threads then
@@ -2395,62 +2475,46 @@ threadList shared m target =
             else
                 ( label, Html.h3 [ class "chat-group" ] [ text label ] ) :: List.map row threads
 
-        -- By who started the latest turn, not by what is unread: opening one
-        -- leaves it here.
-        startedByFab threads =
-            let
-                -- The newest three, and the open one wherever it is.
-                few =
-                    List.indexedMap Tuple.pair threads
-                        |> List.filter (\( i, c ) -> i < 3 || target == Thread c.id)
-                        |> List.map Tuple.second
-
-                more =
-                    List.length threads - List.length few
-            in
-            if List.isEmpty threads then
-                []
-
-            else
-                ( "started"
-                , div [ class "chat-group" ]
-                    [ Html.h3 [] [ text ("Last turn started by Fab · " ++ String.fromInt (List.length threads)) ]
-                    , div [] [ text "Stays here until you start a new turn." ]
-                    ]
-                )
-                    :: List.map row (if m.allStarted then threads else few)
-                    ++ (if more > 0 then
-                            [ ( "started-more"
-                              , Ui.btn "ghost" [ class "btn-sm chat-more", attribute "aria-expanded" (if m.allStarted then "true" else "false"), onClick (ShowStarted (not m.allStarted)) ]
-                                    [ text (if m.allStarted then "Show fewer" else "Show " ++ String.fromInt more ++ " more") ]
-                              )
-                            ]
-
-                        else
-                            []
-                       )
-
-        -- Partition the complete activity order; keep archived workers in
-        -- the model for polling, the nav indicator and direct links.
+        -- In the order of real activity. Keep archived workers in the model
+        -- for polling, the nav indicator and direct links.
         rows threads =
             let
                 listed =
                     List.filter (\c -> c.settings.archived == m.archived) threads
 
-                ( started, others ) =
-                    List.partition (\c -> c.automatic && not m.archived) listed
+                shown =
+                    case ( m.archived, m.side.only ) of
+                        ( False, Just filter ) ->
+                            List.filter (Sidebar.matches m.side filter) listed
+
+                        _ ->
+                            listed
 
                 ( pinned, recent ) =
-                    List.partition (\c -> c.settings.pinned) others
+                    List.partition (\c -> c.settings.pinned) shown
             in
             if List.isEmpty listed then
-                [ ( "empty", div [ class "muted" ] [ text (if m.archived then "No archived conversations." else "No conversations in your inbox.") ] ) ]
+                [ ( "empty"
+                  , div [ class "chat-none muted" ]
+                        [ text
+                            (if m.archived then
+                                "No archived conversations."
 
-            else if List.length recent == List.length listed then
-                List.map row recent
+                             else if List.isEmpty threads then
+                                "No conversations yet."
+
+                             else
+                                "Every conversation is archived."
+                            )
+                        ]
+                  )
+                ]
+
+            else if m.archived then
+                group "Archived" shown
 
             else
-                startedByFab started ++ group "Pinned" pinned ++ group "Recent" recent
+                group "Pinned" pinned ++ group "Recent" recent
     in
     case m.threads of
         Nothing ->
@@ -2461,83 +2525,55 @@ threadList shared m target =
 
 
 -- Keep search positions and the selected match stable. Every hit for a
--- thread takes its controls and labels from the same live summary.
-searchResults : Search.Model -> Maybe (List Conversation) -> Dict String OrganizationState -> Html Msg
-searchResults search threads organizing =
+-- thread takes its menu and labels from the same live summary.
+searchResults : Sidebar.Config Msg -> Model -> Html Msg
+searchResults config m =
     let
         byId =
-            Maybe.withDefault [] threads |> List.map (\c -> ( c.id, c )) |> Dict.fromList
+            Maybe.withDefault [] m.threads |> List.map (\c -> ( c.id, c )) |> Dict.fromList
 
-        row hit =
-            case Dict.get hit.id byId of
+        row found =
+            case Dict.get found.id byId of
                 Just c ->
-                    threadEntry organizing c (Html.map Search (Search.result c.settings.archived search.selected hit))
+                    Sidebar.hit config
+                        m.side
+                        (String.join "/" ([ c.id, found.kind ] ++ List.map String.fromInt [ found.message, found.block, found.followup, found.turn ]))
+                        c
+                        (Html.map Search (Search.result c.settings.archived m.search.selected found))
 
                 Nothing ->
-                    Html.map Search (Search.result False search.selected hit)
+                    Html.map Search (Search.result False m.search.selected found)
     in
-    Search.results Search row search
+    Search.results Search row m.search
 
 
-threadEntry : Dict String OrganizationState -> Conversation -> Html Msg -> Html Msg
-threadEntry organizing c link =
-    let
-        state =
-            Dict.get c.id organizing
-
-        action label icon active change =
-            Ui.btn "ghost"
-                [ class "btn-sm btn-icon", classList [ ( "pinned", active ) ]
-                , title label, attribute "aria-label" (label ++ ": " ++ c.title)
-                , disabled (state == Just Saving), onClick (Organize c.id change)
-                ]
-                [ Ui.icon icon ]
-    in
-    div [ class "chat-entry" ]
-        [ link
-        , div [ class "chat-organize" ]
-            [ action (if c.settings.pinned then "Unpin" else "Pin") Icon.pin c.settings.pinned (Api.Pin (not c.settings.pinned))
-            , if c.settings.archived then
-                action "Restore" Icon.archiveRestore False (Api.Archive False)
-
-              else
-                action "Archive" Icon.archive False (Api.Archive True)
-            ]
-        , case state of
-            Just (SaveFailed message) ->
-                warning ("Could not save: " ++ message)
+sidebarConfig : Shared -> Target -> Model -> Sidebar.Config Msg
+sidebarConfig shared target m =
+    { send = Side
+    , organize = Organize
+    , review = ReviewOf
+    , clock = shared.clock
+    , current =
+        case target of
+            Thread name ->
+                name
 
             _ ->
-                Ui.none
-        ]
+                ""
+    , draft = \name -> (draftFor (Thread name) m).body /= "" || not (List.isEmpty (imagesFor (Thread name) m))
+    , problem =
+        \name ->
+            case ( Dict.get name m.organizing, Dict.member (url (Thread name)) m.errors ) of
+                ( Just (SaveFailed message), _ ) ->
+                    "Could not save: " ++ message
 
+                ( _, True ) ->
+                    "Check send"
 
-threadLink : Shared -> Model -> Target -> Conversation -> Html Msg
-threadLink shared m target c =
-    let
-        key =
-            url (Thread c.id)
-    in
-    a [ class "chat-link", classList [ ( "current", target == Thread c.id ) ], href key, title c.title ]
-        [ span [ class "chat-subject" ] [ text c.title ]
-        , span [ class "row small muted" ]
-            (status c
-                :: Watching.marks c
-                ++ [ Ui.when (c.pending > 0) (span [ class "proposal-count" ] [ text (String.fromInt c.pending ++ " pending") ])
-                   , if Dict.member key m.errors then
-                        text "Check send"
-
-                     else if (draftFor (Thread c.id) m).body /= "" then
-                        text "Draft"
-
-                     else
-                        Ui.none
-                   , span [ class "grow" ] []
-                   , Ui.timeAgo shared.clock c.updatedAt
-                   ]
-            )
-        , Watching.cause c
-        ]
+                _ ->
+                    ""
+    , saving = \name -> Dict.get name m.organizing == Just Saving
+    }
 
 
 status : Conversation -> Html msg
@@ -2571,7 +2607,8 @@ threadTitle c editing titleHit =
         Nothing ->
             div [ class "chat-title" ]
                 [ div [ class "row" ]
-                    [ heading
+                    [ back
+                    , heading
                     , Ui.btn "ghost" [ id "chat-rename", class "btn-icon", title "Rename", attribute "aria-label" "Rename", onClick (Rename c) ] [ Ui.icon Icon.pencil ]
                     ]
                 ]
@@ -2642,6 +2679,7 @@ threadView shared target m =
                                , panelToggle "review-toggle" Ui.none m d
                                ]
                     ]
+                , Sidebar.since (sidebarConfig shared target m) m.side c
                 , Html.node "chat-history"
                     [ class "chat-history", id ("history-" ++ c.id), attribute "tabindex" "0", Html.Events.on "scroll" (reading c.id)
                     , attribute "data-start" (c.id ++ "/" ++ String.fromInt d.omitted.messages)

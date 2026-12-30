@@ -1,4 +1,4 @@
-module Watching exposing (archived, card, cause, counts, delegated, event, live, marks, panel, switch)
+module Watching exposing (archived, card, counts, delegated, event, live, panel, stopped, switch)
 
 {-| A conversation's chief coming back on its own: its watches, the Fab
 events that wake it, and the owner's Keep going switch with the record of
@@ -361,46 +361,6 @@ delegated workstream verb object ws =
 
         _ ->
             said verb (text object)
-
-
-{-| Beside a conversation's state in the list.
--}
-marks : Conversation -> List (Html msg)
-marks c =
-    [ Ui.when c.keepGoing
-        (span [ class "pill keep-on", title "This chief can act without asking you first" ] [ Ui.icon Icon.zap, text "Keep going" ])
-    , Ui.when (c.watching > 0)
-        (span [ class "icon-label", title ("Watching " ++ workstreams c.watching), attribute "aria-label" ("Watching " ++ workstreams c.watching) ]
-            [ Ui.icon Icon.eye, text (String.fromInt c.watching) ]
-        )
-    ]
-
-
-{-| Under it, why fab started its latest turn. In a link already, so none here.
--}
-cause : Conversation -> Html msg
-cause c =
-    case ( c.automatic, c.cause ) of
-        ( True, Just x ) ->
-            let
-                parts =
-                    String.split "/" x.workstream
-
-                -- Its scope matters less than why, and there's little room.
-                name =
-                    if List.length parts > 2 then List.drop (List.length parts - 1) parts |> String.concat else x.workstream
-            in
-            span [ class "chat-cause small muted" ]
-                [ Ui.when (name /= "") (span [ class "mono", title ("/" ++ x.workstream) ] [ text name ])
-                , text
-                    ((if name == "" then "" else " · ")
-                        ++ stopped x.phase x.label
-                        ++ (if x.more > 0 then " · +" ++ String.fromInt x.more ++ " more" else "")
-                    )
-                ]
-
-        _ ->
-            Ui.none
 
 
 {-| Archiving only files a conversation away. What is still to happen in it.

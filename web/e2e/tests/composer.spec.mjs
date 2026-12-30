@@ -12,8 +12,8 @@ test('Discuss starts an editable draft of its own', async ({ chat }) => {
   await reload();
   await expect(box).toHaveValue('Inspect the orders note');
   await page.getByRole('link', { name: 'New', exact: true }).click();
-  await page.waitForURL('/conversations');
-  await page.locator('.chat-link').getByText(saved).waitFor();
+  await page.waitForURL('/conversations?new=1');
+  await page.locator('.r-title').getByText(saved).waitFor();
   assert.deepEqual(posts, []);
   await shot('demo-new');
   await box.fill('Unrelated new draft');
@@ -32,7 +32,7 @@ test('Discuss starts an editable draft of its own', async ({ chat }) => {
 test('note paths complete in place, and literals stay literal', async ({ chat }) => {
   const { page, visit, reload, shot, box, paths, selectedPath, noPaths, checkInline } = chat;
   await convergence(chat);
-  await visit('/conversations');
+  await visit('/conversations?new=1');
   await box.fill('/');
   await paths.waitFor();
   await expect(paths.getByText('/alpha/conver', { exact: true })).toHaveCount(0);
@@ -104,7 +104,7 @@ test('note paths complete in place, and literals stay literal', async ({ chat })
 test('completion keeps to its line, and never to Send', async ({ chat }) => {
   const { page, posts, visit, box, send, thumb, pastePNG, paths, selectedPath, noPaths, partialPath, checkInline } = chat;
   await convergence(chat);
-  await visit('/conversations');
+  await visit('/conversations?new=1');
   // Pasting an image moves the field even though the viewport hasn't changed.
   await box.fill('Look at /');
   await paths.waitFor();
@@ -160,7 +160,7 @@ test('a second tap or a repeated key sends nothing more', async ({ browser, fab 
   const touch = await browser.newPage({ baseURL: fab, viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   const capture = req => { if (req.method() !== 'GET') posts.push(req.url()); };
   touch.on('request', capture);
-  await touch.goto('/conversations', { waitUntil: 'domcontentloaded' });
+  await touch.goto('/conversations?new=1', { waitUntil: 'domcontentloaded' });
   const touchBox = touch.locator('.chat-composer textarea');
   await touchBox.fill('Look at /');
   await touch.locator('#note-options').waitFor();
@@ -219,7 +219,7 @@ test('a second tap or a repeated key sends nothing more', async ({ browser, fab 
 
 test('the field grows, and the model menu fits beneath it', async ({ chat }) => {
   const { page, visit, reload, button, box, checkGrowth, trigger, picker, effort } = chat;
-  await visit('/conversations');
+  await visit('/conversations?new=1');
   await checkGrowth(box);
   await box.press('Control+Enter'); // blank
   const wrapped = 'Next milestone and date. '.repeat(9);
@@ -248,7 +248,7 @@ test('the field grows, and the model menu fits beneath it', async ({ chat }) => 
 
 test('a saved effort the model lost must be chosen again', async ({ chat, fab }) => {
   const { page, posts, visit, reload, button, box, send, trigger, picker, effort } = chat;
-  await visit('/conversations');
+  await visit('/conversations?new=1');
   await box.fill('What needs attention today?');
   await page.waitForFunction(() => sessionStorage.getItem('fab-conversation-drafts'));
   // An older tab may restore an effort the current catalog doesn't allow.
@@ -285,7 +285,7 @@ test('a saved effort the model lost must be chosen again', async ({ chat, fab })
 test('a click through a closing menu lands safely', async ({ chat }) => {
   const { page, posts, visit, button, box, send, trigger, picker, effort } = chat;
   const fresh = 'What needs attention today?';
-  await visit('/conversations');
+  await visit('/conversations?new=1');
   // On a short viewport a filtered result sits over the message field.
   // Immediately click through its old footprint and start typing.
   await page.setViewportSize({ width: 1280, height: 720 });
@@ -330,7 +330,7 @@ test('a paused turn keeps its composer in reach', async ({ chat }) => {
     checkInline,
   } = chat;
   await convergence(chat);
-  await visit('/conversations');
+  await visit('/conversations?new=1');
   await box.fill('What needs attention today?');
   await box.press('Control+Enter');
   await button('Interrupt').waitFor();
@@ -414,7 +414,7 @@ test('a paused turn keeps its composer in reach', async ({ chat }) => {
 test('a model for a new conversation, saved with its draft', async ({ chat }) => {
   const { page, visit, reload, button, box, trigger, picker, effort } = chat;
   const { writes } = await mockThreads(page);
-  await visit('/conversations');
+  await visit('/conversations?new=1');
   await box.fill('Review the migration plan');
   const model = 'anthropic/claude-opus-4.6';
   await trigger.press('Enter');
@@ -451,7 +451,7 @@ test('the last words typed survive leaving a busy page', async ({ chat }) => {
   const { page, posts, visit, reload, box, send, trigger, picker, effort, idOf } = chat;
   const thread = '/conversations/' + await idOf(saved);
   const stored = () => page.evaluate(() => sessionStorage.getItem('fab-conversation-drafts') ?? '');
-  await visit('/conversations');
+  await visit('/conversations?new=1');
   await trigger.click();
   await effort.selectOption('high');
   await picker.press('Escape');
@@ -473,7 +473,7 @@ test('the last words typed survive leaving a busy page', async ({ chat }) => {
     await reload();
     await expect(box).toHaveValue('');
   }
-  await visit('/conversations');
+  await visit('/conversations?new=1');
   await expect(trigger).toHaveText(/High/);
   // Sent, but the page went before it heard so: a warning, not a retry.
   await page.route('**/v1/conversations', route => route.request().method() === 'POST' ? undefined : route.fallback());
