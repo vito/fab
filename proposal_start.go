@@ -12,10 +12,16 @@ import (
 
 var taskRepo = regexp.MustCompile(`^[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+$`)
 
+// startable reports whether a label names one repository, just as fab
+// stores it.
+func startable(repo string) bool {
+	return taskRepo.MatchString(repo) || namesHost(repo) && forgeOf(repo) != nil && repoName(repo) == repo
+}
+
 // Don't guess a repository or offer a path that can't name a workstream.
 func startRepo(n Note) string {
 	repos := repoLabels(n.Labels)
-	if n.Kind != "TASK" || !n.open() || ValidWorkstreamPath(n.ID) != nil || len(repos) != 1 || !taskRepo.MatchString(repos[0]) {
+	if n.Kind != "TASK" || !n.open() || ValidWorkstreamPath(n.ID) != nil || len(repos) != 1 || !startable(repos[0]) {
 		return ""
 	}
 	return repos[0]
