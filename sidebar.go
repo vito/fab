@@ -568,7 +568,7 @@ func (s *Store) sidebars(ctx context.Context, list []threadSummary) (map[string]
 
 	named := map[string]bool{}
 	for _, t := range all {
-		for _, ws := range slices.Concat(t.watches, t.affected(paths)) {
+		for _, ws := range slices.Concat(t.watches, t.affected(paths, true)) {
 			named[ws] = true
 		}
 	}
@@ -608,18 +608,22 @@ func (t *threadRecord) newStarts() []sidebarStart {
 // Telling a workstream something, or looking at it again, doesn't affect it.
 var asides = []string{"notify", "withdrawNotification", "tick", "writeNote", "answerPrompt"}
 
-// affected are the workstreams to list, each once.
-func (t *threadRecord) affected(paths formerPaths) []string {
+// affected are the workstreams to list, each once, or with all those he has
+// dismissed too.
+func (t *threadRecord) affected(paths formerPaths, all bool) []string {
+	fresh, starts := t.fresh(), t.newStarts()
+	if all {
+		fresh, starts = t.updates, t.started
+	}
 	var out []string
 	add := func(ws string) {
 		if ws != "" && !slices.Contains(out, ws) {
 			out = append(out, ws)
 		}
 	}
-	for _, x := range t.newStarts() {
+	for _, x := range starts {
 		add(x.ws)
 	}
-	fresh := t.fresh()
 	if len(fresh) == 0 {
 		return out
 	}
@@ -629,7 +633,7 @@ func (t *threadRecord) affected(paths formerPaths) []string {
 		}
 	}
 	for _, a := range t.actions {
-		if !slices.Contains(asides, a.verb) && (a.turn >= fresh[0].Turn || !t.dismissed()) {
+		if !slices.Contains(asides, a.verb) && (all || a.turn >= fresh[0].Turn || !t.dismissed()) {
 			add(a.ws)
 		}
 	}
@@ -651,7 +655,7 @@ func (t *threadRecord) repeats(u turnUpdate) bool {
 
 func (t *threadRecord) sidebar(paths formerPaths, work map[string]workNow) *sidebar {
 	out := &sidebar{Work: []sidebarWork{}, Proposals: newest(t.proposals)}
-	for _, ws := range t.affected(paths) {
+	for _, ws := range t.affected(paths, false) {
 		out.Work = append(out.Work, sidebarWork{ws, cmp.Or(work[ws].state, "deleted"), work[ws].at})
 	}
 	fresh := t.fresh()
@@ -667,7 +671,7 @@ func (t *threadRecord) sidebar(paths formerPaths, work map[string]workNow) *side
 		out.Through = &through
 	}
 	out.Updates = t.summary(fresh)
-	out.Need = t.need(out.Work, work)
+	out.Need = t.need(t.affected(paths, true), work)
 	return out
 }
 
@@ -716,7 +720,7 @@ func (t *threadRecord) summary(fresh []turnUpdate) *sidebarUpdates {
 }
 
 // need is what only the owner can settle now, whatever he has dismissed.
-func (t *threadRecord) need(listed []sidebarWork, work map[string]workNow) *sidebarNeed {
+func (t *threadRecord) need(affected []string, work map[string]workNow) *sidebarNeed {
 	switch t.State {
 	case "failed":
 		text := "The chief’s last turn failed."
@@ -749,8 +753,8 @@ func (t *threadRecord) need(listed []sidebarWork, work map[string]workNow) *side
 	for _, ws := range t.watches {
 		look(ws)
 	}
-	for _, w := range listed {
-		look(w.WS)
+	for _, ws := range affected {
+		look(ws)
 	}
 	asked = slices.CompactFunc(slices.SortedFunc(slices.Values(asked), func(a, b sidebarQuestion) int {
 		return cmp.Or(cmp.Compare(a.at, b.at), cmp.Compare(a.text, b.text))

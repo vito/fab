@@ -165,6 +165,9 @@ func TestSidebarOvernight(t *testing.T) {
 	if after.Sidebar.Updates != nil || after.Sidebar.Through != nil || len(after.Sidebar.Work) != 0 {
 		t.Fatalf("%+v", after.Sidebar)
 	}
+	if after.Sidebar.Need == nil || *after.Sidebar.Need != *c.Sidebar.Need {
+		t.Errorf("dismissing took what needs him: %+v", after.Sidebar.Need)
+	}
 	if !after.KeepGoing || after.UpdatedAt != c.UpdatedAt || after.Pinned != c.Pinned || after.State != c.State {
 		t.Errorf("dismissing changed %+v to %+v", c.threadSummary, after.threadSummary)
 	}
