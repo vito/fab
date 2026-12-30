@@ -47,8 +47,8 @@ type FabDev {
   }
 
   """
-  The web UI builds: the Elm application compiles, its CSS bundles, and the
-  colour schemes generate.
+  The web UI builds: the Elm application and the page in Dang compile, the CSS
+  bundles, and the colour schemes generate.
   """
   web(source: Workspace!): Void @check {
     print(webAssetsOf(source).entries.join("\n"))
@@ -56,8 +56,8 @@ type FabDev {
   }
 
   """
-  The web UI's assets, built from web/ (Elm, CSS and a little JS; the
-  base16 schemes from tinted-theming/schemes): what fab embeds from
+  The web UI's assets, built from web/ (Elm, CSS, a little JS and a page in
+  Dang; the base16 schemes from tinted-theming/schemes): what fab embeds from
   web/dist. They are built, never committed: before `go build` on a host,
   `dagger call fab-dev web-assets export --path web/dist`.
   """

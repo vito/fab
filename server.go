@@ -180,9 +180,10 @@ func Handler(st *Store, r *Runner) http.Handler {
 }
 
 // webHandlers serves the UI from web: one Elm application, so every page
-// is index.html, which routes in the browser; its assets are /static/.
-// The page says how far the feed had got before it read anything, so that
-// its stream can tell what it missed until it was listening (see events).
+// is index.html, which routes in the browser; its assets are /static/, and so
+// is the page in Dang (web/dang). Elm's says how far the feed had got before it
+// read anything, so that its stream can tell what it missed until it was
+// listening (see events).
 func webHandlers(mux *http.ServeMux, web fs.FS, cursor func(context.Context) (int64, error)) {
 	page := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")

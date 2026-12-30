@@ -1,0 +1,212 @@
+import HTML
+import Web
+
+# Review findings, read only: web/src/Page/Findings.elm's page in Dang. A search
+# is the form's own GET, and every link a document of its own, so the browser
+# owns the address, the history and where the reader was.
+
+type Start {}
+type Retry {}
+type Kept {}
+# What came of a read, by the number of the attempt.
+type Loaded { attempt: Int!; found: Findings! }
+type Failed { attempt: Int!; why: String! }
+union Msg = Start | Retry | Kept | Loaded | Failed
+
+type Page implements Component[Msg!] {
+  applied: Filters! = Filters
+  attempt: Int! = 0
+  loading: Boolean! = false
+  problem: String! = ""
+  # The last list there was. It stays through a read that is on its way or failed.
+  found: Findings = null
+
+  update(msg: Msg!): Page! {
+    case (msg) {
+      s: Start! => {
+        applied = filtersOf(locationSearch)
+        emit kept(applied).map { again => Kept }
+        return look
+      }
+      k: Kept! => {
+        emit kept(applied).map { again => Kept }
+        return look
+      }
+      # One at a time: a browser has few connections to spare.
+      r: Retry! => { if (!loading) { return look } }
+      # Two attempts ask for the same thing, so only the number tells them apart.
+      l: Loaded! => {
+        if (l.attempt == attempt) {
+          loading = false
+          problem = ""
+          found = l.found
+        }
+      }
+      f: Failed! => {
+        if (f.attempt == attempt) {
+          loading = false
+          problem = f.why
+        }
+      }
+    }
+    self
+  }
+
+  let look: Page! emits Cmd[Msg!]! {
+    attempt += 1
+    loading = true
+    let n = attempt
+    emit fetching(applied).map { res => Loaded(n, foundIn(res)) }.rescuing { e => Failed(n, why(e)) }
+    self
+  }
+
+  view: View[Msg!]! {
+    let filled = typed ?? applied
+    div(class: "page findings") {[
+      div(class: "page-head") {[
+        h1("Review findings", class: "page-title"),
+        div(class: "row") {[
+          a("Notes", href: scopeHref(applied.scope)),
+          a("Back to the current version", href: "/findings" + applied.search),
+        ]},
+      ]},
+      div(
+        "Historical observations, including PASS and completed work. Check whether they still reproduce before acting.",
+        class: "muted",
+      ),
+      # Else a new document of an earlier search may get the fields of the next.
+      form(class: "filters", autocomplete: OnOff.OFF) {[
+        label("Scope") {[
+          input(name: "scope", class: "input mono", placeholder: "All scopes", value: filled.scope),
+        ]},
+        label("Search evidence", class: "grow") {[
+          input(
+            name: "q",
+            type: InputType.SEARCH,
+            class: "input",
+            placeholder: "Claim, reproduction, path or commit",
+            value: filled.words,
+          ),
+        ]},
+        label {[
+          input(name: "all", value: "1", type: InputType.CHECKBOX, checked: filled.all),
+          text(" Include settled"),
+        ]},
+        button("Search", type: ButtonType.SUBMIT, class: "btn btn-primary"),
+      ]},
+      review,
+    ]}
+  }
+
+  # The notice stays in the window, wherever in the list the reader is.
+  let review: View[Msg!]! {
+    let shown = found
+    let notice: View[Msg!]! = div(class: "finding-notice") { notices }
+    if (shown == null) {
+      # As tall as any list, for the browser to put the reader back where they
+      # were before the list is there. It stays if the read fails, which leaving
+      # the page makes it do: WebKit notes the position after that.
+      let room = if (returning) { "min-height: 10000000px" } else { null }
+      div(class: "review-history", style: room, aria: ["busy": toString(loading)]) {[notice]}
+    } else {
+      let folds = unfolded
+      let count = if (shown.findings.isEmpty) { "No matching structured findings" } else { "${shown.findings.length} matching" }
+      # In the same place throughout: a line of its own would move the list.
+      let asOf = if (problem != "") { " when last read" } else if (loading) { " · Checking for changes…" } else { "" }
+      div(class: "review-history", aria: ["busy": toString(loading)]) {[
+        notice,
+        div { coverage(shown.gaps, folds) },
+        div(count + asOf, class: "finding-count", role: "status"),
+        div(class: "finding-list") { shown.findings.sortBy { f => f.priority }.map { f => row(f, folds) } },
+      ]}
+    }
+  }
+
+  let notices: [View[Msg!]!]! {
+    if (problem != "") {
+      [
+        div(class: "banner banner-error", role: "alert") {[
+          raw(alertIcon),
+          div(problem, class: "prose grow"),
+          # Kept while it tries, not to take the focus away.
+          button(
+            if (loading) { "Trying again…" } else { "Try again" },
+            type: ButtonType.BUTTON,
+            class: "btn btn-sm",
+            aria: ["disabled": toString(loading)],
+            onClick: Retry,
+          ),
+        ]},
+      ]
+    } else if (loading and found == null) {
+      [p("Loading review history…", role: "status")]
+    } else {
+      []
+    }
+  }
+
+  let row(f: Finding!, folds: [String!]!): View[Msg!]! {
+    let status: [View[Msg!]!]! = if (f.statusShown) { [strong(f.status)] } else { [] }
+    let outcome: [View[Msg!]!]! = if (f.outcome == "") { [] } else { [span(f.outcome, class: "muted")] }
+    let head: [View[Msg!]!]! = [span(f.severity, class: "pill ${f.tone}")] + status + outcome + [
+      span(class: "grow"),
+      span("First found · Round ${whole(f.first)}", class: "muted"),
+      a("${f.ws} · ${f.phase}", class: "mono", href: wsHref(f.ws)),
+    ]
+    let summing: [View[Msg!]!]! = [
+      span(class: "scope-actions small") { head },
+      span(f.claim, class: "finding-claim"),
+    ]
+    let body: [View[Msg!]!]! = [
+      div("Last observed · ${f.last}", class: "small muted finding-last"),
+      fold("evidence ${f.ref}", folds, "finding-evidence", [text("Evidence and round history")], [div(f.detail, class: "prose")]),
+      div { [div(class: "scope-actions") { actions(f) }] },
+    ]
+    if (f.settled) {
+      fold("finding ${f.ref}", folds, "finding card settled", summing, body)
+    } else {
+      div(class: "finding card") { summing + body }
+    }
+  }
+
+  let actions(f: Finding!): [View[Msg!]!]! {
+    if (f.tasks.isEmpty) {
+      links("Check deferral · ", f.suggested) + [
+        a("Follow up in the current UI", class: "btn btn-ghost btn-sm", href: "/findings" + applied.search),
+      ]
+    } else {
+      links("Linked · ", f.tasks)
+    }
+  }
+
+  let links(prefix: String!, ids: [String!]!): [View[Msg!]!]! {
+    ids.map { id =>
+      a(prefix, href: noteHref(id, over: applied)) {[
+        span(class: "note-ref mono", title: "TASK ${id}") {[raw(taskMark), span(id, class: "note-path")]},
+      ]}
+    }
+  }
+}
+
+let coverage(gaps: [String!]!, folds: [String!]!): [View[Msg!]!]! {
+  if (gaps.isEmpty) { return [] }
+  let title = "Limited coverage · ${plural(gaps.length, "incomplete or text-only round")}"
+  [fold("coverage", folds, "small muted compact", [text(title)], [div(gaps.join("\n"), class: "prose")])]
+}
+
+let fold(
+  key: String!,
+  folds: [String!]!,
+  class: String!,
+  title: [View[Msg!]!]!,
+  body: [View[Msg!]!]!,
+): View[Msg!]! {
+  details(class: class, dataset: ["fold": key], open: folds.contains(key)) { [summary { title }] + body }
+}
+
+# The icons Ui.errorBanner and NoteRef.mark draw. Lucide and Phosphor Icons, whose
+# notices are in web/static/style.css and Lucide's package.
+let alertIcon = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>'
+let taskMark = '<svg class="note-mark" viewBox="0 0 256 256" fill="currentColor" role="img" aria-label="TASK"><path d="M232,104a8,8,0,0,0,8-8V64a16,16,0,0,0-16-16H32A16,16,0,0,0,16,64V96a8,8,0,0,0,8,8,24,24,0,0,1,0,48,8,8,0,0,0-8,8v32a16,16,0,0,0,16,16H224a16,16,0,0,0,16-16V160a8,8,0,0,0-8-8,24,24,0,0,1,0-48ZM32,167.2a40,40,0,0,0,0-78.4V64H88V192H32Z"/></svg>'
+
+let app = start(Page, init: Start)

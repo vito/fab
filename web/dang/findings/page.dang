@@ -1,0 +1,40 @@
+# What the page asks of its document. Each @js function answers at once.
+import JS
+import Web
+
+"""
+The document's query, "" or "?...".
+"""
+@js(module: "./page.mjs")
+locationSearch: String! { "" }
+
+"""
+Whether this is Back, Forward or a reload, whose scroll position the browser has.
+"""
+@js(module: "./page.mjs")
+returning: Boolean! { false }
+
+"""
+What the search form holds, or null before there is one.
+
+The browser owns it: a keystroke sends no message, so none renders the list. But
+rendering sets every field to what the view says, so a view says this.
+"""
+@js(module: "./page.mjs")
+typed: Filters { null }
+
+"""
+The folds the reader has open, by their data-fold. The browser owns these too,
+and rendering would close one the view doesn't say is open.
+"""
+@js(module: "./page.mjs")
+unfolded: [String!]! { [] }
+
+"""
+The command answering once the browser shows this same document again, kept from
+before the reader left it: what it lists may have changed since. If they left by
+searching, the form is back to what this page was for.
+"""
+let kept(applied: Filters!): Cmd[Boolean!]! {
+  hostCommand("./page.mjs", "kept", {{scope: applied.scope, words: applied.words, all: applied.all}}, rendered: false) { r => r :: Boolean! }
+}

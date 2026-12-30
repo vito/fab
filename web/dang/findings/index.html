@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Review findings · fab</title>
+<link rel="stylesheet" href="/static/app.css">
+<style>
+.finding-notice { position: sticky; top: 64px; z-index: 1; background: var(--bg); border-radius: var(--radius); }
+.finding-notice .btn { flex: none; }
+</style>
+<script src="/static/themes.js"></script>
+<script src="/static/boot.js"></script>
+</head>
+<body>
+<div class="app">
+<header class="topbar">
+<a class="logo" href="/">fab</a>
+<nav class="nav" aria-label="Pages">
+<a class="nav-link" href="/">Home</a>
+<a class="nav-link" href="/conversations">Conversations</a>
+<a class="nav-link" href="/notes">Notes</a>
+</nav>
+</header>
+<main class="page"><div id="app"></div></main>
+</div>
+<script src="/static/dang/findings/app.js"></script>
+<script src="/static/dang/findings/commands.js"></script>
+<script src="/static/dang/findings/client.js"></script>
+</body>
+</html>

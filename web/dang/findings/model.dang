@@ -1,0 +1,152 @@
+import Http
+import Web
+
+# GET /v1/findings, as findings.go answers it and Api.elm reads it: the last four
+# may be left out, the rest may not. Unlike Elm, a value of the wrong type is an
+# error for these too.
+type Finding {
+  ref: String!
+  ws: String!
+  phase: String!
+  claim: String!
+  status: String!
+  severity: String!
+  last: String!
+  detail: String!
+  tasks: [String!]!
+  suggested: [String!]!
+  # Rounds, read with whole: no rescue catches an Int that JS can't hold.
+  first: Float! = 0.0
+  checked: Float! = 0.0
+  response: String! = ""
+  open: Boolean! = false
+
+  settled: Boolean! {
+    !open or (response == "FIXED" and status != "Reopened")
+  }
+
+  # Unsettled first, then by severity.
+  priority: [Int!]! {
+    [
+      if (settled) { 1 } else { 0 },
+      if (severity.hasPrefix("IMPORTANT")) { 0 } else if (severity.hasPrefix("CONCERN")) { 1 } else { 2 },
+    ]
+  }
+
+  tone: String! {
+    if (settled) {
+      "tone-muted"
+    } else if (severity.hasPrefix("IMPORTANT")) {
+      "tone-red"
+    } else if (severity.hasPrefix("CONCERN")) {
+      "tone-purple"
+    } else {
+      "tone-muted"
+    }
+  }
+
+  let fixed: Boolean! { response == "FIXED" and status != "Dismissed" }
+
+  outcome: String! {
+    if (fixed and open) {
+      "Builder: FIXED · unverified"
+    } else if (checked > 0) {
+      (if (response == "") { "" } else { "Builder: ${response} · " }) + "${status} in round ${whole(checked)}"
+    } else if (response != "") {
+      "Builder: ${response}"
+    } else {
+      ""
+    }
+  }
+
+  statusShown: Boolean! {
+    if (open) { !fixed or status == "Reopened" } else { checked == 0 }
+  }
+}
+
+type Findings {
+  findings: [Finding!]!
+  # The rounds these can't be complete for.
+  gaps: [String!]!
+}
+
+let whole(n: Float!): Int! {
+  if (n < 0 or n > 1000000000) { raise "${n} is not a round" }
+  toString(n).trimSuffix(".0").toInt
+}
+
+type Filters {
+  scope: String! = ""
+  words: String! = ""
+  all: Boolean! = false
+
+  """
+  The query for them, of this page, of /findings and of /v1/findings alike.
+  """
+  search: String! {
+    let u = URL("").withQueryParam("scope", scope).withAddedQueryParam("q", words)
+    (if (all) { u.withAddedQueryParam("all", "1") } else { u }).string
+  }
+}
+
+# As Main.elm reads a query: the first of each name that decodes, and one that
+# doesn't leaves the others alone.
+let filtersOf(search: String!): Filters! {
+  let params = search.trimPrefix("?").split("&")
+  let one(name: String!): String! {
+    let found = params.map { kv =>
+      let q: Map[[String!]!]! = (URL("?" + kv).query rescue [:])
+      (q[name] ?? [])[0]
+    }.compact
+    (found[0] ?? "").trimSpace
+  }
+  Filters(scope: one("scope"), words: one("q"), all: one("all") == "1")
+}
+
+# The page's one request. Its path is fixed: the filters only fill in the query.
+let fetching(f: Filters!): Cmd[Response!]! {
+  let query: Map[[String!]!]! = ["scope": [f.scope], "q": [f.words]]
+  Http.get("/v1/findings", query: if (f.all) { query.with("all", ["1"]) } else { query })
+}
+
+type Refusal { error: String! }
+
+# What was found, all of it, or an error saying why not: the list is never
+# missing what couldn't be read. fab's own errors are JSON; a proxy's needn't be.
+let foundIn(res: Response!): Findings! {
+  if (res.status < 200 or res.status > 299) {
+    let said: Refusal! = ((JSON.decode(res.body) :: Refusal!) rescue Refusal(""))
+    raise if (said.error == "") { "${res.status} ${res.statusText}".trimSpace } else { said.error }
+  }
+  let answer: Findings! = JSON.decode(res.body)
+  answer.findings.each { f =>
+    whole(f.first)
+    whole(f.checked)
+  }
+  answer
+}
+
+let why(e: Error!): String! {
+  case (e) {
+    h: HostError! => case (h.name) {
+      "TimeoutError" => "timed out"
+      "NetworkError" => "fab is unreachable"
+      else => h.message
+    }
+    else => e.message
+  }
+}
+
+let wsHref(id: String!): String! { URL("/ws").appendPath(id.split("/")).string }
+
+let scopeHref(path: String!): String! {
+  if (path == "") { "/notes" } else { URL("/notes").withQueryParam("scope", path).string }
+}
+
+# The reader that shows a note is the current UI's.
+let noteHref(path: String!, over: Filters!): String! {
+  let escaped = URL("").withQueryParam("n", path).string.trimPrefix("?n=").replace("+", "%20")
+  "/findings${over.search}#note=${escaped}"
+}
+
+let plural(n: Int!, one: String!): String! { "${n} ${one}${if (n == 1) { "" } else { "s" }}" }
