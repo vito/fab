@@ -184,14 +184,15 @@ func deleteCitations(ctx context.Context, db interface {
 	return out, rows.Err()
 }
 
-// DeleteGitHub is what GitHub has of the workstreams.
+// DeleteGitHub is what their forge has of the workstreams.
 type DeleteGitHub struct {
-	// Checked: read from GitHub now; otherwise from what the factory's
+	// Checked: read from there now; otherwise from what the factory's
 	// state recorded, and nothing can be done there.
 	Checked  bool           `json:"checked"`
 	Error    string         `json:"error,omitempty"`
 	Pulls    []DeletePull   `json:"pulls"`
 	Branches []DeleteBranch `json:"branches"`
+	forges   []string       // the names of those read
 }
 
 // DeletePull is a pull request of a workstream a deletion removes.
@@ -578,7 +579,7 @@ func (r *Runner) planDeleteFrom(ctx context.Context, kind, root string, withGitH
 	p.Counts.Notes, p.Counts.Workstreams = len(p.Notes), len(p.Workstreams)
 	p.Token = deleteToken(p, r.SessionsDir)
 	if withGitHub && len(wss) > 0 {
-		p.GitHub = r.githubOf(ctx, wss)
+		p.GitHub = r.onForge(ctx, wss)
 	}
 	return p, nil
 }
@@ -669,14 +670,13 @@ func (r *Runner) workstreamFiles(ws string) []string {
 
 // Both previews inspect the actual head, never another repository's
 // same-named branch. Abandon also requires an exact delivery record.
-// `gh pr list --head` does not accept "<owner>:<branch>", so query by plain
-// branch name and filter returned PRs by Fork + HeadRepo.
-func (r *Runner) previewPulls(ctx context.Context, ws, repo, headRepo, branch string) ([]DeletePull, error) {
+// A forge lists them by plain branch name: filter by Fork + HeadRepo.
+func previewPulls(ctx context.Context, forge Forge, ws, repo, headRepo, branch string) ([]DeletePull, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	hr := repoName(headRepo)
 	crossFork := hr != "" && !strings.EqualFold(hr, repoName(repo))
-	prs, err := r.GitHub.Pulls(ctx, repo, branch)
+	prs, err := forge.Pulls(ctx, repo, branch)
 	var pulls []DeletePull
 	for _, pr := range prs {
 		if pr.Branch != branch {
@@ -702,14 +702,18 @@ func (r *Runner) previewPulls(ctx context.Context, ws, repo, headRepo, branch st
 func (r *Runner) closeDraft(ctx context.Context, pr DeletePull) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	return r.GitHub.ClosePull(ctx, pr.Repo, pr.Number)
+	forge, err := r.forge(pr.Repo)
+	if err != nil {
+		return err
+	}
+	return forge.ClosePull(ctx, pr.Repo, pr.Number)
 }
 
-// githubOf is what GitHub has of wss: their fab/<path>/... branches and the
-// pull requests from them (and any their states name), read now if fab can
-// read GitHub, else as the states recorded them.
-func (r *Runner) githubOf(ctx context.Context, wss []Workstream) DeleteGitHub {
-	out := DeleteGitHub{Checked: r.GitHub != nil, Pulls: []DeletePull{}, Branches: []DeleteBranch{}}
+// onForge is what their forge has of wss: their fab/<path>/... branches and
+// the pull requests from them (and any their states name), read now if fab
+// can read it, else as the states recorded them.
+func (r *Runner) onForge(ctx context.Context, wss []Workstream) DeleteGitHub {
+	out := DeleteGitHub{Pulls: []DeletePull{}, Branches: []DeleteBranch{}}
 	var errs []string
 	for _, w := range wss {
 		_, raw, err := r.Store.Workstream(ctx, w.ID)
@@ -738,6 +742,13 @@ func (r *Runner) githubOf(ctx context.Context, wss []Workstream) DeleteGitHub {
 		var ownedTracked []key
 		var forkHeadRepos []string
 		repo := repoName(w.Repo)
+		forge, unreadable := r.forge(repo)
+		if unreadable == nil {
+			out.Checked = true
+			if !slices.Contains(out.forges, forge.Name()) {
+				out.forges = append(out.forges, forge.Name())
+			}
+		}
 		for _, pr := range st.PRs {
 			rp := repoName(pr.Repo)
 			if rp == "" {
@@ -762,10 +773,10 @@ func (r *Runner) githubOf(ctx context.Context, wss []Workstream) DeleteGitHub {
 			scanRepos = append(scanRepos, repo)
 		}
 		scanRepos = append(scanRepos, forkHeadRepos...)
-		if r.GitHub != nil {
+		if unreadable == nil {
 			for _, scanRepo := range scanRepos {
 				gctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-				names, err := r.GitHub.Branches(gctx, scanRepo, "fab/"+w.ID+"/")
+				names, err := forge.Branches(gctx, scanRepo, "fab/"+w.ID+"/")
 				cancel()
 				if err != nil {
 					errs = append(errs, err.Error())
@@ -782,9 +793,9 @@ func (r *Runner) githubOf(ctx context.Context, wss []Workstream) DeleteGitHub {
 		for _, k := range ownedTracked {
 			add(k)
 			bk := bkey{k.headRepo, k.branch}
-			if r.GitHub != nil && !existing[bk] && k.headRepo != "" && k.branch != "" {
+			if unreadable == nil && !existing[bk] && k.headRepo != "" && k.branch != "" {
 				gctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-				names, err := r.GitHub.Branches(gctx, k.headRepo, k.branch)
+				names, err := forge.Branches(gctx, k.headRepo, k.branch)
 				cancel()
 				if err != nil {
 					errs = append(errs, err.Error())
@@ -800,8 +811,8 @@ func (r *Runner) githubOf(ctx context.Context, wss []Workstream) DeleteGitHub {
 		for _, k := range branches {
 			var pulls []DeletePull
 			unread := false // its pull requests couldn't be read
-			if r.GitHub != nil {
-				pulls, err = r.previewPulls(ctx, w.ID, k.repo, k.headRepo, k.branch)
+			if unreadable == nil {
+				pulls, err = previewPulls(ctx, forge, w.ID, k.repo, k.headRepo, k.branch)
 				if err != nil {
 					errs = append(errs, err.Error())
 					unread = true
@@ -830,8 +841,8 @@ func (r *Runner) githubOf(ctx context.Context, wss []Workstream) DeleteGitHub {
 				}
 			}
 			out.Pulls = append(out.Pulls, pulls...)
-			if r.GitHub == nil {
-				out.Branches = append(out.Branches, DeleteBranch{WS: w.ID, Repo: k.headRepo, Name: k.branch, Why: "fab can't read GitHub (no gh): nothing is done there"})
+			if unreadable != nil {
+				out.Branches = append(out.Branches, DeleteBranch{WS: w.ID, Repo: k.headRepo, Name: k.branch, Why: unreadable.Error() + ": nothing is done there"})
 				continue
 			}
 			if !existing[bkey{k.headRepo, k.branch}] {
@@ -998,10 +1009,10 @@ func (r *Runner) Delete(ctx context.Context, kind, root string, o DeleteOptions)
 	}
 	res.Deleted = p
 	if onGitHub && p.GitHub.Error != "" {
-		res.Errors = append(res.Errors, "GitHub: "+p.GitHub.Error)
+		res.Errors = append(res.Errors, strings.Join(p.GitHub.forges, ", ")+": "+p.GitHub.Error)
 	}
 	if onGitHub && p.GitHub.Checked {
-		r.deleteOnGitHub(ctx, p.GitHub, o, &res)
+		r.deleteOnForge(ctx, p.GitHub, o, &res)
 	}
 	if err := r.Store.applyDelete(ctx, p, res); err != nil {
 		var changed *ErrDeleteChanged
@@ -1053,10 +1064,10 @@ func removeEmptyDirs(dir string) {
 	}
 }
 
-// deleteOnGitHub closes the open drafts and deletes the branches o opts in
+// deleteOnForge closes the open drafts and deletes the branches o opts in
 // to. A branch with an open draft is deleted only once the draft closed; one
-// with an open non-draft or a merged pull request never is (githubOf).
-func (r *Runner) deleteOnGitHub(ctx context.Context, g DeleteGitHub, o DeleteOptions, res *DeleteResult) {
+// with an open non-draft or a merged pull request never is (onForge).
+func (r *Runner) deleteOnForge(ctx context.Context, g DeleteGitHub, o DeleteOptions, res *DeleteResult) {
 	closed := map[string]bool{}
 	if o.CloseDraftPRs {
 		for _, pr := range g.Pulls {
@@ -1094,7 +1105,10 @@ func (r *Runner) deleteOnGitHub(ctx context.Context, g DeleteGitHub, o DeleteOpt
 			continue
 		}
 		gctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		err := r.GitHub.DeleteBranch(gctx, b.Repo, b.Name)
+		forge, err := r.forge(b.Repo)
+		if err == nil {
+			err = forge.DeleteBranch(gctx, b.Repo, b.Name)
+		}
 		cancel()
 		if err != nil {
 			res.Errors = append(res.Errors, err.Error())

@@ -14,7 +14,7 @@ const upgradeWS = "dagger/cloud/conversation-span-anchors"
 const upgradeBranch = "fab/" + upgradeWS + "/1-anchors"
 
 type pushedBranch struct {
-	GitHub
+	Forge  // answers everything else
 	head   string
 	branch string
 }
@@ -56,7 +56,7 @@ func seedUpgradePlan(t *testing.T, r *Runner, builder, head, failure, lowerState
 	if err := r.Store.ApplyStep(WithTrace(ctx, r.noteSession(ctx, upgradeWS), ""), ev, raw, res, nil); err != nil {
 		t.Fatal(err)
 	}
-	r.GitHub = &pushedBranch{head: head}
+	r.Forges = []Forge{&pushedBranch{Forge: unusedForge{}, head: head}}
 }
 
 func upgradePlanResult(builder, head, failure, lowerState, lowerHead string) StepResult {
@@ -132,7 +132,7 @@ func TestUpgradeAfterReleaseAndSteer(t *testing.T) {
 		t.Fatalf("expected failed build in new holder: %s, %v", before, err)
 	}
 	// Only the upper ref still exists. A current gate agent is stopped too.
-	r.GitHub = &pushedBranch{head: head, branch: upperBranch}
+	r.Forges = []Forge{&pushedBranch{Forge: unusedForge{}, head: head, branch: upperBranch}}
 	e.builderHead = head
 	e.agents["builder"] = "IDLE"
 	e.agents["recent"] = "STOPPED"
@@ -255,8 +255,8 @@ func TestUpgradePartialStack(t *testing.T) {
 	}
 	seedUpgradePlan(t, r, "builder", e.builderHead, `{"phase":"build"}`, "MERGED", "")
 	w, raw, _ := r.Store.Workstream(ctx, upgradeWS)
-	remote := &pushedBranch{head: e.builderHead, branch: upperBranch}
-	r.GitHub = remote
+	remote := &pushedBranch{Forge: unusedForge{}, head: e.builderHead, branch: upperBranch}
+	r.Forges = []Forge{remote}
 	check := func(raw []byte, want string) {
 		t.Helper()
 		err := r.checkPushed(ctx, w, raw, c, []string{"builder"})
@@ -269,11 +269,10 @@ func TestUpgradePartialStack(t *testing.T) {
 	check(raw, "local changes")
 	e.dirty = false
 	remote.head = ""
-	check(raw, "no longer points")
 	// The last merge can also precede the next poll. Only accept a
 	// deleted tip at the recorded push, confirmed on the numbered PR.
 	proof := func(status, branch, head string) {
-		r.Pulls = GHPulls{Command: []string{"sh", "-c", `
+		remote.Forge = GitHub{Command: []string{"sh", "-c", `
 			test "$*" = "pr view 12 --repo dagger/cloud --json state,headRefName,headRefOid" || exit 1
 			echo '` + fmt.Sprintf(`{"state":%q,"headRefName":%q,"headRefOid":%q}`, status, branch, head) + `'`, "gh"}}
 	}
@@ -289,12 +288,10 @@ func TestUpgradePartialStack(t *testing.T) {
 	e.dirty = true
 	check(raw, "local changes")
 	e.dirty = false
-	r.Pulls = nil
 	remote.head = e.builderHead
 	stale := []byte(strings.Replace(string(raw), "MERGED", "OPEN", 1))
-	check(stale, "no pushed head")
 	poll := &fakePulls{state: "CLOSED"}
-	r.Pulls = poll
+	remote.Forge = poll
 	check(stale, "no pushed head")
 	closed := []byte(strings.Replace(string(stale), "OPEN", "CLOSED", 1))
 	check(closed, "no pushed head")
@@ -459,7 +456,7 @@ func TestUpgradeSession(t *testing.T) {
 	old.builderHead = strings.Repeat("b", 40)
 	refuse("pushed head")
 	old.builderHead = strings.Repeat("a", 40)
-	pushed := r.GitHub.(*pushedBranch)
+	pushed := r.Forges[0].(*pushedBranch)
 	pushed.head = "moved"
 	refuse("no longer points")
 	pushed.head = old.builderHead

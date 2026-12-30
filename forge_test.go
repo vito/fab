@@ -15,6 +15,8 @@ type testForgeRefs struct{}
 
 func (testForgeRefs) Name() string { return "Test forge" }
 
+func (testForgeRefs) Needs() string { return "test" }
+
 func (testForgeRefs) Repo(ref string) (string, bool) {
 	repo := trimRepo(ref)
 	path, ok := strings.CutPrefix(repo, "forge.test/")
@@ -94,7 +96,7 @@ func TestForgeNames(t *testing.T) {
 // must never become a GitHub repository of the same name.
 func TestUnknownHostRefusedAtIntake(t *testing.T) {
 	srv, r := apiServer(t)
-	r.GitHub = &fakeResolverGitHub{}
+	r.Forges = []Forge{&fakeResolverGitHub{}}
 	for _, body := range []map[string]any{
 		{"repo": "https://tangled.org/tangled.org/core"},
 		{"repo": "tangled.org/core"},
@@ -138,7 +140,7 @@ module = "committer"`
 func TestCreateOnAnotherForge(t *testing.T) {
 	withForge(t, testForgeRefs{})
 	_, r := apiServer(t)
-	r.GitHub = testForgeHost{}
+	r.Forges = []Forge{testForgeHost{}}
 	w, err := r.Create(context.WithoutCancel(t.Context()), Workstream{ID: "atlas/deep", Title: "Deep", PRs: []string{"https://" + testRepo + "/changes/7"}})
 	if err != nil {
 		t.Fatal(err)
@@ -160,8 +162,35 @@ func TestCreateOnAnotherForge(t *testing.T) {
 	}
 }
 
-type testForgeHost struct{ GitHub }
+type testForgeHost struct {
+	testForgeRefs
+	unused
+}
 
 func (testForgeHost) PullDetails(_ context.Context, repo string, number int) (PullDetails, error) {
 	return PullDetails{Repo: repo, Number: number, Branch: "topic", Base: "trunk", Head: "h1", State: "OPEN"}, nil
+}
+
+// unusedForge is a GitHub that nothing should ask anything of, for fakes
+// that answer only some of a Forge's questions.
+type unusedForge struct {
+	githubRefs
+	unused
+}
+
+type unused struct{}
+
+var errUnused = errors.New("unexpected call to the forge")
+
+func (unused) Branches(context.Context, string, string) ([]string, error) { return nil, errUnused }
+func (unused) BranchHead(context.Context, string, string) (string, error) { return "", errUnused }
+func (unused) DeleteBranch(context.Context, string, string) error         { return errUnused }
+func (unused) Pulls(context.Context, string, string) ([]ForgePull, error) { return nil, errUnused }
+func (unused) PullState(context.Context, string, int) (string, error)     { return "", errUnused }
+func (unused) ClosePull(context.Context, string, int) error               { return errUnused }
+func (unused) PullDetails(context.Context, string, int) (PullDetails, error) {
+	return PullDetails{}, errUnused
+}
+func (unused) MergedHead(context.Context, string, int, string) (string, error) {
+	return "", errUnused
 }

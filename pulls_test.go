@@ -10,6 +10,7 @@ import (
 
 // fakePulls answers every pull request with state (or err), counting reads.
 type fakePulls struct {
+	unusedForge
 	mu    sync.Mutex
 	state string
 	err   error
@@ -43,7 +44,7 @@ func TestMergePollsOpenNoSession(t *testing.T) {
 	e := newFakeGQL(t, DemoFactory{MergeAfter: time.Hour})
 	r, ctx := newTestRunner(t, e)
 	pulls := &fakePulls{state: "OPEN"}
-	r.Pulls = pulls
+	r.Forges = []Forge{pulls}
 	r.DeliverTickInterval = 20 * time.Millisecond
 	if err := r.Start(ctx); err != nil {
 		t.Fatal(err)
@@ -99,7 +100,7 @@ func TestMergePollDuringRelease(t *testing.T) {
 	e := newFakeGQL(t, DemoFactory{MergeAfter: time.Hour})
 	r, ctx := newTestRunner(t, e)
 	pulls := &fakePulls{state: "OPEN"}
-	r.Pulls = pulls
+	r.Forges = []Forge{pulls}
 	r.DeliverTickInterval = 5 * time.Millisecond
 	// Once delivered, wait for several polls, or for a tick one queued.
 	r.Agents = slowTranscripts{r.Agents, func() bool {
@@ -128,7 +129,7 @@ func TestMergePollOwnedOnly(t *testing.T) {
 	e := newFakeGQL(t, DemoFactory{MergeAfter: time.Hour})
 	r, ctx := newTestRunner(t, e)
 	pulls := &fakePulls{state: "OPEN"}
-	r.Pulls = pulls
+	r.Forges = []Forge{pulls}
 	w, err := r.Create(ctx, Workstream{Title: "mix", Repo: "dagger/dagger"})
 	if err != nil {
 		t.Fatal(err)

@@ -540,7 +540,7 @@ func (f *fakeResolverGitHub) PullDetails(_ context.Context, repo string, number 
 
 func TestExistingPRPinsLiveForkHead(t *testing.T) {
 	// The PR resource still says old; only the exact ref in the fork is live.
-	gh := GHPulls{Command: []string{"sh", "-c", `
+	gh := GitHub{Command: []string{"sh", "-c", `
 		case "$*" in
 		  'pr view 7 --repo upstream/project --json '*)
 		    echo '{"number":7,"baseRefName":"main","headRefName":"fix/topic","headRefOid":"old","headRepository":{"nameWithOwner":"fork/project"},"state":"OPEN","isDraft":true}' ;;
@@ -549,7 +549,7 @@ func TestExistingPRPinsLiveForkHead(t *testing.T) {
 		esac`, "gh"}}
 	for _, stages := range [][]string{nil, {"build"}, {"gate"}} {
 		w := Workstream{PRs: []string{"upstream/project#7"}, Adopt: stages == nil, Stages: stages}
-		r := Runner{GitHub: gh}
+		r := Runner{Forges: []Forge{gh}}
 		if err := r.resolveSeedPRs(t.Context(), &w); err != nil {
 			t.Fatal(err)
 		}
@@ -615,7 +615,7 @@ func TestCreateWorkstreamFromExistingPRs(t *testing.T) {
 			},
 		},
 	}
-	r.GitHub = gh
+	r.Forges = []Forge{gh}
 
 	// 1. Cross-fork PR stack passed in reverse order with repo & base omitted:
 	// infers repo="dagger/dagger", base="main", orders bottom-up, external+preserve by default.
@@ -733,7 +733,7 @@ func TestGateOnlyWorkstream(t *testing.T) {
 			},
 		},
 	}
-	r.GitHub = gh
+	r.Forges = []Forge{gh}
 
 	// 1. Without a build there must be something to review.
 	var missingErr struct{ Error string }

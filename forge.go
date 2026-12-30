@@ -1,6 +1,7 @@
 package fab
 
 import (
+	"context"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -16,6 +17,8 @@ import (
 type ForgeRefs interface {
 	// Name is what the owner calls it: "GitHub".
 	Name() string
+	// Needs is what the host reads it with: "gh".
+	Needs() string
 	// Repo is ref, any way of writing one of the forge's repositories, as
 	// fab stores it. ok is false for a repository that isn't there.
 	Repo(ref string) (repo string, ok bool)
@@ -26,6 +29,59 @@ type ForgeRefs interface {
 	// PushRemotes are the Git URLs a push to repo may name. repo can be a
 	// placeholder, for the patterns in fab.toml.
 	PushRemotes(repo string) []string
+}
+
+// Forge is a forge as fab serve reaches it: from the host, as the owner is
+// logged in there, so that housekeeping (merge polls, previews, cleaning
+// up) opens no engine session. What agents and the factory do with one goes
+// through forge/ instead.
+//
+// Repositories are named as Repo gives them. Only a deletion or an abandon
+// the owner confirmed closes or deletes anything (see Runner.Delete).
+type Forge interface {
+	ForgeRefs
+	// Branches are the branches of repo whose names start with prefix.
+	Branches(ctx context.Context, repo, prefix string) ([]string, error)
+	// BranchHead is a branch's commit now; an error if there is none.
+	BranchHead(ctx context.Context, repo, branch string) (string, error)
+	DeleteBranch(ctx context.Context, repo, branch string) error
+	// Pulls are the pull requests to repo from a branch of that name, in it
+	// or in a fork, in any state.
+	Pulls(ctx context.Context, repo, branch string) ([]ForgePull, error)
+	PullDetails(ctx context.Context, repo string, number int) (PullDetails, error)
+	// PullState is OPEN, CLOSED or MERGED.
+	PullState(ctx context.Context, repo string, number int) (string, error)
+	// MergedHead is the commit that merged from branch, which proves a push
+	// even after the forge has removed the branch; "" if none did. The head
+	// last seen while it was open is no such evidence.
+	MergedHead(ctx context.Context, repo string, number int, branch string) (string, error)
+	ClosePull(ctx context.Context, repo string, number int) error
+}
+
+// ForgePull is a pull request as its forge has it now.
+type ForgePull struct {
+	Number   int
+	URL      string
+	State    string // OPEN, CLOSED or MERGED
+	Draft    bool   // never, on a forge without drafts
+	Branch   string
+	Fork     bool
+	HeadRepo string
+}
+
+// PullDetails is the full PR metadata resolved at workstream intake.
+type PullDetails struct {
+	Repo     string `json:"repo"`     // base PR repository
+	HeadRepo string `json:"headRepo"` // push repository, fork or same as Repo
+	Number   int    `json:"number"`
+	URL      string `json:"url"`
+	Branch   string `json:"branch"`
+	Base     string `json:"base"`
+	Head     string `json:"head"`  // live branch tip at intake for an open PR
+	State    string `json:"state"` // OPEN, CLOSED or MERGED
+	Draft    bool   `json:"draft"`
+	Title    string `json:"title"`
+	Body     string `json:"body,omitempty"`
 }
 
 // forges are the ones fab knows. A repository that names no host is on
@@ -72,6 +128,19 @@ func checkRepo(repo string) error {
 		return nil
 	}
 	return ErrInvalidWorkstream{fmt.Sprintf("%s is not a repository on %s, the only place fab can work: give its URL there, or owner/name", repo, forgeNames())}
+}
+
+// forge is repo's, as this fab can reach it.
+func (r *Runner) forge(repo string) (Forge, error) {
+	for _, f := range r.Forges {
+		if _, ok := f.Repo(repo); ok {
+			return f, nil
+		}
+	}
+	if f := forgeOf(repo); f != nil {
+		return nil, fmt.Errorf("fab can't read %s (no %s)", f.Name(), f.Needs())
+	}
+	return nil, fmt.Errorf("fab can't read %s: it is not on %s", repo, forgeNames())
 }
 
 func forgeNames() string {
