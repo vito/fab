@@ -30,32 +30,38 @@ type Page implements Component[Msg!] {
       }
       k: Kept! => {
         emit kept(applied).map { again => Kept }
-        return look
+        # However often the reader comes back, one read at a time: a browser has
+        # few connections, and Http refuses a page more than three.
+        attempt += 1
+        if (!loading) { return look }
       }
-      # One at a time: a browser has few connections to spare.
-      r: Retry! => { if (!loading) { return look } }
-      # Two attempts ask for the same thing, so only the number tells them apart.
-      l: Loaded! => {
-        if (l.attempt == attempt) {
-          # "Try again" goes now, and so may the row it was in.
-          if (focusInResults) { emit keepFocus }
-          loading = false
-          problem = ""
-          found = l.found
+      r: Retry! => {
+        if (!loading) {
+          attempt += 1
+          return look
         }
+      }
+      # Two attempts ask for the same thing, so only the number tells them apart.
+      # The reader has come back since an earlier one's: that asks again.
+      l: Loaded! => {
+        if (l.attempt != attempt) { return look }
+        # "Try again" goes now, and so may the row it was in.
+        if (focusInResults) { emit keepFocus }
+        loading = false
+        problem = ""
+        found = l.found
       }
       f: Failed! => {
-        if (f.attempt == attempt) {
-          loading = false
-          problem = f.why
-        }
+        if (f.attempt != attempt) { return look }
+        loading = false
+        problem = f.why
       }
     }
     self
   }
 
+  # Reads for the attempt there is.
   let look: Page! emits Cmd[Msg!]! {
-    attempt += 1
     loading = true
     let n = attempt
     emit fetching(applied).map { res => Loaded(n, foundIn(res)) }.rescuing { e => Failed(n, why(e)) }
@@ -147,13 +153,15 @@ type Page implements Component[Msg!] {
     }
   }
 
+  # What the reader can be on has a key: what it is, never where. An answer moves
+  # and removes rows, and what is in them, and the focus goes to no other.
   let row(f: Finding!, folds: [String!]!): View[Msg!]! {
     let status: [View[Msg!]!]! = if (f.statusShown) { [strong(f.status)] } else { [] }
     let outcome: [View[Msg!]!]! = if (f.outcome == "") { [] } else { [span(f.outcome, class: "muted")] }
     let head: [View[Msg!]!]! = [span(f.severity, class: "pill ${f.tone}")] + status + outcome + [
       span(class: "grow"),
       span("First found · Round ${whole(f.first)}", class: "muted"),
-      a("${f.ws} · ${f.phase}", class: "mono", href: wsHref(f.ws)),
+      a("${f.ws} · ${f.phase}", key: "workstream", class: "mono", href: wsHref(f.ws)),
     ]
     let summing: [View[Msg!]!]! = [
       span(class: "scope-actions small") { head },
@@ -167,14 +175,14 @@ type Page implements Component[Msg!] {
     if (f.settled) {
       fold("finding ${f.ref}", folds, "finding card settled", summing, body)
     } else {
-      div(class: "finding card") { summing + body }
+      div(key: f.ref, class: "finding card") { summing + body }
     }
   }
 
   let actions(f: Finding!): [View[Msg!]!]! {
     if (f.tasks.isEmpty) {
       links("Check deferral · ", f.suggested) + [
-        a("Follow up in the current UI", class: "btn btn-ghost btn-sm", href: "/findings" + applied.search),
+        a("Follow up in the current UI", key: "follow up", class: "btn btn-ghost btn-sm", href: "/findings" + applied.search),
       ]
     } else {
       links("Linked · ", f.tasks)
@@ -183,7 +191,7 @@ type Page implements Component[Msg!] {
 
   let links(prefix: String!, ids: [String!]!): [View[Msg!]!]! {
     ids.map { id =>
-      a(prefix, href: noteHref(id, over: applied)) {[
+      a(prefix, key: "TASK ${id}", href: noteHref(id, over: applied)) {[
         span(class: "note-ref mono", title: "TASK ${id}") {[raw(taskMark), span(id, class: "note-path")]},
       ]}
     }
@@ -203,7 +211,7 @@ let fold(
   title: [View[Msg!]!]!,
   body: [View[Msg!]!]!,
 ): View[Msg!]! {
-  details(class: class, dataset: ["fold": key], open: folds.contains(key)) { [summary { title }] + body }
+  details(key: key, class: class, dataset: ["fold": key], open: folds.contains(key)) { [summary { title }] + body }
 }
 
 # The icons Ui.errorBanner and NoteRef.mark draw. Lucide and Phosphor Icons, whose

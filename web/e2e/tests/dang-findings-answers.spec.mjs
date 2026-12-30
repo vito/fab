@@ -172,30 +172,46 @@ test('trying again by keyboard leaves the focus on the results, unless it moved'
   }
 });
 
-test('only the last of two reads counts, the same search or not', async ({ open, fab }) => {
+test('coming back, however often, reads once more after the read there is', async ({ open, fab }) => {
   const page = await open();
   const next = await hold(page);
   await page.goto(dang);
   const real = await seeded(fab);
   const some = n => ({ json: { ...real, findings: real.findings.slice(0, n) } });
+  // More often than Http lets a page read at once.
+  const often = async () => {
+    for (let i = 0; i < 5; i++) await shown(page);
+    await painted(page);
+    assert.equal(next.waiting(), 0, 'one read at a time');
+  };
   const first = await next();
-  await shown(page);
+  await often();
+  // It may be from before the reader came back, so it isn't what counts.
+  await answered(page, first, some(1));
+  await expect(page.getByRole('status')).toHaveText('Loading review history…');
   const second = await next();
   assert.equal(first.request().url(), second.request().url());
   await answered(page, second, some(2));
   await expect(count(page)).toHaveText('2 matching');
-  await answered(page, first, some(1));
-  await expect(count(page)).toHaveText('2 matching');
-  // The other way round, an error in place of the earlier answer.
+  assert.equal(next.waiting(), 0);
+  // Nor is a failure of that one, but one of the next is, and can be tried again.
   await shown(page);
   const third = await next();
-  await shown(page);
-  const fourth = await next();
+  await often();
   await answered(page, third, locked);
   await expect(alert(page)).toHaveCount(0);
   await expect(count(page)).toHaveText('2 matching · Checking for changes…');
-  await answered(page, fourth, some(3));
+  await answered(page, await next(), locked);
+  await expect(count(page)).toHaveText('2 matching when last read');
+  await again(page).click();
+  const fifth = await next();
+  await often();
+  await answered(page, fifth, some(1));
+  await expect(page.getByRole('button', { name: 'Trying again…' })).toBeFocused();
+  await answered(page, await next(), some(3));
   await expect(count(page)).toHaveText('3 matching');
+  await expect(alert(page)).toHaveCount(0);
+  assert.equal(next.waiting(), 0);
   // A search that leaves its answer behind.
   await shown(page);
   await next();

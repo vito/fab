@@ -65,10 +65,14 @@ purpose are not compared.
 - Any render sets fields and folds to what the view says. The view therefore
   says what the document has (`typed`, `unfolded` in `page.dang`), and typing
   sends no message, so it doesn't render the list.
-- What had the keyboard focus may go with an answer: **Try again**, or a
-  finding. The count then takes it (`keepFocus`), never another finding.
-- An answer counts only if it is the last attempt's, and only whole: a finding
-  that can't be read is an error, not a shorter list.
+- Give whatever an answer can move or remove a `key:` of what it is (a
+  finding's `ref`, a TASK's id), never its place: without one, the keyboard
+  focus passes to another finding, and Enter opens the wrong one.
+- What had the focus may go with an answer: **Try again**, or a finding. The
+  count then takes it (`keepFocus`).
+- One read at a time: Http refuses a page more than three. Coming back during
+  one (`Kept`) reads again after it, and only that last answer counts, and only
+  whole: a finding that can't be read is an error, not a shorter list.
 - To take the page out, remove `web/dang`, the link in `Page/Findings.elm`,
   the build stage and the specs. Nothing is stored for it.
 
