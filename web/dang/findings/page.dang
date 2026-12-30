@@ -30,17 +30,35 @@ and rendering would close one the view doesn't say is open.
 @js(module: "./page.mjs")
 unfolded: [String!]! { [] }
 
+# What the follow-up form holds. text is null where it has no field for it.
+type Drafted { task: String!; text: String = null }
+
 """
-Whether the keyboard focus is in the results: their notice, count or list.
+What is typed in the follow-up form, or null without one. The browser owns it, as
+it does the search form's. Read as each message is taken, it is in the state
+before anything can take the form away.
 """
 @js(module: "./page.mjs")
-focusInResults: Boolean! { false }
+drafted: Drafted { null }
+
+"""
+Whether "Try again" has the keyboard focus.
+"""
+@js(module: "./page.mjs")
+retryFocused: Boolean! { false }
 
 """
 The command giving the count the focus, if what had it is gone with the last
-view: the next key would be the document's.
+view. For what is at the top of the page: Tab goes on from the count, whereas from
+what else is gone, a finding say, the browser itself goes on from where it was.
 """
 keepFocus[m]: Cmd[m]! { hostNotify("./page.mjs", "keepFocus", {{}}) }
+
+"""
+The command having the follow-up form's submit button disabled while a field it
+requires is blank, as the reader types.
+"""
+let requiring[m]: Cmd[m]! { hostNotify("./page.mjs", "requiring", {{}}, rendered: false) }
 
 """
 The command answering once the browser shows this same document again, kept from
