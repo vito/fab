@@ -130,6 +130,8 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("POST /v1/conversations/{id}/messages", s.needRunner(s.sendConversation))
 	mux.HandleFunc("POST /v1/conversations/{id}/rename", s.needRunner(s.renameConversation))
 	mux.HandleFunc("POST /v1/conversations/{id}/organize", s.needRunner(s.organizeConversation))
+	mux.HandleFunc("POST /v1/conversations/{id}/updates/dismiss", s.needRunner(s.changeDismissal))
+	mux.HandleFunc("POST /v1/conversations/{id}/updates/undo", s.needRunner(s.changeDismissal))
 	mux.HandleFunc("POST /v1/conversations/{id}/model", s.needRunner(s.chooseConversationModel))
 	mux.HandleFunc("GET /v1/conversations/{id}/proposals", s.needRunner(s.listProposals))
 	mux.HandleFunc("POST /v1/conversations/{id}/proposals", s.needRunner(s.propose))

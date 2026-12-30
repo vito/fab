@@ -433,8 +433,8 @@ func (s *Store) acceptTurn(ctx context.Context, id, text string, choice newTurn,
 		return "", err
 	}
 	images, _ := json.Marshal(refs)
-	_, err = tx.ExecContext(ctx, `INSERT INTO conversation_turns(id,turn,title,model,provider,effort,updated_at,state,input,images,grant_id)
-		VALUES(?1,?2,?3,?4,?5,?6,?7,'running',?8,?9,`+currentGrant+`)`, id, n+1, title, choice.Model, choice.Provider, choice.Effort, now(), text, string(images))
+	_, err = tx.ExecContext(ctx, `INSERT INTO conversation_turns(id,turn,title,model,provider,effort,updated_at,started_at,state,input,images,grant_id)
+		VALUES(?1,?2,?3,?4,?5,?6,?7,?7,'running',?8,?9,`+currentGrant+`)`, id, n+1, title, choice.Model, choice.Provider, choice.Effort, now(), text, string(images))
 	if err != nil {
 		return "", err
 	}
@@ -491,8 +491,8 @@ func (s *Store) retryTurn(ctx context.Context, x turn, resume bool) error {
 			raw, _ := json.Marshal(e)
 			event = string(raw)
 		}
-		query = `INSERT INTO conversation_turns(id,turn,title,model,provider,effort,updated_at,state,input,images,event,grant_id)
-			SELECT id,turn+1,title,` + currentChoice + `,?2,'running',?6,images,?7,` + currentGrant + ` FROM conversation_turns t LEFT JOIN conversation_settings s USING(id)`
+		query = `INSERT INTO conversation_turns(id,turn,title,model,provider,effort,updated_at,started_at,state,input,images,event,grant_id)
+			SELECT id,turn+1,title,` + currentChoice + `,?2,?2,'running',?6,images,?7,` + currentGrant + ` FROM conversation_turns t LEFT JOIN conversation_settings s USING(id)`
 		args = append(args, x.Number, x.UpdatedAt, x.Handle, input, event)
 	} else {
 		args = append(args, x.Number, x.UpdatedAt, x.Handle)
@@ -504,6 +504,11 @@ func (s *Store) retryTurn(ctx context.Context, x turn, resume bool) error {
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
 		return errBusy
+	}
+	if resume {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM conversation_updates WHERE conversation=? AND turn=?`, x.ID, x.Number); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -529,7 +534,12 @@ func (s *Store) checkpoint(ctx context.Context, x turn) error {
 	if !x.active() {
 		completed = &at
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE conversation_turns SET output=?,state=?,handle=?,failure=?,last_failed_at=?,followups=?,updated_at=?,completed_at=?
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE conversation_turns SET output=?,state=?,handle=?,failure=?,last_failed_at=?,followups=?,updated_at=?,completed_at=?
 		WHERE id=? AND turn=? AND state IN ('running','waiting','paused')`, string(data), x.State, x.Handle, x.Failure, x.LastFailedAt, string(sends), at, completed, x.ID, x.Number)
 	if err != nil {
 		return err
@@ -537,5 +547,10 @@ func (s *Store) checkpoint(ctx context.Context, x turn) error {
 	if n, _ := res.RowsAffected(); n != 1 {
 		return errBusy
 	}
-	return nil
+	if completed != nil {
+		if err := recordUpdate(ctx, tx, x.ID, x.Number, x.State, at, x.Output); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

@@ -49,7 +49,24 @@ func (s *server) conversations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	list = slices.DeleteFunc(list, func(c threadSummary) bool { return !s.r.ownsThread(c.ID) })
-	writeJSON(w, http.StatusOK, map[string]any{"conversations": list})
+	if !ownersView(r) {
+		writeJSON(w, http.StatusOK, map[string]any{"conversations": list})
+		return
+	}
+	entries, err := s.st.sidebars(r.Context(), list)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	type row struct {
+		threadSummary
+		Sidebar *sidebar `json:"sidebar"`
+	}
+	rows := make([]row, len(list))
+	for i, c := range list {
+		rows[i] = row{c, entries[c.ID]}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"conversations": rows})
 }
 
 func (s *server) conversation(w http.ResponseWriter, r *http.Request) {

@@ -153,6 +153,11 @@ var migrations = []string{
 	`ALTER TABLE questions ADD COLUMN answered_by TEXT NOT NULL DEFAULT ''`,
 	// The event whose step began the wait for the owner's merge, 0 for none.
 	`ALTER TABLE workstreams ADD COLUMN merge_since INTEGER NOT NULL DEFAULT 0`,
+	// When a turn began, '' if from before that was kept. The indexes let the
+	// list of conversations find turns without paging through their output.
+	`ALTER TABLE conversation_turns ADD COLUMN started_at TEXT NOT NULL DEFAULT ''`,
+	`CREATE INDEX IF NOT EXISTS owner_turns ON conversation_turns(id,turn,started_at) WHERE event=''`,
+	`CREATE INDEX IF NOT EXISTS fab_turns ON conversation_turns(id,turn) WHERE event!=''`,
 }
 
 // Workstream is one thing asked of the factory.
