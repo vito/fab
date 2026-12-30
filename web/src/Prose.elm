@@ -1,6 +1,7 @@
-module Prose exposing (compact, compactString, heading, inlineText, lead, markdown, note, noteSummary, prose, scopeTitle, summary, summaryText, task, titleText, visibleText)
+module Prose exposing (changed, compact, compactString, compare, heading, inlineText, lead, markdown, note, noteSummary, prose, scopeTitle, summary, summaryText, task, titleText, visibleText)
 
 import Api
+import Changes
 import Html exposing (Html, a, div, span, text)
 import Html.Attributes exposing (attribute, class, href)
 import Html.Lazy
@@ -154,6 +155,154 @@ note editing n =
 
     else
         Html.Lazy.lazy2 document editing n.text
+
+
+-- What the reader would show of these two texts of a note, compared. Text
+-- that it shows as written, unrendered, is compared as written.
+compare : String -> String -> String -> Changes.Diff
+compare kind before after =
+    let
+        plain =
+            renderer True (Related.index [])
+
+        blocks source =
+            if String.trim source == "" then
+                Just []
+
+            else
+                (if kind == "TASK" then
+                    let
+                        ( title, body ) = taskParts source
+                    in
+                    taskBlocks title body
+
+                 else
+                    Markdown.Parser.parse source |> Result.toMaybe
+                )
+                    |> Maybe.andThen
+                        (\found ->
+                            case Markdown.render plain found of
+                                Ok (_ :: _) ->
+                                    Just found
+
+                                _ ->
+                                    Nothing
+                        )
+
+        written source =
+            if source == "" then [] else [ Block.CodeBlock { body = source, language = Nothing } ]
+
+        asWritten =
+            \_ -> Changes.compare (written before) (written after)
+
+        aside hidden =
+            Block.Paragraph [ Block.Emphasis [ Block.Text "In the source, but not shown to a reader:" ] ] :: written (String.join "\n" hidden)
+    in
+    case ( blocks before, blocks after ) of
+        ( Just old, Just new ) ->
+            let
+                ( was, is ) =
+                    ( unread before old, unread after new )
+
+                found =
+                    if was == is then
+                        Changes.compare old new
+
+                    else
+                        Changes.compare (withoutComments old ++ aside was) (withoutComments new ++ aside is)
+            in
+            -- A builder gets the source, so a change to it is never no change.
+            if found.count == 0 && String.words before /= String.words after then asWritten () else found
+
+        _ ->
+            asWritten ()
+
+
+-- What Markdown leaves out: link definitions, which "[INFO]: done" is too,
+-- and comments. The same text can also be in view, such as in a code block.
+unread : String -> List Block.Block -> List String
+unread source blocks =
+    let
+        bare =
+            String.filter (\c -> not (List.member c [ '*', '_', '`' ]))
+
+        shown =
+            bare (Changes.plain blocks)
+
+        text_ match =
+            case match.submatches of
+                (Just definition) :: _ ->
+                    definition
+
+                _ ->
+                    match.match
+    in
+    Regex.find unreadPattern source
+        |> List.map text_
+        |> List.filter (\s -> not (String.contains (bare s) shown))
+
+
+unreadPattern : Regex.Regex
+unreadPattern =
+    Regex.fromStringWith { caseInsensitive = False, multiline = True }
+        "<!--[\\s\\S]*?-->|^[ \\t>*+\\-\\d.)]*(\\[[^\\]\\n]+\\]:[ \\t]*(?:\\n[^\\n]+|[^\\n]*))"
+        |> Maybe.withDefault Regex.never
+
+
+withoutComments : List Block.Block -> List Block.Block
+withoutComments =
+    List.filter
+        (\block ->
+            case block of
+                Block.HtmlBlock (Block.HtmlComment _) ->
+                    False
+
+                _ ->
+                    True
+        )
+
+
+-- The marks in it are nodes no source can produce (see Changes).
+changed : String -> List Block.Block -> Html msg
+changed kind blocks =
+    let
+        base =
+            renderer True (Related.index [])
+
+        inside children enabled =
+            List.map (\child -> child enabled) children
+
+        mark name tag =
+            Markdown.Html.tag name (\children enabled -> tag (inside children enabled))
+
+        rules =
+            { base
+                | link =
+                    \info children enabled ->
+                        if info.destination == Changes.ins then
+                            Html.ins [ class "diff" ] (inside children enabled)
+
+                        else if info.destination == Changes.del then
+                            Html.del [ class "diff" ] (inside children enabled)
+
+                        else
+                            base.link info children enabled
+                , html =
+                    Markdown.Html.oneOf
+                        [ mark Changes.changed (div [ class "chg" ])
+                        , mark Changes.was (div [ class "chg was" ])
+                        , mark Changes.gone (div [ class "chg-gone", Html.Attributes.title "Something was removed here" ])
+                        , mark Changes.lines (Html.pre [ class "chat-code" ])
+                        ]
+            }
+    in
+    case Markdown.render rules blocks of
+        Ok shown ->
+            div [ class (if kind == "TASK" then "task-prose" else "") ]
+                [ div [ class "prose markdown" ] (inside shown True) ]
+
+        Err message ->
+            text message
 
 
 -- Search the same blocks as the reader. Flatten only after rendering so

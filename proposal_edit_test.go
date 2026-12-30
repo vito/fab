@@ -86,8 +86,9 @@ func TestEditProposal(t *testing.T) {
 	if len(detail.Proposals) != 1 || detail.Proposals[0].Version != receipt["version"] {
 		t.Fatal("expected one reviewable draft")
 	}
-	if !reflect.DeepEqual(detail.Proposals[0].Previous, &owner.Note) || detail.Proposals[0].OwnerEdit {
-		t.Fatal("comparison must start from the owner's saved version")
+	versions, err := s.draftVersions(ctx, id, 0)
+	if err != nil || len(versions) != 3 || !reflect.DeepEqual(versions[1].Note, owner.Note) || detail.Proposals[0].OwnerEdit || detail.Proposals[0].Edits != 2 {
+		t.Fatal("comparison must start from the owner's saved version", err)
 	}
 	check(detail.Proposals[0].Note)
 	review.Version = receipt["version"]

@@ -5,19 +5,18 @@ import { expect } from '@playwright/test';
 import { api, mockThreads, test } from '../chat.mjs';
 
 test('proposals show where the chief made them, once', async ({ chat }) => {
-  const { page, visit, reload, history } = chat;
+  const { page, visit, reload, history, rows, openDraft } = chat;
   await visit('/conversations');
   await page.locator('.chat-link').getByText('Why did the invoice retries spike?').click();
-  await history.locator('.chat-document table').waitFor();
-  const docs = history.locator('[data-draft]');
-  assert.deepEqual(await docs.evaluateAll(nodes => nodes.map(n => n.dataset.draft)),
+  await expect(rows).toHaveCount(3);
+  const lines = history.locator('.chat-ref');
+  assert.deepEqual(await lines.evaluateAll(nodes => nodes.map(n => n.dataset.ref)),
     ['ledger/audit/replay', 'ledger/retry', 'ledger/retry/provider']);
-  await expect(history).toHaveText(/first patch[^]*120 invoices[^]*restore the window[^]*idempotency key[^]*1 error[^]*Test against which provider/, { useInnerText: true });
+  await expect(history).toHaveText(/first patch[^]*replay[^]*restore the window[^]*retry[^]*1 error[^]*provider/, { useInnerText: true });
   await expect(history).not.toHaveText(/Do not save/, { useInnerText: true });
   await reload();
-  await docs.nth(2).waitFor();
-  await expect(docs).toHaveCount(3);
-  await expect(docs.nth(0).locator('table')).toBeVisible();
+  await expect(lines).toHaveCount(3);
+  await expect((await openDraft('ledger/audit/replay')).locator('table')).toBeVisible();
 });
 
 test('36 turns group by outcome, mention and inspection', async ({ chat }) => {
@@ -59,7 +58,7 @@ test('36 turns group by outcome, mention and inspection', async ({ chat }) => {
 
 test('tool calls that acted link to what they changed', async ({ chat }) => {
   const {
-    page, visit, reload, shot, focused, history, search, include, hits, pendingCount, noteText, getJSON, postJSON,
+    page, button, visit, reload, shot, focused, history, search, include, hits, pendingCount, noteText, getJSON, postJSON,
     idOf,
   } = chat;
   // Stage just the in-flight snapshot. The next poll and the reload both
@@ -109,7 +108,7 @@ test('tool calls that acted link to what they changed', async ({ chat }) => {
   await page.setViewportSize({ width: 1280, height: 840 });
   await page.emulateMedia({ colorScheme: 'light' });
   await pendingCount(1);
-  await history.getByText('Edit', { exact: true }).click();
+  await button('Edit').click();
   await noteText.fill('Keep my unsaved rule');
   await expect(actions.last().locator('a')).toHaveAttribute('target', '_blank');
   await actions.first().locator('a').click();

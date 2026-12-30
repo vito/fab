@@ -48,9 +48,19 @@ func TestProposalPlacement(t *testing.T) {
 	if a := drafted.block.Activity; a == nil || a.Proposal != "sent" || refused.block.Activity != nil {
 		t.Fatal("misplaced steer", a, refused.block.Activity)
 	}
+	// With its versions kept, every call that wrote a draft leads to it.
+	kept := []proposal{{Turns: []int{1, 2}, Version: "now", receipts: []string{"initial", "owner", "again", "now"}}}
+	wrote := []*toolCall{attempt("first", "initial", false), attempt("later", "again", false)}
+	placeProposals(1, wrote[:1], kept)
+	placeProposals(2, wrote[1:], kept)
+	for i, c := range wrote {
+		if a := c.block.Activity; a == nil || a.Proposal != "now" || a.Revised != (i > 0) {
+			t.Fatal("lost an earlier version's call", i, a)
+		}
+	}
 	for i, c := range calls {
 		if i == 1 {
-			if a := c.block.Activity; a == nil || a.Proposal != "settled" {
+			if a := c.block.Activity; a == nil || a.Proposal != "settled" || !a.Revised {
 				t.Fatal("owner edit or settlement lost the chief receipt")
 			}
 		} else if c.block.Activity != nil {

@@ -3,10 +3,11 @@
 // transcript, proposals, proposal-starts, proposal-questions, conversation-*.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { expect } from '@playwright/test';
-import { test } from '../chat.mjs';
+import { expect, test } from '../chat.mjs';
 
-test('keyboard focus cannot transfer to another proposal on live revision', async ({ browser, fab }) => {
+const seen = req => req.url().endsWith('/proposals/seen');
+
+test('keyboard focus stays on its proposal through a live revision', async ({ browser, fab }) => {
   const page = await browser.newPage({ baseURL: fab });
   const { conversation } = await (await page.request.post('/v1/conversations', {data:{text:'Compare alternatives'}})).json();
   const path = `/v1/conversations/${conversation.id}`;
@@ -18,45 +19,46 @@ test('keyboard focus cannot transfer to another proposal on live revision', asyn
     assert(response.ok(), await response.text());
     initial.push(await response.json());
   }
-  // Only the transcript is synthetic. The original call loses its current
-  // anchor when the chief replaces its draft; the other call stays put.
+  // Only the transcript is synthetic. The server names the current version in
+  // each call, so a line stays with its proposal as the chief replaces it.
   await page.route('**' + path + '*', async route => {
     const response = await route.fetch();
     const detail = await response.json();
-    detail.messages.push({role:'ASSISTANT', blocks:initial.map(({version}, i) => ({
+    detail.messages.push({role:'ASSISTANT', blocks:initial.map((_, i) => ({
       kind:'TOOL_CALL', toolName:'proposeNote', callId:String(i),
-      activity: detail.proposals[i].version === version ? {proposal:version} : undefined,
+      activity: {proposal: detail.proposals[i].version},
     }))});
     await route.fulfill({response, json:detail});
   });
   const writes = [];
-  page.on('request', req => { if (req.method() === 'POST') writes.push(req.url()); });
+  page.on('request', req => { if (req.method() === 'POST' && !seen(req)) writes.push(req.url()); });
   await page.goto(path.slice(3));
-  const first = page.locator('[data-draft="anchored/first"]');
-  const second = page.locator('[data-draft="anchored/second"]');
+  const panel = page.locator('#review-panel');
+  const first = panel.locator('[data-draft="anchored/first"]');
   const accept = first.getByRole('button', {name:'Accept', exact:true});
   await accept.focus();
-  assert(await accept.evaluate(el => el === document.activeElement));
+  await expect(page.locator('.chat-ref')).toHaveText([/^first/, /^second/]);
   const proposed = await page.request.post(path + '/proposals', {data:{turn:1, version:initial[0].version,
     note:{...notes[0], text:'Revised first'}}});
   assert(proposed.ok(), await proposed.text());
-  const reviewUpdate = first.getByText('Review update ↑');
-  await reviewUpdate.waitFor();
-  await expect(page.locator('.chat-message [data-draft]')).toHaveCount(1);
-  await expect(accept).toHaveCount(0);
-  assert(!await second.evaluate(el => el.contains(document.activeElement)));
-  await page.keyboard.press('Enter');
+  await first.locator('.markdown').getByText('Revised first').waitFor();
+  await expect(accept).toBeFocused();
+  await expect(first).toHaveAttribute('data-fresh', 'false');
   const proposals = async () => (await page.request.get(path + '/proposals')).json();
   const states = async () => (await proposals()).map(p => p.state);
   assert.deepEqual(await states(), ['pending', 'pending']);
   assert.deepEqual(writes, []);
+  // Both calls still lead to what they made, though one was replaced since.
+  await expect(page.locator('.chat-ref')).toHaveText([/^first/, /^second/]);
 
-  await second.getByRole('button', {name:'Dismiss'}).click();
-  await second.locator('.proposal-receipt').waitFor();
-  assert.deepEqual(await states(), ['pending', 'dismissed']);
-  await reviewUpdate.press('Enter');
-  await accept.press('Enter');
-  await first.getByRole('link', {name:/Accepted TASK/}).waitFor();
+  await page.keyboard.press('Enter');
+  await first.locator('.proposal-receipt').getByText('Accepted as r1').waitFor();
+  assert.deepEqual(await states(), ['accepted', 'pending']);
+  // The key that accepted it isn't on another decision now.
+  await page.keyboard.press('Enter');
+  await panel.getByRole('button', {name:'Next', exact:true}).press('Enter');
+  await panel.locator('[data-draft="anchored/second"]').getByRole('button', {name:'Dismiss'}).press('Enter');
+  await expect(panel.locator('.proposal-receipt')).toContainText('Dismissed');
   assert.deepEqual(await states(), ['accepted', 'dismissed']);
   const [saved] = await proposals();
   assert.equal(saved.acceptedFrom, (await proposed.json()).version);
@@ -82,13 +84,12 @@ test('a live move and text revision share one versioned review', async ({ browse
   await post('/v1/notes', { id: 'atlas/inbox', kind: 'TASK', text: 'Inbox', context: [id] });
   const move = await post(proposals, { turn: 1, note: { id }, operation: 'move', to, reason: 'Applies to the inbox too.' });
   await page.goto(path.slice(3));
-  const card = page.locator('.chat-document');
+  const card = page.locator('#review-panel .draft');
   const button = name => card.getByRole('button', { name, exact: true });
   await button('Accept move').focus();
   await post(proposals, { turn: 1, note: { id }, version: move.version, edits: [{oldText, newText}] });
-  await button('Review update ↑').waitFor();
-  await expect(button('Move and revise')).toHaveCount(0);
-  await button('Review update ↑').click();
+  await button('Move and revise').waitFor();
+  await expect(button('Accept move')).toHaveCount(0);
   await button('Edit').click();
   const editor = card.getByLabel('Note text');
   await expect(editor).toHaveValue(newText + keep);
@@ -98,15 +99,16 @@ test('a live move and text revision share one versioned review', async ({ browse
   await button('Move and revise').waitFor();
   await page.reload();
   await button('Move and revise').waitFor();
-  await expect(page.locator('.proposal-ref')).toHaveCount(1);
-  await expect(card).toHaveCount(1);
+  await expect(page.locator('.review-row')).toHaveCount(1);
   await expect(card).toHaveText(/Inherited by briefs under \/atlas instead of \/atlas\/editor/, { useInnerText: true });
   await expect(card).toHaveText(/Applies to the inbox too/, { useInnerText: true });
   await expect(card).toHaveText(/\/atlas\/editor\/focus\/child → \/atlas\/keep-focus\/child/, { useInnerText: true });
   await expect(card).toHaveText(/Updates references in \/atlas\/inbox/, { useInnerText: true });
-  await expect(card.locator('.proposal-text strong')).toHaveText('exact version', { useInnerText: true });
-  await expect(card.locator('.draft-changes')).toHaveText(/− Keep the editor selection stable\./, { useInnerText: true });
-  await expect(card.locator('.draft-changes')).toHaveText(/Check reloads\./, { useInnerText: true });
+  await expect(card.locator('.markdown strong')).toHaveText('exact version', { useInnerText: true });
+  await button('Revision of r1: compare').click();
+  await expect(card.locator('del.diff').first()).toContainText('the editor selection');
+  await expect(card.locator('ins.diff').last()).toContainText('Check reloads.');
+  await button('Back to latest').click();
   const note = async key => (await (await page.request.get('/v1/notes/' + encodeURIComponent(key))).json()).note;
   assert.equal((await note(id)).text, oldText + keep);
   const version = await card.getAttribute('data-version');
@@ -118,7 +120,7 @@ test('a live move and text revision share one versioned review', async ({ browse
   await button('Move and revise').click();
   const receipt = card.locator('.proposal-receipt a');
   await expect(receipt).toHaveAttribute('href', '#note=' + encodeURIComponent(to));
-  await expect(receipt).toHaveText(/Moved and revised/, { useInnerText: true });
+  await expect(card.locator('.proposal-receipt')).toContainText(`Moved and revised to /${to}`);
   const saved = await (await page.request.get(proposals)).json();
   assert.equal(saved.length, 1);
   assert.equal(saved[0].acceptedFrom, version);
@@ -132,53 +134,50 @@ function atLatest() {
   return h && h.scrollTop > 0 && h.scrollTop + h.clientHeight >= h.scrollHeight - 1;
 }
 
-test('live follow pauses during review and resumes on return to Latest', async ({ browser, fab }) => {
+test('the thread follows new proposals during a review, unless he reads further up', async ({ browser, fab }) => {
   const page = await browser.newPage({ baseURL: fab, viewport: { width: 1280, height: 840 } });
-  const { conversation } = await (await page.request.post('/v1/conversations', {data:{text:'Compare alternatives'}})).json();
+  const { conversation } = await (await page.request.post('/v1/conversations', {data:{text:'Compare alternatives.\n\n' + 'Another option.\n\n'.repeat(40)}})).json();
   const path = `/v1/conversations/${conversation.id}`;
   await page.request.post(path + '/pause', {data:{}});
   const propose = async name => {
     const note = {id:'append/' + name, kind:'TASK', text:'Review ' + name + '\n\n' + 'Requirements.\n\n'.repeat(15)};
     const res = await page.request.post(path + '/proposals', {data:{turn:1, note}});
     assert(res.ok(), await res.text());
-    await page.locator(`[data-draft="${note.id}"]`).waitFor();
+    await page.locator(`.chat-ref[data-ref="${note.id}"]`).waitFor();
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   };
   await page.goto(path.slice(3));
   await propose('first');
-  const accept = page.locator('[data-draft="append/first"]').getByRole('button', {name:'Accept', exact:true});
+  const panel = page.locator('#review-panel');
+  const accept = panel.getByRole('button', {name:'Accept', exact:true});
   await page.waitForFunction(atLatest);
   await accept.hover();
+  const before = await accept.boundingBox();
   await propose('second');
-  assert(!await page.evaluate(atLatest));
+  await page.waitForFunction(atLatest);
+  // The list grew above it, and the button is still under the pointer.
+  assert.deepEqual(await accept.boundingBox(), before);
   await accept.click();
-  await page.locator('.proposal-receipt').waitFor();
+  await panel.locator('.proposal-receipt').waitFor();
   const saved = await (await page.request.get(path + '/proposals')).json();
   assert.deepEqual(saved.map(p => p.state), ['accepted', 'pending']);
-  await page.getByRole('button', {name:'Latest ↓'}).click();
-  await expect(page.locator('.chat-history')).toBeFocused(); // before moving it on
-  const next = page.locator('[data-draft="append/second"]').getByRole('button', {name:'Accept', exact:true});
-  await page.mouse.move(0, 0);
-  await next.focus();
-  await propose('third');
-  assert(await next.evaluate(el => el === document.activeElement));
-  assert(!await page.evaluate(atLatest));
-  await page.getByRole('button', {name:'Latest ↓'}).click();
-  await expect(page.locator('.chat-history')).toBeFocused();
-  await page.waitForFunction(atLatest);
 
-  // Scrolling away from a reference jump and back to the end opts into
-  // following again, even though the old navigation target retains focus.
-  await page.locator('.proposal-ref').first().press('Enter');
-  const heading = page.locator('[data-draft="append/second"] .draft-heading:focus');
-  await heading.waitFor();
   const viewport = await page.locator('.chat-history').boundingBox();
-  await page.mouse.move(viewport.x + viewport.width - 100, viewport.y + 80);
-  await page.mouse.wheel(0, 5000);
+  await page.mouse.move(viewport.x + viewport.width / 2, viewport.y + 80);
+  await page.mouse.wheel(0, -300);
+  const latest = page.getByRole('button', {name:'Latest ↓'});
+  await latest.waitFor();
+  const top = () => page.locator('.chat-history').evaluate(el => el.scrollTop);
+  const reading = await top();
+  await propose('third');
+  assert.equal(await top(), reading);
+  // Nor does opening one from its line move it.
+  await latest.click();
   await page.waitForFunction(atLatest);
-  assert(await heading.evaluate(el => el.getBoundingClientRect().bottom < el.closest('.chat-history').getBoundingClientRect().top));
+  await page.locator('.chat-ref[data-ref="append/third"]').click();
+  await panel.locator('[data-draft="append/third"]').waitFor();
   await propose('fourth');
-  assert(await page.evaluate(atLatest));
+  await page.waitForFunction(atLatest);
 });
 
 test('a conversation shows, keeps and changes its model', async ({ browser, fab, clock, screens }) => {
@@ -318,25 +317,29 @@ test('proposal metadata before approval and in historical snapshots', async ({ b
   await post(path + '/proposals', {turn:1, version, note:{...question, recommended:'Use this week'}});
   await post(path + '/proposals', {turn:1, operation:'deletion', note:{id:note.id}, reason:'Old schedule'});
   await page.goto(path.slice(3));
-  const card = page.locator('[data-draft="schedule/date"]');
+  const panel = page.locator('#review-panel');
+  const card = panel.locator('[data-draft="schedule/date"]');
   const later = card.getByText('Save question for later');
   await later.waitFor();
-  await expect(card).toHaveText(/Blocked by: audit[^]*Save answer[^]*Blocks this task until answered/, { useInnerText: true });
+  await expect(card).toHaveText(/Save answer[^]*Blocks this task until answered[^]*Blocked by: audit/, { useInnerText: true });
   await expect(card.locator('fieldset')).toHaveText(/Use this week/, { useInnerText: true });
   await expect(card.getByLabel('Answer', {exact:true})).toHaveValue('');
   await card.getByText('Details', {exact:true}).click();
-  const details = card.locator('.draft-details');
-  await expect(details).toHaveText(/Use this week/, { useInnerText: true });
-  await details.getByText('Previous draft').click();
-  await expect(details).toHaveText(/Use last week/, { useInnerText: true });
+  await expect(card.locator('.draft-details')).toHaveText(/Use this week/, { useInnerText: true });
+  await card.locator('.draft-history').click();
+  await card.locator('.draft-version').first().click();
+  await expect(card.locator('.draft-fields')).toHaveText(/Recommended\s*Use last week\s*Use this week/, { useInnerText: true });
+  await card.getByRole('button', {name:'Back to latest'}).click();
   await later.click();
-  await card.getByRole('link', {name:/Accepted QUESTION/}).waitFor();
+  await card.locator('.proposal-receipt').getByText('Accepted as r1').waitFor();
   const saved = (await (await page.request.get('/v1/notes/schedule%2Fdate')).json()).note;
   assert.deepEqual(saved.blockedBy, ['audit']);
   assert.equal(saved.recommended, 'Use this week');
 
-  const source = page.locator('[data-draft="schedule/old"]');
+  await panel.locator('.review-open').filter({ hasText: 'old' }).click();
+  const source = panel.locator('[data-draft="schedule/old"]');
   await source.getByText('Source note').click();
+  await source.getByText('Details', {exact:true}).click();
   const file = source.locator('.note-file');
   await expect(file).toHaveText(/report.txt[^]*Original report/, { useInnerText: true });
   await expect(file.locator('a')).toHaveCount(0);

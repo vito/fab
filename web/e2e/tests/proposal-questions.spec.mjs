@@ -1,20 +1,19 @@
 // Answering the chief's proposed questions: what was asked, what was chosen,
 // and what is known to have been sent.
 import assert from 'node:assert/strict';
-import { expect } from '@playwright/test';
-import { api, questionDraft, test } from '../chat.mjs';
+import { api, expect, questionDraft, test } from '../chat.mjs';
 
 test('a clarification stays a message, through revision to a recorded answer', async ({ chat, fab, clock }) => {
-  const { page, otherWrites, messagesSent, reload, button, history, box, send, draftCard, getJSON, postJSON, probe } = chat;
+  const { page, otherWrites, messagesSent, reload, button, panel, box, send, row, openDraft, openMention, draftCard, noteText, getJSON, postJSON, probe } = chat;
   const csvTask = { id: 'shore/csv', kind: 'TASK', labels: ['repo:sample/shore'], text: 'Export orders\nArchive choice open.' };
   const csvPath = await probe([csvTask,
     { ...questionDraft, id: 'shore/csv/refunds', text: 'Refunds?' },
     { ...questionDraft, id: 'shore/csv/archive', text: 'Archived rows?' }]);
-  await history.getByText('Edit', { exact: true }).first().click();
+  await button('Edit').click();
   const ownerText = csvTask.text + '\nNo email. Keep cents.';
-  await history.getByLabel('Note text').fill(ownerText);
+  await noteText.fill(ownerText);
   await button('Save draft').click();
-  await history.getByText(/Edited by owner/).waitFor();
+  await button('Edited once').waitFor();
   await button('Resume').click();
   await clock.settle(new URL(page.url()).pathname.split('/').pop());
   await page.locator('.chat-heading').getByText('idle').waitFor();
@@ -29,24 +28,29 @@ test('a clarification stays a message, through revision to a recorded answer', a
   await postJSON(csvPath, revise(edited.version));
   await postJSON(csvPath + '/withdraw', { turn: 2, version: archived.version, note: { id: archived.note.id }, reason: 'Folded into the brief.' },
     { 'X-Fab-Client': 'chief', 'X-Fab-Persistent': '1' });
-  await history.getByText('Folded into the brief.').waitFor();
-  await reload();
+  await expect(row(archived.note.id)).toContainText('Withdrawn');
+  // What the owner wrote is what he last saw, so only the rest is new.
   const current = draftCard(csvTask.id);
-  await current.locator('ins').getByText(/old header/).waitFor();
-  await expect(current).toHaveCount(1);
-  await history.getByText(/Earlier draft .*shore\/csv ↓/).click();
+  await current.locator('.draft-changed').click();
+  await expect(current.locator('ins.diff').first()).toContainText('Include archived rows');
+  await expect(current.locator('.diff').filter({ hasText: 'No email' })).toHaveCount(0);
+  // Once seen, it isn't news.
+  await reload();
+  await expect(current.locator('.draft-history')).toHaveText('Edited 2 times');
+  await expect(current.locator('.draft-changed')).toHaveCount(0);
   await expect(current.locator('.markdown')).toHaveText(/Include archived rows[^]*No email/, { useInnerText: true });
-  const refund = draftCard(refunds.note.id);
+  const refund = await openDraft(refunds.note.id);
   await expect(refund.locator('textarea')).toHaveCount(0);
-  await refund.getByText('Review TASK /shore/csv').click();
+  await refund.locator('.review-needs').getByRole('button', { name: 'csv', exact: true }).click();
   await button('Accept').click();
-  await history.locator('.draft-heading').getByText('Accepted', { exact: true }).waitFor();
+  await panel.locator('.proposal-receipt').getByText('Accepted as r1').waitFor();
   const noteAt = async id => (await getJSON('/v1/notes/' + encodeURIComponent(id))).note;
   assert.equal((await noteAt(csvTask.id)).text, ownerText.replace('Archive choice open.', 'Include archived rows. Verify the old header.'));
   assert.equal((await page.request.get('/v1/notes/shore%2Fcsv%2Frefunds')).status(), 404);
   await box.fill('Do not replace');
+  await button('Next').click();
   await refund.getByText('Save question for later').click();
-  const recorded = history.locator('[data-question="shore/csv/refunds"]');
+  const recorded = panel.locator('[data-question="shore/csv/refunds"]');
   await recorded.getByText('Other', { exact: true }).click();
   await recorded.getByLabel('Answer', { exact: true }).fill('Refunds since April only.');
   await recorded.getByRole('button', { name: 'Answer', exact: true }).click();
@@ -57,12 +61,13 @@ test('a clarification stays a message, through revision to a recorded answer', a
   assert.deepEqual(messagesSent.splice(0), [clarification]);
   assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/shore%2Fcsv%2Frefunds/answer']);
   await reload();
+  await openMention(refunds.note.id);
   await refund.locator('.answer-quote').getByText('Refunds since April only.').waitFor();
   assert.equal(await refund.locator('.answered-question').count(), 0); // original wording already visible
 });
 
 test('Save answer records the question it showed, then answers it once', async ({ chat, fab }) => {
-  const { otherWrites, messagesSent, history, draftCard, reference, getJSON, postJSON, probe, holdRequest } = chat;
+  const { otherWrites, messagesSent, button, panel, row, openDraft, draftCard, getJSON, postJSON, probe, holdRequest } = chat;
   const book = { id: 'book', kind: 'TASK', text: 'Publish the book' };
   await postJSON('/v1/notes', book);
   const drafts = await probe([
@@ -75,16 +80,20 @@ test('Save answer records the question it showed, then answers it once', async (
   const intro = draftCard('book/intro/count');
   const color = draftCard('book/color');
   const field = color.getByLabel('Answer', { exact: true });
+  await openDraft('book/intro/count');
   await expect(intro.locator('textarea')).toHaveCount(0);
   // A pending amendment of an existing TASK is not a prerequisite.
+  await openDraft('book/color');
   await field.fill('Blue');
-  await color.getByText('Collapse').click();
-  await reference('book/color').press('Enter');
-  await draftCard('book/paper').getByText('Accept', { exact: true }).click();
-  await draftCard('book/paper').locator('.draft-heading').getByText('Accepted', { exact: true }).waitFor();
-  await draftCard('book/intro').getByText('Dismiss').click();
-  await draftCard('book/intro').getByText('Dismissed', { exact: true }).waitFor();
+  await openDraft('book/paper');
+  await button('Accept').click();
+  await expect(row('book/paper')).toContainText('Accepted');
+  await openDraft('book/intro');
+  await button('Dismiss').click();
+  await expect(row('book/intro')).toContainText('Dismissed');
+  await openDraft('book/intro/count');
   await expect(intro.getByText('Save answer', { exact: true })).toBeDisabled();
+  await openDraft('book/color');
   await expect(field).toHaveValue('Blue');
   const saveAnswer = color.getByText('Save answer', { exact: true });
   await expect(saveAnswer).toBeEnabled();
@@ -92,9 +101,11 @@ test('Save answer records the question it showed, then answers it once', async (
   await saveAnswer.click();
   const refused = await refusal.held;
   await color.getByText('Saving question and answer…').waitFor();
-  await expect(history.getByText('Saving question and answer…')).toHaveCount(1);
-  await expect(intro.getByLabel('Answer', { exact: true })).toBeDisabled();
   await expect(field).toBeDisabled();
+  await openDraft('book/intro/count');
+  await expect(panel.getByText('Saving question and answer…')).toHaveCount(0);
+  await expect(intro.getByLabel('Answer', { exact: true })).toBeDisabled();
+  await openDraft('book/color');
   await refused.fulfill({ status: 409, json: { error: 'Question changed' } });
   await color.getByText(/Question changed/).waitFor();
   assert.deepEqual(otherWrites, []);
@@ -166,7 +177,7 @@ test('an answer never lands under a parent the owner did not see', async ({ chat
 });
 
 test('a mentioned question is answered in the reader', async ({ chat, fab, clock }) => {
-  const { page, otherWrites, messagesSent, visit, history, reader, getJSON, postJSON } = chat;
+  const { page, otherWrites, messagesSent, visit, history, panel, reader, getJSON, postJSON } = chat;
   // A mention is a link, not a request for an answer. The cards the
   // chief presents on purpose are in question-cards.spec.mjs.
   const q = { ...questionDraft, id: 'print/binding', text: 'Hard covers?' };
@@ -180,6 +191,7 @@ test('a mentioned question is answered in the reader', async ({ chat, fab, clock
   await page.locator('.chat-heading').getByText('idle').waitFor();
   await postJSON('/v1/notes', { ...q, text: 'Hard covers for all copies?' });
   await expect(history.locator('[data-question], .chat-document')).toHaveCount(0);
+  await expect(panel).toHaveCount(0);
   assert.equal((await getJSON('/v1/notes/print%2Fbinding')).note.kind, 'QUESTION');
   assert.deepEqual(otherWrites, []);
   await mention.click();
@@ -195,28 +207,22 @@ test('a mentioned question is answered in the reader', async ({ chat, fab, clock
   assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/print%2Fbinding/answer']);
 });
 
-test('a question made blocking needs its own review', async ({ chat, fab }) => {
-  const { page, otherWrites, reload, draftCard, reference, getJSON, postJSON, probe } = chat;
+test('a question made blocking says so where it is read', async ({ chat, fab }) => {
+  const { page, otherWrites, reload, openDraft, openMention, getJSON, postJSON, probe } = chat;
   await postJSON('/v1/notes', { id: 'edition', kind: 'TASK', text: 'Prepare the print edition' });
   const wording = question('format', 'Include formatting?\n\n' + 'Example paragraph.\n\n'.repeat(30));
   const drafts = await probe([wording, question('cover', 'Print cover?')]);
   const [initial] = await getJSON(drafts);
-  const format = draftCard(wording.id);
-  const later = format.getByRole('button', { name: 'Save question for later' });
   await page.setViewportSize({ width: 375, height: 812 });
-  await later.scrollIntoViewIfNeeded();
+  await page.locator('#review-bar').click();
+  const format = await openDraft(wording.id);
+  const later = format.getByRole('button', { name: 'Save question for later' });
   await format.getByText('Nonblocking').waitFor();
   await postJSON(drafts, { turn: 1, version: initial.version, note: { ...wording, blocking: true } });
-  const reviewUpdate = format.getByText('Review update ↑');
-  await reviewUpdate.waitFor();
-  await expect(later).toHaveCount(0);
-  await expect(format.getByText('Save answer', { exact: true })).toHaveCount(0);
-  await reference('edition/cover').click();
-  await reference(wording.id).press('Enter');
-  await expect(later).toHaveCount(0);
-  await reviewUpdate.click();
-  await format.locator('.draft-heading:focus').waitFor();
+  await format.locator('.draft-changed').getByText(/^Updated .+: 1 change$/).waitFor();
+  await expect(format.locator('.draft-fields')).toHaveText(/Blocking\s*No\s*Yes/, { useInnerText: true });
   await format.getByText('Blocks this task until answered').waitFor();
+  await expect(format).toHaveAttribute('data-fresh', 'false');
   await later.click();
   await answer(format).waitFor();
   await postJSON('/v1/notes', { ...wording, text: 'Exclude formatting?' });
@@ -225,10 +231,12 @@ test('a question made blocking needs its own review', async ({ chat, fab }) => {
   await answer(format).click();
   await format.locator('[data-answered]').waitFor();
   await reload();
+  await openMention(wording.id);
   await format.locator('.answered-question').getByText('Exclude formatting?').waitFor();
   await expect(format.locator('.answer-quote')).toHaveText('Yes', { useInnerText: true });
   await postJSON('/v1/notes', { id: wording.id, kind: 'DECISION', text: 'Later policy change', by: 'USER' });
   await reload();
+  await openMention(wording.id);
   await format.getByText(/Decision updated since/).waitFor();
   await expect(format).toHaveText(/Include formatting\?[^]*Exclude formatting\?[^]*Answered · r3[^]*Yes/, { useInnerText: true });
   await expect(format).not.toHaveText(/Later policy change/, { useInnerText: true });
@@ -237,11 +245,11 @@ test('a question made blocking needs its own review', async ({ chat, fab }) => {
 });
 
 test('a choice survives a lost acceptance, unsent', async ({ chat, fab }) => {
-  const { page, otherWrites, draftCard, reader, postJSON, probe, holdRequest } = chat;
+  const { page, otherWrites, openDraft, openMention, reader, postJSON, probe, holdRequest } = chat;
   await postJSON('/v1/notes', { id: 'edition', kind: 'TASK', text: 'Prepare the print edition' });
   await probe([question('cover', 'Print cover?'), question('index', 'Print index?')]);
   for (const id of ['cover', 'index']) {
-    const card = draftCard('edition/' + id);
+    const card = await openDraft('edition/' + id);
     const context = 'Omit ' + id + ' this time.';
     await card.getByRole('radio', { name: 'No', exact: true }).check();
     await card.getByLabel('Answer', { exact: true }).fill(context);
@@ -258,6 +266,7 @@ test('a choice survives a lost acceptance, unsent', async ({ chat, fab }) => {
       await page.waitForURL('**/notes');
       await route.fulfill({ response });
       await page.goBack();
+      await openMention('edition/index');
       await card.getByText(/You left during acceptance/).waitFor();
     }
     await card.locator('.need-warn').getByText(new RegExp(context)).waitFor();
@@ -265,14 +274,14 @@ test('a choice survives a lost acceptance, unsent', async ({ chat, fab }) => {
     await answer(card).waitFor();
     await expect(answer(card)).toBeDisabled();
     await expect(card.locator('input:checked')).toHaveCount(0);
-    await card.getByRole('link', { name: /Accepted QUESTION/ }).click();
+    await card.getByRole('link', { name: 'Open note →' }).click();
     await reader.getByText('Send answer').waitFor();
     await expect(reader.getByText('Send answer')).toBeDisabled();
     await page.keyboard.press('Escape');
     await reader.waitFor({ state: 'hidden' });
     assert.deepEqual(otherWrites, []);
   }
-  const index = draftCard('edition/index');
+  const index = await openMention('edition/index');
   await index.getByRole('radio', { name: 'No', exact: true }).check();
   await index.getByLabel('Answer', { exact: true }).fill('Omit index this time.');
   await answer(index).click();
@@ -325,7 +334,7 @@ test('a conflicting revision is shown before another answer', async ({ chat, fab
 });
 
 test('an answer still sending when the page changes is not sent again', async ({ chat, fab }) => {
-  const { page, otherWrites, draftCard, postJSON, probe, holdRequest } = chat;
+  const { page, otherWrites, openMention, draftCard, postJSON, probe, holdRequest } = chat;
   await postJSON('/v1/notes', { id: 'edition', kind: 'TASK', text: 'Prepare the print edition' });
   await probe([question('tax', 'Show tax?')]);
   // Distinguish leaving during acceptance from leaving after dispatch.
@@ -339,6 +348,7 @@ test('an answer still sending when the page changes is not sent again', async ({
   await page.waitForURL('**/notes');
   await submitted.fulfill({ status: 409, json: { error: 'Conflict' } });
   await page.goBack();
+  await openMention('edition/tax');
   await tax.getByText(/You left while this answer was sending/).waitFor();
   await expect(tax).toHaveText(/No[^]*Omit taxes too/, { useInnerText: true });
   await expect(answer(tax)).toBeDisabled();
@@ -353,7 +363,7 @@ test('an unselected answer stays unselected everywhere', async ({ chat }) => {
   await record(a);
   await field(a).fill('No, skip A entirely.');
   await expect(answer(a)).toBeDisabled();
-  await a.getByRole('link', { name: /Accepted QUESTION/ }).click();
+  await a.getByRole('link', { name: 'Open note →' }).click();
   await reader.getByText('Open scope').click();
   const inScope = page.locator('.need[data-note="proof/a"]');
   await expect(field(inScope)).toHaveValue('No, skip A entirely.');
@@ -368,7 +378,7 @@ test('an unselected answer stays unselected everywhere', async ({ chat }) => {
 });
 
 test('switching conversations parks a submitted choice', async ({ chat, fab }) => {
-  const { page, otherWrites, link, history, draftCard, postJSON, probe, holdRequest } = chat;
+  const { page, otherWrites, link, history, openMention, draftCard, postJSON, probe, holdRequest } = chat;
   await postJSON('/v1/notes', { id: 'proof', kind: 'TASK', text: 'Review the proofs' });
   const sibling = await postJSON(api, { text: 'Another proof' });
   await postJSON(`${api}/${sibling.conversation.id}/pause`, {});
@@ -387,8 +397,9 @@ test('switching conversations parks a submitted choice', async ({ chat, fab }) =
   assert.equal(submitted.request().postDataJSON().answer, 'No\n\nKeep legacy behavior');
   await switchThread();
   await submitted.fulfill({ status: 409, json: { error: 'Conflict' } });
-  await expect(history).not.toHaveText(/Keep legacy behavior/, { useInnerText: true });
+  await expect(page.locator('.chats')).not.toHaveText(/Keep legacy behavior/, { useInnerText: true });
   await page.goBack();
+  await openMention('proof/legacy');
   await answer(legacy).waitFor();
   await expect(legacy).toHaveText(/You left while this answer was sending[^]*No[^]*Keep legacy behavior/, { useInnerText: true });
   await expect(answer(legacy)).toBeDisabled();
@@ -396,7 +407,7 @@ test('switching conversations parks a submitted choice', async ({ chat, fab }) =
 });
 
 test('an answer in the reader retires only the matching recovery', async ({ chat, fab }) => {
-  const { page, otherWrites, link, history, draftCard, reader, postJSON, probe, holdRequest } = chat;
+  const { page, otherWrites, link, history, openMention, reader, postJSON, probe, holdRequest } = chat;
   await postJSON('/v1/notes', { id: 'proof', kind: 'TASK', text: 'Review the proofs' });
   const sibling = await postJSON(api, { text: 'Another proof' });
   await postJSON(`${api}/${sibling.conversation.id}/pause`, {});
@@ -406,7 +417,7 @@ test('an answer in the reader retires only the matching recovery', async ({ chat
     await history.getByText('Another proof', { exact: true }).waitFor();
   };
   for (const id of ['b', 'c']) {
-    const el = draftCard('proof/' + id);
+    const el = await openMention('proof/' + id);
     await no(el).check();
     await field(el).fill(id === 'b' ? 'B exception' : 'Different unsent text');
     const pendingAccept = await holdRequest('**/proposals/accept');
@@ -418,7 +429,7 @@ test('an answer in the reader retires only the matching recovery', async ({ chat
     await el.getByText(/Your answer was not sent/).waitFor();
     await expect(el.locator('[data-answered]')).toHaveCount(0);
     assert.deepEqual(otherWrites, []);
-    await el.getByRole('link', { name: /Accepted QUESTION/ }).click();
+    await el.getByRole('link', { name: 'Open note →' }).click();
     await no(reader).check();
     await field(reader).fill('B exception');
     await reader.getByText('Send answer').click();
@@ -434,6 +445,7 @@ test('an answer in the reader retires only the matching recovery', async ({ chat
     await checkRecovery();
     await switchThread();
     await page.goBack();
+    await openMention('proof/' + id);
     await el.getByText('Answered · r2').waitFor();
     await checkRecovery();
     assert.deepEqual(otherWrites.splice(0), [`${fab}/v1/notes/proof%2F${id}/answer`]);
@@ -441,7 +453,7 @@ test('an answer in the reader retires only the matching recovery', async ({ chat
 });
 
 test('an answer keeps the image it was given for', async ({ chat, fab }) => {
-  const { page, otherWrites, messagesSent, visit, reload, draftCard, postJSON } = chat;
+  const { page, otherWrites, messagesSent, visit, reload, openMention, draftCard, postJSON } = chat;
   const background = color => page.evaluate(color => {
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
@@ -466,6 +478,7 @@ test('an answer keeps the image it was given for', async ({ chat, fab }) => {
   await answer(design).click();
   await design.locator('[data-answered]').waitFor();
   await reload();
+  await openMention('proof/image');
   const quote = design.locator('.answered-question');
   await quote.getByText(image.text).waitFor();
   await expect(quote).toHaveText(/blue version/, { useInnerText: true });
@@ -474,6 +487,7 @@ test('an answer keeps the image it was given for', async ({ chat, fab }) => {
   await expect(design.locator('.answer-quote')).toHaveText('Yes', { useInnerText: true });
   await postJSON('/v1/notes', { id: image.id, kind: 'DECISION', by: 'USER', text: 'Later design', uploads: [await background('green')] });
   await reload();
+  await openMention('proof/image');
   await design.getByText(/Decision updated since/).waitFor();
   await expect(quote.locator('img')).toHaveAttribute('src', src);
   assert.deepEqual(otherWrites.splice(0), [fab + '/v1/notes/proof%2Fimage/answer']);

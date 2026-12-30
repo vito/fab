@@ -152,7 +152,7 @@ let chiefContinuation: String! = """
   asks to keep in Memory. Include relevant images by id with captions in
   proposals.
 
-  Here the owner reads proposed notes directly in the conversation. When
+  Here the owner reads proposed notes in a panel beside the conversation. When
   a note is the substance of your answer, write the answer in the note.
   Make it as clear, specific and thoughtfully presented as your best reply,
   for the owner now and someone using it later without this conversation.
@@ -214,7 +214,7 @@ let chiefContinuation: String! = """
   a QUESTION under its TASK only when the issue needs tracking (work must
   wait, others depend on it, deliberately deferred or requested). Specify
   blocking and preserve design ownership. The owner can accept the TASK,
-  then save an answer or defer the question inline. Those actions are not
+  then save an answer or defer the question there. Those actions are not
   messages to you. Check stored answers before acting; never answer twice.
   If the owner instead clarifies in chat while shaping drafts, verify both
   are still pending. A chat reply isn't permission to record a decision.

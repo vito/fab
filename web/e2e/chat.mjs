@@ -6,8 +6,11 @@
 //   test('…', async ({ chat, clock }) => {
 //     const { visit, box, send } = chat;
 import assert from 'node:assert/strict';
-import { expect } from '@playwright/test';
+import { expect as playwright } from '@playwright/test';
 import { test as base } from './fixtures.mjs';
+
+// The page reads what another client did to a paused conversation every 5s.
+export const expect = playwright.configure({ timeout: 10000 });
 
 export const api = '/v1/conversations';
 // Seeded: one read notes and was interrupted, the other two have proposals.
@@ -46,11 +49,12 @@ async function open(browser, fab, screens) {
     };
   });
   // What the page itself writes: every path, the URLs outside Conversations,
-  // and the messages it sends.
+  // and the messages it sends. Not that a proposal was on screen: with one
+  // pending, it says so by itself.
   const errors = [], posts = [], otherWrites = [], messagesSent = [];
   page.on('pageerror', e => errors.push(e.message));
   page.on('request', r => {
-    if (r.method() === 'GET') return;
+    if (r.method() === 'GET' || r.url().endsWith('/proposals/seen')) return;
     posts.push(new URL(r.url()).pathname);
     if (!r.url().includes(api)) otherWrites.push(r.url());
     if (posts.at(-1).endsWith('/messages')) messagesSent.push(r.postDataJSON().text);
@@ -119,10 +123,12 @@ async function open(browser, fab, screens) {
   };
 
   const related = page.locator('.chat-related');
-  const refs = page.locator('.chat-foot .proposal-refs');
-  const pendingRefs = refs.locator('.proposal-ref:not(.recovery)');
-  const draftCard = path => history.locator(`[data-draft="${path}"]`);
-  const pendingCount = count => page.waitForFunction(n => document.querySelectorAll('.chat-foot .proposal-ref:not(.recovery)').length === n, count);
+  // Proposals: a list and the open one in a panel, a line each in the thread.
+  const panel = page.locator('#review-panel');
+  const row = path => panel.locator('.review-row').filter({ has: page.locator(`.note-ref[title$=" /${path}"]`) });
+  const mention = path => history.locator(`.chat-ref[data-ref="${path}"]`).last();
+  const draftCard = path => panel.locator(`[data-draft="${path}"]`);
+  const pendingCount = count => expect(panel.locator('.review-fold')).toHaveText(count === 0 ? /^\d+ reviewed$/ : count === 1 ? '1 proposal' : count + ' proposals');
 
   // The API, as another client would use it.
   const getJSON = async path => (await page.request.get(path)).json();
@@ -147,18 +153,27 @@ async function open(browser, fab, screens) {
     hits: page.locator('.chat-results button.chat-link'),
     match: page.locator('#chat-match'),
     related, toggleRelated: related.locator(':scope > summary'),
-    // Proposals: their paths above the composer, their cards in the thread.
-    refs, pendingRefs, draftCard, pendingCount,
-    documents: history.locator('[data-draft]'),
-    reference: path => refs.locator('.proposal-ref').filter({ has: page.getByText('/' + path, { exact: true }) }),
-    noteText: history.getByLabel('Note text'),
+    panel, row, mention, draftCard, pendingCount,
+    rows: panel.locator('.review-row'),
+    // Opens a proposal from the list, or from the thread once it has left it.
+    openDraft: async path => {
+      await row(path).locator('.review-open').click();
+      await draftCard(path).waitFor();
+      return draftCard(path);
+    },
+    openMention: async path => {
+      await mention(path).click();
+      await draftCard(path).waitFor();
+      return draftCard(path);
+    },
+    noteText: panel.getByLabel('Note text'),
     acceptStart: button('Accept and start'),
     reader: page.locator('dialog.reader'),
     getJSON, postJSON, withdraw,
     // A seeded conversation, by how it started.
     idOf: async title => (await getJSON(api)).conversations.find(c => c.title.startsWith(title)).id,
-    // A paused conversation proposing these notes, open at the first. Returns
-    // the path of its proposals.
+    // A paused conversation proposing these notes, the first of them open.
+    // Returns the path of its proposals.
     probe: async (notes, text = 'Review ' + notes[0].id) => {
       const { conversation } = await postJSON(api, { text });
       const path = api + '/' + conversation.id;
@@ -166,9 +181,8 @@ async function open(browser, fab, screens) {
       for (const note of notes) await postJSON(path + '/proposals', { turn: 1, note });
       await visit('/conversations/' + conversation.id);
       await pendingCount(notes.length);
-      await expect(pendingRefs.locator('.note-path')).toHaveText(notes.map(n => '/' + n.id));
-      await pendingRefs.first().press('Enter');
-      await draftCard(notes[0].id).locator('.draft-heading:focus').waitFor();
+      await expect(panel.locator('.review-row .note-path')).toHaveText(notes.map(n => n.id.split('/').pop()));
+      await draftCard(notes[0].id).waitFor();
       return path + '/proposals';
     },
     // The page's next request to pattern: await held for its route.

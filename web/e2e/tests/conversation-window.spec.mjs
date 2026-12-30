@@ -3,8 +3,7 @@
 // compactions in the second and one in the last, and one whose last turn
 // failed. What a response leaves out is up to the server, never a mock.
 import assert from 'node:assert/strict';
-import { expect } from '@playwright/test';
-import { api, test } from '../chat.mjs';
+import { api, expect, test } from '../chat.mjs';
 
 test.use({ demo: { held: true, seed: 'window' } });
 
@@ -104,27 +103,25 @@ test('a late command does not lose what is being read', async ({ chat }) => {
 });
 
 test('a hidden proposal is found, edited and accepted', async ({ chat }) => {
-  const { page, history, documents, draftCard, reference, pendingRefs, button, noteText, reload, getJSON, shot } = chat;
+  const { page, history, panel, rows, pendingCount, openDraft, button, noteText, reload, getJSON, shot } = chat;
   const { id, atDefault, settled, path } = await open(chat);
   await atDefault();
   // The dismissed one from the same turn stays behind.
-  await expect(documents).toHaveCount(1);
-  const card = draftCard('atlas/archive');
+  await expect(rows).toHaveCount(1);
+  await expect(history.locator('.chat-ref')).toHaveCount(0);
   const waiting = (await getJSON(path)).proposals;
   assert.deepEqual(waiting.map(p => [p.note.id, p.state, p.earlier]), [['atlas/archive', 'pending', true]]);
-  await reference('atlas/archive').press('Enter');
-  await card.locator('.draft-heading:focus').waitFor();
-  await expect(history.locator('.chat-carried')).toContainText('From earlier messages');
+  const card = await openDraft('atlas/archive');
   await shot('window-proposal');
   await card.getByRole('button', { name: 'Edit', exact: true }).click();
   await noteText.fill('Archive the quarterly export\n\nKeep it for seven years.');
   await button('Save draft').click();
-  await card.locator('.proposal-text').getByText('Keep it for seven years.').waitFor();
+  await card.locator('.markdown').getByText('Keep it for seven years.').waitFor();
   // By keyboard: a click here so soon after Save draft can be taken for its double.
   await card.getByRole('button', { name: 'Accept', exact: true }).press('Enter');
-  const receipt = card.getByRole('link', { name: /Accepted TASK/ });
+  const receipt = card.getByRole('link', { name: 'Open note →' });
   await receipt.waitFor();
-  await expect(pendingRefs).toHaveCount(0);
+  await pendingCount(0);
   assert.equal((await getJSON('/v1/notes/' + encodeURIComponent('atlas/archive'))).note.text, 'Archive the quarterly export\n\nKeep it for seven years.');
   // The receipt outlasts the next read, though its messages aren't here.
   const read = page.waitForResponse(r => new URL(r.url()).pathname === path);
@@ -134,7 +131,7 @@ test('a hidden proposal is found, edited and accepted', async ({ chat }) => {
   await expect(receipt).toBeVisible();
   await reload();
   await chat.history.getByText('Only the archive is left').waitFor();
-  await expect(documents).toHaveCount(0);
+  await expect(panel).toHaveCount(0);
   assert.equal(page.url().split('/').pop(), id);
 });
 
@@ -206,30 +203,27 @@ test('a compaction leaves what is being read', async ({ chat }) => {
 });
 
 test('an unsaved edit outlives a compaction and earlier messages', async ({ chat }) => {
-  const { history, draftCard, noteText, button, reference } = chat;
+  const { history, mention, openDraft, noteText, button } = chat;
   const turn = await openRunning(chat);
-  const card = draftCard('atlas/archive');
-  await reference('atlas/archive').press('Enter');
+  const card = await openDraft('atlas/archive');
   await card.getByRole('button', { name: 'Edit', exact: true }).click();
   await noteText.fill('Archive it\n\nNot saved yet');
-  await button('Latest ↓').click();
   turn.land();
   await history.getByText('Only the archive is left').waitFor();
-  // At the end, but the edit holds the start.
-  await expect(history.getByText('The second pass is finished.')).toHaveCount(1);
+  // Beside the thread, the edit doesn't hold its start.
+  await expect(history.getByText('The second pass is finished.')).toHaveCount(0);
   await expect(noteText).toHaveValue('Archive it\n\nNot saved yet');
-  for (const text of ['Last quarter was smaller.', 'Reconcile the ledger first']) {
+  await expect(mention('atlas/archive')).toHaveCount(0);
+  for (const text of ['The second pass is finished.', 'Last quarter was smaller.', 'Reconcile the ledger first']) {
     await button('Show earlier messages').click();
     await history.getByText(text).waitFor();
     await expect(noteText).toHaveValue('Archive it\n\nNot saved yet');
   }
-  // Now in its own turn, and still the only one.
-  await expect(card).toHaveCount(1);
-  await expect(history.locator('.chat-carried')).toHaveCount(0);
-  await button('Cancel').click();
+  // Its own turn is here now, and says what became of it.
+  await expect(mention('atlas/archive')).toContainText('Unsaved edits');
+  await button('Discard edits').click();
   await button('Latest ↓').click();
   await history.getByText('Last quarter was smaller.').waitFor({ state: 'detached' });
-  await expect(history.locator('.chat-carried')).toHaveCount(1);
 });
 
 test('search opens matches from before the start', async ({ chat }) => {

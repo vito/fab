@@ -170,6 +170,7 @@ type threadDetail struct {
 // the same whichever of them are returned.
 type threadProposal struct {
 	proposal
+	draftHistory
 	Slot    int  `json:"slot"`
 	Earlier bool `json:"earlier,omitempty"` // drafted before the messages returned
 }

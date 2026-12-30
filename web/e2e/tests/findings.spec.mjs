@@ -138,9 +138,8 @@ test('review and follow-up findings', async ({ browser, fab, screens }) => {
   await post(path + '/proposals', { turn: 1, finding, note });
   await page.goto('/conversations/' + conversation.id);
   await expect(page.locator('.mine code a')).toHaveAttribute('href', ws);
-  await page.locator('.chat-foot .proposal-ref').click();
   await page.getByRole('button', { name: 'Accept', exact: true }).click();
-  await page.getByRole('link', {name:/Accepted TASK/}).waitFor();
+  await page.getByRole('link', {name:'Open note →'}).waitFor();
   await page.locator('.chat-related > summary').click();
   await page.locator('.chat-related').getByRole('link', {name:'TASK /atlas/expiry'}).click();
   const original = page.getByRole('link', {name:'Original conversation'});

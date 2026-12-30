@@ -1,4 +1,4 @@
-module Related exposing (Earlier(..), Index, actionLink, current, index, inline, phases, protect, view, workstream)
+module Related exposing (Earlier(..), Index, actionLink, current, index, inline, phaseMark, phases, protect, view, workstream)
 
 import Api exposing (Related)
 import Dict exposing (Dict)
@@ -60,6 +60,22 @@ workstream editing links path =
 
         Nothing ->
             Ui.mono ("/" ++ path)
+
+
+-- The same where a link can't go: the last part of its path is enough.
+phaseMark : Index -> String -> Html msg
+phaseMark links path =
+    let
+        name =
+            String.split "/" path |> List.reverse |> List.head |> Maybe.withDefault path
+    in
+    case Dict.get path links.mentions |> Maybe.andThen .phase of
+        Just phase ->
+            span [ class "phase-link mono", class (Ui.toneClass (Ui.toneOfPhase phase)), title ("/" ++ path ++ " · " ++ Ui.phaseLabel phase) ]
+                [ Ui.icon (Ui.phaseIcon phase), text name ]
+
+        Nothing ->
+            span [ class "mono", title ("/" ++ path) ] [ text name ]
 
 
 -- The feed's phases are newer than those the links came with. A TASK there

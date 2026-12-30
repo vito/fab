@@ -1,4 +1,4 @@
-module Watching exposing (archived, card, cause, counts, delegated, event, marks, switch)
+module Watching exposing (archived, card, cause, counts, delegated, event, live, marks, panel, switch)
 
 {-| A conversation's chief coming back on its own: its watches, the Fab
 events that wake it, and the owner's Keep going switch with the record of
@@ -18,23 +18,53 @@ import Ui
 import When exposing (Clock)
 
 
-{-| In the header, however long the thread: what is still watched and what the
-chief decided itself.
+{-| In the header, however long the thread: what the chief decided itself.
 -}
-counts : Clock -> (String -> Html msg) -> (Int -> msg) -> (Int -> String) -> ConversationDetail -> List (Html msg)
-counts clock link cancel turn d =
+counts : Clock -> (String -> Html msg) -> (Int -> String) -> ConversationDetail -> Html msg
+counts clock link turn d =
     let
-        waiting =
-            List.filter (\w -> w.ended == "") d.watches
-
         decisions =
             List.concatMap .actions d.delegations |> List.length
     in
-    [ Ui.when (not (List.isEmpty waiting))
-        (Ui.countPanel Icon.eye "chat-watches" (String.fromInt (List.length waiting) ++ " watching") [] (List.map (row link cancel turn) waiting))
-    , Ui.when (decisions > 0)
+    Ui.when (decisions > 0)
         (Ui.countPanel Icon.zap "chat-delegated" (Ui.plural decisions "decision") [] (List.concatMap (period clock link turn) (List.reverse d.delegations)))
-    ]
+
+
+{-| The workstreams the chief still waits on.
+-}
+live : ConversationDetail -> List Watch
+live d =
+    List.filter (\w -> w.ended == "") d.watches
+
+
+{-| Beside the thread: one line, which opens to why it waits on each. With no
+proposals under it there is room to show that always.
+-}
+panel : { link : String -> Html msg, mark : String -> Html msg, turn : Int -> String, cancel : Int -> msg, toggle : msg } -> List Watch -> Bool -> Bool -> Html msg -> Html msg
+panel c watches opened alone closer =
+    let
+        name =
+            [ Ui.icon Icon.eye, strong [] [ text ("Watching " ++ String.fromInt (List.length watches)) ] ]
+
+        open =
+            opened || alone
+    in
+    Html.section [ class "watches", attribute "aria-label" "Watching" ]
+        [ div [ class "watches-head" ]
+            [ if alone then
+                div [ class "watches-line" ] name
+
+              else
+                button [ type_ "button", class "watches-line", onClick c.toggle, attribute "aria-expanded" (flag open) ]
+                    (name
+                        ++ [ span [ class "watches-names" ] (if open then [] else List.map (.workstream >> c.mark) watches)
+                           , Ui.icon Icon.chevronDown
+                           ]
+                    )
+            , closer
+            ]
+        , Ui.when open (div [ class "watches-rows" ] (List.map (row c.link c.cancel c.turn) watches))
+        ]
 
 
 {-| The owner's switch, beside the message where he sets the goal. It is the
@@ -87,18 +117,16 @@ cancelButton cancel w =
 
 row : (String -> Html msg) -> (Int -> msg) -> (Int -> String) -> Watch -> Html msg
 row link cancel turn w =
-    div [ class "row", title w.title ]
-        (link w.workstream
-            :: span [] [ text w.reason ]
-            :: (case List.reverse w.returns of
-                    [] ->
-                        []
+    div [ class "watches-row", title w.title ]
+        [ div [ class "row" ] [ link w.workstream, span [ class "grow" ] [], cancelButton cancel w ]
+        , div [] [ text w.reason ]
+        , case List.reverse w.returns of
+            [] ->
+                Ui.none
 
-                    last :: _ ->
-                        [ span [ class "muted" ] [ text "Last back in ", turnLink turn last.turn ] ]
-               )
-            ++ [ cancelButton cancel w ]
-        )
+            last :: _ ->
+                div [ class "muted" ] [ text "Last back in ", turnLink turn last.turn, text (" · " ++ stopped last.phase last.label) ]
+        ]
 
 
 turnLink : (Int -> String) -> Int -> Html msg
@@ -106,33 +134,26 @@ turnLink turn n =
     a [ href (turn n) ] [ text ("Turn " ++ String.fromInt n) ]
 
 
-{-| In the turn that registered it, with each turn it has caused since.
+{-| One line in the turn that registered it, with each turn it has caused
+since. The panel has the rest while it lasts.
 -}
-card : (String -> Html msg) -> (Int -> msg) -> (Int -> String) -> Watch -> Html msg
-card link cancel turn w =
+card : (String -> Html msg) -> (Int -> String) -> Watch -> Html msg
+card link turn w =
     let
         settled icon label rest =
-            div [ class "chat-watch settled" ] (Ui.icon icon :: text (label ++ " ") :: link w.workstream :: text rest :: returns)
+            div [ class "chat-watch" ] (Ui.icon icon :: text (label ++ " ") :: link w.workstream :: text rest :: returns)
 
         returns =
-            List.map
-                (\r -> div [ class "muted" ] [ text "Came back in ", turnLink turn r.turn, text (" · " ++ stopped r.phase r.label) ])
-                w.returns
+            if List.isEmpty w.returns then
+                []
+
+            else
+                span [ class "muted" ] [ text " · Back in " ]
+                    :: List.intersperse (text ", ") (List.map (.turn >> turnLink turn) w.returns)
     in
     case w.ended of
         "" ->
-            div [ class "chat-watch" ]
-                (div [ class "row" ]
-                    [ Ui.icon Icon.eye
-                    , strong [] [ text "Watching" ]
-                    , link w.workstream
-                    , span [ class "muted" ] [ text "until it ends" ]
-                    , span [ class "grow" ] []
-                    , cancelButton cancel w
-                    ]
-                    :: div [] [ text w.reason ]
-                    :: returns
-                )
+            settled Icon.eye "Watching" ""
 
         "met" ->
             settled Icon.check "Watched" <|

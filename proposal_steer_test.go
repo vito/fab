@@ -104,6 +104,16 @@ func (f steerFixture) chief(action string, req steerRequest, status int) proposa
 	return p
 }
 
+// before is what the draft at slot said before its latest change.
+func (f steerFixture) before(slot int) steerContent {
+	f.Helper()
+	list, err := f.r.Store.draftVersions(f.Context(), f.id, slot)
+	if err != nil || len(list) < 2 {
+		f.Fatal(list, err)
+	}
+	return *list[len(list)-2].Steer
+}
+
 func (f steerFixture) settle(n int) {
 	f.Helper()
 	if err := f.r.Store.checkpoint(f.Context(), turn{threadSummary: threadSummary{ID: f.id, State: "idle"}, Number: n}); err != nil {
@@ -138,7 +148,7 @@ func TestProposedSteer(t *testing.T) {
 	f.post("edit", steerRequest{Version: "stale", Workstream: ws, Text: "x"}, 409)
 	f.post("edit", steerRequest{Version: p.Version, Workstream: ws, Text: " \n"}, 400)
 	p = f.post("edit", steerRequest{Version: p.Version, Workstream: ws, Text: edited, Images: []ImageRef{}}, 200)
-	if !p.OwnerEdit || p.Steer.Previous.Text != steerSample || !slices.Equal(p.Turns, []int{1}) {
+	if !p.OwnerEdit || f.before(0).Text != steerSample || !slices.Equal(p.Turns, []int{1}) {
 		t.Fatalf("%+v", p)
 	}
 	f.settle(1)
@@ -159,7 +169,7 @@ func TestProposedSteer(t *testing.T) {
 	f.post("propose", stale, 409)
 	p = f.post("propose", amend, 200)
 	final := strings.Replace(edited, "type LLM {", "# Also on Agent.\ntype LLM {", 1)
-	if p.Steer.Text != final || p.OwnerEdit || p.Steer.Previous.Text != edited {
+	if p.Steer.Text != final || p.OwnerEdit || f.before(0).Text != edited {
 		t.Fatalf("%+v", p)
 	}
 	f.post("propose", amend, 409)
@@ -495,7 +505,7 @@ func TestProposedSteerImages(t *testing.T) {
 		t.Fatal(p.Steer.Images)
 	}
 	cleared := f.post("edit", steerRequest{Version: p.Version, Workstream: ws, Text: "Compare both", Images: []ImageRef{}}, 200)
-	if len(cleared.Steer.Images) != 0 || !slices.Equal(cleared.Steer.Previous.Images, refs) {
+	if len(cleared.Steer.Images) != 0 || !slices.Equal(f.before(0).Images, refs) {
 		t.Fatal(cleared.Steer)
 	}
 	p = f.post("edit", steerRequest{Version: cleared.Version, Workstream: ws, Text: "Compare both", Images: refs}, 200)

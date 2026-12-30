@@ -182,8 +182,12 @@ identity, e.g. `GET /findings?ref=atlas%2Fexport%401%3A2` for
 - `proposals` always includes `pending` ones. `earlier` marks those drafted
   before the messages returned; settled ones are left out unless requested
   with `slots=0,4`. A `slot` is a proposal's position in the whole
-  conversation. `related` covers the turns returned. Fetch every turn's from
-  `GET /conversations/{id}/related`.
+  conversation. `edits` counts its versions after the first and `editedAt`
+  says when the latest was made. `seen` is the version the owner last had
+  open, with its `seenContent` if that isn't the current one. A tool call that
+  wrote a draft names its version in `activity.proposal`, with `revised` if
+  the draft was there before. `related` covers the turns returned. Fetch
+  every turn's from `GET /conversations/{id}/related`.
 - `POST /conversations/{id}/model` with e.g. `{"model":"gpt-5.4","effort":"high"}`
   changes what the next turn runs with and returns the saved choice. Send
   the complete choice: omitting `effort` resets it to the engine's setting.
@@ -262,6 +266,15 @@ exact list as `rejected`. For moves and deletions include the stored
 `operation` on acceptance; deletion also requires the preview `token`
 below. On 409, read and review again, never substitute a newer version
 blindly. If the base note changed, dismiss and propose again.
+
+`GET /conversations/{id}/proposals/{slot}/versions` returns every version of a
+note or steer proposal, oldest first: `version`, `author` (`chief` or `owner`),
+`at`, and its `note` or `steer`, with `to` and `reason` for moves and deletions.
+A draft from before versions were kept starts with what was stored then: the
+text it was last compared with, if any, with an empty `author`, and its
+current text. Neither has an `at`. The owner's UI records what he has open by
+POSTing `{slot,version}` to `/proposals/seen`. It only moves forward, and
+doesn't count as activity.
 
 ## Review proposed steers
 

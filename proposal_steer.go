@@ -19,9 +19,9 @@ type steerDraft struct {
 	Workstream string        `json:"workstream"`
 	Since      string        `json:"since"` // creation of the reviewed workstream; paths can be reused
 	Text       string        `json:"text"`
-	Images     []ImageRef    `json:"images"`          // never null
-	Event      int64         `json:"event,omitempty"` // once sent
-	Previous   *steerContent `json:"previous,omitempty"`
+	Images     []ImageRef    `json:"images"`             // never null
+	Event      int64         `json:"event,omitempty"`    // once sent
+	Previous   *steerContent `json:"previous,omitempty"` // only from before versions were kept
 }
 
 type steerContent struct {
@@ -227,7 +227,7 @@ func (s *Store) reviewSteer(ctx context.Context, tx *sql.Tx, id, path, action st
 			return p, false, err
 		}
 		if !fresh {
-			d.Previous, p.OwnerEdit = &steerContent{d.Text, d.Images}, action == "edit"
+			p.OwnerEdit = action == "edit"
 		}
 		d.Text, d.Images = text, images
 	case "withdraw":
@@ -274,7 +274,7 @@ func (s *Store) reviewSteer(ctx context.Context, tx *sql.Tx, id, path, action st
 	} else if p.ChiefAnchor == "" {
 		p.ChiefAnchor = p.Version
 	}
-	p, err = saveDraft(ctx, tx, id, from, p, fresh)
+	p, err = saveDraft(ctx, tx, id, from, p, fresh, authorOf(action))
 	return p, action == "send", err
 }
 

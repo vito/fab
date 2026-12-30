@@ -47,11 +47,20 @@ async function open(browser, fab, targets) {
   const path = '/v1/conversations/' + conversation.id;
   await page.request.post(path + '/pause', { data: {} });
   const writes = [];
-  page.on('request', r => { if (r.method() !== 'GET') writes.push(new URL(r.url()).pathname.replace(path, '')); });
+  page.on('request', r => {
+    const to = new URL(r.url()).pathname.replace(path, '');
+    if (r.method() !== 'GET' && to !== '/proposals/seen') writes.push(to);
+  });
   const history = page.locator('.chat-history');
-  const card = (id, p = page) => p.locator(`[data-draft="steer:${id}"]`);
+  const panel = page.locator('#review-panel');
+  const card = (id, p = page) => p.locator(`#review-panel [data-draft="steer:${id}"]`);
   return {
-    page, path, post, writes, history, card, images: messages[0].images,
+    page, path, post, writes, history, panel, card, images: messages[0].images,
+    // The latest for this workstream, from the list.
+    openSteer: async id => {
+      await panel.locator('.review-row', { has: page.locator(`[title="Steer /${id}"]`) }).last().locator('.review-open').click();
+      await card(id).waitFor();
+    },
     button: (id, name, p) => card(id, p).getByRole('button', { name, exact: true }),
     visit: (p = page) => p.goto('/conversations/' + conversation.id, { waitUntil: 'domcontentloaded' }),
     detail: async () => (await page.request.get(path)).json(),
@@ -88,7 +97,7 @@ test.describe('while the builder works', () => {
 
   test('the message reviewed is the message sent', async ({ browser, fab, screens }) => {
     const id = 'atlas/api';
-    const { page, path, post, writes, history, card, button, visit, detail, propose, events, brief, images } =
+    const { page, path, post, writes, history, panel, card, openSteer, button, visit, detail, propose, events, brief, images } =
       await open(browser, fab, [[id, 'API review']]);
     const advice = 'I’d do this before the docs change. The regression checks cover the exception.';
     let first;
@@ -109,8 +118,8 @@ test.describe('while the builder works', () => {
 
     // Live: the complete message, where it goes and what sending does.
     await card(id).waitFor();
-    const heading = card(id).locator('.draft-heading');
-    await expect(heading).toContainText('Proposed steer · /atlas/api');
+    await expect(card(id).locator('.draft-head')).toContainText('/atlas/api');
+    await expect(card(id).locator('.draft-bar')).toContainText('Steer');
     const message = card(id).locator('.steer-message');
     await expect(message.locator('pre')).toContainText('messages(includeCompacted: Boolean = false)');
     await expect(message.locator('table tr')).toHaveCount(3);
@@ -122,9 +131,10 @@ test.describe('while the builder works', () => {
     await expect(card(id).locator('.steer-target .icon')).toHaveCount(1);
     await expect(card(id).locator('.steer-effect')).toHaveText('Send adds this to the brief and passes it to the builder.');
     await expect(button(id, 'Send steer')).toBeEnabled();
-    assert.equal(await page.locator('.chat-message [data-draft]').count(), 1);
-    assert.equal(await page.locator('.proposal-refs button').count(), 1);
-    await heading.scrollIntoViewIfNeeded();
+    const mention = history.locator('.chat-ref');
+    await expect(history.locator('.chat-message .chat-ref')).toHaveCount(1);
+    await expect(mention).toContainText('Proposed');
+    await expect(panel.locator('.review-row')).toHaveCount(1);
     await shots(page, screens, 'proposed');
 
     // The owner's edit, then the chief's clarification on top of it.
@@ -135,20 +145,17 @@ test.describe('while the builder works', () => {
     const edited = steer.replace('Update this PR in place.', 'Update this PR in place, no second PR.');
     await box.fill(edited);
     await button(id, 'Save draft').click();
-    await expect(heading).toContainText('Edited by owner');
+    await expect(card(id).locator('.draft-history')).toHaveText('Edited once');
     const [saved] = (await detail()).proposals;
     assert.equal(saved.steer.text, edited);
     const agent = edited.replace('Align `transcript` with it.', 'Align `transcript` with it, on both LLM and Agent.');
     await post(path + '/steers', { turn: 1, version: saved.version, workstream: id, edits: [
       { oldText: 'Align `transcript` with it.', newText: 'Align `transcript` with it, on both LLM and Agent.' }] });
-    await card(id).getByText('Draft changed').waitFor();
-    assert.equal(await button(id, 'Send steer').count(), 0, 'a live revision needs review first');
-    await button(id, 'Review update ↑').click();
-    const diff = card(id).locator('.proposal-diff');
-    await expect(diff.locator('ins')).toContainText('on both LLM and Agent. Update this PR in place, no second PR.');
-    await expect(message).toContainText('no second PR');
+    await expect(message).toContainText('on both LLM and Agent. Update this PR in place, no second PR.');
     await expect(message).toContainText('keep messages(includeCompacted:)');
-    await heading.scrollIntoViewIfNeeded();
+    await card(id).locator('.draft-changed').getByText(/^Updated .+: 1 change$/).click();
+    await expect(message.locator('ins.diff')).toContainText('on both LLM and Agent');
+    await expect(message.locator('.diff').filter({ hasText: 'no second PR' })).toHaveCount(0);
     await shots(page, screens, 'revised');
 
     // The call can miss its checkpoint. The draft still has a place, on a
@@ -156,12 +163,14 @@ test.describe('while the builder works', () => {
     checkpointed = false;
     await page.reload();
     await button(id, 'Send steer').waitFor();
-    assert.equal(await page.locator(`[data-draft="steer:${id}"]`).count(), 1);
+    await expect(mention).toHaveCount(1);
     await page.setViewportSize({ width: 375, height: 800 });
     assert(await fits(page));
-    await heading.scrollIntoViewIfNeeded();
     await shots(page, screens, 'phone');
-    await button(id, 'Send steer').scrollIntoViewIfNeeded();
+    await page.locator('#review-bar').click();
+    await openSteer(id);
+    assert(await fits(page));
+    await expect(button(id, 'Send steer')).toBeInViewport();
     await shots(page, screens, 'phone-actions');
     assert.deepEqual(await events(id), []);
     assert.deepEqual(writes, ['/steers/edit']);
@@ -179,43 +188,49 @@ test.describe('while the builder works', () => {
     assert((await detail()).messages.every(m => m.role !== 'USER' || m.text.startsWith('Adopt the renames')), 'no message to the chief');
     await page.setViewportSize({ width: 1280, height: 1400 });
     await page.reload();
+    await expect(mention).toContainText('Sent');
+    await expect(panel).toHaveCount(0);
+    await mention.click();
     await expect(receipt).toContainText('Sent to the factory');
     await expect(message).toContainText('on both LLM and Agent');
-    assert.equal(await page.locator('.proposal-refs button').count(), 0);
     for (const name of ['Send steer', 'Edit', 'Dismiss']) assert.equal(await button(id, name).count(), 0);
-    await receipt.scrollIntoViewIfNeeded();
     await shots(page, screens, 'sent');
 
     // More direction is a new draft beside the old receipt.
     const [sent] = (await detail()).proposals;
     await propose(id, 'Also update the changelog.', { version: sent.version });
-    await expect(card(id)).toHaveCount(2);
+    await expect(panel.locator('.review-row')).toHaveCount(2);
+    await expect(receipt).toContainText('Sent to the factory');
+    await openSteer(id);
     await button(id, 'Send steer').click();
     await expect.poll(async () => (await events(id)).map(e => e.body.text)).toEqual([agent, 'Also update the changelog.']);
   });
 
   test('two targets, lost replies and competing tabs', async ({ browser, fab }) => {
     const [api, docs] = ['atlas/api', 'atlas/docs'];
-    const { page, path, writes, card, button, visit, detail, propose, events } =
+    const { page, path, writes, panel, card, openSteer, button, visit, detail, propose, events } =
       await open(browser, fab, [[api, 'API review'], [docs, 'Guides']]);
     const draft = await propose(api, 'Keep the exception.');
     await propose(docs, 'Document the exception.');
     await visit();
-    await expect(page.locator('.proposal-refs button')).toHaveCount(2);
+    await expect(panel.locator('.review-row')).toHaveCount(2);
 
     // Dismissing one never sends, nor touches the other.
+    await openSteer(docs);
     await button(docs, 'Dismiss').click();
     await expect(card(docs).locator('.proposal-receipt')).toHaveText('Dismissed. Nothing was sent.');
     assert.deepEqual(await events(docs), []);
 
-    // A revision under unsaved words: both stay visible, neither is lost.
+    // A revision under unsaved words: he can read both, neither is lost.
+    await openSteer(api);
     await button(api, 'Edit').click();
     const box = card(api).getByLabel('Message');
     await box.fill('My unsaved words');
     const revised = await propose(api, 'Keep the exception on Agent too.', { version: draft.version });
-    await card(api).getByText('The draft changed. Copy your edits').waitFor();
-    await expect(card(api).locator('.steer-message')).toHaveText('Keep the exception on Agent too.');
-    await expect(button(api, 'Save draft')).toBeDisabled();
+    await card(api).getByText('The chief changed this while you were editing.').waitFor();
+    await button(api, 'Show their change').click();
+    await expect(card(api).locator('.draft-theirs ins')).toHaveText('on Agent too');
+    await expect(button(api, 'Save mine on top')).toBeEnabled();
     assert.equal(await box.inputValue(), 'My unsaved words');
 
     // Another tab sends the saved version, and loses the reply.
@@ -233,7 +248,7 @@ test.describe('while the builder works', () => {
     // This tab learns of it without dropping what was typed.
     await card(api).getByText('This steer was sent without your unsaved edits.').waitFor();
     assert.equal(await box.inputValue(), 'My unsaved words');
-    assert.equal(await button(api, 'Save draft').count(), 0);
+    assert.equal(await button(api, 'Save mine on top').count(), 0);
     const sent = await events(api);
     assert.deepEqual(sent.map(e => e.body.text), ['Keep the exception on Agent too.']);
     // Checking the uncertain version again gives the same receipt.
@@ -247,6 +262,8 @@ test.describe('while the builder works', () => {
 
     // The request itself fails: say so, keep the draft, and let Send retry.
     await propose(api, 'One more check.', { version: (await detail()).proposals.find(p => p.steer.workstream === api).version });
+    await expect(panel.locator('.review-row')).toHaveCount(3);
+    await openSteer(api);
     await page.route('**/steers/send', route => route.abort('connectionrefused'), { times: 1 });
     await button(api, 'Send steer').click();
     await card(api).getByText(/^Not confirmed: .* can’t send it twice\.$/).waitFor();
@@ -284,10 +301,9 @@ test.describe('while the work moves on', () => {
     hold = false;
     await card(api).getByText('Workstream finished').waitFor();
     assert.equal(await button(api, 'Send steer').count() + await button(api, 'Reopen and steer').count(), 0);
-    await button(api, 'Review update ↑').click();
+    await button(api, 'Review update').click();
     await expect(card(api).locator('.steer-effect')).toHaveText('This workstream is done. Sending adds this to the brief and reopens it in Build.');
-    assert.equal(await card(api).getByRole('alert').count(), 0);
-    await card(api).locator('.draft-heading').scrollIntoViewIfNeeded();
+    await expect(card(api).getByRole('alert')).toHaveCount(0);
     await shots(page, screens, 'reopen');
     await button(api, 'Reopen and steer').click();
     await expect(card(api).locator('.proposal-receipt')).toContainText('Sent to the factory');
