@@ -144,6 +144,56 @@ test('a revision that Markdown hides is shown all the same', async ({ chat }) =>
   await expect(added).toHaveText(['repeats', /<!-- Drop the table first -->/]);
 });
 
+test('a revision of the Markdown alone leaves the note rendered', async ({ chat }) => {
+  const { panel, row, openDraft, probe, shot } = chat;
+  const notes = [
+    task('orders/numbers', { text: 'Plan the export\n\n1. Read the orders\n1. Write the file\n1. Send it' }),
+    { id: 'orders/bullets', kind: 'DECISION', text: '* Read the orders\n* Write the file' },
+    task('orders/escape', { text: 'Name the export\n\nCall it 2 * 3 for now.' }),
+    // Hidden, but in view elsewhere.
+    task('orders/log', { text: 'Read the log\n\n```\n[INFO]: completed\n```\n\nThen stop.' }),
+  ];
+  const path = await probe(notes);
+  const changed = panel.locator('.draft-changed'), raw = panel.locator('.markdown pre'), items = panel.locator('.markdown ol > li, .markdown ul > li');
+  const removed = panel.locator('del.diff'), added = panel.locator('ins.diff');
+
+  await revise(chat, path, { ...notes[0], text: notes[0].text.replace('1. Write', '2. Write').replace('1. Send', '3. Send') });
+  await expect(changed).toContainText(/Updated .+: 1 change/);
+  await expect(items).toHaveText(['Read the orders', 'Write the file', 'Send it']);
+  await expect(raw).toHaveCount(0);
+  await shot('syntax-only');
+  await changed.click();
+  await expect(removed).toHaveText(/1\. Write the file\s+1\. Send it/);
+  await expect(added).toHaveText(/2\. Write the file\s+3\. Send it/);
+  await shot('syntax-only-edits');
+
+  // Every line of it, and it is still no rewrite.
+  await openDraft('orders/bullets');
+  await revise(chat, path, { ...notes[1], text: notes[1].text.replaceAll('* ', '- ') });
+  await expect(changed).toContainText(/Updated .+: 1 change/);
+  await expect(items).toHaveText(['Read the orders', 'Write the file']);
+  await expect(raw).toHaveCount(0);
+  await changed.click();
+  await expect(removed).toHaveText(/\* Read the orders\s+\* Write the file/);
+  await expect(added).toHaveText(/- Read the orders\s+- Write the file/);
+
+  // Out of sight too.
+  await openDraft('orders/escape');
+  await openDraft('orders/log');
+  await revise(chat, path, { ...notes[2], text: notes[2].text.replace('*', '\\*') });
+  await expect(row('orders/escape')).toContainText('Updated');
+  await openDraft('orders/escape');
+  await expect(changed).toContainText('1 change since');
+  await passage(panel, 'Call it 2 * 3 for now.').waitFor();
+  await expect(raw).toHaveCount(0);
+
+  await openDraft('orders/log');
+  await revise(chat, path, { ...notes[3], text: notes[3].text + '\n\n[INFO]: completed' });
+  await expect(changed).toContainText(/Updated .+: 1 change/);
+  await expect(panel.locator('.chg')).toContainText('[INFO]: completed');
+  await passage(panel, 'Then stop.').waitFor();
+});
+
 test('a change in front of him is not just now for ever', async ({ chat }) => {
   const { page, panel, probe } = chat;
   await page.clock.install();
@@ -380,6 +430,132 @@ test('a tick approves only the version it was put on', async ({ chat }) => {
   await expect(foot).toContainText('b changed after you selected it.');
   await button('Accept 1 again').click();
   await expect(row('orders/a')).toContainText('Accepted');
+});
+
+// Accepts these together, all refused, and leaves the server willing.
+const refuseAll = async ({ page, panel, button }, n) => {
+  const sent = [];
+  let refuse = true;
+  await page.route('**/proposals/accept', route => {
+    sent.push(route.request().postDataJSON().note.id);
+    return refuse ? route.fulfill({ status: 409, json: { error: 'Its scope is being moved' } }) : route.continue();
+  });
+  await panel.getByLabel(`Select all ${n}`).check();
+  await button(`Accept ${n}`).click();
+  await expect(panel.locator('.review-bulk')).toContainText(`0 accepted. ${n} need another look.`);
+  await expect(button(`Accept ${n} again`)).toBeEnabled();
+  refuse = false;
+  sent.length = 0;
+  return sent;
+};
+
+test('after a refusal, what he unticks stays unticked', async ({ chat }) => {
+  const { panel, row, button, openDraft, getJSON, probe } = chat;
+  const path = await probe(['a', 'b', 'c'].map(name => task('orders/' + name)));
+  const pick = id => row(id).getByRole('checkbox'), foot = panel.locator('.review-bulk');
+  const sent = await refuseAll(chat, 3);
+  await pick('orders/a').uncheck();
+  await openDraft('orders/b');
+  await button('Accept').click();
+  await expect(foot).toContainText('1 accepted. 2 need another look.');
+  await expect(pick('orders/a')).not.toBeChecked();
+  await expect(pick('orders/c')).toBeChecked();
+  await button('Accept 1 again').click();
+  await expect(row('orders/c')).toContainText('Accepted');
+  await expect(foot).toContainText('2 accepted.');
+  assert.deepEqual(sent, ['orders/b', 'orders/c']);
+  assert.deepEqual((await getJSON(path)).map(p => p.state), ['pending', 'accepted', 'accepted']);
+});
+
+test('after a refusal, a tick on a new version stays there', async ({ chat }) => {
+  const { panel, row, button, openDraft, getJSON, probe } = chat;
+  const notes = ['a', 'b'].map(name => task('orders/' + name));
+  const path = await probe(notes);
+  const pick = id => row(id).getByRole('checkbox'), foot = panel.locator('.review-bulk');
+  const sent = await refuseAll(chat, 2);
+  await revise(chat, path, { ...notes[0], text: 'Plan it again' });
+  await expect(foot).toContainText('a changed after you selected it.');
+  await passage(panel, 'Plan it again').waitFor();
+  await pick('orders/a').check();
+  await openDraft('orders/b');
+  await button('Accept').click();
+  await expect(foot).toContainText('1 accepted. 1 needs another look.');
+  await expect(pick('orders/a')).toBeChecked();
+  await expect(foot).not.toContainText('changed after');
+  await button('Accept 1 again').click();
+  await expect(foot).toContainText('2 accepted.');
+  assert.deepEqual(sent, ['orders/b', 'orders/a']);
+  assert.equal((await getJSON('/v1/notes/orders%2Fa')).note.text, 'Plan it again');
+});
+
+test('one unticked before its reply was lost stays unticked', async ({ chat }) => {
+  const { page, panel, row, button, probe, holdRequest } = chat;
+  const path = await probe(['a', 'b', 'c'].map(name => task('orders/' + name)));
+  const pick = id => row(id).getByRole('checkbox'), foot = panel.locator('.review-bulk');
+  const reading = Promise.withResolvers();
+  const first = await holdRequest('**/proposals/accept');
+  await panel.getByLabel('Select all 3').check();
+  await button('Accept 3').click();
+  const held = await first.held;
+  // The other two are still to be sent.
+  await expect(pick('orders/b')).not.toBeChecked();
+  await pick('orders/b').check();
+  await pick('orders/b').press('Space'); // a second click this soon would not count
+  await expect(pick('orders/b')).not.toBeChecked();
+  await page.route(url => url.pathname === path.replace('/proposals', ''), async route => { await reading.promise; await route.continue(); });
+  await page.route('**/proposals/accept', route => route.abort('connectionreset'));
+  await held.fulfill({ status: 409, json: { error: 'Its scope is being moved' } });
+  await expect(foot).toContainText('1 needs another look. 2 are being checked.');
+  reading.resolve();
+  await expect(foot).toContainText('0 accepted. 3 need another look.');
+  await expect(row('orders/b')).toContainText('No reply, and it isn’t accepted.');
+  await expect(pick('orders/b')).not.toBeChecked();
+  await expect(pick('orders/a')).toBeChecked();
+  await expect(pick('orders/c')).toBeChecked();
+  await expect(button('Accept 2 again')).toBeEnabled();
+});
+
+test('an answer kept from an earlier version counts until it is discarded', async ({ chat }) => {
+  const { panel, row, rows, button, openDraft, getJSON, postJSON, probe, shot, otherWrites } = chat;
+  await postJSON('/v1/notes', { id: 'book', kind: 'TASK', text: 'Publish the book' });
+  otherWrites.length = 0;
+  const question = { id: 'book/color', kind: 'QUESTION', text: 'Include color?', options: ['Yes', 'No'] };
+  const path = await probe([question, task('book/paper')]);
+  const color = await openDraft('book/color');
+  const type = async (option, note) => {
+    await color.getByRole('radio', { name: option, exact: true }).check();
+    await color.getByLabel('Answer', { exact: true }).fill(note);
+  };
+  const kept = color.locator('.need-warn'), foot = panel.locator('.review-bulk'), all = n => panel.getByLabel(`Select all ${n}`);
+  await type('Yes', 'But only hard cover');
+  await revise(chat, path, { ...question, text: 'Include color inside?' });
+  await expect(kept).toHaveText(/Yes\s+But only hard cover/, { useInnerText: true });
+  await type('No', 'Too expensive');
+  await revise(chat, path, { ...question, text: 'Include color on every page?' });
+  await expect(kept).toHaveCount(2);
+
+  await expect(row('book/color').getByRole('checkbox')).toHaveCount(0);
+  await all(1).check();
+  await expect(foot).toContainText('Left out, each needs its own decision: color (unsent answer).');
+  await shot('kept-answers');
+  await button('Clear').click();
+
+  // One at a time, and the question stays as it is.
+  await kept.filter({ hasText: 'But only hard cover' }).getByRole('button', { name: 'Discard' }).click();
+  await expect(kept).toHaveCount(1);
+  await expect(kept).toHaveText(/No\s+Too expensive/, { useInnerText: true });
+  await expect(row('book/color').getByRole('checkbox')).toHaveCount(0);
+  await kept.getByRole('button', { name: 'Discard' }).press('Enter');
+  await expect(kept).toHaveCount(0);
+  await expect(panel.locator('.draft-scroll')).toBeFocused();
+  await expect(rows).toHaveCount(2);
+  assert.deepEqual((await getJSON(path)).map(p => p.state), ['pending', 'pending']);
+  assert.deepEqual(otherWrites, []);
+  await all(2).check();
+  await expect(foot).toContainText('1 question is saved for later, unanswered.');
+  await button('Accept 2').click();
+  await expect(foot).toContainText('2 accepted.');
+  assert.deepEqual((await getJSON(path)).map(p => p.state), ['accepted', 'accepted']);
 });
 
 test('a question he has begun to answer, or that waits, is not saved unanswered', async ({ chat }) => {

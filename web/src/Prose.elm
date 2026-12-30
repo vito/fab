@@ -158,7 +158,8 @@ note editing n =
 
 
 -- What the reader would show of these two texts of a note, compared. Text
--- that it shows as written, unrendered, is compared as written.
+-- that it shows as written, unrendered, is compared as written, and so are
+-- two texts that read the same. The marked text is still the latest, rendered.
 compare : String -> String -> String -> Changes.Diff
 compare kind before after =
     let
@@ -192,11 +193,11 @@ compare kind before after =
         written source =
             if source == "" then [] else [ Block.CodeBlock { body = source, language = Nothing } ]
 
-        asWritten =
-            \_ -> Changes.compare (written before) (written after)
+        asWritten with =
+            with (Changes.compare (written before) (written after))
 
-        aside hidden =
-            Block.Paragraph [ Block.Emphasis [ Block.Text "In the source, but not shown to a reader:" ] ] :: written (String.join "\n" hidden)
+        aside hidden shown =
+            withoutComments shown ++ Block.Paragraph [ Block.Emphasis [ Block.Text "In the source, but not shown to a reader:" ] ] :: written (String.join "\n" hidden)
     in
     case ( blocks before, blocks after ) of
         ( Just old, Just new ) ->
@@ -209,13 +210,25 @@ compare kind before after =
                         Changes.compare old new
 
                     else
-                        Changes.compare (withoutComments old ++ aside was) (withoutComments new ++ aside is)
+                        Changes.compare (aside was old) (aside is new)
             in
-            -- A builder gets the source, so a change to it is never no change.
-            if found.count == 0 && String.words before /= String.words after then asWritten () else found
+            if found.count > 0 || String.words before == String.words after then
+                found
+
+            else if List.map bare (unreadable before) /= List.map bare (unreadable after) then
+                -- Hidden, though the same text is also in view somewhere.
+                Changes.compare (aside (unreadable before) old) (aside (unreadable after) new)
+
+            else
+                -- Only how it's written. A builder gets the source, so that is
+                -- a change, but the reader's text is the same.
+                asWritten (\source -> { source | marked = new, rewritten = False })
+
+        ( Nothing, Just new ) ->
+            asWritten (\source -> { source | marked = if unread after new == [] then new else aside (unread after new) new })
 
         _ ->
-            asWritten ()
+            asWritten identity
 
 
 -- What Markdown leaves out: link definitions, which "[INFO]: done" is too,
@@ -223,12 +236,21 @@ compare kind before after =
 unread : String -> List Block.Block -> List String
 unread source blocks =
     let
-        bare =
-            String.filter (\c -> not (List.member c [ '*', '_', '`' ]))
-
         shown =
             bare (Changes.plain blocks)
+    in
+    List.filter (\s -> not (String.contains (bare s) shown)) (unreadable source)
 
+
+bare : String -> String
+bare =
+    String.filter (\c -> not (List.member c [ '*', '_', '`' ]))
+
+
+-- What looks like text that Markdown leaves out, wherever it is.
+unreadable : String -> List String
+unreadable source =
+    let
         text_ match =
             case match.submatches of
                 (Just definition) :: _ ->
@@ -237,9 +259,7 @@ unread source blocks =
                 _ ->
                     match.match
     in
-    Regex.find unreadPattern source
-        |> List.map text_
-        |> List.filter (\s -> not (String.contains (bare s) shown))
+    List.map text_ (Regex.find unreadPattern source)
 
 
 unreadPattern : Regex.Regex

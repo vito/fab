@@ -152,9 +152,10 @@ type Start
 
 
 {-| Accepting several, in the versions that were there at the click.
+unticked: what he has unticked since, which no result ticks again.
 -}
 type alias Run =
-    { queue : List Proposal, sending : Maybe Int, results : Dict Int ( Proposal, Outcome ) }
+    { queue : List Proposal, sending : Maybe Int, results : Dict Int ( Proposal, Outcome ), unticked : Set Int }
 
 
 type Outcome
@@ -382,6 +383,14 @@ tick p =
     Dict.insert p.slot p.version
 
 
+untick : Int -> Model -> Model
+untick slot m =
+    { m
+        | selected = Dict.remove slot m.selected
+        , run = Maybe.map (\r -> { r | unticked = Set.insert slot r.unticked }) m.run
+    }
+
+
 bulk : Model -> List Proposal -> Bulk
 bulk m proposals =
     let
@@ -401,7 +410,7 @@ bulk m proposals =
     , picked = picked
     , missing = List.filter (\p -> Set.member p.slot needed && not (List.member p picked)) proposals
     , apart = List.map (\p -> ( p, separate m p )) waiting |> List.filter (Tuple.second >> (/=) "")
-    , changed = List.filter (\p -> Dict.member p.slot m.selected && not (ticked m p)) waiting
+    , changed = List.filter (\p -> Dict.member p.slot m.selected && not (ticked m p)) all
     }
 
 
@@ -857,34 +866,41 @@ reconcileRun proposals m =
                 let
                     results =
                         Dict.map resolve r.results
+
+                    news =
+                        Dict.filter (\slot result -> Dict.get slot r.results /= Just result) results
                 in
-                if results == r.results then
+                if Dict.isEmpty news then
                     m
 
                 else
-                    selectAgain results { m | run = Just { r | results = results } }
+                    selectAgain news { m | run = Just { r | results = results } }
 
         Nothing ->
             m
 
 
-{-| Those worth another try, in the versions sent.
+{-| Of these new results, those worth another try, in the versions sent. What
+he has ticked or unticked himself since then stays as it is.
 -}
 selectAgain : Dict Int ( Proposal, Outcome ) -> Model -> Model
-selectAgain results m =
+selectAgain news m =
     let
-        again _ ( _, outcome ) =
+        unticked =
+            Maybe.map .unticked m.run |> Maybe.withDefault Set.empty
+
+        again slot ( _, outcome ) =
             case outcome of
                 Refused _ worth ->
-                    worth
+                    worth && not (Set.member slot unticked)
 
                 Held _ ->
-                    True
+                    not (Set.member slot unticked)
 
                 _ ->
                     False
     in
-    { m | selected = Dict.union (Dict.filter again results |> Dict.map (\_ ( sent, _ ) -> sent.version)) m.selected }
+    { m | selected = Dict.union m.selected (Dict.filter again news |> Dict.map (\_ ( sent, _ ) -> sent.version)) }
 
 
 {-| Finishing changes what an approval means. If that happens in front of the
@@ -1081,15 +1097,12 @@ update serial thread proposals msg m =
             ( if m.fresh == Just ( slot, version ) then { m | fresh = Nothing } else m, Cmd.none )
 
         Select slot on ->
-            ( { m
-                | selected =
-                    case ( on, find proposals slot ) of
-                        ( True, Just p ) ->
-                            tick p m.selected
+            ( case ( on, find proposals slot ) of
+                ( True, Just p ) ->
+                    { m | selected = tick p m.selected }
 
-                        _ ->
-                            Dict.remove slot m.selected
-              }
+                _ ->
+                    untick slot m
             , Cmd.none
             )
 
@@ -1121,6 +1134,7 @@ update serial thread proposals msg m =
 
                             -- What went through before stays on the list.
                             , results = Maybe.map (.results >> Dict.filter (\_ ( _, o ) -> o == Accepted)) m.run |> Maybe.withDefault Dict.empty
+                            , unticked = Set.empty
                             }
                 }
                     |> sendNext serial thread
@@ -1218,7 +1232,7 @@ update serial thread proposals msg m =
                 ( m, Cmd.none )
 
             else
-                ( { m | edits = Dict.insert p.slot (Edited (prepare p) (prepare p) Nothing) m.edits, viewing = Nothing, menu = False, selected = Dict.remove p.slot m.selected }, Cmd.none )
+                ( untick p.slot { m | edits = Dict.insert p.slot (Edited (prepare p) (prepare p) Nothing) m.edits, viewing = Nothing, menu = False }, Cmd.none )
 
         Edit p ->
             ( { m | edits = Dict.update p.slot (Maybe.map (\edit -> { edit | draft = p })) m.edits }, Cmd.none )
