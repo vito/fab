@@ -718,12 +718,13 @@ document.addEventListener('keydown', e => {
       // can reset click.detail when the target changes. Also check position
       // and time across controls. Keyboard clicks have no pointer detail.
       // Paging and picking from the list are meant to be clicked quickly, but
-      // opening one can put its Accept under the second click.
+      // opening one can put its Accept under the second click. Folding the
+      // list and showing the edits are switches: a second click undoes the first.
       let reviewClick;
       document.addEventListener("click", function (e) {
         const previous = reviewClick;
         reviewClick = null;
-        const opens = e.target.closest?.(".review-open, .chat-ref, #review-toggle, #review-bar");
+        const opens = e.target.closest?.(".review-open, .chat-ref, #review-toggle, #review-bar, .review-fold, .draft-changed");
         if (!e.detail || !opens && !e.target.closest?.(".chat-document button, .review :is(button:not(.draft-pager *, .draft-viewing *), .proposal-receipt a), .chat-prompts .need button")) return;
         reviewClick = { x: e.clientX, y: e.clientY, at: e.timeStamp };
         if (opens) return;

@@ -27,13 +27,15 @@ import Ui
 import When exposing (Clock)
 
 
-{-| What the page adds. answer is the form for a question that can be answered
+{-| What the page adds. state is what each comes to, as the conversation says
+it too. answer is the form for a question that can be answered
 as it is accepted, with what saving it for later sends and whether it can.
 -}
 type alias Config msg =
     { send : Msg -> msg
     , close : msg
     , clock : Clock
+    , state : Proposal -> String
     , watches : Bool -> Bool -> Html msg -> Html msg -- opened, alone, and the close button
     , watching : Bool
     , answer : Proposal -> Maybe { form : Html msg, later : msg, ready : Bool }
@@ -64,7 +66,7 @@ panel config m proposals =
             [ div [ class "review-list" ]
                 [ Ui.when config.watching (config.watches m.watching False closer)
                 , Html.map config.send (listHead m proposals) |> withCloser config closer
-                , Ui.when (not m.folded) (Html.map config.send (list m proposals rows))
+                , Ui.when (not m.folded) (Html.map config.send (list config.state m proposals rows))
                 , Html.map config.send (bulkFoot m proposals)
                 ]
             , case P.current m proposals of
@@ -138,14 +140,14 @@ runs parent =
         []
 
 
-list : Model -> List Proposal -> List Proposal -> Html Msg
-list m proposals shown =
+list : (Proposal -> String) -> Model -> List Proposal -> List Proposal -> Html Msg
+list said m proposals shown =
     let
         group ( path, ps ) =
             ( "in-" ++ (List.head ps |> Maybe.map (.slot >> String.fromInt) |> Maybe.withDefault "")
             , div [ class "review-group" ] [ text (scope path) ]
             )
-                :: List.map (\p -> ( String.fromInt p.slot, row m proposals (P.withReceipt m p) )) ps
+                :: List.map (\p -> ( String.fromInt p.slot, row (said p) m proposals (P.withReceipt m p) )) ps
     in
     Keyed.node "div" [ class "review-rows" ] (List.concatMap group (runs parentOf shown))
 
@@ -165,8 +167,8 @@ leaf path =
     String.split "/" path |> List.reverse |> List.head |> Maybe.withDefault path
 
 
-row : Model -> List Proposal -> Proposal -> Html Msg
-row m proposals p =
+row : String -> Model -> List Proposal -> Proposal -> Html Msg
+row said m proposals p =
     let
         path =
             Api.proposalPath p
@@ -206,16 +208,16 @@ row m proposals p =
                 :: span [ class "grow" ] []
                 :: (case outcome of
                         Just (Refused _ _) ->
-                            if p.state == "pending" then [ bad "Not accepted" ] else rowState m p waits
+                            if p.state == "pending" then [ bad "Not accepted" ] else rowState said m p waits
 
                         Just (Held _) ->
-                            if p.state == "pending" then [ quiet "Held back" ] else rowState m p waits
+                            if p.state == "pending" then [ quiet "Held back" ] else rowState said m p waits
 
                         Just Checking ->
-                            if p.state == "pending" then [ quiet "Checking" ] else rowState m p waits
+                            if p.state == "pending" then [ quiet "Checking" ] else rowState said m p waits
 
                         _ ->
-                            rowState m p waits
+                            rowState said m p waits
                    )
             )
         , Ui.when (why /= "") (div [ class "review-why" ] [ text why ])
@@ -227,14 +229,9 @@ names =
     List.map (Api.proposalPath >> leaf) >> String.join ", "
 
 
-rowState : Model -> Proposal -> List Proposal -> List (Html msg)
-rowState m p waits =
-    [ case state m p of
-        "" ->
-            Ui.none
-
-        word ->
-            stateView word
+rowState : String -> Model -> Proposal -> List Proposal -> List (Html msg)
+rowState said m p waits =
+    [ Ui.when (said /= "") (stateView said)
     , tag m p
     , Ui.when (not (List.isEmpty waits))
         (span [ class "review-waits", title ("Waits for " ++ names waits), attribute "aria-label" ("Waits for " ++ names waits) ]
@@ -1213,7 +1210,7 @@ receipt unsaved m p =
             span [ class "review-ok" ] [ Ui.icon Icon.check, text label ]
 
         open path =
-            NoteRef.read path (Related.protect unsaved) [ text "Open note →" ]
+            NoteRef.read path [] [ text "Open note →" ]
     in
     div [ class "proposal-receipt small", attribute "role" "status" ]
         (case ( p.state, p.operation ) of

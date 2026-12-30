@@ -904,11 +904,12 @@ detail serial thread previous proposals old =
         settled slot version =
             Maybe.map (\p -> p.state == "pending" && p.version == version) (find proposals slot) /= Just False
 
-        -- Saved after all, though the reply went missing.
+        -- Saved after all, though the reply went missing. While it may still
+        -- come, he may still type.
         unsaved slot edit =
             case find proposals slot of
                 Just p ->
-                    not (stale p edit && sameEdit (prepare p) edit.draft)
+                    Dict.member slot old.busy || not (stale p edit && sameEdit (prepare p) edit.draft)
 
                 Nothing ->
                     True

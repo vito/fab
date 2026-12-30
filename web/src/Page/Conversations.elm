@@ -625,17 +625,15 @@ following m =
     m.atEnd && not (m.pinned || m.loadingEarlier || m.pendingHit || m.pendingTurn > 0 || unsavedInput m)
 
 
--- Typed or chosen in a card. The composer isn't part of the history.
+-- Typed or chosen in a card. The composer and the panel aren't part of the
+-- history.
 unsavedInput : Model -> Bool
 unsavedInput m =
     let
         unanswered entry =
             entry.interrupted /= Nothing || Maybe.map (Needs.unsentAnswer m.cards) entry.question == Just True
     in
-    not (Dict.isEmpty m.review.edits)
-        || m.savingAnswer /= Nothing
-        || List.any (answerBody >> (/=) "") (Dict.values m.answers)
-        || List.any unanswered (Dict.values m.recorded)
+    List.any unanswered (Dict.values m.recorded)
 
 
 -- Keep these once they're settled, even if their messages aren't shown:
@@ -2187,6 +2185,7 @@ reviewPanel shared d m =
         { send = Review
         , close = TogglePanel
         , clock = shared.clock
+        , state = stateIn m
         , watching = not (List.isEmpty (Watching.live d))
         , watches =
             Watching.panel
