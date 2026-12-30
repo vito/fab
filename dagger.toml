@@ -30,6 +30,7 @@ includeExtraFiles = [
   "notes/*.dang",
   "factory/*.dang",
   "delivery/*.dang",
+  "forge/*.dang",
   "fabapi/*.dang",
 ]
 

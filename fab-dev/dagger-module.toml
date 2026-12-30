@@ -17,6 +17,10 @@ engineVersion = "v1.0.0"
   source = "../factory"
 
 [[dependencies]]
+  name = "forge"
+  source = "../forge"
+
+[[dependencies]]
   name = "reviewer"
   source = "../reviewer"
 

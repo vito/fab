@@ -129,6 +129,7 @@ let apiCaseNames: [String!]! = [
   "stack-layouts",
   "steer-images",
   "checkout",
+  "forges",
   "preflight",
 ]
 
@@ -230,6 +231,8 @@ let runApiCase(source: Workspace!, name: String!): Void {
     }
     # Real Git HTTP checkouts without GitHub, a model or host credentials.
     "checkout" => checkFactoryCheckout(factory(ws: source))
+    # A second forge's names and links, and a Git server that never sees GitHub's token.
+    "forges" => checkForges(source)
     # The factory's effects reach GitHub and find their tools (live, no model).
     "preflight" => print(checkFactoryPreflight(source))
     else => raise `no api case ${name}`

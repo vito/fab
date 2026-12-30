@@ -1187,6 +1187,8 @@ func TestAgentsCannotDelete(t *testing.T) {
 	files = append(files, more...)
 	more, _ = filepath.Glob("delivery/*.dang")
 	files = append(files, more...)
+	more, _ = filepath.Glob("forge/*.dang")
+	files = append(files, more...)
 	more, _ = filepath.Glob("fabapi/*.dang")
 	if len(more) == 0 {
 		t.Fatal("no fabapi module to read")

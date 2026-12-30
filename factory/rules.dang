@@ -1491,12 +1491,12 @@ let mergeAnswers(old: [Answer!]!, fresh: [Answer!]!): [Answer!]! {
 
 # ------------------------------------------------------------------ naming
 
+# A repository as fab stores it. forge/ knows how each forge names its own;
+# don't ask it about the plain owner/name nearly every state has.
 let repoSlug(repo: String!): String! {
-  repo.trimSpace.trimPrefix("https://").trimPrefix("http://").trimPrefix("github.com/").trimSuffix("/").trimSuffix(".git")
-}
-
-let repoUrl(repo: String!): String! {
-  "https://github.com/" + repoSlug(repo)
+  let name = repo.trimSpace
+  let plain = name.containsMatch(`^[^/.:@]+/[^/]+$`) and !name.hasSuffix(".git")
+  if (name == "" or plain) { name } else { Dagger.forge.repo(name) }
 }
 
 let slugify(text: String!): String! {
@@ -1572,7 +1572,7 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
   let topPin = if (topActive != null) { topActive!.head } else { "" }
   let checkedOutPinned = topActive != null and topActive!.number != null and topPin != "" and (s.round.build == 0 or !resuming)
   let start = if (checkedOutPinned) {
-    `Your workspace is ${checkoutRepoSlug} at pinned commit ${short(topPin)} (${topPin}) from ${pullLabel(topActive!)} (${topActive!.branch}, detached HEAD). Read its commits (log against ${repoUrl(w.repo)}#${w.base}) before making changes.`
+    `Your workspace is ${checkoutRepoSlug} at pinned commit ${short(topPin)} (${topPin}) from ${pullLabel(topActive!)} (${topActive!.branch}, detached HEAD). Read its commits (log against ${Dagger.forge.url(w.repo)}#${w.base}) before making changes.`
   } else if (resumeWork) {
     if (layers.length > 1) {
       `Your workspace is ${checkoutRepoSlug} at the head of ${branch}, the top of the stack an earlier builder left (detached HEAD): ${layers.map { l => l.branch }.join(" <- ")}. Read its commits (log against ${w.base}) before you continue.`

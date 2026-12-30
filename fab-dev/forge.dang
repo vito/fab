@@ -1,0 +1,15 @@
+# forge/'s own code with a second forge added (testdata/forge), as a module of
+# a synthetic workspace: hosts.dang is all that says which forges there are.
+let checkForges(source: Workspace!): Void {
+  let probe = directory
+    .withDirectory("probe", source.directory("forge", include: ["*.dang"]))
+    .withDirectory("probe", source.directory("fab-dev/testdata/forge"))
+    .withNewFile("probe/dagger-module.toml", source.file("forge/dagger-module.toml").contents.replace(`name = "forge"`, `name = "probe"`))
+    .withNewFile("dagger.toml", "[modules.probe]\nsource = \"probe\"\n")
+    .asWorkspace
+  let ran = probe.artifacts.filterUri(uri: "probe/**").asChecks.{{pass, error.{{message}}}}
+  assert(message: "the probe's checks weren't found") { ran.length == 2 }
+  let failed = ran.filter { c => !c.pass }.map { c => c.error.message ?? "failed" }
+  assert(message: failed.join("\n")) { failed.isEmpty }
+  null
+}

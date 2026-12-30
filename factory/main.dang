@@ -377,8 +377,8 @@ type Factory {
         s = result.state
         if (result.problem != "") { raise result.problem }
       }
-      if ((w != "builder" or submitted.finish == null) and token != null and s.privateRepo == null and (w == "builder" or w == "gate" or w == "kickback" or w == "liveness")) {
-        s.privateRepo = needsAuth(repoUrl(s.workstream.repo))
+      if ((w != "builder" or submitted.finish == null) and s.privateRepo == null and (w == "builder" or w == "gate" or w == "kickback" or w == "liveness")) {
+        s.privateRepo = forge.needsAuth(s.workstream.repo)
       }
       # Handoff fixes the PRs for the review/skip decision. Launch is a
       # separate, durable tick (also used after downtime or a Gate retry):
@@ -489,15 +489,6 @@ type Factory {
       err: Error! => return "none: " + plain(err.message).replace("\r", "").split("\n").map { l => l.trimSpace }.filter { l => l != "" }.join(" ")
     }
     "@" + login.trimSpace
-  }
-
-  """
-  Exercise checkout against fab-dev's Git HTTP fixture. Never bind the
-  factory's own token to a caller-supplied service.
-  """
-  checkoutWith(server: Service!, credential: Secret = null, privateRepo: Boolean = null): GitRepository! {
-    let port = server.ports.{{port}}[0]!.port
-    checkoutRepo("http://${server.hostname}:${port}/cgi-bin/git/repo.git", credential, privateRepo, server)
   }
 
   """
@@ -1181,7 +1172,7 @@ type Factory {
     let checkoutSlug = builderHeadRepo(s)
     # When merger itself ended Gate, inspect the merged code, not a
     # deleted or subsequently moved PR branch.
-    let head = if (reviewedHead != "") { reviewedHead } else if (s.mergedBefore != "") { "" } else { lsRemote(checkoutSlug, "refs/heads/" + branchOf(s)) }
+    let head = if (reviewedHead != "") { reviewedHead } else if (s.mergedBefore != "") { "" } else { forge.head(checkoutSlug, "refs/heads/" + branchOf(s)) }
     let start = if (head != "") { head } else { baseHead(s) }
     if (start == "") {
       raise `cannot find ${s.workstream.base} in ${checkoutSlug}`
@@ -1212,17 +1203,27 @@ type Factory {
   }
 
   let workstreamRepo(s: State!): GitRepository! {
-    checkoutRepo(repoUrl(s.workstream.repo), token, s.privateRepo)
+    readable(s.workstream.repo, s.privateRepo)
   }
 
   let repoFor(s: State!, slug: String!): GitRepository! {
     let target = repoSlug(slug)
-    let priv: Boolean = if (target.toLower == repoSlug(s.workstream.repo).toLower) { s.privateRepo } else { null }
-    checkoutRepo(repoUrl(target), token, priv)
+    readable(target, if (target.toLower == repoSlug(s.workstream.repo).toLower) { s.privateRepo } else { null })
   }
 
+  # A module's git() doesn't inherit the session owner's credential helper.
+  # Preflight and older workstreams can still have unknown visibility.
+  let readable(repo: String!, private: Boolean): GitRepository! {
+    let f = forge
+    f.checkout(repo, private ?? f.needsAuth(repo) ?? false)
+  }
+
+  # The one place the factory gives its credential to read a repository;
+  # forge/ sends it only to the host it is for.
+  let forge: Dagger.Forge! { Dagger.forge(githubToken: token) }
+
   let branchHead(s: State!): String! {
-    lsRemote(builderHeadRepo(s), "refs/heads/" + branchOf(s))
+    forge.head(builderHeadRepo(s), "refs/heads/" + branchOf(s))
   }
 
   let baseHead(s: State!): String! {
@@ -1230,55 +1231,8 @@ type Factory {
   }
 
   let baseHeadFor(s: State!, branch: String!): String! {
-    lsRemote(repoSlug(s.workstream.repo), "refs/heads/" + branch)
+    forge.head(repoSlug(s.workstream.repo), "refs/heads/" + branch)
   }
-
-  # A ref's commit on GitHub, live (never the session's cached resolution);
-  # "" when it does not exist.
-  let lsRemote(slug: String!, ref: String!): String! {
-    let base = tools
-      .withEnvVariable("URL", repoUrl(slug))
-      .withEnvVariable("REF", ref)
-      .withEnvVariable("FAB_NONCE", Random.string)
-    let tok = token
-    let c = if (tok != null) { base.withSecretVariable("GH_TOKEN", tok) } else { base }
-    let hint = if (tok != null) { " (is the factory's githubToken valid?)" } else { "" }
-    let out = scriptOutput(c, lsRemoteScript) rescue {
-      err: Error! => raise `git ls-remote ${slug} ${ref}: ${plain(err.message)}${hint}`
-    }
-    out.trimSpace
-  }
-}
-
-# Ask Git anonymously, outside Dagger's session-wide ref cache. A pinned
-# SHA may already be in the mirror; resolving HEAD through git() instead
-# would hide branches the builder creates later. The helper only records
-# a challenge; no credentials are present. Propagate other Git errors.
-let needsAuth(url: String!, service: Service = null): Boolean! {
-  let c = tools.withEnvVariable("URL", url).withEnvVariable("FAB_NONCE", Random.string)
-  if (service != null) { c = c.withServiceBinding("fixture", service) }
-  scriptOutput(c, """
-    export GIT_TERMINAL_PROMPT=0
-    if git -c credential.helper='!f() { touch /challenged; }; f' ls-remote "$URL" HEAD >/dev/null; then
-      echo public
-    elif test -f /challenged; then
-      echo private
-    else
-      exit 1
-    fi
-  """).trimSpace == "private"
-}
-
-# A module's git() doesn't inherit the session owner's credential helper.
-# Preflight and older workstreams can still have unknown visibility.
-let checkoutRepo(url: String!, token: Secret, privateRepo: Boolean, service: Service = null): GitRepository! {
-  if (token != null and (privateRepo ?? needsAuth(url, service))) {
-    # Explicit origin routes committer's default push through the
-    # owner's Git configuration and approvals, not the fetch token.
-    return git(url, httpAuthToken: token, experimentalServiceHost: service)
-      .withRemote(name: "origin", url: url)
-  }
-  git(url, experimentalServiceHost: service)
 }
 
 # Verify every edge, even when only a suffix is up for re-review. A
@@ -1372,12 +1326,6 @@ let expertiseIn(workspace: ID!, uri: String!): [Expertise!]! {
     .asExpertise.{{ id }}.map { x => node(id: x.id).{{ ... on Expertise! }} }
 }
 
-let tools: Container! {
-  container
-    .from("alpine:3.22")
-    .withExec(["apk", "add", "--no-cache", "git", "github-cli"])
-}
-
 # gh for pull requests: a release recent enough for `--attach` (2.101, as
 # contributor pins).
 let ghVersion: String! = "2.101.0"
@@ -1403,19 +1351,6 @@ let installGhScript: String! = """
   rm -rf /tmp/gh.tgz "/tmp/$name"
 """
 
-# Run a shell script (sh -e) in c: its stdout; or, if it fails, an error
-# with the end of its stderr, which an exec's own error leaves out (it says
-# only "exit code: 1"). A failure exits 1: the engine fails an exec that
-# exits 128 or more (git's fatal errors do) even when any code is expected.
-let scriptOutput(c: Container!, script: String!): String! {
-  let ran = c.withExec(["sh", "-c", "sh -ec \"$1\" || exit 1", "sh", script], expect: ReturnType.ANY)
-  if (ran.exitCode != 0) {
-    let said = lastLines(ran.stderr, 4)
-    raise if (said == "") { "failed, saying nothing on stderr" } else { said }
-  }
-  ran.stdout
-}
-
 # Print why to the calling span's log, for a failure that is survivable:
 # "" (nothing came of it).
 let logged(why: String!): String! {
@@ -1423,26 +1358,7 @@ let logged(why: String!): String! {
   ""
 }
 
-# The last n non-blank lines of text, on one line, each cut to 300
-# characters.
-let lastLines(text: String!, n: Int!): String! {
-  text.split("\n").map { l => l.trimSpace }.filter { l => l != "" }.takeLast(n).map { l => l.truncate(300) }.join(" | ")
-}
-
 # An engine error's message without its trace marker.
 let plain(message: String!): String! {
   message.replaceMatches(` \[traceparent:[0-9a-f-]+\]`, with: "").trimSpace
 }
-
-# pipefail: git's failure (auth, network) is the script's, not an empty
-# head; a ref that does not exist is empty output and exit 0.
-let lsRemoteScript: String! = """
-  set -o pipefail
-  if [ -n "$GH_TOKEN" ]; then
-    tok=$(printf '%s' "$GH_TOKEN" | tr -d '[:space:]')
-    auth=$(printf 'x-access-token:%s' "$tok" | base64 | tr -d '[:space:]')
-    git -c "http.extraHeader=Authorization: Basic $auth" ls-remote "$URL" "$REF" | cut -f1
-  else
-    git ls-remote "$URL" "$REF" | cut -f1
-  fi
-"""

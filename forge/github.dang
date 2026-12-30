@@ -1,0 +1,36 @@
+type GitHub implements Host {
+  let token: Secret
+
+  name: String! { "GitHub" }
+
+  # owner/name. A ref without a host is GitHub's: that is how fab stores
+  # them, and did before it knew of other forges.
+  repo(ref: String!): String {
+    let path = bare(ref)
+    if (path.hasPrefix("github.com/")) {
+      let name = path.trimPrefix("github.com/")
+      return if (name.containsMatch(`^[^/]+/[^/]+$`)) { name } else { null }
+    }
+    if (namesHost(ref)) { null } else { path }
+  }
+
+  pull(ref: String!): PullRef {
+    let name = `[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+`
+    let m = ref.trimSpace.match(`^https?://github\.com/(${name})/pull/([1-9][0-9]*)/?$`)
+    let p = numbered(if (m == null) { ref } else { m.captures[0]! + "#" + m.captures[1]! })
+    if (p == null or !p.repo.containsMatch(`^${name}$`) or (m == null and namesHost(p.repo))) { null } else { p }
+  }
+
+  url(repo: String!): String! { "https://github.com/" + repo }
+
+  codeUrl(repo: String!, commit: String!, path: String!, line: String!): String! {
+    `${url(repo)}/blob/${commit}/${path}#L${line}`
+  }
+
+  gitAuth: GitAuth {
+    let t = token
+    if (t == null) { null } else {
+      GitAuth(username: "x-access-token", token: t, hint: " (is the factory's githubToken valid?)")
+    }
+  }
+}

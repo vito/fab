@@ -1,0 +1,81 @@
+# Git over HTTP, for any forge. The credential comes with the URL it is for,
+# from the same adapter: nothing here can send one forge's to another.
+
+let tools: Container! {
+  container
+    .from("alpine:3.22")
+    .withExec(["apk", "add", "--no-cache", "git"])
+}
+
+# service serves the URL's host, for fab-dev's fixtures.
+let gitTools(url: String!, service: Service): Container! {
+  let c = tools.withEnvVariable("URL", url).withEnvVariable("FAB_NONCE", Random.string)
+  if (service == null) { c } else { c.withServiceBinding(service.hostname, service) }
+}
+
+# Ask Git anonymously, outside Dagger's session-wide ref cache. A pinned
+# SHA may already be in the mirror; resolving HEAD through git() instead
+# would hide branches the builder creates later. The helper only records
+# a challenge; no credentials are present. Propagate other Git errors.
+let challenged(url: String!, service: Service): Boolean! {
+  scriptOutput(gitTools(url, service), """
+    export GIT_TERMINAL_PROMPT=0
+    if git -c credential.helper='!f() { touch /challenged; }; f' ls-remote "$URL" HEAD >/dev/null; then
+      echo public
+    elif test -f /challenged; then
+      echo private
+    else
+      exit 1
+    fi
+  """).trimSpace == "private"
+}
+
+# auth null reads anonymously.
+let repositoryAt(url: String!, auth: GitAuth, service: Service): GitRepository! {
+  if (auth == null) { return git(url, experimentalServiceHost: service) }
+  # Explicit origin routes committer's default push through the
+  # owner's Git configuration and approvals, not the fetch token.
+  git(url, httpAuthUsername: auth.username, httpAuthToken: auth.token, experimentalServiceHost: service)
+    .withRemote(name: "origin", url: url)
+}
+
+# A ref's commit, live (never the session's cached resolution); "" when it
+# does not exist.
+let refAt(url: String!, ref: String!, auth: GitAuth, service: Service): String! {
+  let c = gitTools(url, service).withEnvVariable("REF", ref)
+  if (auth != null) {
+    c = c.withEnvVariable("GIT_USERNAME", auth.username).withSecretVariable("GIT_TOKEN", auth.token)
+  }
+  scriptOutput(c, lsRemoteScript).trimSpace
+}
+
+# pipefail: git's failure (auth, network) is the script's, not an empty
+# head; a ref that does not exist is empty output and exit 0.
+let lsRemoteScript = '''
+  set -o pipefail
+  if [ -n "$GIT_TOKEN" ]; then
+    tok=$(printf '%s' "$GIT_TOKEN" | tr -d '[:space:]')
+    auth=$(printf '%s:%s' "$GIT_USERNAME" "$tok" | base64 | tr -d '[:space:]')
+    git -c "http.extraHeader=Authorization: Basic $auth" ls-remote "$URL" "$REF" | cut -f1
+  else
+    git ls-remote "$URL" "$REF" | cut -f1
+  fi
+'''
+
+# Run a shell script (sh -e) in c: its stdout; or, if it fails, an error
+# with the end of its stderr, which an exec's own error leaves out (it says
+# only "exit code: 1"). A failure exits 1: the engine fails an exec that
+# exits 128 or more (git's fatal errors do) even when any code is expected.
+let scriptOutput(c: Container!, script: String!): String! {
+  let ran = c.withExec(["sh", "-c", "sh -ec \"$1\" || exit 1", "sh", script], expect: ReturnType.ANY)
+  if (ran.exitCode != 0) {
+    let said = ran.stderr.split("\n").map { l => l.trimSpace }.filter { l => l != "" }.takeLast(4).map { l => l.truncate(300) }.join(" | ")
+    raise if (said == "") { "failed, saying nothing on stderr" } else { said }
+  }
+  ran.stdout
+}
+
+# An engine error's message without its trace marker.
+let plain(message: String!): String! {
+  message.replaceMatches(` \[traceparent:[0-9a-f-]+\]`, with: "").trimSpace
+}
