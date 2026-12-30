@@ -48,31 +48,46 @@ has a [version in Dang](#findings-in-dang).
 
 ## Findings in Dang
 
-`web/dang/findings` is `/findings` without its writes, at
-`/static/dang/findings/`: the same query, read from the same
-`GET /v1/findings`. Elm's page stays the default and links to it. A change to
-the text `Page/Findings.elm` shows (its warning, search form, coverage and
-findings) needs the same change in `main.dang` and `model.dang`, or
-`dang-findings.spec.mjs` fails. Links, buttons and layout that differ on
-purpose are not compared.
+`web/dang/findings` is `/findings` at `/static/dang/findings/`: the same query,
+and the same follow-ups, by the same `GET` and `POST /v1/findings`. Elm's page
+stays the default and links to it. A change to the text `Page/Findings.elm`
+shows (its warning, search form, coverage, findings and follow-ups) needs the
+same change in `main.dang`, `followup.dang` and `model.dang`, or
+`dang-findings.spec.mjs` or `dang-findings-followup.spec.mjs` fails. Links and
+layout that differ on purpose are not compared.
 
 - `fab-dev/web.dang` builds the compiler, its browser client and its HTTP
   library from one pinned commit, beside the colour schemes' pin. The web
-  target is experimental: move the pin on purpose, and run the four
+  target is experimental: move the pin on purpose, and run the
   `dang-findings*` specs.
 - It is a document of its own, never mounted in Elm's: searches and links are
   full navigations, so the browser owns the address, history and scroll.
 - Any render sets fields and folds to what the view says. The view therefore
-  says what the document has (`typed`, `unfolded` in `page.dang`), and typing
-  sends no message, so it doesn't render the list.
+  says what the document has (`typed`, `unfolded` and `drafted` in `page.dang`),
+  and typing sends no message, so it doesn't render the list. `update` takes the
+  draft from the document before anything else.
 - Give whatever an answer can move or remove a `key:` of what it is (a
-  finding's `ref`, a TASK's id), never its place: without one, the keyboard
-  focus passes to another finding, and Enter opens the wrong one.
-- What had the focus may go with an answer: **Try again**, or a finding. The
-  count then takes it (`keepFocus`).
-- One read at a time: Http refuses a page more than three. Coming back during
-  one (`Kept`) reads again after it, and only that last answer counts, and only
-  whole: a finding that can't be read is an error, not a shorter list.
+  finding's `ref`, a TASK's id, a button's part), never its place: without one,
+  the keyboard focus passes to another finding, and Enter opens the wrong one,
+  or saves.
+- When what had the focus goes, the browser goes on from there: Tab is about
+  where it was, and Enter does nothing. Don't move the focus, but for **Try
+  again**, to the count (`keepFocus`). For the same reason, a control that can't
+  be used while it has the focus is `aria-disabled`, not `disabled`, and
+  `update` is what refuses it.
+- One read of the list at a time: Http refuses a page more than three reads.
+  Coming back during one (`Kept`), or a save, reads again after it, and only that
+  last answer counts, and only whole: a finding that can't be read is an error,
+  not a shorter list.
+- A follow-up is posted once, by a submit, and never again by the page. Only
+  fab's own 200 or 4xx says what came of it. After anything else the outcome is
+  unknown: the page reads the finding by its `ref`, says what it is linked to,
+  and keeps the draft. A browser may deliver one post twice, so "already linked"
+  can be about this very save.
+- A failed read after a save is not a failed save. Say both, and offer only to
+  read again.
+- The draft's fields have no `name`, and its form is `method="dialog"`: nothing
+  typed in it may reach an address.
 - To take the page out, remove `web/dang`, the link in `Page/Findings.elm`,
   the build stage and the specs. Nothing is stored for it.
 
