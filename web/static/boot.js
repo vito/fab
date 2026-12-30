@@ -508,7 +508,10 @@ document.addEventListener('focusin', ({target}) => {
     if (document.activeElement !== document.body || !records.some(r => Array.from(r.removedNodes).includes(row))) return;
     observer.disconnect();
     const rows = list.querySelectorAll('.r');
-    const next = target.isConnected ? target : (row.isConnected ? row : rows[Math.min(at, rows.length - 1)])?.querySelector('.r-title');
+    // A menu that closed as its row moved gives it back to its button.
+    const next = target.isConnected ? target
+      : row.isConnected ? row.querySelector(target.closest('row-menu') ? '.r-more' : '.r-title')
+      : rows[Math.min(at, rows.length - 1)]?.querySelector('.r-title');
     next?.focus({preventScroll: true});
   });
   observer.observe(list, {childList: true});

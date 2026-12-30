@@ -59,6 +59,7 @@ type alias Failure =
 type Msg
     = Only Filter
     | Menu String
+    | Shut String
     | Expand String
     | Dismiss String
     | Dismissed String String (Result Api.Error ())
@@ -214,6 +215,10 @@ update document msg m =
 
         Menu name ->
             ( { m | menu = if m.menu == name then "" else name }, Cmd.none, False )
+
+        -- Not Menu: leaving it can say so twice.
+        Shut name ->
+            ( if m.menu == name then { m | menu = "" } else m, Cmd.none, False )
 
         Expand name ->
             ( { m | expanded = (if Set.member name m.expanded then Set.remove else Set.insert) name m.expanded }, Cmd.none, False )
@@ -496,7 +501,7 @@ end config m key c =
             [ Ui.icon Icon.ellipsis ]
         , Ui.when open
             (Html.node "row-menu"
-                [ class "menu", attribute "role" "menu", attribute "aria-label" c.title, Html.Events.on "dismiss" (D.succeed (config.send (Menu key))) ]
+                [ class "menu", attribute "role" "menu", attribute "aria-label" c.title, Html.Events.on "dismiss" (D.succeed (config.send (Shut key))) ]
                 [ Ui.when (e.through /= Nothing && not dim) (item Icon.check "Dismiss updates" (config.send (Dismiss c.id)))
                 , item Icon.pin (if c.settings.pinned then "Unpin" else "Pin") (config.organize c.id (Api.Pin (not c.settings.pinned)))
                 , if c.settings.archived then
