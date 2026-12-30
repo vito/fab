@@ -191,13 +191,75 @@ compare kind before after =
 
         written source =
             if source == "" then [] else [ Block.CodeBlock { body = source, language = Nothing } ]
+
+        asWritten =
+            \_ -> Changes.compare (written before) (written after)
+
+        aside hidden =
+            Block.Paragraph [ Block.Emphasis [ Block.Text "In the source, but not shown to a reader:" ] ] :: written (String.join "\n" hidden)
     in
     case ( blocks before, blocks after ) of
         ( Just old, Just new ) ->
-            Changes.compare old new
+            let
+                ( was, is ) =
+                    ( unread before old, unread after new )
+
+                found =
+                    if was == is then
+                        Changes.compare old new
+
+                    else
+                        Changes.compare (withoutComments old ++ aside was) (withoutComments new ++ aside is)
+            in
+            -- A builder gets the source, so a change to it is never no change.
+            if found.count == 0 && String.words before /= String.words after then asWritten () else found
 
         _ ->
-            Changes.compare (written before) (written after)
+            asWritten ()
+
+
+-- What Markdown leaves out: link definitions, which "[INFO]: done" is too,
+-- and comments. The same text can also be in view, such as in a code block.
+unread : String -> List Block.Block -> List String
+unread source blocks =
+    let
+        bare =
+            String.filter (\c -> not (List.member c [ '*', '_', '`' ]))
+
+        shown =
+            bare (Changes.plain blocks)
+
+        text_ match =
+            case match.submatches of
+                (Just definition) :: _ ->
+                    definition
+
+                _ ->
+                    match.match
+    in
+    Regex.find unreadPattern source
+        |> List.map text_
+        |> List.filter (\s -> not (String.contains (bare s) shown))
+
+
+unreadPattern : Regex.Regex
+unreadPattern =
+    Regex.fromStringWith { caseInsensitive = False, multiline = True }
+        "<!--[\\s\\S]*?-->|^[ \\t>*+\\-\\d.)]*(\\[[^\\]\\n]+\\]:[ \\t]*(?:\\n[^\\n]+|[^\\n]*))"
+        |> Maybe.withDefault Regex.never
+
+
+withoutComments : List Block.Block -> List Block.Block
+withoutComments =
+    List.filter
+        (\block ->
+            case block of
+                Block.HtmlBlock (Block.HtmlComment _) ->
+                    False
+
+                _ ->
+                    True
+        )
 
 
 -- The marks in it are nodes no source can produce (see Changes).
@@ -229,7 +291,7 @@ changed kind blocks =
                     Markdown.Html.oneOf
                         [ mark Changes.changed (div [ class "chg" ])
                         , mark Changes.was (div [ class "chg was" ])
-                        , mark Changes.gone (div [ class "gone", Html.Attributes.title "Something was removed here" ])
+                        , mark Changes.gone (div [ class "chg-gone", Html.Attributes.title "Something was removed here" ])
                         , mark Changes.lines (Html.pre [ class "chat-code" ])
                         ]
             }

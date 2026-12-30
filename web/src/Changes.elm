@@ -1,4 +1,4 @@
-module Changes exposing (Diff, changed, compare, del, gone, ins, lines, was)
+module Changes exposing (Diff, changed, compare, del, gone, ins, lines, plain, was)
 
 {-| What changed between two versions of a document, as documents again: the
 later one with its changed passages marked, and both with each edit in place.
@@ -58,11 +58,12 @@ compare before after =
         found =
             blocks before after
 
-        total =
-            size after
+        -- Adding to a short text, or cutting a long one, replaces nothing.
+        smaller =
+            min (size before) (size after)
     in
     { count = found.count
-    , rewritten = found.count > 0 && toFloat found.kept < 0.3 * toFloat total
+    , rewritten = found.count > 0 && toFloat found.kept < 0.3 * toFloat smaller
     , marked = found.marked
     , edits = found.edits
     }

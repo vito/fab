@@ -495,10 +495,10 @@ button.watches-line:hover { background: var(--hover); }
   & + * { margin-top: .5em; }
 }
 .markdown > .chg:has(> p) + :is(ul, ol) { margin-top: .3em; }
-.gone, .markdown > .gone { position: relative; height: 0; margin: 0; }
-.gone::before { content: ''; position: absolute; left: -16px; top: -2px; width: 9px; height: 3px; border-radius: 2px; background: var(--orange); }
-.markdown li:has(> .gone) { list-style: none; height: 0; margin: 0; }
-.markdown li:is(:has(> .gone), :has(> .was)) { counter-increment: list-item 0; }
+.chg-gone, .markdown > .chg-gone { position: relative; height: 0; margin: 0; }
+.chg-gone::before { content: ''; position: absolute; left: -16px; top: -2px; width: 9px; height: 3px; border-radius: 2px; background: var(--orange); }
+.markdown li:has(> .chg-gone) { list-style: none; height: 0; margin: 0; }
+.markdown li:is(:has(> .chg-gone), :has(> .was)) { counter-increment: list-item 0; }
 .markdown li:has(> .was)::marker { content: '– '; }
 .diff { border-radius: 3px; padding: .05em .1em; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 ins.diff { text-decoration: none; background: color-mix(in srgb, var(--green) 30%, transparent); }
