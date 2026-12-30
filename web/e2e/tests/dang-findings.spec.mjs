@@ -1,6 +1,6 @@
 // The Findings page in Dang beside Elm's, on the same ledger.
 import assert from 'node:assert/strict';
-import { again, count, dang, elm, endpoint, expect, fields, results, search, test } from '../dang.mjs';
+import { again, around, count, dang, elm, endpoint, expect, fields, results, search, test } from '../dang.mjs';
 
 const reader = page => page.locator('note-reader dialog[open]');
 
@@ -11,10 +11,12 @@ test('every search finds what Elm’s does, in its order and words', async ({ op
   const seen = [];
   for (const query of queries) {
     await page.goto(elm + query);
-    const want = { ...await results(page), fields: await fields(page) };
+    const reads = async () => ({ ...await results(page), ...await around(page), fields: await fields(page) });
+    const want = await reads();
     await page.goto(dang + query);
-    assert.deepEqual({ ...await results(page), fields: await fields(page) }, want, query);
+    assert.deepEqual(await reads(), want, query);
     seen.push(want.rows.length);
+    if (!query) assert.deepEqual([want.warning.length, want.coverage.length, want.labels.length], [1, 1, 3]);
   }
   // Not ten empty lists.
   assert(seen[0] > 0 && seen[4] > seen[0] && seen[2] === 1 && seen[5] === 0, String(seen));

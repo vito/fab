@@ -1,13 +1,11 @@
 // What the Findings page in Dang makes of fab's answers: none, bad, late and out
 // of turn.
 import assert from 'node:assert/strict';
-import { again, answered, count, dang, elm, endpoint, expect, hold, many, results, search, seeded, test } from '../dang.mjs';
+import { again, answered, count, dang, elm, endpoint, expect, hold, many, results, search, seeded, shown, test } from '../dang.mjs';
 import { painted } from '../fixtures.mjs';
 
 const alert = page => page.getByRole('alert');
 const locked = { status: 500, json: { error: 'database is locked' } };
-// The browser shows this same document again, from its back/forward cache.
-const shown = page => page.evaluate(() => dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
 
 test('nothing found, and no list at all, are said as Elm says them', async ({ open, fab }) => {
   const page = await open();
@@ -138,6 +136,40 @@ test('typing goes on while the list comes, fails and comes again', async ({ open
   await expect(search(page)).toHaveValue('stuck Ttabs');
   // What to follow up is what was asked for, not what is typed.
   await expect(page.getByRole('link', { name: 'Back to the current version' })).toHaveAttribute('href', '/findings?scope=&q=cursor');
+});
+
+test('trying again by keyboard leaves the focus on the results, unless it moved', async ({ open, fab }) => {
+  const page = await open();
+  const next = await hold(page);
+  const real = await seeded(fab);
+  const failed = async () => {
+    await page.goto(dang);
+    await answered(page, await next(), locked);
+    await again(page).press('Enter');
+    return next();
+  };
+  const second = await failed();
+  await answered(page, second, locked);
+  await expect(again(page)).toBeFocused();
+  await page.keyboard.press('Enter');
+  await answered(page, await next(), { json: real });
+  await expect(count(page)).toBeFocused();
+  // On from there: the first finding, by the coverage above it or not.
+  await page.keyboard.press('Tab');
+  await expect(page.locator('.finding').first().locator('a.mono')).toBeFocused();
+  // To a filter meanwhile, a link, or nothing at all.
+  for (const move of [
+    () => search(page).focus(),
+    () => page.getByRole('link', { name: 'Back to the current version' }).focus(),
+    () => page.evaluate(() => document.activeElement.blur()),
+  ]) {
+    const asked = await failed();
+    await move();
+    const there = await page.evaluateHandle(() => document.activeElement);
+    await answered(page, asked, { json: real });
+    await expect(count(page)).toHaveText('46 matching');
+    assert(await there.evaluate(el => el === document.activeElement));
+  }
 });
 
 test('only the last of two reads counts, the same search or not', async ({ open, fab }) => {

@@ -51,8 +51,10 @@ has a [version in Dang](#findings-in-dang).
 `web/dang/findings` is `/findings` without its writes, at
 `/static/dang/findings/`: the same query, read from the same
 `GET /v1/findings`. Elm's page stays the default and links to it. A change to
-what `Page/Findings.elm` shows needs the same change in `main.dang` and
-`model.dang`, or `dang-findings.spec.mjs` fails.
+the text `Page/Findings.elm` shows (its warning, search form, coverage and
+findings) needs the same change in `main.dang` and `model.dang`, or
+`dang-findings.spec.mjs` fails. Links, buttons and layout that differ on
+purpose are not compared.
 
 - `fab-dev/web.dang` builds the compiler, its browser client and its HTTP
   library from one pinned commit, beside the colour schemes' pin. The web
@@ -63,6 +65,8 @@ what `Page/Findings.elm` shows needs the same change in `main.dang` and
 - Any render sets fields and folds to what the view says. The view therefore
   says what the document has (`typed`, `unfolded` in `page.dang`), and typing
   sends no message, so it doesn't render the list.
+- What had the keyboard focus may go with an answer: **Try again**, or a
+  finding. The count then takes it (`keepFocus`), never another finding.
 - An answer counts only if it is the last attempt's, and only whole: a finding
   that can't be read is an error, not a shorter list.
 - To take the page out, remove `web/dang`, the link in `Page/Findings.elm`,

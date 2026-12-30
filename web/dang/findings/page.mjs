@@ -18,6 +18,16 @@ export const typed = () => {
 export const unfolded = () =>
   Array.from(document.querySelectorAll('#app details[open]'), el => el.dataset.fold);
 
+export const focusInResults = () =>
+  !!document.querySelector('#app .review-history')?.contains(document.activeElement);
+
+// The view is on the page by now. The reader's place in it stays.
+export const keepFocus = () => {
+  if (document.activeElement === document.body) {
+    document.querySelector('#app .finding-count')?.focus({ preventScroll: true });
+  }
+};
+
 export const kept = applied => new Promise(resolve => {
   const until = new AbortController();
   const { signal } = until;

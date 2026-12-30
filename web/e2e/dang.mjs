@@ -37,6 +37,21 @@ export const fields = page => page.locator('.filters').evaluate(form => {
   return { scope: scope.value, words: words.value, all: all.checked };
 });
 
+// What is there to read around the results, whatever they are.
+export const around = page => page.locator('.findings').evaluate(el => {
+  const texts = selector => Array.from(el.querySelectorAll(selector), e => e.textContent.trim());
+  return {
+    title: texts('h1'),
+    warning: texts(':scope > .muted'),
+    labels: texts('.filters label'),
+    placeholders: Array.from(el.querySelectorAll('.filters input'), input => input.placeholder),
+    buttons: texts('.filters button'),
+  };
+});
+
+// The browser shows this same document again, from its back/forward cache.
+export const shown = page => page.evaluate(() => dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+
 // Everything there is to read of the results, but for what follows one up.
 export async function results(page) {
   await count(page).waitFor();
@@ -44,6 +59,7 @@ export async function results(page) {
     const texts = (el, selector) => Array.from(el.querySelectorAll(selector), e => e.textContent.trim());
     return {
       count: texts(document, '.finding-count'),
+      coverage: texts(document, '.findings details.small.muted > summary'),
       gaps: texts(document, '.findings .small.muted > .prose'),
       rows: Array.from(document.querySelectorAll('.finding'), f => ({
         settled: f.matches('details.settled'),

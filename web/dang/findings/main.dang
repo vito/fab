@@ -37,6 +37,8 @@ type Page implements Component[Msg!] {
       # Two attempts ask for the same thing, so only the number tells them apart.
       l: Loaded! => {
         if (l.attempt == attempt) {
+          # "Try again" goes now, and so may the row it was in.
+          if (focusInResults) { emit keepFocus }
           loading = false
           problem = ""
           found = l.found
@@ -116,7 +118,7 @@ type Page implements Component[Msg!] {
       div(class: "review-history", aria: ["busy": toString(loading)]) {[
         notice,
         div { coverage(shown.gaps, folds) },
-        div(count + asOf, class: "finding-count", role: "status"),
+        div(count + asOf, class: "finding-count", role: "status", tabindex: -1),
         div(class: "finding-list") { shown.findings.sortBy { f => f.priority }.map { f => row(f, folds) } },
       ]}
     }

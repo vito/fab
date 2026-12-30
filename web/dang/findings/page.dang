@@ -31,6 +31,18 @@ and rendering would close one the view doesn't say is open.
 unfolded: [String!]! { [] }
 
 """
+Whether the keyboard focus is in the results: their notice, count or list.
+"""
+@js(module: "./page.mjs")
+focusInResults: Boolean! { false }
+
+"""
+The command giving the count the focus, if what had it is gone with the last
+view: the next key would be the document's.
+"""
+keepFocus[m]: Cmd[m]! { hostNotify("./page.mjs", "keepFocus", {{}}) }
+
+"""
 The command answering once the browser shows this same document again, kept from
 before the reader left it: what it lists may have changed since. If they left by
 searching, the form is back to what this page was for.
