@@ -369,6 +369,7 @@ type Msg
     | Review Proposals.Msg
     | PickAnswer ReplyKey Int String
     | AnswerContext ReplyKey Int String
+    | DiscardAnswer ReplyKey
     | SaveQuestion ReplyKey Bool
     | RecordedAnswer String Needs.Msg
     | AnswerResult Int String Needs.Msg
@@ -691,13 +692,14 @@ present ( m, cmd ) =
                 shown =
                     panelShown m
 
-                unsent p =
-                    (replyKey p |> Maybe.andThen (\key -> Dict.get key m.answers) |> Maybe.map answerBody |> Maybe.withDefault "") /= ""
+                -- One kept from an earlier version still counts.
+                unsent =
+                    Dict.values m.answers |> List.filter (\a -> answerBody a /= "") |> List.map .slot |> Set.fromList
 
                 ( review, seen ) =
                     Proposals.present
                         { panel = shown && (m.width > 800 || m.review.pane == Proposals.NotePane), visible = not m.away
-                        , answering = List.filter unsent d.proposals |> List.map .slot |> Set.fromList
+                        , answering = unsent
                         }
                         name d.proposals m.review
 
@@ -1218,6 +1220,9 @@ step shared msg m =
 
         AnswerContext key slot context ->
             changeAnswer m key slot (\answer -> { answer | context = context })
+
+        DiscardAnswer key ->
+            ( if m.savingAnswer == Nothing then { m | answers = Dict.remove key m.answers } else m, Cmd.none )
 
         SaveQuestion key withAnswer ->
             case m.detail of
@@ -2249,10 +2254,20 @@ questionExtra d m p =
                 |> Dict.filter (\key a -> a.slot == p.slot && replyKey p /= Just key)
                 |> Dict.toList
                 |> List.filter (\( _, a ) -> answerBody a /= "")
-                |> List.map (\( ( version, _, _ ), a ) -> div [ class "need-warn" ] [ text (why version a), Ui.textLines (answerBody a) ])
+                |> List.map kept
+
+        -- Keyed, so the focus never passes to another's Discard.
+        kept ( ( version, path, since ) as key, a ) =
+            ( String.join ":" [ version, path, since ]
+            , div [ class "need-warn" ]
+                [ text (why version a)
+                , Ui.textLines (answerBody a)
+                , Ui.btn "" [ class "btn-sm", disabled (m.savingAnswer /= Nothing), onClick (DiscardAnswer key), title "Removes this text only. The question stays as it is." ] [ text "Discard" ]
+                ]
+            )
     in
     div [ class "draft-question" ]
-        [ div [] (if awaiting then [] else earlier)
+        [ Keyed.node "div" [] (if awaiting then [] else earlier)
         , if awaiting then
             div [ class "small muted" ] [ text "Question saved. Waiting for confirmation before answering…" ]
 
