@@ -29,6 +29,7 @@ let webDangPages(source: Workspace!): Directory! {
     .withDirectory("/app", source.directory("web/dang"))
     .withDirectory("/app/http", src.directory("demos/http"))
     .withWorkdir("/app")
+    .withExec(["dang", "tests"])
     .withExec(["dang", "build", "--target", "web", "findings", "-o", "/site"])
     .directory("/site")
   directory

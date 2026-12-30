@@ -13,7 +13,7 @@ type Reviewed { paths: [String!]! }
 # turn is the page's when this was on it: an event from before a submission, a
 # second click say, isn't another one.
 type Submit { turn: Int! }
-type CheckAgain {}
+type CheckAgain { ref: String! }
 type Resume {}
 # What came of a submission. Only fab's own word is that it saved or refused it,
 # or that nothing was sent. Anything else is Unsure.
@@ -34,6 +34,20 @@ type Submission {
   rejected: [String!]!
 }
 
+# What fab said it saved for a finding. The page has it until a read begun since
+# says what the finding is linked to, whatever else is followed up meanwhile: what
+# the page has of the finding till then is from before.
+type Save {
+  ref: String!
+  asOf: Int!
+  # Whether the last list was without the finding. Its card stays, to say so.
+  away: Boolean!
+  # Whether the finding was read since, and the number of the read on its way.
+  known: Boolean! = false
+  checking: Int! = 0
+}
+
+# The draft of one, and what is known of its finding.
 type FollowUp {
   # As last read, and the clock then: a read begun by then is no news of it.
   finding: Finding!
@@ -42,8 +56,6 @@ type FollowUp {
   away: Boolean! = false
 
   creating: Boolean!
-  # Whether there is a draft: what follows is of it.
-  open: Boolean! = true
   task: String!
   text: String!
   reviewed: [String!]!
@@ -58,9 +70,6 @@ type FollowUp {
   known: Boolean! = false
   checking: Int! = 0
   unread: String! = ""
-
-  # Saved, and the link not read yet.
-  saved: Boolean! = false
 
   sending: Boolean! { sent != null and unsure == "" }
 
@@ -78,16 +87,9 @@ type FollowUp {
   stale: Boolean! { creating and finding.suggested != reviewed }
 
   """
-  Whether a submission may start, whatever the page showed when it was asked for.
+  Whether anything but a blank field, or a save, is in the way of submitting it.
   """
-  ready: Boolean! {
-    open and !blank and !barred
-  }
-
-  """
-  Whether anything but a blank field is in the way of one.
-  """
-  barred: Boolean! { sent != null or saved or stale or !finding.tasks.isEmpty }
+  barred: Boolean! { sent != null or stale or !finding.tasks.isEmpty }
 
   """
   With what the reader typed, which the document has.
@@ -165,8 +167,9 @@ let noOutcome(turn: Int!, e: Error!): Msg! {
 # The draft and what is known of it. The document has what is typed (Drafted), so
 # a keystroke renders nothing. Nothing has a name, and "dialog" goes nowhere, for
 # what is typed to be in no address, whatever becomes of the event. What can't be
-# used says so and stays: disabled, it would lose the focus.
-let editor(w: FollowUp!, turn: Int!): View[Msg!]! {
+# used says so and stays: disabled, it would lose the focus. saved is whether an
+# earlier one of the finding was.
+let editor(w: FollowUp!, turn: Int!, saved: Boolean!): View[Msg!]! {
   let held = w.sent != null
   let linked = !w.finding.tasks.isEmpty
   let off(is: Boolean!): Map[String!]! { ["disabled": toString(is)] }
@@ -190,7 +193,7 @@ let editor(w: FollowUp!, turn: Int!): View[Msg!]! {
     [button("Edit and submit again", key: "resume", type: ButtonType.BUTTON, class: "btn", onClick: Resume)]
   } else { [] }
   let again: [View[Msg!]!]! = if (w.unsure != "") {
-    [button("Check again", key: "check", type: ButtonType.BUTTON, class: "btn", aria: off(w.checking != 0), onClick: CheckAgain)]
+    [button("Check again", key: "check", type: ButtonType.BUTTON, class: "btn", aria: off(w.checking != 0), onClick: CheckAgain(w.finding.ref))]
   } else { [] }
   form(
     key: if (w.creating) { "create" } else { "link" },
@@ -219,7 +222,7 @@ let editor(w: FollowUp!, turn: Int!): View[Msg!]! {
             class: "btn btn-primary",
             # page.mjs says so too, as the reader types.
             disabled: w.blank,
-            aria: off(w.barred),
+            aria: off(w.barred or saved),
           ),
         ] + again + resume + [
           button(

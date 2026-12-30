@@ -26,11 +26,12 @@ type Page implements Component[Msg!] {
   problem: String! = ""
   # The last list there was. It stays through a read that is on its way or failed.
   found: Findings = null
-  # Its findings in their order, with the one of the follow-up, if it is gone from
-  # the list, still where it was.
+  # Its findings in their order, with those of the draft and of saves, if they are
+  # gone from the list, still where they were.
   rows: [Finding!]! = []
 
   followUp: FollowUp = null
+  saves: [Save!]! = []
   # How many were submitted.
   turn: Int! = 0
   # The fold this one view opens, whatever the reader has open.
@@ -77,11 +78,11 @@ type Page implements Component[Msg!] {
       e: Edit! => {
         let f = rows.find { f => f.ref == e.ref }
         if (f == null) { return self }
-        if (!f.tasks.isEmpty) { return self }
+        if (!f.tasks.isEmpty or saving(e.ref) != null) { return self }
         if (w != null) {
           # What was sent isn't dropped before it is known what came of it.
           if (w.sent != null) { return self }
-          if (w.finding.ref == e.ref and (w.saved or (w.open and w.creating == e.creating))) { return self }
+          if (w.finding.ref == e.ref and w.creating == e.creating) { return self }
         }
         let same = w != null and w.finding.ref == e.ref
         let next = FollowUp(
@@ -97,6 +98,9 @@ type Page implements Component[Msg!] {
           followUp = next
         } else {
           let p = done
+          # Its card is the draft's to keep, if it was a save's.
+          next.away = saves.any { s => s.ref == e.ref and s.away }
+          p.saves = p.saves.reject { s => s.ref == e.ref }
           p.followUp = next
           return p
         }
@@ -113,7 +117,8 @@ type Page implements Component[Msg!] {
       }
       s: Submit! => {
         if (w == null or s.turn != turn) { return self }
-        if (!w.ready) { return self }
+        # Whatever the page showed when it was asked for.
+        if (w.blank or w.barred or saving(w.finding.ref) != null) { return self }
         turn += 1
         let sent = Submission(turn, w.finding.ref, creating: w.creating, task: w.task, text: w.text, rejected: w.reviewed)
         w.sent = sent
@@ -128,11 +133,11 @@ type Page implements Component[Msg!] {
       s: Saved! => {
         if (w != null and w.sent.turn == s.turn) {
           let sent = w.sent!
-          # What was typed since is not what was saved.
-          w.open = w.creating != sent.creating or w.task != sent.task or (w.creating and w.text != sent.text)
+          saves = saves.reject { s => s.ref == sent.ref } + [Save(sent.ref, asOf: clock, away: w.away)]
           w.sent = null
-          w.saved = true
-          followUp = w
+          # What was typed since is not what was saved.
+          let more = w.creating != sent.creating or w.task != sent.task or (w.creating and w.text != sent.text)
+          followUp = if (more) { w } else { null }
         }
         return refresh
       }
@@ -143,20 +148,22 @@ type Page implements Component[Msg!] {
           followUp = w
           # The suggestions may have changed. Or it is linked, by this very
           # submission too: a browser may send one twice, and hear of the second.
-          if (r.sent) { return check }
+          if (r.sent) { return check(w.finding.ref) }
         }
       }
       u: Unsure! => {
         if (w != null and w.sent.turn == u.turn) {
           w.unsure = u.why
           followUp = w
-          return refresh.check
+          return refresh.check(w.finding.ref)
         }
         return refresh
       }
 
       c: CheckAgain! => {
-        if (w != null and w.checking == 0) { return check }
+        let s = saving(c.ref)
+        let idle = if (s != null) { s.checking == 0 } else { w != null and w.finding.ref == c.ref and w.checking == 0 }
+        if (idle) { return check(c.ref) }
       }
       r: Resume! => {
         if (w != null and w.known and w.checking == 0 and w.finding.tasks.isEmpty) {
@@ -166,28 +173,61 @@ type Page implements Component[Msg!] {
         }
       }
       c: Checked! => {
-        if (w == null or w.checking != c.read) { return self }
-        w.checking = 0
+        let ref = if (w != null and w.checking == c.read) { w.finding.ref } else { saves.find { s => s.checking == c.read }.ref }
+        if (ref == null) { return self }
         let f = c.finding
-        if (f == null) {
-          w.unread = "fab doesn’t have this finding"
-          followUp = w
-        } else {
-          # It may be part of another finding by now. The card stays its own.
-          f.ref = w.finding.ref
-          w = w.reading(f, c.read, clock)
-          if (!w.finding.tasks.isEmpty) { w.saved = false }
-          followUp = w
-          let seen = w.finding
-          rows = rows.map { r => if (r.ref == seen.ref) { seen } else { r } }
-        }
+        let p = checked(c.read, if (f == null) { "fab doesn’t have this finding" } else { "" })
+        if (f == null) { return p }
+        # It may be part of another finding by now. The card stays its own.
+        f.ref = ref
+        return p.seen(f, c.read)
       }
       u: Unchecked! => {
-        if (w == null or w.checking != u.read) { return self }
-        w.checking = 0
-        w.unread = u.why
-        followUp = w
+        return checked(u.read, u.why)
       }
+    }
+    self
+  }
+
+  # What was saved for a finding, while the page can't say what it is linked to.
+  let saving(ref: String!): Save { saves.find { s => s.ref == ref and !s.known } }
+
+  # With the read of one finding done, and why it failed, if it did.
+  let checked(read: Int!, unread: String!): Page! {
+    let w = followUp
+    if (w != null and w.checking == read) {
+      w.checking = 0
+      w.unread = unread
+      followUp = w
+    }
+    saves = saves.map { s =>
+      if (s.checking == read) { s.checking = 0 }
+      s
+    }
+    self
+  }
+
+  # With one finding as a read has it.
+  let seen(f: Finding!, read: Int!): Page! emits Cmd[Msg!]! {
+    let now = f
+    let w = followUp
+    if (w != null and w.finding.ref == f.ref) {
+      let before = w.finding.settled
+      w = w.reading(f, read, clock)
+      followUp = w
+      now = w.finding
+      if (now.settled != before) {
+        # It is another card now, folded if settled. The draft and what is said of
+        # it stay in sight, and what had the focus in it has it there.
+        if (now.settled) { opening = "finding ${f.ref}" }
+        let at = drafted.at
+        if (at != null) { emit refocus(at) }
+      }
+    }
+    rows = rows.map { r => if (r.ref == f.ref) { now } else { r } }
+    saves = saves.map { s =>
+      if (s.ref == f.ref and (read > s.asOf or !f.tasks.isEmpty)) { s.known = true }
+      s
     }
     self
   }
@@ -213,24 +253,31 @@ type Page implements Component[Msg!] {
     self
   }
 
-  # Reads the finding of the follow-up, whatever the list is of.
-  let check: Page! emits Cmd[Msg!]! {
-    let w = followUp
-    if (w == null) { return self }
+  # Reads one finding, of a save or else of the draft, whatever the list is of.
+  let check(ref: String!): Page! emits Cmd[Msg!]! {
     clock += 1
     let n = clock
-    w.checking = n
-    w.unread = ""
-    followUp = w
-    emit checkingOn(w.finding.ref).map { res => Checked(n, foundIn(res).findings[0]) }.rescuing { e => Unchecked(n, why(e)) }
+    let w = followUp
+    if (saving(ref) != null) {
+      saves = saves.map { s =>
+        if (s.ref == ref) { s.checking = n }
+        s
+      }
+    } else if (w != null) {
+      w.checking = n
+      w.unread = ""
+      followUp = w
+    }
+    emit checkingOn(ref).map { res => Checked(n, foundIn(res).findings[0]) }.rescuing { e => Unchecked(n, why(e)) }
     self
   }
 
-  # The page with no follow-up, nor the card kept for it.
+  # The page with no draft, nor the card kept for it alone.
   let done: Page! {
     let w = followUp
     if (w != null) {
-      if (w.away) { rows = rows.reject { f => f.ref == w.finding.ref } }
+      let ref = w.finding.ref
+      if (w.away and !saves.any { s => s.ref == ref }) { rows = rows.reject { f => f.ref == ref } }
       # A list from before what was read of the finding doesn't have it.
       if (loading and w.asOf >= listing) { again = true }
     }
@@ -238,40 +285,40 @@ type Page implements Component[Msg!] {
     self
   }
 
-  # The page with a new list. The follow-up's finding is the one of the same ref
-  # in it, or stays as it was: never another in its place.
+  # The page with a new list. The finding of the draft, or of a save, is the one of
+  # the same ref in it, or stays as it was: never another in its place.
   let listed(l: Loaded!): Page! emits Cmd[Msg!]! {
     let before = rows
     found = l.found
-    rows = l.found.findings.sortBy { f => f.priority }
+    let now = l.found.findings.sortBy { f => f.priority }
+    let refs = now.map { f => f.ref }
+    # What of a save this list says, or a read since it, needs no more saying.
+    saves = saves.reject { s => l.read > s.asOf and (s.known or refs.contains(s.ref)) }.map { s =>
+      s.away = !refs.contains(s.ref)
+      s
+    }
+    let looks = saves.filter { s => s.away and s.checking == 0 }.map { s => s.ref }
     let w = followUp
-    if (w == null) { return self }
-    # A new list without it is the last word on what was saved.
-    if (!w.open and !w.saved) {
-      followUp = null
-      return self
+    let ref = w.finding.ref ?? ""
+    if (w != null) {
+      let away = !refs.contains(ref)
+      if (away and !w.away and w.checking == 0 and saving(ref) == null) { looks += [ref] }
+      w.away = away
+      followUp = w
     }
-    let ref = w.finding.ref
-    let f = rows.find { f => f.ref == ref }
-    if (f != null) {
-      if (f.settled and !w.finding.settled and w.open) { opening = "finding ${ref}" }
-      w = w.reading(f, l.read, clock)
-      w.away = false
-      let seen = w.finding
-      rows = rows.map { r => if (r.ref == ref) { seen } else { r } }
-      w.saved = false
-      followUp = if (w.open) { w } else { null }
-      return self
+    # Each kept is after what it was after.
+    let kept = before.filter { f => !refs.contains(f.ref) and (f.ref == ref or saves.any { s => s.ref == f.ref }) }
+    rows = kept.reduce(now) { all, f =>
+      let above = before.takeWhile { b => b.ref != f.ref }.reverse
+      let there = all.map { a => a.ref }
+      let last = above.find { b => there.contains(b.ref) }
+      let at = if (last == null) { 0 } else { (there.indexOf(last.ref) ?? 0) + 1 }
+      all.takeFirst(at) + [f] + all.dropFirst(at)
     }
-    let news = !w.away or w.saved
-    w.away = true
-    followUp = w
-    let above = before.takeWhile { f => f.ref != ref }.reverse
-    let refs = rows.map { f => f.ref }
-    let last = above.find { f => refs.contains(f.ref) }
-    let at = if (last == null) { 0 } else { (refs.indexOf(last.ref) ?? 0) + 1 }
-    rows = rows.takeFirst(at) + [w.finding] + rows.dropFirst(at)
-    if (news and w.checking == 0) { check } else { self }
+    let p = self
+    let f = now.find { f => f.ref == ref }
+    if (f != null) { p = p.seen(f, l.read) }
+    looks.reduce(p) { p, ref => p.check(ref) }
   }
 
   view: View[Msg!]! {
@@ -391,32 +438,33 @@ type Page implements Component[Msg!] {
     let w = followUp
     let held: Map[String!]! = ["disabled": toString(w.sent != null)]
     let own = if (w != null and w.finding.ref == f.ref) { w } else { null }
+    let save = saving(f.ref)
     let act(label: String!, creating: Boolean!): View[Msg!]! {
       button(label, key: label, type: ButtonType.BUTTON, class: "btn btn-ghost btn-sm", aria: held, onClick: Edit(f.ref, creating))
     }
     let acts: [View[Msg!]!]! = if (!f.tasks.isEmpty) {
       links("Linked · ", f.tasks)
-    } else if (own.saved ?? false) {
-      saved(own!)
+    } else if (save != null) {
+      saved(save)
     } else {
       links("Check deferral · ", f.suggested) + [act("Link existing", creating: false), act("Promote to TASK", creating: true)]
     }
     div {
-      let away: [View[Msg!]!]! = if (own.away ?? false) {
+      let away: [View[Msg!]!]! = if ((own.away ?? false) or saves.any { s => s.ref == f.ref and s.away }) {
         [div("Not in the latest list. It stays here for your follow-up.", key: "away", class: "hint", role: "status")]
       } else { [] }
       away
         + [div(key: "acts", class: "scope-actions") { acts }]
-        + (if (own.open ?? false) { [editor(own!, turn)] } else { [] })
+        + (if (own != null) { [editor(own, turn, saved: save != null)] } else { [] })
     }
   }
 
   # It is saved, whether or not the link can be read yet.
-  let saved(w: FollowUp!): [View[Msg!]!]! {
-    let reading = loading or w.checking != 0
+  let saved(s: Save!): [View[Msg!]!]! {
+    let reading = loading or s.checking != 0
     let words = if (reading) { "Saved. Reading the link…" } else { "Saved. The link can’t be shown, as reading it failed." }
     let again: [View[Msg!]!]! = if (reading) { [] } else {
-      [button("Check again", key: "check", type: ButtonType.BUTTON, class: "btn btn-ghost btn-sm", onClick: CheckAgain)]
+      [button("Check again", key: "check", type: ButtonType.BUTTON, class: "btn btn-ghost btn-sm", onClick: CheckAgain(s.ref))]
     }
     [span(words, key: "saved", role: "status")] + again
   }

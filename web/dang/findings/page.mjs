@@ -15,10 +15,23 @@ export const typed = () => {
   return { scope: scope.value, words: q.value, all: all.checked };
 };
 
+const draft = () => document.querySelector('#app .follow-up');
+const part = el => el.matches('button') ? el.textContent : el.localName;
+
 export const drafted = () => {
-  const form = document.querySelector('#app .follow-up');
+  const form = draft();
   if (!form) return null;
-  return { task: form.querySelector('input').value, text: form.querySelector('textarea')?.value ?? null };
+  const el = Array.from(form.elements).find(el => el === document.activeElement);
+  const at = el && { on: part(el), from: el.selectionStart ?? null, to: el.selectionEnd ?? null, way: el.selectionDirection ?? null };
+  return { task: form.querySelector('input').value, text: form.querySelector('textarea')?.value ?? null, at: at ?? null };
+};
+
+// Not if the reader has gone on to something else.
+export const refocus = ({ on, from, to, way }) => {
+  if (document.activeElement !== document.body) return;
+  const el = Array.from(draft()?.elements ?? []).find(el => part(el) === on);
+  el?.focus({ preventScroll: true });
+  if (from !== null) el?.setSelectionRange(from, to, way);
 };
 
 export const requiring = () => {

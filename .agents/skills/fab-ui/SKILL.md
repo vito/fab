@@ -85,7 +85,12 @@ layout that differ on purpose are not compared.
   and keeps the draft. A browser may deliver one post twice, so "already linked"
   can be about this very save.
 - A failed read after a save is not a failed save. Say both, and offer only to
-  read again.
+  read again. The page keeps each save (`saves`), whatever is followed up next,
+  until a read begun after it says what the finding is linked to.
+- A finding that settles is another card, and a folded one. With a draft in it,
+  open it (`opening`) and give the focus back (`refocus`), whichever read says so.
+- `web/dang/tests` plays the page without a browser, in the build: for messages
+  that no button sends any more by the time they come.
 - The draft's fields have no `name`, and its form is `method="dialog"`: nothing
   typed in it may reach an address.
 - To take the page out, remove `web/dang`, the link in `Page/Findings.elm`,
