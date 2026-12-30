@@ -29,6 +29,9 @@ const writes = (page, f) => page.route(endpoint, route => route.request().method
 // Another's follow-up of the same finding.
 const link = (page, task) => page.request.post('/v1/findings', { data: { rejected: [], ref: expired, action: 'link', task, text: '' } });
 
+// The answer to a read of that finding, as it is now.
+const alone = async fab => ({ json: await seeded(fab, `?ref=${encodeURIComponent(expired)}`) });
+
 // The draft is as it was sent, and nothing sends it.
 async function stands(page) {
   await expect(field(page)).toHaveValue('atlas/expiry');
@@ -210,7 +213,7 @@ test('a look that fails proves nothing, and one that comes late isn’t the last
   await button(page, 'Check again').click();
   const second = await looks(), late = await lists();
   expect((await link(page, 'atlas/cursor')).status()).toBe(200);
-  await answered(page, second, { json: await seeded(fab, `?ref=${encodeURIComponent(expired)}`) });
+  await answered(page, second, await alone(fab));
   await expect(linked(page, 'atlas/cursor')).toBeVisible();
   await answered(page, late, real);
   await expect(linked(page, 'atlas/cursor')).toBeVisible();
@@ -219,6 +222,36 @@ test('a look that fails proves nothing, and one that comes late isn’t the last
   await button(page, 'Check again').click();
   await answered(page, await looks(), { json: { findings: [], gaps: [] } });
   await expect(threads(page).getByText('The link couldn’t be checked: fab doesn’t have this finding.')).toBeVisible();
+  assert.equal(posts.length, 1);
+});
+
+test('a look changes the buttons, and Enter is for none that took another’s place', async ({ open, fab, posts }) => {
+  const page = await open();
+  const lists = await hold(page), looks = await hold(page, { of: 'ref' });
+  await writes(page, route => route.abort('connectionreset'));
+  const real = { json: await seeded(fab, '') };
+  await page.goto(dang + '?scope=atlas');
+  await answered(page, await lists(), real);
+  await button(page, 'Promote to TASK').click();
+  await field(page).fill('atlas/expiry');
+  await field(page).press('Enter');
+  const look = await looks(), list = await lists();
+  // One more comes before it.
+  await button(page, 'Discard draft').focus();
+  await answered(page, look, await alone(fab));
+  await expect(button(page, 'Edit and submit again')).toBeVisible();
+  await expect(button(page, 'Discard draft')).toBeFocused();
+  // And goes, with the focus on it.
+  await button(page, 'Edit and submit again').focus();
+  expect((await link(page, 'atlas/cursor')).status()).toBe(200);
+  await answered(page, list, { json: await seeded(fab, '') });
+  await expect(linked(page, 'atlas/cursor')).toBeVisible();
+  await expect(button(page, 'Edit and submit again')).toHaveCount(0);
+  for (let times = 0; times < 2; times++) await page.keyboard.press('Enter');
+  await painted(page);
+  await expect(field(page)).toHaveValue('atlas/expiry');
+  await expect(unknown(page)).toBeVisible();
+  assert.equal(looks.waiting(), 0);
   assert.equal(posts.length, 1);
 });
 
@@ -286,7 +319,8 @@ test('refused over and over while the reads take long, a save still goes', async
   await button(page, 'Promote to TASK').click();
   await shown(page);
   // With the list's, as many reads as Http takes. The third refusal's isn't sent.
-  const reads = [await lists()], bad = ['Not A Path', 'atlas/cursor', 'Nor This'];
+  const list = await lists(), reads = [], bad = ['Not A Path', 'atlas/cursor', 'Nor This'];
+  const before = await alone(fab);
   for (const [i, path] of bad.entries()) {
     await field(page).fill(path);
     await field(page).press('Enter');
@@ -297,7 +331,8 @@ test('refused over and over while the reads take long, a save still goes', async
   await field(page).fill('atlas/expiry');
   await field(page).press('Enter');
   await expect(threads(page).getByText('Saved. Reading the link…')).toBeVisible();
-  for (const read of reads) await answered(page, read, real);
+  for (const read of reads) await answered(page, read, before);
+  await answered(page, list, real);
   await expect(threads(page).getByText('Saved. Reading the link…')).toBeVisible();
   await answered(page, await lists(), { json: await seeded(fab, '') });
   await expect(linked(page, 'atlas/expiry')).toBeVisible();
