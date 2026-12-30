@@ -7,7 +7,8 @@ description: fab's web UI — pages, the live SSE feed, the workstream controls 
 
 One Elm application in `web/`, written so it can be translated to Dang's
 frontend architecture later. `server.go` serves its `index.html` for every
-page and its assets at `/static/`, from `web/dist`, embedded.
+page and its assets at `/static/`, from `web/dist`, embedded. One page also
+has a [version in Dang](#findings-in-dang).
 
 ## Building
 
@@ -44,6 +45,28 @@ page and its assets at `/static/`, from `web/dist`, embedded.
 - Colours are base16 slots only (`--base00`..`--base0F`, mapped to roles at
   the top of `style.css`). The default follows the system: Rosé Pine, or
   Rosé Pine Dawn in light mode; the picker offers every scheme.
+
+## Findings in Dang
+
+`web/dang/findings` is `/findings` without its writes, at
+`/static/dang/findings/`: the same query, read from the same
+`GET /v1/findings`. Elm's page stays the default and links to it. A change to
+what `Page/Findings.elm` shows needs the same change in `main.dang` and
+`model.dang`, or `dang-findings.spec.mjs` fails.
+
+- `fab-dev/web.dang` builds the compiler, its browser client and its HTTP
+  library from one pinned commit, beside the colour schemes' pin. The web
+  target is experimental: move the pin on purpose, and run the four
+  `dang-findings*` specs.
+- It is a document of its own, never mounted in Elm's: searches and links are
+  full navigations, so the browser owns the address, history and scroll.
+- Any render sets fields and folds to what the view says. The view therefore
+  says what the document has (`typed`, `unfolded` in `page.dang`), and typing
+  sends no message, so it doesn't render the list.
+- An answer counts only if it is the last attempt's, and only whole: a finding
+  that can't be read is an error, not a shorter list.
+- To take the page out, remove `web/dang`, the link in `Page/Findings.elm`,
+  the build stage and the specs. Nothing is stored for it.
 
 ## Pages
 
