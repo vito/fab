@@ -53,7 +53,14 @@ module Api exposing
     , switchKeepGoing
     , cancelWatch
     , Links
-    , Cause
+    , Entry
+    , Stop
+    , Updates
+    , WorkLine
+    , ProposalLine
+    , Through
+    , dismissUpdates
+    , undoDismissal
     , Watch
     , FabEvent
     , Wake
@@ -1190,13 +1197,7 @@ type alias Conversation =
     , keepGoing : Bool
     , watching : Int
     , automatic : Bool -- fab, not the owner, started the latest turn
-    , cause : Maybe Cause -- why, if so
     }
-
-
--- What woke it, as it was then: the first reason and how many more.
-type alias Cause =
-    { kind : String, workstream : String, phase : String, label : String, more : Int }
 
 
 type alias ThreadSettings =
@@ -1221,7 +1222,73 @@ conversation =
         |> andMap (bool "keepGoing")
         |> andMap (int "watching")
         |> andMap (bool "automatic")
-        |> andMap (opt "cause" (D.map Just (D.map5 Cause (str "kind") (str "workstream") (str "phase") (str "label") (int "more"))) Nothing)
+
+
+{-| What the list says of a conversation beyond its title and state: what
+only the owner can settle, what happened while he was away, and the proposals
+he hasn't decided. sidebar.go sums it up.
+-}
+type alias Entry =
+    { need : Maybe Stop, updates : Maybe Updates, work : List WorkLine, proposals : List ProposalLine
+    , through : Maybe Through -- what dismissing it clears
+    }
+
+
+-- kind: answer, permission, failed or interrupted.
+type alias Stop =
+    { kind : String, text : String, more : Int }
+
+
+type alias Updates =
+    { count : Int, first : Int, text : String, next : String
+    , again : Int -- later ones that only repeat a wait
+    , latest : { workstream : String, phase : String, label : String, more : Int, state : String }
+    , actions : Dict String Int
+    , recent : List { turn : Int, at : Int, state : String, text : String }
+    , dismissed : Bool -- since he dismissed what came before, not since he wrote
+    , since : Int
+    , told : Bool -- what he is needed for says all of it
+    }
+
+
+-- state: running, review, merge, merged, done, question, failed, stopped or
+-- deleted.
+type alias WorkLine =
+    { workstream : String, state : String, at : Int }
+
+
+type alias ProposalLine =
+    { slot : Int, path : String, at : Int }
+
+
+-- As the server wrote the times: milliseconds would lose some of them.
+type alias Through =
+    { turn : Int, ended : String, started : String }
+
+
+sidebar : Decoder Entry
+sidebar =
+    D.map5 Entry
+        (opt "need" (D.map Just (D.map3 Stop (str "kind") (str "text") (int "more"))) Nothing)
+        (opt "updates" (D.map Just updates) Nothing)
+        (opt "work" (D.list (D.map3 WorkLine (str "workstream") (str "state") (time "at"))) [])
+        (opt "proposals" (D.list (D.map3 ProposalLine (int "slot") (str "path") (time "at"))) [])
+        (opt "through" (D.map Just (D.map3 Through (int "turn") (str "ended") (str "started"))) Nothing)
+
+
+updates : Decoder Updates
+updates =
+    D.map8 Updates (int "count") (int "first") (str "text") (str "next") (int "again")
+        (D.field "latest"
+            (D.map5 (\path phase label more state -> { workstream = path, phase = phase, label = label, more = more, state = state })
+                (str "workstream") (str "phase") (str "label") (int "more") (str "state")
+            )
+        )
+        (opt "actions" (D.dict D.int) Dict.empty)
+        (opt "recent" (D.list (D.map4 (\turn at state said -> { turn = turn, at = at, state = state, text = said }) (int "turn") (time "at") (str "state") (str "text"))) [])
+        |> andMap (D.at [ "since", "why" ] (D.map ((==) "dismissed") D.string))
+        |> andMap (D.field "since" (time "at"))
+        |> andMap (bool "told")
 
 
 -- What woke a conversation, instead of a message from the owner.
@@ -1627,9 +1694,24 @@ conversationRequest path payload decoder toMsg =
         }
 
 
-getConversations : (Result Error (List Conversation) -> msg) -> Cmd msg
+getConversations : (Result Error (List ( Conversation, Entry )) -> msg) -> Cmd msg
 getConversations =
-    conversationRequest "" Nothing (D.field "conversations" (D.list conversation))
+    conversationRequest "" Nothing (D.field "conversations" (D.list (D.map2 Tuple.pair conversation (opt "sidebar" sidebar (Entry Nothing Nothing [] [] Nothing)))))
+
+
+{-| key is the page's own, for undoing this dismissal and no other. The same
+one sent twice dismisses once.
+-}
+dismissUpdates : String -> String -> Through -> (Result Error () -> msg) -> Cmd msg
+dismissUpdates id key through =
+    conversationRequest ("/" ++ escape id ++ "/updates/dismiss")
+        (Just (E.object [ ( "key", E.string key ), ( "turn", E.int through.turn ), ( "ended", E.string through.ended ), ( "started", E.string through.started ) ]))
+        (D.succeed ())
+
+
+undoDismissal : String -> String -> (Result Error () -> msg) -> Cmd msg
+undoDismissal id key =
+    conversationRequest ("/" ++ escape id ++ "/updates/undo") (Just (E.object [ ( "key", E.string key ) ])) (D.succeed ())
 
 
 type alias ConversationHit =

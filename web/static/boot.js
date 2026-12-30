@@ -247,6 +247,83 @@ customElements.define('model-menu', class extends HTMLElement {
   }
 });
 
+// A conversation's menu (Sidebar.elm). Its row can move under it, which takes
+// it out and puts it back: it stays open, with the same item focused.
+customElements.define('row-menu', class extends HTMLElement {
+  at = 0;
+  connectedCallback() {
+    const trigger = this.trigger = this.previousElementSibling;
+    this.listeners = new AbortController();
+    const {signal} = this.listeners;
+    const dismiss = () => this.dispatchEvent(new Event('dismiss'));
+    const mine = target => trigger.contains(target) || this.contains(target);
+    const items = () => [...this.querySelectorAll('[role=menuitem]')];
+    document.addEventListener('pointerdown', e => {
+      if (mine(e.target)) return;
+      dismiss();
+      // Only to close it, as anywhere: not to open what was under it too.
+      if (!e.target.closest?.('.chat-index') || e.target.closest('.r-more')) return;
+      const swallow = new AbortController();
+      document.addEventListener('click', click => {
+        click.preventDefault();
+        click.stopImmediatePropagation();
+        swallow.abort();
+      }, {capture: true, signal: swallow.signal});
+      // A drag or a scroll ends without one.
+      for (const end of ['pointerup', 'pointercancel']) {
+        document.addEventListener(end, () => setTimeout(() => swallow.abort(), 50), {signal: swallow.signal});
+      }
+    }, {signal, capture: true});
+    document.addEventListener('focusin', e => { if (!mine(e.target)) dismiss(); }, {signal});
+    this.addEventListener('focusin', e => { this.at = Math.max(0, items().indexOf(e.target)); }, {signal});
+    this.addEventListener('click', rememberPopupClick, {signal});
+    for (const el of [trigger, this]) el.addEventListener('keydown', e => {
+      if (e.isComposing) return;
+      const all = items();
+      const to = {ArrowDown: this.at + 1, ArrowUp: this.at - 1, Home: 0, End: -1}[e.key];
+      if (to !== undefined) {
+        e.preventDefault();
+        all.at(to % all.length).focus({preventScroll: true});
+      } else if (e.key === 'Escape' || e.key === 'Tab') {
+        if (e.key === 'Escape') e.preventDefault(); // Tab goes on from the button
+        trigger.focus({preventScroll: true});
+        dismiss();
+      }
+    }, {signal});
+    // The top layer takes it out of the list's scroll clip.
+    this.popover = 'manual';
+    this.showPopover();
+    const place = () => {
+      const rect = trigger.getBoundingClientRect();
+      const page = document.documentElement;
+      const up = visualViewport.height + visualViewport.offsetTop - rect.bottom < this.offsetHeight + 12 && rect.top > this.offsetHeight + 12;
+      this.style.right = Math.max(8, page.clientWidth - rect.right) + 'px';
+      this.style.top = up ? 'auto' : rect.bottom + 3 + 'px';
+      this.style.bottom = up ? page.clientHeight - rect.top + 3 + 'px' : 'auto';
+    };
+    place();
+    for (const event of ['resize', 'scroll']) visualViewport.addEventListener(event, place, {signal});
+    document.addEventListener('scroll', e => { if (e.target.contains(this)) place(); }, {signal, capture: true});
+    // What grows above it moves its row.
+    this.moved = new ResizeObserver(place);
+    for (const row of this.closest('.chat-list, .chat-results')?.children ?? []) this.moved.observe(row);
+    items().at(this.at)?.focus({preventScroll: true});
+  }
+  disconnectedCallback() {
+    this.listeners.abort();
+    this.moved.disconnect();
+    // Not while its row only moves.
+    queueMicrotask(() => {
+      if (!this.isConnected && document.activeElement === document.body) this.trigger.focus({preventScroll: true});
+    });
+  }
+});
+// The second click of a double one: Undo is where Dismiss was, and a filter
+// or a menu can move what's under it.
+document.addEventListener('click', e => {
+  if (e.target.closest?.('.r button, .r-more, .chat-filters button, .chat-archive, .since button')) rememberPopupClick(e);
+}, true);
+
 // Arrow keys move the active descendant, not DOM focus. Reveal it after
 // Elm has replaced the results, without moving the input or its dialog.
 customElements.define('model-options', class extends HTMLElement {
@@ -288,7 +365,14 @@ customElements.define('chat-history', class extends HTMLElement {
       this.toggleAttribute('data-below', false);
     } else this.offer ||= setTimeout(() => this.toggleAttribute('data-below', true), 150);
   };
-  sizes = new ResizeObserver(this.check);
+  height = 0;
+  sizes = new ResizeObserver(() => {
+    // Something over or under it grew: stay at the end if he was there.
+    const atEnd = this.scrollTop + this.height >= this.scrollHeight - 24;
+    if (this.clientHeight < this.height && atEnd && !reviewing(this)) this.scrollTop = this.scrollHeight;
+    this.height = this.clientHeight;
+    this.check();
+  });
   watch = () => { for (const el of [this, ...this.children]) this.sizes.observe(el); };
   rows = new MutationObserver(this.watch);
   connectedCallback() {
@@ -412,6 +496,26 @@ document.addEventListener('focusin', ({target}) => {
   });
   observer.observe(list, {childList:true});
   target.addEventListener('blur', () => setTimeout(() => observer.disconnect(), 0), {once:true});
+});
+
+// The same for anything in a conversation's row. One that leaves the list,
+// as when it is archived, passes the focus to the one that takes its place.
+document.addEventListener('focusin', ({target}) => {
+  const row = target.closest('.chat-list > .r'), list = row?.parentNode;
+  if (!row) return;
+  const at = [...list.querySelectorAll('.r')].indexOf(row);
+  const observer = new MutationObserver(records => {
+    if (document.activeElement !== document.body || !records.some(r => Array.from(r.removedNodes).includes(row))) return;
+    observer.disconnect();
+    const rows = list.querySelectorAll('.r');
+    // A menu that closed as its row moved gives it back to its button.
+    const next = target.isConnected ? target
+      : row.isConnected ? row.querySelector(target.closest('row-menu') ? '.r-more' : '.r-title')
+      : rows[Math.min(at, rows.length - 1)]?.querySelector('.r-title');
+    next?.focus({preventScroll: true});
+  });
+  observer.observe(list, {childList: true});
+  target.addEventListener('blur', () => setTimeout(() => observer.disconnect(), 0), {once: true});
 });
 
 // A note can move between Needs you and Open questions while typing.

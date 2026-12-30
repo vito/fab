@@ -63,7 +63,15 @@ async function open(browser, fab, screens) {
   const visit = path => page.goto(path, { waitUntil: 'domcontentloaded' });
   const reload = () => page.reload({ waitUntil: 'domcontentloaded' });
   const button = name => page.getByRole('button', { name, exact: true });
-  const link = id => page.locator(`.chat-link[href="/conversations/${id}"]`);
+  // A conversation in the list: the title that opens it, and all of its entry.
+  const link = id => page.locator(`.r-title[href="/conversations/${id}"]`);
+  const entry = id => page.locator(`.r[data-thread="${id}"]`);
+  // Pin, Unpin, Archive, Restore or Dismiss updates, from its menu.
+  const organize = async (id, action) => {
+    await entry(id).hover();
+    await entry(id).locator('.r-more').click();
+    await page.getByRole('menuitem', { name: action, exact: true }).click();
+  };
   const shot = async name => {
     await page.evaluate(() => document.fonts.ready);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `overflow: ${name}`);
@@ -142,7 +150,8 @@ async function open(browser, fab, screens) {
 
   return {
     page, errors, posts, otherWrites, messagesSent,
-    visit, reload, button, link, shot, focused, history,
+    visit, reload, button, link, entry, organize, shot, focused, history,
+    archive: page.locator('.chat-archive'), // there and back
     box, send, upload, checkFooter, checkGrowth, thumb, pastePNG,
     paths, selectedPath, noPaths, partialPath, pathStyle, checkInline,
     trigger: page.getByRole('button', { name: /^Chief model and effort/ }),

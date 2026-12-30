@@ -230,6 +230,7 @@ test('search opens matches from before the start', async ({ chat }) => {
   const { button, search, hits, include, match, focused, history, reload } = chat;
   const { atDefault, said, settled } = await open(chat);
   const withTools = async () => {
+    await search.fill('cobalt'); // offered only while searching
     await include.check();
     await settled(); // typing keeps the choice it was rendered with
   };

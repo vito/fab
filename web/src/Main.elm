@@ -298,7 +298,7 @@ route shared url coldNote =
         )
 
     else if path == "/conversations" then
-        ( Conversations (Chats.new (q "kind") (q "ref")) 0 (q "path"), Cmd.none )
+        ( Conversations (Chats.new (q "kind") (q "ref")) (if q "new" == "" then 0 else 1) (q "path"), Cmd.none )
 
     else if String.startsWith "/conversations/" path then
         ( Conversations (Chats.Thread (String.dropLeft (String.length "/conversations/") path |> Url.percentDecode |> Maybe.withDefault "")) (Maybe.withDefault 0 (String.toInt (q "turn"))) "", Cmd.none )

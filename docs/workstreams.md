@@ -47,9 +47,11 @@ watch lasts through all of that until the workstream is done or abandoned.
 Cancel it under **Watching**, at the top of the panel beside the conversation.
 Archiving doesn't cancel it.
 
-While Fab started a conversation's last turn, the list keeps it at the top
-under **Last turn started by Fab**, with the reason. Reading it doesn't move
-it. Your next turn there does.
+What happened meanwhile grows the conversation's entry in the list: how many
+updates, what the chief concluded, and the workstreams it moved. Reading it
+clears nothing. Your next turn there does, and so does **Dismiss**, up to
+what was listed. Dismissing decides nothing: proposals stay listed until you
+settle each, and its questions, watches and Keep going stay as they are.
 
 Fab only wakes an idle conversation. If its last turn failed or was
 interrupted, events wait until you Retry or write and that turn finishes.

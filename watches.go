@@ -756,8 +756,8 @@ func (s *Store) acceptWakes(ctx context.Context, id string) (bool, error) {
 		return false, err
 	}
 	raw, _ := json.Marshal(event)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_turns(id,turn,title,model,provider,effort,updated_at,state,input,event,grant_id)
-		SELECT id,turn+1,title,`+currentChoice+`,?,'running',?,?,? FROM conversation_turns t LEFT JOIN conversation_settings s USING(id) WHERE id=? AND turn=?`,
+	if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_turns(id,turn,title,model,provider,effort,updated_at,started_at,state,input,event,grant_id)
+		SELECT id,turn+1,title,`+currentChoice+`,?1,?1,'running',?2,?3,?4 FROM conversation_turns t LEFT JOIN conversation_settings s USING(id) WHERE id=?5 AND turn=?6`,
 		now(), text, string(raw), grant, id, turn); err != nil {
 		return false, err
 	}

@@ -102,10 +102,12 @@ controls m =
                 ] []
             ]
         , if m.path == "" then
-            Html.label [ class "row small muted" ]
-                [ Html.input [ type_ "checkbox", checked m.activity, onCheck (Edit m.query) ] []
-                , text "Include tools and reasoning"
-                ]
+            Ui.when (m.query /= "" || m.activity)
+                (Html.label [ class "row small muted" ]
+                    [ Html.input [ type_ "checkbox", checked m.activity, onCheck (Edit m.query) ] []
+                    , text "Include tools and reasoning"
+                    ]
+                )
 
           else
             div [ class "row small muted" ]

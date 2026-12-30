@@ -1,4 +1,4 @@
-module When exposing (Clock, ago, agoShort, duration, local, parse)
+module When exposing (Clock, ago, agoShort, duration, hour, local, parse)
 
 {-| Times as the API sends them (RFC 3339, from Go's time.Time), and as
 the UI says them: "5m ago", "3h 5m", "Dec 13, 14:02".
@@ -192,17 +192,22 @@ local zone t =
         let
             p =
                 Time.millisToPosix t
-
-            two n =
-                String.padLeft 2 '0' (String.fromInt n)
         in
-        month (Time.toMonth zone p)
-            ++ " "
-            ++ String.fromInt (Time.toDay zone p)
-            ++ ", "
-            ++ two (Time.toHour zone p)
-            ++ ":"
-            ++ two (Time.toMinute zone p)
+        month (Time.toMonth zone p) ++ " " ++ String.fromInt (Time.toDay zone p) ++ ", " ++ hour zone t
+
+
+{-| hour is only the time of day: "14:02".
+-}
+hour : Time.Zone -> Int -> String
+hour zone t =
+    let
+        p =
+            Time.millisToPosix t
+
+        two n =
+            String.padLeft 2 '0' (String.fromInt n)
+    in
+    two (Time.toHour zone p) ++ ":" ++ two (Time.toMinute zone p)
 
 
 month : Time.Month -> String

@@ -203,7 +203,7 @@ test('what Fab records names a workstream like the rest', async ({ chat }) => {
     { kind: 'question', watch: 1, workstream: path, phase: 'gate', label: 'repair limit reached', at, reason: 'Compare it with what we agreed', text: 'Repair it again?', options: ['Keep fixing', 'Leave as draft'], recommended: 'Keep fixing' },
     { kind: 'error', workstream: 'atlas/gone', phase: 'build', label: 'a step couldn’t run', at: '2026-01-05T12:30:00Z', text: 'No such repository' },
   ] } }, msg('ASSISTANT', 'I had it repaired.'));
-  Object.assign(review.conversation, { automatic: true, watching: 1, cause: { workstream: path, phase: 'gate', label: 'repair limit reached', more: 1 } });
+  Object.assign(review.conversation, { automatic: true, watching: 1 });
   threads.unshift(review);
   await visit('/conversations/review');
 
@@ -214,7 +214,6 @@ test('what Fab records names a workstream like the rest', async ({ chat }) => {
     await expect(event).toHaveText(/^\/atlas\/export · Gate · repair limit reached · since \w+ \d+, \d\d:\d\d.*“Compare it with what we agreed” · Turn 1.*Repair it again\?.*Keep fixing · Leave as draft/s);
     await expect(history.locator('.chat-watch')).toHaveText(/^Watching.*atlas\/export · Back in Turn 2$/);
     await expect(panel.locator('.watches-row')).toContainText('Last back in Turn 2 · Gate · repair limit reached');
-    await expect(page.locator('.chat-link.current')).toHaveText(/atlas\/export · Gate · repair limit reached · \+1 more$/s);
   };
   await shows(links, 4, path, 'deliver');
   await recorded();
