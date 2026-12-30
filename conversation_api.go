@@ -139,6 +139,13 @@ func (s *Store) fullThread(ctx context.Context, t thread) (*threadDetail, error)
 	if err != nil {
 		return nil, err
 	}
+	histories, err := s.draftHistories(ctx, t.latest().ID, ps)
+	if err != nil {
+		return nil, err
+	}
+	for i, h := range histories {
+		ps[i].receipts = h.receipts
+	}
 	d, err := s.discussion(ctx, t, ps)
 	if err != nil {
 		return nil, err
@@ -146,7 +153,7 @@ func (s *Store) fullThread(ctx context.Context, t thread) (*threadDetail, error)
 	d.Proposals = make([]threadProposal, len(ps))
 	for i, p := range ps {
 		p.StartCandidate = p.startCandidate()
-		d.Proposals[i] = threadProposal{proposal: p, Slot: i}
+		d.Proposals[i] = threadProposal{proposal: p, draftHistory: histories[i], Slot: i}
 		if p.State == "pending" {
 			d.Conversation.Pending++
 		}

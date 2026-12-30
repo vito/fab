@@ -34,8 +34,8 @@ type proposal struct {
 	ParentTask   string       `json:"parentTask,omitempty"`   // existing owner of a new question
 	ParentSince  string       `json:"parentSince,omitempty"`  // distinguish a recreated TASK
 
-	// One comparison, not a second draft or a replay log. Owner actions
-	// change Version but keep the last chief receipt as a display anchor.
+	// Owner actions change Version but keep the last chief receipt as a
+	// display anchor. Previous is only from before versions were kept.
 	Previous    *Note       `json:"previous,omitempty"`
 	ChiefAnchor string      `json:"chiefAnchor,omitempty"`
 	OwnerEdit   bool        `json:"ownerEdit,omitempty"`
@@ -44,6 +44,8 @@ type proposal struct {
 
 	StartCandidate bool   `json:"startCandidate,omitempty"` // independent of live readiness
 	AcceptedFrom   string `json:"acceptedFrom,omitempty"`   // reviewed version, for lost receipts
+
+	receipts []string // every version, oldest first, if known
 }
 
 // New results and new or reopened questions go under their intended TASK.
@@ -400,8 +402,7 @@ func (r *Runner) reviewDraft(ctx context.Context, tx *sql.Tx, id, target, action
 		}
 	}
 	if !fresh && req.Operation == "" && (action == "propose" || action == "edit") {
-		before := p.Note
-		p.Previous, p.OwnerEdit = &before, action == "edit"
+		p.OwnerEdit = action == "edit"
 	}
 	if action == "propose" || action == "withdraw" {
 		p.ChiefAnchor = ""
@@ -514,7 +515,7 @@ func (r *Runner) reviewDraft(ctx context.Context, tx *sql.Tx, id, target, action
 	if p.State == "accepted" {
 		p.AcceptedFrom = p.Version
 	}
-	saved, err := saveDraft(ctx, tx, id, target, p, fresh)
+	saved, err := saveDraft(ctx, tx, id, target, p, fresh, authorOf(action))
 	if err != nil {
 		return saved, err
 	}
@@ -598,7 +599,38 @@ func pruneUnfulfilledContext(ctx context.Context, tx *sql.Tx, convID, retired st
 	return nil
 }
 
-func saveDraft(ctx context.Context, tx *sql.Tx, id, target string, p proposal, fresh bool) (proposal, error) {
+// authorOf is empty if action settles a draft instead of rewriting it.
+func authorOf(action string) string {
+	switch action {
+	case "propose":
+		return byChief
+	case "edit":
+		return byOwner
+	}
+	return ""
+}
+
+// saveDraft keeps what p says as a new version if it has an author.
+func saveDraft(ctx context.Context, tx *sql.Tx, id, target string, p proposal, fresh bool, author string) (proposal, error) {
+	if author != "" && !fresh {
+		var seq int64
+		var raw string
+		var before proposal
+		err := tx.QueryRowContext(ctx, `SELECT seq,record FROM conversation_proposals WHERE conversation=? AND target=? AND pending`, id, target).Scan(&seq, &raw)
+		if err == nil {
+			err = unmarshalProposal([]byte(raw), &before)
+		}
+		if err == nil {
+			err = keepLegacyVersions(ctx, tx, seq, before)
+		}
+		if err != nil {
+			return p, err
+		}
+		p.Previous = nil
+		if p.Steer != nil {
+			p.Steer.Previous = nil
+		}
+	}
 	p.Prerequisite, p.MoveVersion = "", ""
 	p.ParentTask, p.ParentSince = "", ""
 	p.Version = rand.Text()
@@ -606,10 +638,14 @@ func saveDraft(ctx context.Context, tx *sql.Tx, id, target string, p proposal, f
 	if err != nil {
 		return p, err
 	}
+	var seq int64
 	if fresh {
-		_, err = tx.ExecContext(ctx, `INSERT INTO conversation_proposals(conversation,target,pending,record) VALUES(?,?,1,?)`, id, p.slot(), string(data))
+		err = tx.QueryRowContext(ctx, `INSERT INTO conversation_proposals(conversation,target,pending,record) VALUES(?,?,1,?) RETURNING seq`, id, p.slot(), string(data)).Scan(&seq)
 	} else {
-		_, err = tx.ExecContext(ctx, `UPDATE conversation_proposals SET target=?,pending=?,record=? WHERE conversation=? AND target=? AND pending`, p.slot(), p.State == "pending", string(data), id, target)
+		err = tx.QueryRowContext(ctx, `UPDATE conversation_proposals SET target=?,pending=?,record=? WHERE conversation=? AND target=? AND pending RETURNING seq`, p.slot(), p.State == "pending", string(data), id, target).Scan(&seq)
+	}
+	if err == nil && author != "" {
+		err = addVersion(ctx, tx, seq, draftVersion{p.Version, author, now(), p.content()})
 	}
 	return p, err
 }

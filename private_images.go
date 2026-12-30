@@ -51,11 +51,16 @@ CREATE VIEW referenced_images AS
  UNION ALL SELECT i.value ->> 'id' FROM workstreams w, json_each(w.state,'$.workstream.images') i
  UNION ALL SELECT i.value ->> 'id' FROM conversation_proposals p, json_each(p.record,'$.note.images') i
  UNION ALL SELECT i.value ->> 'id' FROM conversation_proposals p, json_each(p.record,'$.base.images') i
- UNION ALL SELECT i.value ->> 'id' FROM conversation_proposals p, json_each(p.record,'$.steer.images') i;
+ UNION ALL SELECT i.value ->> 'id' FROM conversation_proposals p, json_each(p.record,'$.steer.images') i
+ UNION ALL SELECT i.value ->> 'id' FROM proposal_versions v, json_each(v.record,'$.note.images') i
+ UNION ALL SELECT i.value ->> 'id' FROM proposal_versions v, json_each(v.record,'$.steer.images') i;
 CREATE TRIGGER IF NOT EXISTS collect_turn_images AFTER DELETE ON conversation_turns WHEN old.images != '[]' BEGIN
  DELETE FROM private_images WHERE id IN (SELECT value ->> 'id' FROM json_each(old.images)) AND id NOT IN referenced_images;
 END;
-CREATE TRIGGER IF NOT EXISTS collect_proposal_images AFTER DELETE ON conversation_proposals BEGIN
+DROP TRIGGER IF EXISTS collect_proposal_images;
+CREATE TRIGGER collect_proposal_images AFTER DELETE ON conversation_proposals BEGIN
+ DELETE FROM proposal_versions WHERE proposal=old.seq;
+ DELETE FROM proposal_seen WHERE proposal=old.seq;
  DELETE FROM private_images WHERE id NOT IN referenced_images;
 END;
 COMMIT;`

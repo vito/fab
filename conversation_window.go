@@ -112,6 +112,13 @@ func (d *threadDetail) window(v threadView) {
 			}
 		}
 	}
+	for _, m := range d.Messages[o.Messages+1:] {
+		for _, b := range m.Blocks {
+			if b.Activity != nil {
+				delete(hidden, b.Activity.Proposal) // and changed since
+			}
+		}
+	}
 	// Pending ones stay, wherever they were drafted: they need a review.
 	shown := []threadProposal{}
 	for _, p := range d.Proposals {

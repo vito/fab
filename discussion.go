@@ -265,7 +265,8 @@ func (x turn) references(paths formerPaths, ps []proposal, calls []*toolCall) ma
 // Only a confirmed call gets display metadata. Target is the kind of
 // link, not the kind of object: a TASK and its workstream share a path.
 type toolActivity struct {
-	Proposal string `json:"proposal,omitempty"` // current version at this call
+	Proposal string `json:"proposal,omitempty"` // current version of the draft this call wrote
+	Revised  bool   `json:"revised,omitempty"`  // the draft already existed
 	Verb     string `json:"verb,omitempty"`
 	Path     string `json:"path,omitempty"`
 	Target   string `json:"target,omitempty"`
@@ -324,9 +325,15 @@ func (x turn) calls(paths formerPaths) []*toolCall {
 // Join only confirmed receipts to stored drafts. A proposal can outlive
 // the call checkpoint; leave unmatched versions to the turn fallback.
 func placeProposals(turn int, calls []*toolCall, ps []proposal) {
-	anchors := map[string]string{}
+	anchors := map[string]toolActivity{}
 	for _, p := range ps {
-		if p.Operation == "deletion" || len(p.Turns) == 0 || p.Turns[len(p.Turns)-1] != turn {
+		if p.Operation == "deletion" || len(p.Turns) == 0 {
+			continue
+		}
+		for i, version := range p.receipts {
+			anchors[version] = toolActivity{Proposal: p.Version, Revised: i > 0}
+		}
+		if p.Turns[len(p.Turns)-1] != turn {
 			continue
 		}
 		key := p.ChiefAnchor
@@ -336,7 +343,10 @@ func placeProposals(turn int, calls []*toolCall, ps []proposal) {
 		if key == "" {
 			key = p.Version
 		}
-		anchors[key] = p.Version
+		if _, ok := anchors[key]; !ok {
+			// Withdrawn, or from before versions were kept.
+			anchors[key] = toolActivity{Proposal: p.Version, Revised: len(p.Turns) > 1}
+		}
 	}
 	for _, c := range calls {
 		if c.ambiguous || c.block.CallID == "" || len(c.results) != 1 || c.results[0].Errored {
@@ -349,8 +359,8 @@ func placeProposals(turn int, calls []*toolCall, ps []proposal) {
 			receipt := c.results[0].Text
 			if i := strings.LastIndex(receipt, marker); i >= 0 {
 				key, _, _ := strings.Cut(receipt[i+len(marker):], ". Reread")
-				if version := anchors[strings.TrimSpace(key)]; version != "" {
-					c.block.Activity = &toolActivity{Proposal: version}
+				if a, ok := anchors[strings.TrimSpace(key)]; ok {
+					c.block.Activity = &a
 					delete(anchors, strings.TrimSpace(key))
 				}
 			}
