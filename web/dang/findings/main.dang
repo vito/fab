@@ -66,6 +66,7 @@ type Page implements Component[Msg!] {
         if (retryFocused) { emit keepFocus }
         loading = false
         problem = ""
+        if (d.top != null) { emit steady(d.top!) }
         return listed(l)
       }
       f: Failed! => {
@@ -87,6 +88,7 @@ type Page implements Component[Msg!] {
         let same = w != null and w.finding.ref == e.ref
         let next = FollowUp(
           finding: f,
+          rank: if (same) { w!.rank } else { f.priority },
           creating: e.creating,
           task: if (e.creating) { "" } else { f.suggested[0] ?? "" },
           text: f.claim,
@@ -180,6 +182,7 @@ type Page implements Component[Msg!] {
         if (f == null) { return p }
         # It may be part of another finding by now. The card stays its own.
         f.ref = ref
+        if (d.top != null) { emit steady(d.top!) }
         return p.seen(f, c.read)
       }
       u: Unchecked! => {
@@ -272,12 +275,18 @@ type Page implements Component[Msg!] {
     self
   }
 
-  # The page with no draft, nor the card kept for it alone.
+  # The page with no draft, nor the card kept for it alone. One that kept its place
+  # for the draft goes to its own.
   let done: Page! {
     let w = followUp
     if (w != null) {
       let ref = w.finding.ref
-      if (w.away and !saves.any { s => s.ref == ref }) { rows = rows.reject { f => f.ref == ref } }
+      if (w.away and !saves.any { s => s.ref == ref }) {
+        rows = rows.reject { f => f.ref == ref }
+      } else if (w.finding.priority != w.rank) {
+        let refs = found.findings.map { f => f.ref } ?? []
+        rows = rows.sortBy { f => f.priority + [refs.indexOf(f.ref) ?? 0] }
+      }
       # A list from before what was read of the finding doesn't have it.
       if (loading and w.asOf >= listing) { again = true }
     }
@@ -290,7 +299,9 @@ type Page implements Component[Msg!] {
   let listed(l: Loaded!): Page! emits Cmd[Msg!]! {
     let before = rows
     found = l.found
-    let now = l.found.findings.sortBy { f => f.priority }
+    let w = followUp
+    let ref = w.finding.ref ?? ""
+    let now = l.found.findings.sortBy { f => if (w != null and f.ref == ref) { w.rank } else { f.priority } }
     let refs = now.map { f => f.ref }
     # What of a save this list says, or a read since it, needs no more saying.
     saves = saves.reject { s => l.read > s.asOf and (s.known or refs.contains(s.ref)) }.map { s =>
@@ -298,8 +309,6 @@ type Page implements Component[Msg!] {
       s
     }
     let looks = saves.filter { s => s.away and s.checking == 0 }.map { s => s.ref }
-    let w = followUp
-    let ref = w.finding.ref ?? ""
     if (w != null) {
       let away = !refs.contains(ref)
       if (away and !w.away and w.checking == 0 and saving(ref) == null) { looks += [ref] }

@@ -207,6 +207,173 @@ test('what was typed since a save can’t be sent until its link is read, and le
   assert.equal(posts.length, 1);
 });
 
+const isSettled = f => !f.open || (f.response === 'FIXED' && f.status !== 'Reopened');
+
+// A draft on a finding with others above and below it, or on the first, submitted,
+// and both reads after that held. `where` makes the list's answer of what fab has:
+// the finding is fixed in both.
+async function sent(page, fab, { lost, where, first = false }) {
+  const lists = await hold(page), looks = await hold(page, { of: 'ref' });
+  if (lost) await writes(page, route => route.abort('connectionreset'));
+  await page.goto(dang + '?all=1');
+  const real = await seeded(fab);
+  const about = { ...real.findings.find(f => f.ref === expired), severity: first ? 'IMPORTANT' : 'CONCERN' };
+  const others = real.findings.filter(f => f.ref !== expired);
+  real.findings = first ? [about, ...others] : [...others, about];
+  const fixed = { ...about, response: 'FIXED' };
+  const look = { json: { ...real, findings: [fixed] } }, list = { json: { ...real, findings: where(real.findings, fixed) } };
+  await answered(page, await lists(), { json: real });
+  await button(page, 'Promote to TASK').click();
+  await field(page).fill('Not A Path');
+  const brief = threads(page).locator('form textarea');
+  await brief.fill('Keep\ndrafts');
+  // Its warning takes more room than the draft has now.
+  if (!first) await threads(page).locator('form').evaluate(el => scrollBy(0, el.getBoundingClientRect().top - 90));
+  await threads(page).locator('form [type=submit]').click();
+  const asked = { look: await looks() };
+  if (!lost) await shown(page);
+  asked.list = await lists();
+  await brief.focus();
+  await brief.evaluate(el => el.setSelectionRange(2, 6, 'backward'));
+  await painted(page);
+  const top = el => el.evaluate(el => el.getBoundingClientRect().top);
+  return {
+    brief, real, lists, looks,
+    at: await top(threads(page).locator('form')),
+    top: () => top(threads(page).locator('form')),
+    says: lost ? unknown(page) : threads(page).locator('.banner-error').getByText('segment'),
+    answers: {
+      finding: () => answered(page, asked.look, look),
+      list: () => answered(page, asked.list, list),
+    },
+    index: () => page.locator('.finding').evaluateAll(all => all.findIndex(el => el.querySelector('.follow-up'))),
+  };
+}
+// All of it in the window, under the bar that stays there.
+const inWindow = async (el, said) => {
+  const { top, bottom, height } = await el.evaluate(el => ({ ...el.getBoundingClientRect().toJSON(), height: innerHeight }));
+  assert(top >= 56 && bottom <= height, `${said}: ${top} to ${bottom} of ${height}`);
+};
+const listings = {
+  'still listed': (all, fixed) => all.map(f => f.ref === expired ? fixed : f),
+  // As when a round fixes several: what is above it goes too, what is new comes.
+  'listed with others fixed': (all, fixed) => all.map((f, i) => f.ref === expired ? fixed : i % 2 ? f : { ...f, response: 'FIXED', status: 'Open' }),
+  'listed under new ones': (all, fixed) => [
+    ...all.slice(0, 5).map((f, i) => ({ ...f, ref: `sample/new@${i}:1`, claim: `New ${i}`, severity: 'IMPORTANT', open: true, response: '' })),
+    ...all.map(f => f.ref === expired ? fixed : f),
+  ],
+  'listed in another order': (all, fixed) => all.map(f => f.ref === expired ? fixed : f).toReversed(),
+  'gone from the list': all => all.filter(f => f.ref !== expired),
+};
+const windows = { ordinary: { width: 1320, height: 720 }, narrow: { width: 375, height: 812 } };
+
+for (const [what, lost] of [['a refusal', false], ['an unknown outcome', true]]) for (const order of [['finding', 'list'], ['list', 'finding']]) {
+  for (const [how, where] of Object.entries(listings)) for (const [size, viewport] of Object.entries(windows)) {
+    if (size === 'narrow' && how !== 'still listed') continue;
+    test(`the draft and ${what} stay in the window when the finding is fixed: ${how}, the ${order[0]} read first, ${size}`, async ({ open, fab, posts }) => {
+      const page = await open({ viewport });
+      const draft = await sent(page, fab, { lost, where });
+      const stays = async said => {
+        await expect(draft.says).toBeVisible();
+        await expect(draft.brief).toBeFocused();
+        await inWindow(draft.says, `what is said, ${said}`);
+        await inWindow(draft.brief, `the field, ${said}`);
+        assert(Math.abs(await draft.top() - draft.at) <= 1, `${said}: from ${draft.at} to ${await draft.top()}`);
+        await expect(draft.brief).toHaveValue('Keep\ndrafts');
+        assert.deepEqual(await draft.brief.evaluate(el => [el.selectionStart, el.selectionEnd, el.selectionDirection]), [2, 6, 'backward']);
+      };
+      assert(await draft.index() > 3);
+      await stays('before');
+      for (const read of order) {
+        await draft.answers[read]();
+        await stays(`the ${read} read`);
+      }
+      await expect(page.locator('details.finding', { hasText: 'Expired threads' })).toHaveAttribute('open');
+      assert.equal(posts.length, 1);
+    });
+  }
+}
+
+test('a fixed finding keeps its place while its draft is open, and goes to the settled ones after', async ({ open, fab, posts }) => {
+  const page = await open();
+  const draft = await sent(page, fab, { lost: true, where: listings['still listed'] });
+  const order = () => page.locator('.finding-evidence').evaluateAll(all => all.map(el => el.dataset.fold.slice('evidence '.length)));
+  const before = await order(), at = await draft.index();
+  await draft.answers.list();
+  assert.deepEqual(await order(), before);
+  await draft.answers.finding();
+  // The other of its drafts is there as well.
+  await button(page, 'Edit and submit again').click();
+  await button(page, 'Link existing').click();
+  const listed = listings['still listed'](draft.real.findings, { ...draft.real.findings.find(f => f.ref === expired), response: 'FIXED' });
+  const read = async () => { await shown(page); await answered(page, await draft.lists(), { json: { ...draft.real, findings: listed } }); };
+  await read();
+  assert.deepEqual(await order(), before);
+  await button(page, 'Cancel').press('Enter');
+  await expect(page.locator('.follow-up')).toHaveCount(0);
+  const after = await order();
+  const settled = new Set(listed.filter(isSettled).map(f => f.ref));
+  assert(after.indexOf(expired) > at);
+  assert(after.every((ref, i) => !i || settled.has(ref) || !settled.has(after[i - 1])), 'the settled ones are last');
+  // Tab goes on from there, not from where the finding went.
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Tab');
+  const to = await page.evaluate(() => Array.from(document.querySelectorAll('.finding')).indexOf(document.activeElement.closest('.finding')));
+  assert(Math.abs(to - at) <= 1, `from finding ${at} to ${to}`);
+  await read();
+  assert.deepEqual(await order(), after);
+  assert.equal(posts.length, 1);
+});
+
+const aside = {
+  'searching': page => search(page).click(),
+  'scrolled on, the focus left in the draft': page => page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight / 2)),
+  'at another finding': page => page.locator('.finding-evidence > summary').nth(30).focus(),
+  'scrolled back to the top': page => page.evaluate(() => scrollTo(0, 0)),
+};
+for (const order of [['finding', 'list'], ['list', 'finding']]) for (const [how, go] of Object.entries(aside)) {
+  test(`a reader who went on from the draft isn’t brought back: ${how}, the ${order[0]} read first`, async ({ open, fab, posts }) => {
+    const page = await open({ viewport: windows.ordinary });
+    const draft = await sent(page, fab, { lost: true, where: listings['still listed'] });
+    await go(page);
+    await painted(page);
+    // A row the reader sees, in no other place after, and what has the focus.
+    const seen = () => page.evaluate(() => {
+      const all = Array.from(document.querySelectorAll('.finding'));
+      const row = window.row ??= all.find(f => !f.querySelector('.follow-up') && f.getBoundingClientRect().top > 64 && f.getBoundingClientRect().bottom < innerHeight);
+      const on = document.activeElement;
+      return [Math.round(row.getBoundingClientRect().top), on.localName, on.closest('.finding') && all.indexOf(on.closest('.finding'))];
+    });
+    const was = await seen();
+    for (const read of order) {
+      await draft.answers[read]();
+      const now = await seen();
+      // Settled, a card is a few pixels taller, and may be above the window.
+      assert(Math.abs(now[0] - was[0]) <= 8, `${read}: a row from ${was[0]} to ${now[0]}`);
+      assert.deepEqual(now.slice(1), was.slice(1));
+    }
+    await expect(draft.brief).toHaveValue('Keep\ndrafts');
+    assert.equal(posts.length, 1);
+  });
+}
+
+for (const [how, first] of [['searching, the draft still in the window', true], ['back at the top, the focus left in the draft', false]]) {
+  test(`new findings above the draft don’t move the page from a reader who is ${how}`, async ({ open, fab, posts }) => {
+    const page = await open({ viewport: windows.ordinary });
+    const draft = await sent(page, fab, { lost: true, where: listings['listed under new ones'], first });
+    if (first) await search(page).click();
+    else await page.evaluate(() => scrollTo(0, 0));
+    await painted(page);
+    assert.equal(await draft.top() < windows.ordinary.height, first);
+    const at = () => search(page).evaluate(el => [scrollY, el.getBoundingClientRect().top, document.activeElement === el]);
+    const was = await at();
+    await draft.answers.list();
+    await expect(page.getByText('New 4')).toHaveCount(1);
+    assert.deepEqual(await at(), was);
+    assert.equal(posts.length, 1);
+  });
+}
+
 for (const [what, lost] of [['a refusal', false], ['an unknown outcome', true]]) for (const first of ['finding', 'list']) {
   test(`${what} stays in sight when the finding turns out fixed, the ${first} read first`, async ({ open, fab, posts }) => {
     const page = await open();

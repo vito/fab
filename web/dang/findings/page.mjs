@@ -21,9 +21,17 @@ const part = el => el.matches('button') ? el.textContent : el.localName;
 export const drafted = () => {
   const form = draft();
   if (!form) return null;
-  const el = Array.from(form.elements).find(el => el === document.activeElement);
+  const on = document.activeElement;
+  const el = Array.from(form.elements).find(el => el === on);
   const at = el && { on: part(el), from: el.selectionStart ?? null, to: el.selectionEnd ?? null, way: el.selectionDirection ?? null };
-  return { task: form.querySelector('input').value, text: form.querySelector('textarea')?.value ?? null, at: at ?? null };
+  const { top, bottom } = form.getBoundingClientRect();
+  const seen = form.checkVisibility() && bottom > 0 && top < innerHeight && (on === document.body || form.closest('.finding').contains(on));
+  return { task: form.querySelector('input').value, text: form.querySelector('textarea')?.value ?? null, at: at ?? null, top: seen ? top : null };
+};
+
+// By as much as the last view moved it, and no more.
+export const steady = ({ top }) => {
+  if (draft()?.checkVisibility()) scrollBy({ top: draft().getBoundingClientRect().top - top, behavior: 'instant' });
 };
 
 // Not if the reader has gone on to something else.

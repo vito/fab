@@ -54,6 +54,9 @@ type FollowUp {
   asOf: Int! = 0
   # Whether the last list was without it. Its card stays, for the draft in it.
   away: Boolean! = false
+  # Its finding's priority when it was begun, which places the card until it is
+  # done: a finding that settles would leave the reader's sight with it.
+  rank: [Int!]!
 
   creating: Boolean!
   task: String!
