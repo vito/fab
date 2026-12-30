@@ -1247,6 +1247,7 @@ type alias Updates =
     , recent : List { turn : Int, at : Int, state : String, text : String }
     , dismissed : Bool -- since he dismissed what came before, not since he wrote
     , since : Int
+    , told : Bool -- what he is needed for says all of it
     }
 
 
@@ -1287,6 +1288,7 @@ updates =
         (opt "recent" (D.list (D.map4 (\turn at state said -> { turn = turn, at = at, state = state, text = said }) (int "turn") (time "at") (str "state") (str "text"))) [])
         |> andMap (D.at [ "since", "why" ] (D.map ((==) "dismissed") D.string))
         |> andMap (D.field "since" (time "at"))
+        |> andMap (bool "told")
 
 
 -- What woke a conversation, instead of a message from the owner.

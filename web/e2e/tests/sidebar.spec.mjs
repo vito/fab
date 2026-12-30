@@ -35,6 +35,12 @@ const listed = entry => entry.locator('.prop-open');
 const order = page => page.locator('.chat-list .r').evaluateAll(all => all.map(r => r.dataset.thread));
 const pill = (page, name) => page.locator('.chat-filters').getByRole('button', { name });
 const near = (a, b) => Math.abs(a.x - b.x) < 1 && Math.abs(a.y - b.y) < 1;
+// With that of everything around it.
+const opacity = locator => locator.evaluate(el => {
+  let o = 1;
+  for (; el; el = el.parentElement) o *= getComputedStyle(el).opacity;
+  return o;
+});
 const fits = page => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
 
 test.describe('the morning after', () => {
@@ -121,11 +127,6 @@ test.describe('the morning after', () => {
     assert.equal((await entry.boundingBox()).height, height);
     assert(near({ x: undo.x + undo.width, y: undo.y }, { x: place.x + place.width, y: place.y }));
     // What waits on him isn't dimmed.
-    const opacity = locator => locator.evaluate(el => {
-      let o = 1;
-      for (; el; el = el.parentElement) o *= getComputedStyle(el).opacity;
-      return o;
-    });
     assert.equal(await opacity(listed(entry).first()), 1);
     assert.equal(await opacity(entry.locator('.lane .icon').first()), 1);
     assert(await opacity(entry.locator('.r-lead')) < 1);
@@ -155,6 +156,41 @@ test.describe('the morning after', () => {
     const { conversations } = await chat.getJSON(api);
     const now = conversations.find(c => c.id === id(night));
     assert.deepEqual([now.keepGoing, now.pinned, now.pending], [true, true, 2]);
+  });
+
+  test('what needs him and other news stand side by side', async ({ chat }) => {
+    const { page, reload, shot } = chat;
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const { at, go } = await open(chat);
+    const entry = at('Make the station'), need = entry.locator('.r-need'), news = entry.locator('.r-said');
+    await expect(need).toHaveText('Needs your answer. The build failed twice on the same test. Try again?');
+    await expect(news).toHaveText('Search ignores accents now.Next: Try it with a few station names.');
+    await expect(entry.locator('.wlog')).toHaveCount(0);
+    const [above, below] = [await need.boundingBox(), await news.boundingBox()];
+    assert(above.y + above.height <= below.y);
+    // Nor does a turn that stopped hide what came before it. What only says
+    // the same as the need isn't told twice.
+    await expect(at('Move the old station list').locator('.r-said')).toHaveText('The export is ready for you to merge.');
+    for (const title of [fridays, 'Check the spelling']) {
+      await expect(at(title).locator('.r-need')).toBeVisible();
+      await expect(at(title).locator('.r-said')).toHaveCount(0);
+    }
+    await entry.scrollIntoViewIfNeeded();
+    await shot('need-and-news');
+
+    await act(entry).click();
+    await expect(act(entry)).toHaveText('Undo');
+    await expect(need).toContainText('Try again?');
+    assert.equal(await opacity(need), 1);
+    assert(await opacity(news.locator('.r-lead')) < 1);
+    await go(style);
+    for (const again of [() => {}, reload]) {
+      await again();
+      await expect(need).toHaveText('Needs your answer');
+      await expect(entry.getByRole('img', { name: 'Needs your answer' })).toBeVisible();
+      await expect(news).toHaveCount(0);
+      await expect(count(entry)).toHaveCount(0);
+    }
   });
 
   test('a dismissal on its way, one that fails, and a second click', async ({ chat }) => {
@@ -224,10 +260,10 @@ test.describe('the morning after', () => {
     await go(alerts);
     await box.fill('Half a thought');
     const url = page.url(), need = pill(page, 'need'), updated = pill(page, 'updated');
-    await expect(need).toHaveText('3 need you');
+    await expect(need).toHaveText('4 need you');
     await need.click();
     await expect(need).toHaveAttribute('aria-pressed', 'true');
-    assert.deepEqual((await order(page)).sort(), [fridays, 'Move the old station list', 'Check the spelling'].map(id).sort());
+    assert.deepEqual((await order(page)).sort(), [fridays, 'Move the old station list', 'Check the spelling', 'Make the station'].map(id).sort());
     await expect(updated).toHaveText('7 updated');
     await updated.click();
     await expect(need).toHaveAttribute('aria-pressed', 'false');
@@ -247,7 +283,7 @@ test.describe('the morning after', () => {
     await go(night);
     await expect(updated).toHaveCount(0);
     await expect(at(style)).toBeVisible();
-    await expect(need).toHaveText('3 need you'); // dismissing answers nothing
+    await expect(need).toHaveText('4 need you'); // dismissing answers nothing
     assert(posts.every(p => p.endsWith('/updates/dismiss')));
   });
 

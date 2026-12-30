@@ -435,7 +435,7 @@ row config m c =
                 , Maybe.map (needs (e.updates /= Nothing)) e.need |> Maybe.withDefault Ui.none
                 , case e.updates of
                     Just u ->
-                        Ui.when (e.need == Nothing || many) (said u)
+                        Ui.when (e.need == Nothing || not u.told) (said u)
 
                     Nothing ->
                         Ui.none

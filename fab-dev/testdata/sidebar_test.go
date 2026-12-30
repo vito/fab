@@ -319,17 +319,24 @@ func TestSeedSidebar(t *testing.T) {
 		move("tidepool/names", "finished")
 		wake(id, "interrupted", "Reading the list.", done("tidepool/names"))
 	})
-	// Two workstreams make no timeline, and a list makes no summary.
+	// Two workstreams make no timeline. One has asked since before the
+	// other's news.
 	at("06-03 14:10", func() {
 		id = say("", "Make the station search forgiving", "I’ll start with accents.", true)
 		start("tidepool/search/accents", "Ignore accents")
 		start("tidepool/search/typos", "Allow a typo")
+		for _, ws := range []string{"tidepool/search/accents", "tidepool/search/typos"} {
+			did(id, 1, "startWorkstream", ws, ws, "He wants both.")
+		}
+	})
+	at("06-03 16:30", func() {
+		move("tidepool/search/typos", "gate", QuestionSpec{ID: "Q-1", Kind: "failed", Text: "The build failed twice on the same test. Try again?", Options: []string{"Try again", "Stop"}, Recommended: "Try again"})
 	})
 	at("06-04 04:22", func() {
 		move("tidepool/search/accents", "done")
-		turn := wake(id, "idle", "Search ignores accents now. Typos are next.\n\nNext: nothing for you yet.", done("tidepool/search/accents"))
-		did(id, turn, "steer", "tidepool/search/typos", "tidepool/search/typos", "It can go on.")
+		wake(id, "idle", "Search ignores accents now.\n\nNext: try it with a few station names.", done("tidepool/search/accents"))
 	})
+	// A list makes no summary.
 	at("06-03 13:00", func() {
 		id = say("", "Tidy the settings page", "I’ll watch it.", false)
 		start("tidepool/settings", "Tidy the settings page")
