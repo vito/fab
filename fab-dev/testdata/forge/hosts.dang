@@ -1,8 +1,9 @@
 # forge/ with a second forge, for the checks alone. It is as unlike GitHub as
 # the interface allows: names with a host and any depth, its own pull request
-# paths, no credential.
-let hosts(githubToken: Secret): [Host!]! {
-  [ForgeTest, GitHub(githubToken)]
+# paths, no credential, no drafts, stacks or attachments, and a push that a
+# pull request doesn't follow by itself.
+let hosts(githubToken: Secret, gh: Container): [Host!]! {
+  [ForgeTest, GitHub(githubToken, gh)]
 }
 
 type ForgeTest implements Host {
@@ -28,4 +29,33 @@ type ForgeTest implements Host {
   }
 
   gitAuth: GitAuth { null }
+  pushTo(repo: String!): Dagger.GitRepository! { git(url(repo)) }
+
+  # Two open pull requests, from the branches one and two. Only #1 has been
+  # told of its last push.
+  actor: String! { "tester" }
+  pullAt(repo: String!, number: Int!): Pull! {
+    let branch = if (number == 1) { "one" } else { "two" }
+    Pull(repo: repo, headRepo: repo, number: number, url: `${url(repo)}/changes/${toString(number)}`, branch: branch, head: "old", base: if (number == 1) { "trunk" } else { "one" }, author: "tester", title: "Change " + branch, body: "Prose", state: "OPEN")
+  }
+  marked(repo: String!, headRepo: String!, branch: String!, marker: String!): Int { null }
+  branchHead(repo: String!, branch: String!): String! { "tip-" + branch }
+  branchHeads(repo: String!, branches: [String!]!): [String!]! { branches.map { b => branchHead(repo, b) } }
+  pushed(repo: String!, number: Int!, sha: String!): Void {
+    if (number != 1) { raise `Forge Test: #${toString(number)} doesn't show ${sha}` }
+    null
+  }
+
+  open(repo: String!, headRepo: String!, branch: String!, content: Content!): String! { raise "Forge Test was written to: open" }
+  edit(repo: String!, number: Int!, content: Content!): Void { raise "Forge Test was written to: edit" }
+  close(repo: String!, number: Int!, reason: String!): Void { raise "Forge Test was written to: close" }
+
+  drafts: Drafts { null }
+  stacks: Stacks { null }
+  attachments: Attachments { null }
+
+  agentTools(base: Dagger.LLM!): Dagger.LLM! { base }
+  agentLogin(source: Dagger.Workspace!): String! { "@reader" }
+  agentProblem: AgentProblem { null }
+  readBody: String! { "forge-test show" }
 }

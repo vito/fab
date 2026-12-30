@@ -14,6 +14,125 @@ interface Host {
   # What Git sends with a read of url. Null if there is nothing to send. A
   # forge that mints its credentials does it here.
   gitAuth: GitAuth
+  # The repository as a push writes to it, with the credential for that.
+  pushTo(repo: String!): Dagger.GitRepository!
+  # Have a pull request show the commit just pushed to its branch, where a
+  # push alone doesn't. It is asked again when in doubt, so it must do nothing
+  # if that is already so.
+  pushed(repo: String!, number: Int!, sha: String!): Void
+
+  # Who its writes are by, which decides what they need approval for.
+  actor: String!
+  pullAt(repo: String!, number: Int!): Pull!
+  # The pull request from headRepo's branch whose description has marker in
+  # it, in any state. Null if none is listed, or not yet.
+  marked(repo: String!, headRepo: String!, branch: String!, marker: String!): Int
+  # A branch's commit now; "" if there is no such branch.
+  branchHead(repo: String!, branch: String!): String!
+  # The same of several of a repository's, in the order given. Whole stacks
+  # are read this way, so one request should do.
+  branchHeads(repo: String!, branches: [String!]!): [String!]!
+
+  # Open a pull request, as a draft if there are drafts. Returns "", or what
+  # the forge said if that proves it opened none. Any other failure raises:
+  # it may have followed a write.
+  open(repo: String!, headRepo: String!, branch: String!, content: Content!): String!
+  # Change only what content has.
+  edit(repo: String!, number: Int!, content: Content!): Void
+  close(repo: String!, number: Int!, reason: String!): Void
+
+  # What a forge may not have: null.
+  drafts: Drafts
+  stacks: Stacks
+  attachments: Attachments
+
+  # Give an agent tools to read with, which can't write.
+  agentTools(base: Dagger.LLM!): Dagger.LLM!
+  # Who those tools act as, asked through them.
+  agentLogin(source: Dagger.Workspace!): String!
+  # Why they can't work. Null if nothing is known to be wrong.
+  agentProblem: AgentProblem
+  # How an agent reads a pull request's description with them.
+  readBody: String!
+}
+
+interface Drafts {
+  ready(repo: String!, number: Int!): Void
+}
+
+# Pull requests a forge links to each other itself. Branches that target each
+# other are not that.
+interface Stacks {
+  # The open ones a pull request is in. Null if the repository can't have any.
+  stacksOf(repo: String!, number: Int!): [Stack!]
+  # Link pull requests, bottom first: on top of a stack, or as a new one if
+  # that is null. Returns "", or what the forge said if it refused; anything
+  # else raises. It must never change a pull request's target.
+  link(repo: String!, stack: Int, numbers: [Int!]!): String!
+}
+
+# Images a description refers to by path, uploaded as it is written.
+interface Attachments {
+  # Raises if the forge wouldn't take one.
+  checkImages(images: Dagger.Directory!, paths: [String!]!): Void
+}
+
+# A pull request as its forge has it now. head and baseOid can lag behind the
+# branches themselves.
+type Pull {
+  repo: String!
+  headRepo: String! = ""
+  number: Int!
+  url: String = null
+  branch: String!
+  head: String! = ""
+  base: String! = ""
+  baseOid: String! = ""
+  # Whether base is the repository's default branch.
+  onDefault: Boolean! = false
+  draft: Boolean! = false
+  author: String! = ""
+  title: String! = ""
+  body: String! = ""
+  # OPEN, CLOSED or MERGED.
+  state: String!
+}
+
+type Content {
+  base: String = null
+  title: String = null
+  body: String = null
+  # What body shows by path.
+  images: Dagger.Directory = null
+  paths: [String!]! = []
+}
+
+type Stack {
+  number: Int!
+  base: String! = ""
+  # Bottom first, merged ones included.
+  members: [StackMember!]! = []
+}
+
+type StackMember {
+  number: Int!
+  branch: String!
+  merged: Boolean! = false
+}
+
+# What a repository's forge is called, and which of the optional abilities it
+# has.
+type Abilities {
+  name: String!
+  drafts: Boolean!
+  stacks: Boolean!
+  attachments: Boolean!
+}
+
+type AgentProblem {
+  summary: String!
+  # The same, for the agent.
+  prompt: String!
 }
 
 type PullRef {

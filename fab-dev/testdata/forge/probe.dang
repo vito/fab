@@ -39,6 +39,30 @@ type Probe {
   }
 
   """
+  What a forge doesn't have is refused by name.
+  """
+  abilities: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let f = Forge
+    let deep = "forge.test/~team/deep/repo"
+    let theirs = f.abilities(deep)
+    assert { theirs.name == "Forge Test" and !theirs.drafts and !theirs.stacks and !theirs.attachments }
+    let ours = f.abilities("vito/fab")
+    assert { ours.name == "GitHub" and ours.drafts and ours.stacks and ours.attachments }
+    let marked = { f.ready(deep, 1); "" } rescue { err: Error! => err.message }
+    assert(message: marked) { marked.contains("Forge Test has no draft pull requests") }
+    let linked = f.link(deep, [1, 2]) rescue { err: Error! => err.message }
+    assert(message: linked) { linked.contains("Forge Test has no stacks") }
+    let sent = { f.checkImages(deep, directory, ["shot.png"]); "" } rescue { err: Error! => err.message }
+    assert(message: sent) { sent.contains("Forge Test takes no images") }
+    assert { f.stacksOf(deep, 1) == "" }
+    # Without its token, GitHub is not asked at all.
+    let anonymous = f.actor("vito/fab") rescue { err: Error! => err.message }
+    assert(message: anonymous) { anonymous.contains("GitHub credentials required") }
+    assert { f.agentProblem("vito/fab") != null and f.agentProblem(deep) == null }
+    null
+  }
+
+  """
   A Git server on another forge is never sent GitHub's token.
   """
   credentials: Void @check @cache(policy: FunctionCachePolicy.NEVER) {

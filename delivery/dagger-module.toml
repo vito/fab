@@ -7,3 +7,9 @@ engineVersion = "v1.0.0"
 [[dependencies]]
   name = "callback"
   source = "../callback"
+
+# Reads and writes pull requests, wherever they are. Whether one may be
+# written, and what became of it, is decided here.
+[[dependencies]]
+  name = "forge"
+  source = "../forge"

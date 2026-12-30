@@ -1,5 +1,8 @@
-type GitHub implements Host {
+# GitHub, through gh. The scripts are in gh.dang.
+type GitHub implements Host & Drafts & Stacks & Attachments {
   let token: Secret
+  # A container with gh in it, for the checks. Null installs one.
+  let gh: Container
 
   name: String! { "GitHub" }
 
@@ -33,4 +36,132 @@ type GitHub implements Host {
       GitAuth(username: "x-access-token", token: t, hint: " (is the factory's githubToken valid?)")
     }
   }
+
+  pushTo(repo: String!): Dagger.GitRepository! {
+    let auth = gitAuth
+    if (auth == null) { raise "GitHub credentials required" }
+    git(url(repo) + ".git", httpAuthUsername: auth.username, httpAuthToken: auth.token)
+  }
+
+  # A push moves the pull request with its branch.
+  pushed(repo: String!, number: Int!, sha: String!): Void { null }
+
+  # gh on one repository.
+  let cli(repo: String!, number: Int = null): Container! {
+    let t = token
+    if (t == null) { raise "GitHub credentials required" }
+    let c = (gh ?? ghTools).withSecretVariable("GH_TOKEN", t).withEnvVariable("REPO", repo)
+    if (number == null) { c } else { c.withEnvVariable("NUM", toString(number)) }
+  }
+
+  actor: String! {
+    let login = run(cli(""), "gh api user --jq .login")
+    if (login == "") { raise "cannot verify GitHub actor" }
+    login
+  }
+
+  pullAt(repo: String!, number: Int!): Pull! {
+    JSON.decode(run(cli(repo, number), readScript))
+  }
+
+  marked(repo: String!, headRepo: String!, branch: String!, marker: String!): Int {
+    let n = run(cli(repo).withEnvVariable("MARKER", marker).withEnvVariable("SPEC", spec(headRepo, branch)), markedScript)
+    if (n == "") { null } else { n.toInt }
+  }
+
+  branchHead(repo: String!, branch: String!): String! {
+    run(cli(repo).withEnvVariable("HR", repo).withEnvVariable("BR", branch), headScript)
+  }
+
+  branchHeads(repo: String!, branches: [String!]!): [String!]! {
+    let refs = branches.map { b => "refs/heads/" + b }
+    let tips: Map[String!]! = [:]
+    run(cli(repo).withEnvVariable("HR", repo).withEnvVariable("REFS", refs.uniq.join(" ")), tipsScript)
+      .split("\n").filter { l => l != "" }.each { l =>
+        let cells = l.split("\t")
+        tips = tips.with(cells[1]!, cells[0]!)
+      }
+    refs.map { r => tips[r] ?? "" }
+  }
+
+  open(repo: String!, headRepo: String!, branch: String!, content: Content!): String! {
+    let head = if (headRepo.toLower == repo.toLower) { branch } else { spec(headRepo, branch) }
+    let created = write(cli(repo).withEnvVariable("SPEC", head), "open", content) rescue { err: Error! => {
+      # Only an explicit validation rejection is proof of no application. A
+      # generic nonzero exit can follow a successful write.
+      if (err.message.containsMatch(`(?i)(Base ref must be a branch|Head ref must be a branch|No commits between .* and .*|A pull request already exists for)`)) { return err.message }
+      raise err.message
+    } }
+    ""
+  }
+
+  edit(repo: String!, number: Int!, content: Content!): Void {
+    write(cli(repo, number), "update", content)
+    null
+  }
+
+  close(repo: String!, number: Int!, reason: String!): Void {
+    write(cli(repo, number).withEnvVariable("REASON", reason), "close", Content)
+    null
+  }
+
+  drafts: Drafts { self }
+  ready(repo: String!, number: Int!): Void {
+    run(cli(repo, number), `gh pr ready "$NUM" --repo "$REPO"`)
+    null
+  }
+
+  stacks: Stacks { self }
+  stacksOf(repo: String!, number: Int!): [Stack!] {
+    let raw = run(cli(repo, number), stacksScript)
+    if (raw == "unsupported") { null } else { JSON.decode(raw) }
+  }
+  link(repo: String!, stack: Int, numbers: [Int!]!): String! {
+    let target = if (stack == null) { "stacks" } else { `stacks/${toString(stack)}/add` }
+    let c = cli(repo).withEnvVariable("TARGET", target).withNewFile("/stack.json", JSON.encode({{pull_requests: numbers}}))
+    let linked = run(c, linkScript) rescue { err: Error! => {
+      let said = err.message.trimPrefix("GitHub: ")
+      if (said.containsMatch(refusal) and !said.toLower.contains("rate limit")) { return said }
+      raise err.message
+    } }
+    ""
+  }
+
+  attachments: Attachments { self }
+  checkImages(images: Dagger.Directory!, paths: [String!]!): Void {
+    run(attached(cli(""), images, paths), validateImages)
+    null
+  }
+
+  # contributor's read-only role, with this token. Composed directly rather
+  # than found in the agents' tools workspace: that one is synthetic, with no
+  # origin remote, so no user-level settings ([workspaces."<remote>"] in the
+  # Dagger config) ever reach its modules' constructors, and its contributor
+  # would have no token.
+  let contributor: Dagger.Contributor! { Dagger.contributor(githubToken: token) }
+
+  agentTools(base: Dagger.LLM!): Dagger.LLM! { contributor.readonly(base) }
+
+  agentLogin(source: Dagger.Workspace!): String! {
+    "@" + contributor.gh(source: source, args: ["api", "user", "--jq", ".login"]).trimSpace
+  }
+
+  # contributor's own error names contributor's setting, which never reaches
+  # builders.
+  agentProblem: AgentProblem {
+    if (token != null) { return null }
+    let fix = "dagger settings --global factory githubToken"
+    let value = "'cmd://gh auth token --hostname github.com'"
+    AgentProblem(
+      summary: `the factory has no githubToken (${fix} ${value})`,
+      prompt: """
+        Your GitHub tools have no token: fab's factory has no githubToken
+        setting, so gh calls fail. If you need GitHub, say so in your reply: the
+        owner sets it with `${fix}
+        ${value}` in fab's checkout (not contributor's setting).
+      """,
+    )
+  }
+
+  readBody: String! { "gh pr view --json body" }
 }
