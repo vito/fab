@@ -122,6 +122,8 @@ const (
 	awaitedMerge = "awaited merge" // unreviewed, or whatever the review said
 )
 
+const stepStuck = "step stuck"
+
 var passedReview = regexp.MustCompile(`^Gate round \d+: PASS\.$`) // of the final change (reviewStatus)
 
 // then is what had happened, in a word or three. It stays true, and claims
@@ -144,7 +146,7 @@ func (item wakeItem) then() string {
 	case "on":
 		return "switched on"
 	case "error":
-		return "step stuck"
+		return stepStuck
 	case "note", "question":
 	default:
 		return "update"
@@ -652,16 +654,22 @@ func (t *threadRecord) affected(paths formerPaths) []string {
 
 // told is what the owner's updates say of one workstream.
 type told struct {
-	line *sidebarTold // the last thing they say, but for "no change"
-	at   string       // since when, by the last turn told so
-	same string
-	all  []updateItem
+	last, wait toldLast // of anything, and of a wait for the merge
+	same       string   // last's
+	all        []updateItem
+}
+
+// toldLast is the line that says something last, but for "no change", and
+// since when it was so by the last turn told.
+type toldLast struct {
+	line *sidebarTold
+	at   string
 }
 
 // tell puts each of fresh in the words of its time, and says what they told
 // of each workstream. Only the last wait for a merge can still stand, and
-// only if it is the one there is now. A turn that stopped halfway told
-// nothing.
+// only if it is the one there is now, whatever else was told since. A turn
+// that stopped halfway told nothing.
 func tell(fresh []turnUpdate, paths formerPaths, work map[string]workNow) ([]sidebarUpdate, map[string]*told) {
 	var out []sidebarUpdate
 	last := map[string]*told{}
@@ -671,9 +679,17 @@ func tell(fresh []turnUpdate, paths formerPaths, work map[string]workNow) ([]sid
 			ws := paths.current(item.WS)
 			line := &sidebarTold{ws, item.Then, item.At, ws != "" && work[ws].state == ""}
 			t := last[ws]
-			again := t != nil && item.Same != "" && item.Same == t.same
+			// A step is only told of when it gets stuck, so the same error is
+			// a new one.
+			again := t != nil && item.Same != "" && item.Same == t.same && item.Then != stepStuck
 			if again {
-				line.Outcome, t.at = "no change", item.At
+				line.Outcome = "no change"
+			}
+			at := slices.IndexFunc(x.Items, func(o *sidebarTold) bool { return o.WS == line.WS && o.Outcome == line.Outcome })
+			if at < 0 {
+				x.Items = append(x.Items, line)
+			} else {
+				line = x.Items[at]
 			}
 			if u.State == "idle" {
 				if t == nil {
@@ -681,21 +697,20 @@ func tell(fresh []turnUpdate, paths formerPaths, work map[string]workNow) ([]sid
 					last[ws] = t
 				}
 				t.all = append(t.all, item)
-				if !again {
-					t.line, t.at, t.same = line, item.At, item.Same
+				if again {
+					line = t.last.line
 				}
-			}
-			if i := slices.IndexFunc(x.Items, func(o *sidebarTold) bool { return o.WS == line.WS && o.Outcome == line.Outcome }); i < 0 {
-				x.Items = append(x.Items, line)
-			} else if u.State == "idle" && !again {
-				t.line = x.Items[i]
+				t.last, t.same = toldLast{line, item.At}, item.Same
+				if item.Then == reviewPassed || item.Then == awaitedMerge {
+					t.wait = t.last
+				}
 			}
 		}
 		out = append(out, x)
 	}
 	for ws, t := range last {
-		if now := work[ws]; now.state == "merge" && now.at == t.at && (t.line.Outcome == reviewPassed || t.line.Outcome == awaitedMerge) {
-			t.line.Outcome = "to merge"
+		if now := work[ws]; now.state == "merge" && t.wait.line != nil && now.at == t.wait.at {
+			t.wait.line.Outcome = "to merge"
 		}
 	}
 	return out, last
@@ -711,13 +726,13 @@ func (t *told) says(now workNow) bool {
 	case "": // deleted: what they say is all there is
 		return true
 	case "merged", "done":
-		return t.line.Outcome == "merged" || t.line.Outcome == "done"
+		return t.last.line.Outcome == "merged" || t.last.line.Outcome == "done"
 	case "stopped":
-		return t.line.Outcome == "abandoned"
+		return t.last.line.Outcome == "abandoned"
 	case "merge":
-		return t.line.Outcome == "to merge"
+		return t.wait.line != nil && t.wait.at == now.at
 	case "failed":
-		return t.at == now.at || t.line.Outcome == "failed"
+		return t.last.at == now.at || t.last.line.Outcome == "failed"
 	case "question":
 		return slices.ContainsFunc(t.all, func(item updateItem) bool {
 			return slices.ContainsFunc(now.questions, func(q workQuestion) bool {

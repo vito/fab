@@ -354,9 +354,9 @@ func TestSidebarFailedTurn(t *testing.T) {
 
 var merged = played{To: []string{"done"}, Reason: "merged", Set: map[string]any{"prs": []any{pull(1, "MERGED", false, "owned")}}}
 
-// A step that recovers, then the same pull request waiting twice, then
-// merged: each says what had happened then, and only the wait there is now
-// asks for a merge.
+// A step that recovers, then the same pull request waiting again and again,
+// then merged: each says what had happened then, and only the wait there is
+// now asks for a merge. A step that gets stuck meanwhile doesn't end it.
 func TestSidebarRepeatedWait(t *testing.T) {
 	f := newWatchFixture(t, func(p *playedTurn) string {
 		if p.n == 1 {
@@ -380,20 +380,72 @@ func TestSidebarRepeatedWait(t *testing.T) {
 	if s := f.lists(id, "waiting", "2 a/x step stuck", "3 a/x to merge"); len(s.Work) != 0 {
 		t.Fatalf("said twice: %+v", s.Work)
 	}
+	once := func(what string, want ...string) {
+		t.Helper()
+		if s := f.lists(id, what, want...); len(s.Work) != 0 || s.Need != nil {
+			t.Fatalf("%s: said twice: %+v %+v", what, s.Work, s.Need)
+		}
+	}
+	f.refuse("a/x", "a hiccup")
+	f.refuse("a/x", "a hiccup")
+	f.ended(id, 4)
+	once("stuck while waiting", "2 a/x step stuck", "3 a/x to merge", "4 a/x step stuck")
+	f.play("a/x", played{})
+	f.cleared("a/x")
+	once("still waiting", "2 a/x step stuck", "3 a/x to merge", "4 a/x step stuck")
+
 	// Out of the wait and back, with the same review and pull request.
 	f.do("a/x", played{To: []string{"build"}})
-	if s := f.lists(id, "building again", "2 a/x step stuck", "3 a/x review passed"); workStates(s)["a/x"] != "running" {
+	if s := f.lists(id, "building again", "2 a/x step stuck", "3 a/x review passed", "4 a/x step stuck"); workStates(s)["a/x"] != "running" {
 		t.Fatalf("%+v", s.Work)
 	}
 	f.do("a/x", mergeWait(1, "gate", "deliver"))
-	f.ended(id, 4)
-	if s := f.lists(id, "waiting again", "2 a/x step stuck", "3 a/x to merge", "4 a/x no change"); len(s.Work) != 0 {
-		t.Fatalf("said twice: %+v", s.Work)
-	}
-	f.do("a/x", merged)
 	f.ended(id, 5)
-	if s := f.lists(id, "merged", "2 a/x step stuck", "3 a/x review passed", "4 a/x no change", "5 a/x merged"); len(s.Work) != 0 || s.Need != nil {
-		t.Fatalf("%+v %+v", s.Work, s.Need)
+	once("a new wait", "2 a/x step stuck", "3 a/x review passed", "4 a/x step stuck", "5 a/x to merge")
+	f.do("a/x", played{To: []string{"build"}})
+	f.do("a/x", mergeWait(1, "gate", "deliver"))
+	f.ended(id, 6)
+	once("told again", "2 a/x step stuck", "3 a/x review passed", "4 a/x step stuck", "5 a/x to merge", "6 a/x no change")
+	f.refuse("a/x", "a timeout")
+	f.refuse("a/x", "a timeout")
+	f.ended(id, 7)
+	once("stuck after that", "2 a/x step stuck", "3 a/x review passed", "4 a/x step stuck", "5 a/x to merge", "6 a/x no change", "7 a/x step stuck")
+	f.play("a/x", played{})
+	f.cleared("a/x")
+	f.do("a/x", merged)
+	f.ended(id, 8)
+	once("merged", "2 a/x step stuck", "3 a/x review passed", "4 a/x step stuck", "5 a/x review passed", "6 a/x no change", "7 a/x step stuck", "8 a/x merged")
+}
+
+// The same failure, back after steps that worked, stopped the work again:
+// that is news, as of when it came back.
+func TestSidebarStuckAgain(t *testing.T) {
+	f := newWatchFixture(t, func(p *playedTurn) string {
+		if p.n == 1 {
+			p.watch("a/x", "see it through")
+		}
+		return "ok"
+	})
+	f.start("a/x")
+	id := f.say("", "see a/x through")
+	f.ended(id, 1)
+	f.refuse("a/x", "a hiccup")
+	f.refuse("a/x", "a hiccup")
+	f.ended(id, 2)
+	f.play("a/x", played{})
+	f.cleared("a/x")
+	f.do("a/x", played{To: []string{"gate"}})
+	f.do("a/x", played{To: []string{"build"}})
+	worked := now()
+	f.refuse("a/x", "a hiccup")
+	f.refuse("a/x", "a hiccup")
+	f.ended(id, 3)
+	s := f.lists(id, "stuck again", "2 a/x step stuck", "3 a/x step stuck")
+	if len(s.Work) != 0 {
+		t.Errorf("said twice: %+v", s.Work)
+	}
+	if first, again := s.Updates[0].Items[0].At, s.Updates[1].Items[0].At; first == "" || first >= worked || again <= worked || again > s.Updates[1].At {
+		t.Errorf("stuck at %s and %s, with work until %s", first, again, worked)
 	}
 }
 
@@ -421,17 +473,23 @@ func TestSidebarStaleAdvice(t *testing.T) {
 	f.do("a/y", played{To: []string{"gate", "done"}})
 	f.ended(id, 3)
 	f.lists(id, "waiting", "2 a/x to merge", "3 a/y done")
+	f.refuse("a/x", "a hiccup")
+	f.refuse("a/x", "a hiccup")
+	f.ended(id, 4)
+	f.play("a/x", played{})
+	f.cleared("a/x")
+	f.lists(id, "stuck for a while", "2 a/x to merge", "3 a/y done", "4 a/x step stuck")
 	q := f.question("a/x", QuestionSpec{ID: "Q-1", Kind: "changed", Text: "Someone pushed. Review it?", Options: []string{"Review"}})
 	// At once, before the chief has heard of it.
-	f.lists(id, "pushed", "2 a/x review passed", "3 a/y done")
-	f.ended(id, 4)
-	if s := f.lists(id, "pushed", "2 a/x review passed", "3 a/y done", "4 a/x PR changed"); s.Need == nil || len(s.Work) != 0 {
+	f.lists(id, "pushed", "2 a/x review passed", "3 a/y done", "4 a/x step stuck")
+	f.ended(id, 5)
+	if s := f.lists(id, "pushed", "2 a/x review passed", "3 a/y done", "4 a/x step stuck", "5 a/x PR changed"); s.Need == nil || len(s.Work) != 0 {
 		t.Fatalf("%+v %+v", s.Need, s.Work)
 	}
 	f.answer(q, "Review")
 	f.question("a/x", QuestionSpec{ID: "Q-2", Kind: "pr-closed", Text: "It was closed. Reopen it?", Options: []string{"Reopen"}})
-	f.ended(id, 5)
-	f.lists(id, "closed", "2 a/x review passed", "3 a/y done", "4 a/x PR changed", "5 a/x PR closed")
+	f.ended(id, 6)
+	f.lists(id, "closed", "2 a/x review passed", "3 a/y done", "4 a/x step stuck", "5 a/x PR changed", "6 a/x PR closed")
 
 	// The turn told of a new wait fails: the old line doesn't take it on.
 	fail = true
@@ -439,9 +497,9 @@ func TestSidebarStaleAdvice(t *testing.T) {
 	wait := mergeWait(2, "gate", "deliver")
 	wait.Set["prs"] = []any{pull(2, "OPEN", false, "owned")}
 	f.do("a/x", wait)
-	f.ended(id, 6)
+	f.ended(id, 7)
 	s := f.row(id).Sidebar
-	if got := lines(s); got[0] != "2 a/x review passed" || !strings.HasSuffix(got[4], "(failed)") || strings.Contains(got[4], "to merge") {
+	if got := lines(s); got[0] != "2 a/x review passed" || !strings.HasSuffix(got[5], "(failed)") || strings.Contains(got[5], "to merge") {
 		t.Errorf("%q", got)
 	}
 	if workStates(s)["a/x"] != "merge" {
