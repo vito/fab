@@ -55,7 +55,9 @@ func TestBuilderChanges(t *testing.T) {
 	e.mu.Lock()
 	e.noChanges = true // a session held from before the factory had it
 	e.mu.Unlock()
-	read(older, 502)
+	if h, d := read(older, 200); h != "B "+older || d != nil {
+		t.Errorf("%s: %+v", h, d)
+	}
 	if got := phaseOf(t, r, older); got != "build" {
 		t.Error(got)
 	}
