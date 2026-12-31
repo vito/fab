@@ -45,12 +45,11 @@ a model provider as for `dagger agent`.
 
 Set up the ones you use.
 
-**GitHub:** before you start Fab, give the factory
-[access](docs/configuration.md#connect-github) for checkouts, branch pushes
-and pull request updates.
+**GitHub:** Fab works as whoever `gh` is signed in as on this machine, with
+[access](docs/configuration.md#connect-github) to the repositories you give
+it. Before you start Fab, let Git use that login too:
 
 ```sh
-dagger settings --global factory githubToken 'cmd://gh auth token --hostname github.com'
 gh auth setup-git --hostname github.com
 ```
 
@@ -75,9 +74,9 @@ The probes don't call a model. If you connected GitHub, check that
 dagger api with-session fab serve --workspace .
 ```
 
-Open <http://127.0.0.1:7070>. If you use Tangled, connect it in **Settings**.
-Then start a workstream with a title, a trusted repo, its base branch and a
-brief. The repo is `owner/repo` on GitHub, or
+Open <http://127.0.0.1:7070>. **Settings** shows who Fab is on GitHub; if you
+use Tangled, connect it there. Then start a workstream with a title, a trusted
+repo, its base branch and a brief. The repo is `owner/repo` on GitHub, or
 `https://tangled.org/<handle>/<name>`. Watch **Needs you** for decisions.
 The API has **no authentication**. Keep it private; repository modules run
 code and builders can push branches.
