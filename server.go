@@ -284,6 +284,8 @@ func sameOrigin(h http.Handler) http.Handler {
 type server struct {
 	st *Store
 	r  *Runner
+
+	diffstats diffstatReads
 }
 
 // During step grace, serve reads and callbacks but don't take new work.

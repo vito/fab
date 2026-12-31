@@ -67,7 +67,7 @@ curl -fsS "$api/brief?scope=fab&fold=decisions"
   a 404 without a draft.
 - `GET /workstreams/{ws}/diffstat` reads how many files and lines the builder
   at work has changed so far, pushed or not. `diffstat` is null when none is.
-  It is for display only.
+  It is for display only, and can be about 20 seconds old.
 - `POST /workstreams/{ws}/model` with `{"expected":…,"choice":…}`: the current
   and desired `models`, each with all of `build`, `gate` and `report` (omitted
   fields within one mean the engine's default). Save changes the retained builder
