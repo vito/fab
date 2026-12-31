@@ -92,6 +92,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /v1/workstreams/{ws}/provenance", s.needRunner(s.provenance))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/neighbors", s.needRunner(s.neighbors))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/diff", s.needRunner(s.getDraftDiff))
+	mux.HandleFunc("GET /v1/workstreams/{ws}/diffstat", s.needRunner(s.getDiffstat))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/attachments", s.callback(s.putAttachment))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/attachments", s.needRunner(s.getAttachment))
 	mux.HandleFunc("GET /v1/questions", s.needRunner(s.listQuestions))

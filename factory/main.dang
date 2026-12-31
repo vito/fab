@@ -472,6 +472,24 @@ type Factory {
     }})
   }
 
+  """
+  How much a builder at work has changed so far, committed or not, since its
+  work left the branch it is for. For display only: {"files", "added",
+  "removed"} as JSON.
+  """
+  builderChanges(state: String!, builder: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let s = decodeState(state)
+    let at = Dagger.agent(handle: builder).snapshot.workspace
+    let bottom = orderedActivePulls(s)[0]
+    let base = if (bottom == null) { s.workstream.base } else { bottom.base }
+    # By its commit: the engine can remember an old one for a branch's name.
+    let tip = baseHeadFor(s, base)
+    if (tip == "") { raise `cannot find ${base} in ${repoSlug(s.workstream.repo)}` }
+    let from = at.git.head.commonAncestor(workstreamRepo(s).ref(tip))
+    let changed = at.changes(from: from.asWorkspace).diffStats.{{path, addedLines, removedLines}}.filter { f => !f.path.hasSuffix("/") }
+    JSON.encode({{files: changed.length, added: changed.map { f => f.addedLines }.sum, removed: changed.map { f => f.removedLines }.sum}})
+  }
+
   # Who builders' GitHub tools act as, asked through them as a builder's gh
   # call would be: "@<login>", or why they can't.
   let builderGithubLogin(s: State!, baseAt: String!): String! {

@@ -46,6 +46,8 @@ type fakeGQL struct {
 	failStep string
 	// noMessages answers as an engine without Agent.messages does.
 	noMessages bool
+	// noChanges answers as a factory without builderChanges does.
+	noChanges bool
 	// passive has Agent.send take passive:, as newer engines do.
 	passive     bool
 	builderHead string
@@ -333,6 +335,13 @@ func (e *fakeGQL) answer(ctx context.Context, session, q string, vars map[string
 		return map[string]any{"factory": map[string]any{"machine": string(raw)}}, nil
 	case strings.Contains(q, "preflight("):
 		return map[string]any{"factory": map[string]any{"preflight": `{"repo":"o/r"}`}}, nil
+	case strings.Contains(q, "builderChanges("):
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.noChanges {
+			return nil, fmt.Errorf(`Cannot query field "builderChanges" on type "Factory".`)
+		}
+		return map[string]any{"factory": map[string]any{"builderChanges": `{"files":6,"added":412,"removed":3}`}}, nil
 	case strings.Contains(q, "step("):
 		e.mu.Lock()
 		fail, hold := e.failStep, e.holdSteer
