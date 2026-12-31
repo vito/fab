@@ -89,6 +89,7 @@ type alias Model =
     , results : Results.Model
     , findings : Findings.Model
     , draft : Draft.Model
+    , diffstat : Maybe Api.Diffstat
     , delete : Delete.Model
     , open : Set String
     , transcripts : Dict String (Result String AgentDetail)
@@ -128,6 +129,7 @@ type Read
     | GotQueues (Result Api.Error (List Api.Queue))
     | GotBlockers (Result Api.Error Api.NoteHistory)
     | GotTranscript String (Result Api.Error AgentDetail)
+    | GotDiffstat (Result Api.Error (Maybe Api.Diffstat))
 
 
 type Msg
@@ -203,6 +205,7 @@ init _ wsId agent editing =
             , results = Results.init
             , findings = Findings.inline wsId
             , draft = Draft.init
+            , diffstat = Nothing
             , delete = Delete.init
             , open = Maybe.map Set.singleton agent |> Maybe.withDefault Set.empty
             , transcripts = Dict.empty
@@ -326,6 +329,9 @@ readKey response =
         GotTranscript h _ ->
             transcriptKey h
 
+        GotDiffstat _ ->
+            "diffstat"
+
 
 hasTarget : Model -> Bool
 hasTarget model =
@@ -395,6 +401,7 @@ applyRead request response model =
                 , Cmd.batch
                     [ if refresh && not (List.isEmpty paths) then Api.getNote model.id GotBlockers else Cmd.none
                     , if (stateOf d.state).round.gate > 0 then Api.getFindings model.findings.applied GotFindings else Cmd.none
+                    , if d.ws.phase == "build" then Api.getDiffstat model.id GotDiffstat else Cmd.none
                     ]
                     |> Cmd.map (Loaded request)
                 )
@@ -482,6 +489,13 @@ applyRead request response model =
 
         GotTranscript h r ->
             ( { model | transcripts = Dict.insert h (Result.mapError .message r) model.transcripts }, Cmd.none )
+
+        GotDiffstat (Ok stat) ->
+            ( { model | diffstat = stat }, Cmd.none )
+
+        -- It is only for show: keep the last one.
+        GotDiffstat (Err _) ->
+            ( model, Cmd.none )
 
 
 update : Shared -> Msg -> Model -> ( Model, Cmd Msg )
@@ -1808,6 +1822,15 @@ agentRow shared model d ag =
                 ]
             , Ui.agentState ag.state
             , Ui.when ag.waiting (span [ class "faint small", title "fab waits for it to settle" ] [ text "fab waits on it" ])
+            , case model.diffstat of
+                Just stat ->
+                    Ui.when (d.ws.phase == "build" && stat.builder == ag.handle && stat.files > 0)
+                        (span [ class "small diffstat", title "Changed so far, pushed or not. It can lag behind." ]
+                            [ text (Ui.plural stat.files "file" ++ ", "), Ui.lines stat.added stat.removed ]
+                        )
+
+                Nothing ->
+                    Ui.none
             , span [ class "grow" ] []
             , Ui.timeAgo shared.clock ag.updatedAt
             , Ui.agentLink d.cloud ag

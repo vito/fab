@@ -101,6 +101,8 @@ module Api exposing
     , InHouse
     , Pull
     , getDraftDiff
+    , Diffstat
+    , getDiffstat
     , held
     , pull
     , Question
@@ -642,6 +644,23 @@ draftDiff =
 getDraftDiff : String -> (Result Error DraftDiff -> msg) -> Cmd msg
 getDraftDiff ws =
     get ("/v1/workstreams/" ++ escape ws ++ "/diff") draftDiff
+
+
+{-| Diffstat is how much the builder at work has changed so far.
+-}
+type alias Diffstat =
+    { builder : String, files : Int, added : Int, removed : Int }
+
+
+{-| Nothing if no builder is at work.
+-}
+getDiffstat : String -> (Result Error (Maybe Diffstat) -> msg) -> Cmd msg
+getDiffstat ws =
+    get ("/v1/workstreams/" ++ escape ws ++ "/diffstat")
+        (D.map2 (\builder -> Maybe.map (\make -> make builder))
+            (str "builder")
+            (D.field "diffstat" (D.nullable (D.map3 (\files added removed builder -> Diffstat builder files added removed) (int "files") (int "added") (int "removed"))))
+        )
 
 
 type alias Rounds =

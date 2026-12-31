@@ -45,7 +45,7 @@ func probeSpawn(ctx context.Context) error {
 	// 1. An empty recording: the builder loads its tools, then fails.
 	empty := "recording/" + base64.StdEncoding.EncodeToString([]byte("[]"))
 	var seed []json.RawMessage
-	var tool, writeNote string
+	var tool, writeNote, write, commit string
 	err = withRecordedSession(ctx, dir, empty, func(c *fab.Client) error {
 		h, err := spawnBuilder(ctx, c, state, port)
 		if err != nil {
@@ -74,6 +74,7 @@ func probeSpawn(ctx context.Context) error {
 		}
 		writeNote = toolNamed(tools, "writeNote")
 		tool = toolNamed(tools, "openPullRequest")
+		write, commit = toolNamed(tools, "write"), toolNamed(tools, "commit")
 		fmt.Printf("✔ builder %s spawned by factory { step(created) }, with %d tools (%s, ...); it stopped at the empty recording\n", h, len(tools), tool)
 		seed, err = transcript(ctx, c, h)
 		if err != nil {
@@ -117,6 +118,9 @@ func probeSpawn(ctx context.Context) error {
 	call("outside", writeNote, `{"id":"/other/choice","kind":"DECISION","text":"Not here"}`)
 	call("probe-note", writeNote, `{"id":"check","kind":"DECISION","text":"Test the builder"}`)
 	call("probe-1", tool, string(args))
+	call("written", write, `{"filePath":"probe/one.txt","contents":"one\ntwo\n"}`)
+	call("committed", commit, `{"message":"probe: a file\n\nNothing else."}`)
+	call("pending", write, `{"filePath":"probe/two.txt","contents":"three\n"}`)
 	message("ASSISTANT", map[string]any{"kind": "TEXT", "text": "Refused the base branch."})
 	recording, _ := json.Marshal(seed)
 	// The model chosen for the workstream replays it: the session's
@@ -182,6 +186,16 @@ func probeSpawn(ctx context.Context) error {
 		if !strings.Contains(refused["probe-1"], "cannot deliver on base branch") {
 			return fmt.Errorf("builder %s: missing scoped PR refusal: %v", h, refused)
 		}
+		// One file committed, one pending, as the owner sees them while it works.
+		f := &fab.EngineFactory{Sessions: heldOne{name: spawnWS, c: c}}
+		changed, err := f.BuilderChanges(ctx, spawnWS, fab.State(state), h)
+		if err != nil {
+			return fmt.Errorf("builder %s's changes: %w", h, err)
+		}
+		if got, _ := json.Marshal(changed); string(got) != `{"files":2,"added":3,"removed":0}` {
+			return fmt.Errorf("builder %s changed %s, want two files with three lines (%v)", h, got, refused)
+		}
+		fmt.Printf("✔ builder %s's changes so far: two files, three lines\n", h)
 		return nil
 	})
 }

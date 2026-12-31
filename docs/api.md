@@ -65,6 +65,9 @@ curl -fsS "$api/brief?scope=fab&fold=decisions"
   shows, which can be behind `head`. `draftDiff` lists the files changed;
   `GET /workstreams/{ws}/diff` adds the `patch`, empty above 512 KiB, and is
   a 404 without a draft.
+- `GET /workstreams/{ws}/diffstat` reads how many files and lines the builder
+  at work has changed so far, pushed or not. `diffstat` is null when none is.
+  It is for display only, and can be about 20 seconds old.
 - `POST /workstreams/{ws}/model` with `{"expected":…,"choice":…}`: the current
   and desired `models`, each with all of `build`, `gate` and `report` (omitted
   fields within one mean the engine's default). Save changes the retained builder

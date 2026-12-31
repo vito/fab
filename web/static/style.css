@@ -973,8 +973,9 @@ pre.code {
 .draft-card > .kv + .compact { margin-top: 12px; }
 .draft-card > .compact > summary { font-weight: 550; }
 .draft-card > .draft-description[open] > div { padding: 4px 4px 8px 20px; }
-.draft-card :is(.added, .removed) { color: color-mix(in srgb, var(--red) 75%, var(--fg)); }
-.draft-card .added { color: color-mix(in srgb, var(--green) 75%, var(--fg)); }
+:is(.draft-card, .diff-lines) :is(.added, .removed) { color: color-mix(in srgb, var(--red) 75%, var(--fg)); }
+:is(.draft-card, .diff-lines) .added { color: color-mix(in srgb, var(--green) 75%, var(--fg)); }
+.diffstat { white-space: nowrap; }
 .draft-diff > :not(summary) { margin-left: 20px; }
 .draft-file > summary, .draft-file-plain { display: flex; align-items: baseline; gap: 4px 10px; }
 .draft-file-plain { padding: 7px 4px 7px 20px; }
