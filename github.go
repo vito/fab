@@ -59,6 +59,8 @@ func (githubRefs) PushRemotes(repo string) []string {
 	}
 }
 
+func (githubRefs) Deletes(string) error { return nil }
+
 // GitHub is github.com through the host's `gh` (logged in, as the README
 // asks).
 type GitHub struct {

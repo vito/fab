@@ -39,6 +39,8 @@ func (testForgeRefs) PullURL(repo string, number int) string {
 
 func (testForgeRefs) PushRemotes(repo string) []string { return []string{"ssh://git@" + repo} }
 
+func (testForgeRefs) Deletes(string) error { return nil }
+
 const testRepo = "forge.test/~team/deep/repo"
 
 // withForge has fab know f too, for t.
@@ -59,6 +61,8 @@ func TestForgeNames(t *testing.T) {
 		"https://" + testRepo:                   testRepo,
 		"https://" + testRepo + ".git":          testRepo,
 		"https://tangled.org/tangled.org/core":  "tangled.org/tangled.org/core",
+		"tangled.org/alice.test/lib.git":        "tangled.org/alice.test/lib",
+		"https://codeberg.org/tangled/core":     "codeberg.org/tangled/core",
 		"https://github.com.evil.test/vito/fab": "github.com.evil.test/vito/fab",
 	} {
 		if got := repoName(in); got != want {
@@ -73,7 +77,9 @@ func TestForgeNames(t *testing.T) {
 		"pr:vito/fab#7":                       "https://github.com/vito/fab/pull/7",
 		testRepo + "#7":                       "https://forge.test/~team/deep/repo/changes/7",
 		"https://github.com/vito/fab/pull/7/": "https://github.com/vito/fab/pull/7",
-		"https://forge.test/~team/deep/repo/changes/7": "https://forge.test/~team/deep/repo/changes/7",
+		"https://forge.test/~team/deep/repo/changes/7":  "https://forge.test/~team/deep/repo/changes/7",
+		"https://tangled.org/tangled.org/core/pulls/7/": "https://tangled.org/tangled.org/core/pulls/7",
+		"pr:tangled.org/tangled.org/core#7":             "https://tangled.org/tangled.org/core/pulls/7",
 	} {
 		repo, n, ok := parsePRSelectorNumber(in)
 		if !ok {
@@ -86,7 +92,8 @@ func TestForgeNames(t *testing.T) {
 		t.Errorf("#7 = %q, %d, %v", repo, n, ok)
 	}
 	for _, in := range []string{"", "vito/fab", "vito/fab#0", "a/b/c#1", "tangled.org/core#1",
-		"https://tangled.org/tangled.org/core/pulls/1", "https://github.com.evil.test/vito/fab/pull/1"} {
+		"https://tangled.org/tangled.org/core/issues/1", "https://tangled.org/did:plc:abc/pulls/1", "https://codeberg.org/tangled/core/pulls/1",
+		"https://github.com.evil.test/vito/fab/pull/1"} {
 		if repo, n, ok := parsePRSelectorNumber(in); ok {
 			t.Errorf("%q = %s#%d", in, repo, n)
 		}
@@ -97,8 +104,8 @@ func TestForgeNames(t *testing.T) {
 // pull request is.
 func TestForgeLinks(t *testing.T) {
 	withForge(t, testForgeRefs{})
-	urls := evidenceURLs([]string{"vito/fab#7", testRepo + "#8", "https://github.com/vito/fab/pull/9", "tangled.org/core#1", "#10", "note:3@1", "go test #11"})
-	if want := map[string]string{"vito/fab#7": "https://github.com/vito/fab/pull/7", testRepo + "#8": "https://" + testRepo + "/changes/8"}; !maps.Equal(urls, want) {
+	urls := evidenceURLs([]string{"vito/fab#7", testRepo + "#8", "https://github.com/vito/fab/pull/9", "tangled.org/core#1", "tangled.org/a.test/b#2", "#10", "note:3@1", "go test #11"})
+	if want := map[string]string{"vito/fab#7": "https://github.com/vito/fab/pull/7", "tangled.org/a.test/b#2": "https://tangled.org/a.test/b/pulls/2", testRepo + "#8": "https://" + testRepo + "/changes/8"}; !maps.Equal(urls, want) {
 		t.Errorf("evidence links to %v, want %v", urls, want)
 	}
 	for url, want := range map[string]string{
@@ -133,12 +140,13 @@ func TestUnknownHostRefusedAtIntake(t *testing.T) {
 	srv, r := apiServer(t)
 	r.Forges = []Forge{&fakeResolverGitHub{}}
 	for _, body := range []map[string]any{
-		{"repo": "https://tangled.org/tangled.org/core"},
+		{"repo": "https://codeberg.org/tangled/core"},
+		{"repo": "https://tangled.org/did:plc:abc"},
 		{"repo": "tangled.org/core"},
 		{"repo": "git@tangled.org:core"},
 		{"repo": "https://github.com/vito/fab/tree/main"},
 		{"repo": "tangled.org/core", "prs": []string{"#1"}},
-		{"prs": []string{"https://tangled.org/tangled.org/core/pulls/1"}},
+		{"prs": []string{"https://codeberg.org/tangled/core/pulls/1"}},
 		{"prs": []string{"tangled.org/core#1"}},
 	} {
 		body["path"], body["title"] = "atlas/elsewhere", "Elsewhere"
@@ -158,6 +166,7 @@ func TestUnknownHostRefusedAtIntake(t *testing.T) {
 	}
 }
 
+// A push to Tangled names no repository, so no rule can approve one.
 func TestDefaultRuleNamesGitHubRemotes(t *testing.T) {
 	const subjects = `subject = [
   "https://github.com/{repo} @ refs/heads/fab/{ws}/*",

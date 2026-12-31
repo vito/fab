@@ -266,8 +266,9 @@ func serve(ctx context.Context, args []string) error {
 		r.Chief = fab.EngineChief{Factory: ef, Store: st}
 		r.Factory = ef
 		r.Agents = &fab.EngineAgents{Sessions: sessions, Store: st}
+		r.Forges = []fab.Forge{fab.Tangled{}}
 		if gh := strings.Fields(*ghCmd); len(gh) > 0 {
-			r.Forges = []fab.Forge{fab.GitHub{Command: gh}}
+			r.Forges = append(r.Forges, fab.GitHub{Command: gh})
 		}
 		// Links to Dagger Cloud: fab.toml's [cloud], else as the CLI's.
 		r.Cloud = &fab.CloudConfig{Path: *config}

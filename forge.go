@@ -29,6 +29,9 @@ type ForgeRefs interface {
 	// PushRemotes are the Git URLs a push to repo may name. repo can be a
 	// placeholder, for the patterns in fab.toml.
 	PushRemotes(repo string) []string
+	// Deletes is why fab serve can't close a pull request to repo or delete
+	// a branch of it, telling the owner how to; nil if it can.
+	Deletes(repo string) error
 }
 
 // Forge is a forge as fab serve reaches it: from the host, as the owner is
@@ -86,7 +89,7 @@ type PullDetails struct {
 
 // forges are the ones fab knows. A repository that names no host is on
 // GitHub: every one stored as owner/name is.
-var forges = []ForgeRefs{githubRefs{}}
+var forges = []ForgeRefs{githubRefs{}, tangledRefs{}}
 
 func forgeOf(repo string) ForgeRefs {
 	for _, f := range forges {

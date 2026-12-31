@@ -867,6 +867,9 @@ func (r *Runner) onForge(ctx context.Context, wss []Workstream) DeleteGitHub {
 					break
 				}
 			}
+			if err := forge.Deletes(k.headRepo); b.Deletable && err != nil {
+				b.Deletable, b.Why = false, err.Error()
+			}
 			if b.Deletable && len(b.Drafts) > 0 {
 				b.Why = fmt.Sprintf("only once its open drafts (%s) are closed", joinNumbers(b.Drafts))
 			}
