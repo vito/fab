@@ -1,8 +1,10 @@
 module Page.Settings exposing (Model, Msg, init, update, view)
 
-{-| fab's own settings: the models new workstreams start with.
+{-| fab's own settings: the accounts it works as, and the models new
+workstreams start with.
 -}
 
+import Accounts
 import Api exposing (CatalogModel, Models)
 import Html exposing (Html, div, form, h1, text)
 import Html.Attributes exposing (attribute, class, disabled, type_)
@@ -14,7 +16,8 @@ import Ui
 
 
 type alias Model =
-    { saved : Maybe Models
+    { accounts : Accounts.Model
+    , saved : Maybe Models
     , choice : Models
     , catalog : List CatalogModel
     , search : Models.Search
@@ -30,7 +33,8 @@ type Status
 
 
 type Msg
-    = GotDefaults (Result Api.Error Models)
+    = GotDefaults (Result Api.Error Api.Defaults)
+    | OnAccounts Accounts.Msg
     | GotModels (Result Api.Error (List CatalogModel))
     | Search Models.Search
     | Choose Models.Search String Api.ModelChoice
@@ -40,16 +44,19 @@ type Msg
 
 init : ( Model, Cmd Msg )
 init =
-    ( { saved = Nothing, choice = Api.engineModels, catalog = [], search = Models.closed, status = Editing }
-    , Cmd.batch [ Api.getDefaults (Result.map .models >> GotDefaults), Api.getModels GotModels ]
+    ( { accounts = Accounts.init, saved = Nothing, choice = Api.engineModels, catalog = [], search = Models.closed, status = Editing }
+    , Cmd.batch [ Api.getDefaults GotDefaults, Api.getModels GotModels ]
     )
 
 
 update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
     case msg of
-        GotDefaults (Ok models) ->
-            ( { model | saved = Just models, choice = models }, Cmd.none )
+        GotDefaults (Ok { models, tangled }) ->
+            ( { model | saved = Just models, choice = models, accounts = Accounts.loaded tangled model.accounts }, Cmd.none )
+
+        OnAccounts m ->
+            Accounts.update m model.accounts |> Tuple.mapBoth (\a -> { model | accounts = a }) (Cmd.map OnAccounts)
 
         GotDefaults (Err e) ->
             ( { model | status = Failed e.message }, Cmd.none )
@@ -101,6 +108,7 @@ view model =
     { title = "Settings · fab"
     , body =
         [ div [ class "page-head" ] [ h1 [ class "page-title" ] [ text "Settings" ] ]
+        , Html.map OnAccounts (Accounts.view model.accounts)
         , Ui.section { icon = Icon.bot, title = "Default models", count = Nothing, aside = [] }
             [ form [ class "default-models", onSubmit Save ]
                 [ div [ class "hint" ] [ text "New workstreams start with these unless you choose others. Existing workstreams keep their own." ]

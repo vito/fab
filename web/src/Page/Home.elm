@@ -206,7 +206,7 @@ init : Shared -> Maybe Prefill -> String -> ( Model, Cmd Msg )
 init _ prefill fragment =
     let
         model =
-            { workstreams = [], needs = [], ready = [], detail = Nothing, detailRequest = 0, models = [], defaults = { models = Api.engineModels, cloudEngine = Err "" }, errors = Dict.empty, composer = emptyComposer, notifying = Nothing, cards = Needs.init, delete = Delete.init
+            { workstreams = [], needs = [], ready = [], detail = Nothing, detailRequest = 0, models = [], defaults = { models = Api.engineModels, cloudEngine = Err "", tangled = "" }, errors = Dict.empty, composer = emptyComposer, notifying = Nothing, cards = Needs.init, delete = Delete.init
             , generation = 0, applied = Dict.empty, barrier = 0, jumpTarget = fragment, queue = Nothing, selection = Nothing
             , narrow = False, reading = False, search = Nothing
             }
@@ -1503,7 +1503,7 @@ viewComposer models defaults c =
             , control (if builds then "Existing PRs (optional)" else "Existing PRs") "prs" c.prs SetPrs
                 [ placeholder "PR URLs or owner/repo#12, separated by spaces", Html.Attributes.required (not builds) ]
             , div [ class "composer-fields" ]
-                [ control "Repo" "repo" c.repo SetRepo [ id "composer-repo", placeholder (if existing c == [] then "owner/repo" else "From the PRs"), attribute "list" "composer-repos" ]
+                [ control "Repo" "repo" c.repo SetRepo [ id "composer-repo", placeholder (if existing c == [] then "owner/repo or URL" else "From the PRs"), attribute "list" "composer-repos" ]
                 , control "Base" "base" c.base SetBase [ placeholder "main" ]
                 ]
             , Html.datalist [ id "composer-repos" ] (List.map (\r -> Html.option [ value r ] []) c.repos)

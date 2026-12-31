@@ -15,6 +15,8 @@ module Api exposing
     , engineModels
     , Defaults
     , getDefaults
+    , connectTangled
+    , removeTangled
     , saveDefaultModels
     , Choice
     , ChoiceOption
@@ -818,19 +820,44 @@ encodeModels m =
 
 
 {-| Defaults are what a new workstream starts with. cloudEngine is the version
-Dagger Cloud engines are pinned to, or why none can be asked for.
+Dagger Cloud engines are pinned to, or why none can be asked for. tangled is
+the handle of the account connected there, "" if none is.
 -}
 type alias Defaults =
-    { models : Models, cloudEngine : Result String String }
+    { models : Models, cloudEngine : Result String String, tangled : String }
 
 
 getDefaults : (Result Error Defaults -> msg) -> Cmd msg
 getDefaults =
     get "/v1/settings"
-        (D.map2 Defaults
+        (D.map3 Defaults
             (D.field "models" models)
             (opt "cloudEngine" (D.oneOf [ D.map Ok (D.field "version" D.string), D.map Err (D.field "error" D.string) ]) (Err ""))
+            tangledHandle
         )
+
+
+tangledHandle : Decoder String
+tangledHandle =
+    D.at [ "tangled", "handle" ] D.string
+
+
+connectTangled : { handle : String, password : String } -> (Result Error String -> msg) -> Cmd msg
+connectTangled account toMsg =
+    post "/v1/settings/tangled" (E.object [ ( "handle", E.string account.handle ), ( "password", E.string account.password ) ]) tangledHandle toMsg
+
+
+removeTangled : (Result Error String -> msg) -> Cmd msg
+removeTangled toMsg =
+    Http.request
+        { method = "DELETE"
+        , headers = []
+        , url = "/v1/settings/tangled"
+        , body = Http.jsonBody (E.object [])
+        , expect = expect toMsg tangledHandle
+        , timeout = Nothing
+        , tracker = Nothing
+        }
 
 
 saveDefaultModels : Models -> (Result Error Models -> msg) -> Cmd msg
