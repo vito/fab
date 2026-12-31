@@ -235,7 +235,48 @@ type Machine struct {
 
 // stateVersion is the state this runner stores. 1 added stages, 2 a model per
 // stage, 3 drafts fab keeps for a forge without any.
+//
+// A session held from before the newest may still step a state that has
+// nothing its factory would drop: see stateNeeds.
 const stateVersion = 3
+
+// stateNeeds is the lowest version of a factory that keeps all of s. Whoever
+// adds a version decides here which states need it. Anything not listed, or
+// that can't be read, needs the newest.
+//
+// 3 added a pull request's inHouse, draftKey and shown, a reviewed layer's
+// draftKey, and the state's repoId. None is set on GitHub, where 2 will do.
+func stateNeeds(s State) int {
+	var f struct {
+		Workstream struct{ Repo string }
+	}
+	var all any
+	if json.Unmarshal(s, &f) != nil || json.Unmarshal(s, &all) != nil {
+		return stateVersion
+	}
+	onGitHub := f.Workstream.Repo != "" && forgeOf(f.Workstream.Repo) == githubRefs{}
+	if !onGitHub || sets(all, "inHouse", "draftKey", "shown", "repoId") {
+		return stateVersion
+	}
+	return 2
+}
+
+// sets reports whether any object within v, however deep (a review keeps its
+// own copy of the layers), has one of keys with a value.
+func sets(v any, keys ...string) bool {
+	switch v := v.(type) {
+	case []any:
+		return slices.ContainsFunc(v, func(v any) bool { return sets(v, keys...) })
+	case map[string]any:
+		for k, v := range v {
+			empty := v == nil || v == false || v == ""
+			if slices.Contains(keys, k) && !empty || sets(v, keys...) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // Allows reports whether from → to is in the table.
 func (m Machine) Allows(from, to string) bool {
