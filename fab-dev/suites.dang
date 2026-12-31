@@ -495,14 +495,14 @@ let runProbe(source: Workspace!, name: String!, run: String!): Void {
     }
     # Dagger compacts a builder twice in one turn, then a chief; fab keeps and
     # counts all of it, and the chief's next turn continues from what was left.
-    "compaction" => print(runCompactionProbe(source, nextEngine, true))
+    "compaction" => print(runCompactionProbe(source, releaseEngine, true))
     # The same turns on an engine that can't compact, or return compacted messages.
-    "no-compaction" => print(runCompactionProbe(source, releaseEngine, false))
+    "no-compaction" => print(runCompactionProbe(source, fallbackEngine, false))
     # Notifications to a running, finishing, idle, paused and replaced builder,
     # across a fab restart, checked in the requests its provider receives.
-    "notify" => print(runNotifyProbe(source, nextEngine, true))
+    "notify" => print(runNotifyProbe(source, releaseEngine, true))
     # The same on an engine without passive sends: only the replacement is told.
-    "notify-unsupported" => print(runNotifyProbe(source, releaseEngine, false))
+    "notify-unsupported" => print(runNotifyProbe(source, fallbackEngine, false))
     # A workstream on a second engine, standing in for Dagger Cloud's, beside
     # one on the first: every route to its agents and back, losses, release.
     "cloud-engine" => print(runCloudEngineProbe(source))
@@ -670,8 +670,7 @@ let runCloudEngineProbe(source: Workspace!): String! {
     .withEnvVariable("INSTANCE", Random.string)
     .withExposedPort(8080)
     .asService(args: ["python", "/probe.py", "provider"])
-  let image = container.from("registry.dagger.io/engine:v1.0.1")
-  let cloud = image
+  let cloud = releaseEngine
     .withServiceBinding("provider", provider)
     .withMountedCache("/var/lib/dagger", cacheVolume("fab-dev-probe-cloud-" + Random.string))
     .withExposedPort(1234)
@@ -679,7 +678,7 @@ let runCloudEngineProbe(source: Workspace!): String! {
   devClient(source, provider: provider)
     .withServiceBinding("provider", provider)
     .withServiceBinding("cloud-engine", cloud)
-    .withFile("/opt/cloud/dagger", image.file("/usr/local/bin/dagger"))
+    .withFile("/opt/cloud/dagger", releaseEngine.file("/usr/local/bin/dagger"))
     .withNewFile("/usr/local/bin/cloud-dagger", '''
       #!/bin/sh
       echo "$* leave=$DAGGER_LEAVE_OLD_ENGINE engine=$DAGGER_ENGINE release=$DAGGER_X_RELEASE" >>/tmp/launches

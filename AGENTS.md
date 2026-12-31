@@ -180,10 +180,10 @@ dagger check playwright/projects/tests/test --playwright-test-file=tests/inbox.s
 - API, notes and the factory's effects against a real fab: `fab-dev/api`
   (`prompts`, `scopes`, `notes-module`, `notes-host-tunnel`, …).
 - Chief: `fab-dev/chief`. Engine and session probes: `fab-dev/probes`.
-- On the [tested Dagger release](docs/configuration.md#install-dagger),
-  `fab-dev/probes/test --fab-dev-probe=holder-spawns-builder` uses an
-  isolated engine to spawn a builder through `factory { step }` from a held
-  session, under a recorded model. Use it whenever you touch how agents or
+- `fab-dev/probes/test --fab-dev-probe=holder-spawns-builder` uses an
+  isolated engine of the [required release](docs/configuration.md#install-dagger)
+  to spawn a builder through `factory { step }` from a held session, under a
+  recorded model. Use it whenever you touch how agents or
   their tools are built. Calling tools directly in a check misses
   session-only failures.
 - UI: `fab-dev/web` builds it; the official `playwright` module runs

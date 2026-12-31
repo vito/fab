@@ -227,16 +227,15 @@ for handle in [here, there]:
     assert call(api + f'agents/{handle}')['live']['state'] == 'RUNNING'
 print("fab's session can't see the Cloud agent; fab reads both")
 
-# A notification and its receipt, mid-turn. v1.0.0 has no passive sends.
+# A notification and its receipt, mid-turn, on each engine.
 call(api + 'notifications', dict(workstreams=['here', 'there'], text='notice-fixture'))
 time.sleep(8)  # a poll
 for name in ['here', 'there']:
     reply(name, 'write', filePath='probe.txt', contents=name)
-assert 'notice-fixture' not in json.dumps(request('here', 2)['messages'])
-assert 'notice-fixture' in json.dumps(request('there', 2)['messages'])
-until('the receipt', lambda: notified('there') == [('notice-fixture', there)])
-assert notified('here') == []
-print('Notified: in the Cloud agent’s next step, with its receipt')
+for name, handle in [('here', here), ('there', there)]:
+    assert 'notice-fixture' in json.dumps(request(name, 2)['messages'])
+    until('the receipt', lambda: notified(name) == [('notice-fixture', handle)])
+print('Notified: in each agent’s next step, with its receipt')
 
 # A private RESULT file, from the engine to fab and back.
 reply('there', 'DangEval', source='notes.writeNote(ws: ws, id: "measured", kind: NotesKind.RESULT, text: "Measured", '

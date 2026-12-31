@@ -3,24 +3,21 @@
 ## Install Dagger
 
 Follow the [standard installation instructions](https://docs.dagger.io/getting-started/install/)
-for **Dagger v1.0.0** or later, including development builds. v1.0.0 is the
-release tested for both building and running Fab. From v1.0.1, Dagger also
-summarizes an agent's older messages before they outgrow the model, and Fab
-shows when. Check `dagger version` and have Docker running. The CLI starts
-the matching engine; keep the two on the same version, or Fab can miss what
-was summarized. [Building the assets](../README.md#build-from-a-checkout)
-requires a Linux amd64 engine even for the demo. Once built, the demo runs
-without Dagger.
+for **Dagger v1.0.1** or later. Check `dagger version` and have Docker
+running. The CLI starts the matching engine; keep the two on the same
+version, or Fab can miss what Dagger summarized in a long conversation.
+[Building the assets](../README.md#build-from-a-checkout) requires a Linux
+amd64 engine even for the demo. Once built, the demo runs without Dagger.
 
 To run Fab's checks (`dagger check`), also put [ripgrep](https://github.com/BurntSushi/ripgrep)
 (`rg`) on the PATH. The Playwright module finds the browser tests with a
-workspace search, which this release runs with the client's `rg`; without
+workspace search, which Dagger runs with the client's `rg`; without
 it, `dagger check -l --all` lists no `PlaywrightTestFile.test` items and the
 browser tests don't run.
 
-The release includes cross-session agent lookup and the prompt queue for
-approvals and questions. Keep all live sessions on **one engine**, including
-across server restarts. Don't replace an engine holding active sessions;
+Fab finds agents, approvals and questions in other sessions, but only on the
+same engine. Keep all live sessions on **one engine**, including across server
+restarts. Don't replace an engine holding active sessions;
 [restarting the server](operations.md#restart-without-interrupting-work)
 leaves them running. The one exception is a workstream you start on
 [Dagger Cloud](#offer-dagger-cloud-engines).
