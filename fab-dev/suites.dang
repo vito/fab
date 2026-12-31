@@ -508,7 +508,7 @@ let runProbe(source: Workspace!, name: String!, run: String!): Void {
     # one on the first: every route to its agents and back, losses, release.
     "cloud-engine" => print(runCloudEngineProbe(source))
     # An account on Tangled connected in Settings, wrong and right, and all
-    # that its password is sent to.
+    # that its password is sent to. Then gh's login, for GitHub and a chief.
     "tangled-setup" => print(runTangledSetup(source))
     # `fab index --once` lists this engine's archives and indexes them (not isolated).
     "live-index" => print(runLiveIndex(source))
@@ -584,6 +584,9 @@ let runHolderLoadsFactory(source: Workspace!, engineRef: String, run: String = n
     .withWorkdir("/fab")
     .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
     .withExec(["fab", "probe", "--factory"], disableDaggerInDagger: true)
+    # Then with gh signed in, by a token that GitHub refuses.
+    .withNewFile("/usr/local/bin/gh", "#!/bin/sh\n[ \"$*\" = \"auth token --hostname github.com\" ] && echo ghp_000000000000000000000000000000000000\n", permissions: 493)
+    .withExec(["sh", "-ec", "fab probe --factory | tee /tmp/signed-in; grep -q 'Bad credentials' /tmp/signed-in"], disableDaggerInDagger: true)
     .stdout
 }
 
@@ -592,6 +595,7 @@ let runHolderSpawnsBuilder(source: Workspace!, engineRef: String, run: String = 
     .withExec(["apk", "add", "git"])
     .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
     .withWorkdir("/fab")
+    # A setting of one's own still works where gh isn't signed in.
     .withExec(["sh", "-c", "printf '\\n[modules.factory.settings]\\ngithubToken = \"cmd://printf %s\"\\n' \"''\" >> dagger.toml"])
     # As if 1Password were locked. GitHub work must not even ask it.
     .withExec(["sh", "-c", `printf '%s\n' 'tangledHandle = "alice.test"' 'tangledPassword = "cmd://touch /tmp/tangled-read; exit 1?cacheKey=tangled"' >> dagger.toml`])

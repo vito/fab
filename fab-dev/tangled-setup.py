@@ -1,7 +1,7 @@
 """Only in the isolated tangled-setup probe: an account on Tangled connected in
-Settings, and what it is used for, on a real fab serve and engine, against
-testdata/forge's Tangled and Git server. The model and a Dagger Cloud that keeps
-what it is sent are here."""
+Settings, then gh's login, and what each is used for, on a real fab serve and
+engine, against testdata/forge's Tangled and Git server. The model and a Dagger
+Cloud that keeps what it is sent are here."""
 import base64
 import gzip
 import json
@@ -43,11 +43,11 @@ class Fixture(BaseHTTPRequestHandler):
 
 # Each workstream's nth model request waits here for its nth reply below.
 class Provider(Fixture):
-    calls, replies, changed = {}, {}, threading.Condition()
+    calls, replies, tools, changed = {}, {}, {}, threading.Condition()
 
     def do_GET(self):
         with self.changed:
-            self.respond(json.dumps(self.calls).encode())
+            self.respond(json.dumps(self.tools if self.path == '/tools' else self.calls).encode())
 
     def do_POST(self):
         data = json.loads(self.body())
@@ -60,6 +60,7 @@ class Provider(Fixture):
             calls = self.calls.setdefault(ws, [])
             n = len(calls)
             calls.append(data['messages'])
+            self.tools[ws] = [t['function']['name'] for t in data['tools']]
             self.changed.wait_for(lambda: len(self.replies.get(ws, [])) > n)
             reply = self.replies[ws][n]
         delta, finish = dict(content='Done.'), 'stop'
@@ -275,9 +276,33 @@ assert subprocess.check_output(['git', 'ls-remote', 'http://provider/any', 'refs
 assert any(r['method'] == 'git-receive-pack' and r['auth'] for r in log) and holder('core') == session
 print('Replaced under a running builder: it pushes with the new one:', result[:300])
 
+
+# All of that was without gh. Once it is signed in, GitHub work and chiefs have
+# its token, in an open session too, with no setting for it.
+def chief(name):
+    call(api + 'conversations', dict(text=f'fixture-{name}', model='gpt-4.1'))
+    until(f'the chief {name}', lambda: call(provider).get(name), 180)
+    call(provider + 'reply', dict(ws=name, tool=None))
+    return any(t.split('_')[-1] == 'gh' for t in call(provider + 'tools')[name])
+
+
+def github():
+    return re.search(r'"builderGithub": "((?:[^"\\]|\\.)*)', json.dumps(call(api + 'workstreams/github/preflight')))[1]
+
+
+token = 'ghp_' + '0' * 36
+assert not call(api + 'settings/github')['login'] and "GitHub isn't signed in" in github() and not chief('signedout')
+gh = Path('/usr/local/bin/gh')
+gh.write_text(f'#!/bin/sh\ncase "$*" in "auth token --hostname github.com") echo {token};; *) echo alice;; esac\n')
+gh.chmod(0o755)
+assert call(api + 'settings/github') == dict(login='alice')
+# GitHub itself answers this one, about a token it never gave.
+assert 'Bad credentials' in github() and chief('signedin'), github()
+print('Signed in with gh: GitHub work and a chief have its token:', github())
+
 # The passwords went to the account server, and into one file.
 time.sleep(10)  # telemetry is sent in batches
-passwords = ['wrong-app-password', first, second, third]
+passwords = ['wrong-app-password', first, second, third, token]
 found = {text: call('http://provider:8005/find', text.encode(), raw=True) for text in ['alice.test.password', 'checkPush', *passwords]}
 assert found['alice.test.password'] and found['checkPush'] and not any(found[p] for p in passwords), found
 for path in ['workstreams', 'activity', 'settings', 'sessions', 'agents', *(f'workstreams/{name}{more}' for name in ['core', 'own'] for more in ['', '/events', '/provenance', '/preflight'])]:

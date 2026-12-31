@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -69,15 +70,22 @@ func (e EngineChief) open(ctx context.Context, t thread, attach bool) (chiefTurn
 	if err != nil {
 		return nil, none, err
 	}
+	var ctor factoryArgs
+	ctor.set("fab", "ID!", api)
+	if err := f.githubToken(ctx, client, &ctor); err != nil {
+		return nil, none, err
+	}
 	// Name the turn, not its history: the factory fetches that (turnSeed).
 	var data struct{ Factory struct{ Chief string } }
-	query := fmt.Sprintf(`query($fab:ID!, $model:String!, $provider:String!, $effort:String!, $conversation:String!, $turn:Int!, $keepGoing:Boolean!) {
-		factory: %s(fab:$fab) { chief(model:$model, provider:$provider, effort:$effort, conversation:$conversation, turn:$turn, keepGoing:$keepGoing) }
-	}`, f.field())
-	if err := client.Query(ctx, query, map[string]any{
-		"fab": api, "conversation": x.ID, "turn": x.Number,
+	query := fmt.Sprintf(`query(%s, $model:String!, $provider:String!, $effort:String!, $conversation:String!, $turn:Int!, $keepGoing:Boolean!) {
+		factory: %s%s { chief(model:$model, provider:$provider, effort:$effort, conversation:$conversation, turn:$turn, keepGoing:$keepGoing) }
+	}`, strings.Join(ctor.decl, ", "), f.field(), &ctor)
+	vars := map[string]any{
+		"conversation": x.ID, "turn": x.Number,
 		"model": x.Model, "provider": x.Provider, "effort": x.Effort, "keepGoing": x.KeepGoing,
-	}, &data); err != nil {
+	}
+	maps.Copy(vars, ctor.vars)
+	if err := client.Query(ctx, query, vars, &data); err != nil {
 		return nil, none, err
 	}
 	c.handle = data.Factory.Chief

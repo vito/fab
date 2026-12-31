@@ -1,7 +1,8 @@
-module Accounts exposing (Model, Msg, init, loaded, update, view)
+module Accounts exposing (Model, Msg, init, load, loaded, update, view)
 
-{-| The accounts fab works as, in Settings. The password is only ever sent:
-fab never says what it has.
+{-| The accounts fab works as, in Settings. GitHub's is the host's gh login, with
+nothing to enter. Tangled's password is only ever sent: fab never says what it
+has.
 -}
 
 import Api
@@ -13,7 +14,8 @@ import Ui
 
 
 type alias Model =
-    { tangled : Maybe String -- the handle connected, "" for none; Nothing until read
+    { github : Maybe (Result String String) -- the login, "" for none; Nothing until read
+    , tangled : Maybe String -- the handle connected, "" for none; Nothing until read
     , handle : String
     , password : String
     , doing : Doing
@@ -30,7 +32,8 @@ type Doing
 
 
 type Msg
-    = SetHandle String
+    = GotGitHub (Result Api.Error (Result String String))
+    | SetHandle String
     | SetPassword String
     | Connect
     | Connected (Result Api.Error String)
@@ -41,7 +44,12 @@ type Msg
 
 init : Model
 init =
-    { tangled = Nothing, handle = "", password = "", doing = Showing, error = "" }
+    { github = Nothing, tangled = Nothing, handle = "", password = "", doing = Showing, error = "" }
+
+
+load : Cmd Msg
+load =
+    Api.getGitHub GotGitHub
 
 
 loaded : String -> Model -> Model
@@ -52,6 +60,9 @@ loaded handle model =
 update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
     case msg of
+        GotGitHub result ->
+            ( { model | github = Just (Result.mapError .message result |> Result.andThen identity) }, Cmd.none )
+
         SetHandle s ->
             ( { model | handle = s }, Cmd.none )
 
@@ -66,7 +77,7 @@ update msg model =
                 ( model, Cmd.none )
 
         Connected (Ok handle) ->
-            ( loaded handle init, Cmd.none )
+            ( loaded handle { init | github = model.github }, Cmd.none )
 
         Connected (Err e) ->
             ( { model | doing = Changing, error = e.message }, Cmd.none )
@@ -78,7 +89,7 @@ update msg model =
             ( { model | doing = Removing }, Api.removeTangled Removed )
 
         Removed (Ok handle) ->
-            ( loaded handle init, Cmd.none )
+            ( loaded handle { init | github = model.github }, Cmd.none )
 
         Removed (Err e) ->
             ( { model | doing = Showing, error = e.message }, Cmd.none )
@@ -93,7 +104,8 @@ view : Model -> Html Msg
 view model =
     Ui.section { icon = Icon.keyRound, title = "Accounts", count = Nothing, aside = [] }
         [ div [ class "accounts" ]
-            [ div [ class "account", attribute "data-account" "tangled" ]
+            [ div [ class "account", attribute "data-account" "github" ] (github model.github)
+            , div [ class "account", attribute "data-account" "tangled" ]
                 (case model.tangled of
                     Nothing ->
                         [ Ui.loading ]
@@ -112,9 +124,29 @@ view model =
         ]
 
 
-heading : List (Html Msg) -> Html Msg
-heading more =
-    div [ class "row" ] (span [ class "account-name" ] [ text "Tangled" ] :: more)
+heading : String -> List (Html Msg) -> Html Msg
+heading name more =
+    div [ class "row" ] (span [ class "account-name" ] [ text name ] :: more)
+
+
+github : Maybe (Result String String) -> List (Html Msg)
+github login =
+    let
+        says =
+            span [ class "grow" ] >> List.singleton >> heading "GitHub"
+    in
+    case login of
+        Nothing ->
+            [ says [ text "Asking ", Ui.mono "gh", text "…" ] ]
+
+        Just (Ok "") ->
+            [ says [ text "Not signed in. Run ", Ui.mono "gh auth login", text " on the machine Fab runs on." ] ]
+
+        Just (Ok name) ->
+            [ says [ text "Signed in as ", Ui.mono name, text " through ", Ui.mono "gh" ] ]
+
+        Just (Err why) ->
+            [ says [ text "Can’t tell who ", Ui.mono "gh", text " is signed in as." ], Ui.errorBanner why ]
 
 
 connected : String -> Model -> List (Html Msg)
@@ -123,7 +155,7 @@ connected handle model =
         asked =
             model.doing == Confirming || model.doing == Removing
     in
-    [ heading
+    [ heading "Tangled"
         [ span [ class "grow" ] [ text "Connected as ", Ui.mono handle ]
         , Ui.when (not asked) (Ui.btn "" [ class "btn-sm", onClick (Do Changing) ] [ text "Change" ])
         , Ui.when (not asked) (Ui.btn "" [ class "btn-sm", onClick (Do Confirming) ] [ text "Remove" ])
@@ -148,7 +180,7 @@ entry model changing =
         field label attrs =
             Html.label [ class "field grow" ] [ text label, input ([ class "input", disabled busy ] ++ attrs) [] ]
     in
-    [ heading []
+    [ heading "Tangled" []
     , form [ class "account-form", onSubmit Connect ]
         [ div [ class "hint" ] [ text "Fab pushes branches and opens pull requests as you. Use an app password, not your main one." ]
         , div [ class "account-fields" ]

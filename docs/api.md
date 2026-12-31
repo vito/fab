@@ -78,6 +78,8 @@ curl -fsS "$api/brief?scope=fab&fold=decisions"
   `POST /settings/models` replaces them; send all three. `cloudEngine` has the
   pinned `version`, or the `error` why Dagger Cloud can't be chosen.
   `tangled` says whose account is `connected`, by its `handle`.
+- `GET /settings/github` asks GitHub who the host's `gh` is signed in as:
+  `login`, empty if nobody, with an `error` if it can't tell.
 - `POST /settings/tangled` with `{"handle":"…","password":"…"}` logs in, then
   saves the [account](configuration.md#connect-tangled). Both are always
   required. A 400 means the handle is unknown or the password refused, and a

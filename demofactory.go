@@ -411,7 +411,7 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 			}
 		case "deliver":
 			if f.NoToken {
-				fail("deliver", "gh: no GitHub token (dagger settings --global factory githubToken 'cmd://gh auth token')")
+				fail("deliver", "GitHub isn't signed in: run `gh auth login` on the machine Fab runs on, then Retry.")
 				break
 			}
 			if !strings.Contains(s.Workstream.Repo, "/") {

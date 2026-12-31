@@ -138,12 +138,12 @@ func serve(ctx context.Context, args []string) error {
 	notesTunnel := fs.Bool("notes", true, "pass the factory factory(fab:), a tunnel to this server, so builders get notes tools (needs a factory that takes fab)")
 	tick := fs.Duration("tick", 10*time.Minute, "tick idle active workstreams this often, so the factory re-checks them (0: never, but deliver still ticks per --tick-deliver)")
 	tickDeliver := fs.Duration("tick-deliver", 2*time.Minute, "tick workstreams in deliver this often, to see whether their pull requests merged (0: as --tick)")
-	ghCmd := fs.String("gh", "gh", "the host's gh (logged in), which reads delivered pull requests between merge polls, so a poll that finds them all still open opens no workstream session (empty: every poll steps the factory)")
+	ghCmd := fs.String("gh", "gh", "the host's gh, whose login work on GitHub and chiefs use. It also reads delivered pull requests between merge polls, so a poll that finds them all still open opens no workstream session (empty: every poll steps the factory, which needs a githubToken setting of its own)")
 	demoMergeAfter := fs.Duration("demo-merge-after", 30*time.Second, "how long after a demo pull request opens the demo owner merges it")
 	demo := fs.Bool("demo", false, "use a built-in demo factory and fake agents instead of the engine")
 	demoSettle := fs.Duration("demo-settle", 20*time.Second, "how long demo agents run")
 	demoHold := fs.Bool("demo-hold", false, "demo agents run until POST /v1/demo settles them or lets time pass (for tests)")
-	demoNoToken := fs.Bool("demo-no-token", false, "demo delivery fails as it does without a GitHub token")
+	demoNoToken := fs.Bool("demo-no-token", false, "demo delivery fails as it does when gh isn't logged in")
 	demoPrompts := fs.Bool("demo-prompts", true, "the demo starts with a workstream whose session has a prompt of every type waiting (if fab.db has no prompts yet)")
 	demoScopes := fs.Bool("demo-scopes", true, "the demo starts with scopes to look at: workstreams at paths, decisions above them, blocking questions and cross-scope blockedBy (if fab.db has no note at \"fab\" yet)")
 	config := fs.String("config", "", "fab's settings, with its [[prompts.rules]] (default $FAB_HOME/fab.toml, or fab-demo.toml with --demo; written with the default rules whenever missing)")
@@ -227,7 +227,7 @@ func serve(ctx context.Context, args []string) error {
 		r.Sessions = fab.NoSessions{}
 		r.Prompts = fab.DemoPrompts{}
 		// Its pull requests and branches, as if pushed and opened.
-		r.Forges = []fab.Forge{&fab.DemoGitHub{Store: st}}
+		r.Forges = []fab.Forge{&fab.DemoGitHub{Store: st, SignedOut: *demoNoToken}}
 		// Beside a real serve's account on this $FAB_HOME, never in its place.
 		if r.Tangled, err = fab.DemoAccount(filepath.Join(home, "tangled-demo")); err != nil {
 			return err
@@ -273,7 +273,8 @@ func serve(ctx context.Context, args []string) error {
 		r.Agents = &fab.EngineAgents{Sessions: sessions, Store: st}
 		r.Forges = []fab.Forge{fab.Tangled{DID: st.TangledDID}}
 		if gh := strings.Fields(*ghCmd); len(gh) > 0 {
-			r.Forges = append(r.Forges, fab.GitHub{Command: gh})
+			ef.GitHub = &fab.GitHub{Command: gh}
+			r.Forges = append(r.Forges, *ef.GitHub)
 		}
 		// Links to Dagger Cloud: fab.toml's [cloud], else as the CLI's.
 		r.Cloud = &fab.CloudConfig{Path: *config}
@@ -444,7 +445,7 @@ func probeFactory(ctx context.Context) error {
 	}
 	defer held.Close()
 	fmt.Printf("held %v in %s at %s\n", argv, dir, held.Client.BaseURL)
-	f := &fab.EngineFactory{Sessions: single{held.Client}}
+	f := &fab.EngineFactory{Sessions: single{held.Client}, GitHub: &fab.GitHub{}}
 	m, err := f.Machine(ctx, "probe")
 	if err != nil {
 		return err

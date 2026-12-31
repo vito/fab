@@ -15,6 +15,7 @@ module Api exposing
     , engineModels
     , Defaults
     , getDefaults
+    , getGitHub
     , connectTangled
     , removeTangled
     , saveDefaultModels
@@ -840,6 +841,13 @@ getDefaults =
 tangledHandle : Decoder String
 tangledHandle =
     D.at [ "tangled", "handle" ] D.string
+
+
+{-| The login gh has on fab's machine, "" if none, or why it can't be told.
+-}
+getGitHub : (Result Error (Result String String) -> msg) -> Cmd msg
+getGitHub =
+    get "/v1/settings/github" (D.oneOf [ D.map Err (D.field "error" D.string), D.map Ok (D.field "login" D.string) ])
 
 
 connectTangled : { handle : String, password : String } -> (Result Error String -> msg) -> Cmd msg

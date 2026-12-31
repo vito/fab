@@ -70,7 +70,7 @@ type Probe {
     assert { f.stacksOf(deep, 1) == "" }
     # Without its token, GitHub is not asked at all.
     let anonymous = f.actor("vito/fab") rescue { err: Error! => err.message }
-    assert(message: anonymous) { anonymous.contains("GitHub credentials required") }
+    assert(message: anonymous) { anonymous.contains("GitHub isn't signed in: run gh auth login") }
     assert { f.agentProblem("vito/fab") != null and f.agentProblem(deep) == null }
     null
   }

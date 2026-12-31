@@ -24,22 +24,24 @@ leaves them running. The one exception is a workstream you start on
 
 ## Connect GitHub
 
-Use a single host account for setup and service. There are three separate
-paths to check, even if all three use the same `gh` login:
+Sign in with `gh auth login` as the user who runs Fab. There is nothing to
+enter in Fab: **Settings** shows who `gh` is signed in as. Work on GitHub and
+chiefs use that login, and an open session picks up a new one at its next step.
 
-- **Factory:** `dagger settings --global` in the [live setup](../README.md#connect-your-forges)
-  stores a command, not a token, in the user's Dagger config keyed by the
-  checkout's Git remote. The token needs contents read access (including
-  organization SSO for private repos) and permission to open and edit PRs.
-  It also supplies agents' read-only `gh` tools. A Git helper or SSH agent
-  alone doesn't authenticate a private Dagger checkout.
-- **Builder pushes:** the scoped push tool uses the same factory credential
-  for actor verification and HTTPS Git writes. Grant contents write access
-  in the push repository (including forks). Never put credentials in a URL,
-  brief or conversation.
-- **Host:** keep `gh` logged in for merge polling, checking pushed heads
-  on upgrade and optional GitHub cleanup. `fab serve --gh` selects the
-  polling command.
+- **Access:** the login needs to read the repositories (including organization
+  SSO for private ones), push to them or to your forks, and open and edit pull
+  requests. Agents get read-only `gh` tools with it. Never put credentials in
+  a URL, brief or conversation.
+- **Git:** `gh auth setup-git` in the [live setup](../README.md#connect-your-forges)
+  lets Dagger fetch private modules. It doesn't replace the login: a Git
+  helper or SSH agent alone doesn't authenticate a private checkout.
+- **Host:** Fab also runs `gh` itself, for merge polling, checking pushed
+  heads on upgrade and optional GitHub cleanup. `fab serve --gh` selects
+  another `gh`.
+
+Fab gives Dagger the command `gh auth token`, not the token. That wins over a
+`githubToken` you set with `dagger settings` for an earlier Fab, which is only
+used while `gh` is signed out. You can remove it.
 
 ## Connect Tangled
 
@@ -148,11 +150,12 @@ credentials for it. `--session-cmd` doesn't apply to these sessions.
 **What goes there.** The workstream's whole session: its builder, reviewers
 and reporter, everything they run, the target repo, and the Fab checkout whose
 modules they use. That session has the same access as a local one: your model
-provider keys, Dagger user config, Git credentials and the factory's GitHub
-token. Work on Tangled has your app password too, read from this machine for
-each use. The session reaches Fab's API through its own connection, so Fab
-isn't exposed. The ledger, chiefs, merge polls and other workstreams stay
-here. A model endpoint only this machine can reach won't work from there.
+provider keys, Dagger user config and Git credentials. Work on GitHub has
+`gh`'s token and work on Tangled your app password, each read from this
+machine for each use. The session reaches Fab's API through its own
+connection, so Fab isn't exposed. The ledger, chiefs, merge polls and other
+workstreams stay here. A model endpoint only this machine can reach won't work
+from there.
 
 A separate engine isn't a promise of a dedicated CPU. For when it ends, see
 [Dagger Cloud engines](operations.md#dagger-cloud-engines).

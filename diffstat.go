@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"sync"
@@ -36,9 +37,16 @@ func (f *EngineFactory) BuilderChanges(ctx context.Context, ws string, state Sta
 	if !held || info.Housekeeping {
 		return nil, nil
 	}
+	// It reads the base branch, of a private repository too.
+	var ctor factoryArgs
+	if err := f.account(ctx, c, state, &ctor); err != nil {
+		return nil, err
+	}
+	vars := map[string]any{"state": string(state), "builder": builder}
+	maps.Copy(vars, ctor.vars)
 	var data map[string]map[string]string
-	q := fmt.Sprintf(`query($state: String!, $builder: String!) { %s { builderChanges(state: $state, builder: $builder) } }`, f.field())
-	if err := c.Query(ctx, q, map[string]any{"state": string(state), "builder": builder}, &data); err != nil {
+	q := fmt.Sprintf(`query(%s) { %s%s { builderChanges(state: $state, builder: $builder) } }`, strings.Join(append(ctor.decl, "$state: String!", "$builder: String!"), ", "), f.field(), &ctor)
+	if err := c.Query(ctx, q, vars, &data); err != nil {
 		if strings.Contains(err.Error(), `Cannot query field "builderChanges"`) {
 			return nil, nil // the session's factory predates it
 		}

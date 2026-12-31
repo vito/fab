@@ -52,9 +52,8 @@ type Factory {
     """
     A GitHub token for opening pull requests (gh), reading branch heads
     and private checkouts, and agents' read-only GitHub tools (contributor's
-    gh). Personal, so wire it in user-level configuration:
-
-        dagger settings --global factory githubToken 'cmd://gh auth token --hostname github.com'
+    gh). The runner passes the one gh has on its machine, for work on GitHub
+    and for chiefs, as a command that is run again for each use.
 
     The scoped push tool uses this credential for actor verification and
     HTTPS Git writes. Grant contents write access in the push repository,
