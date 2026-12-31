@@ -346,7 +346,7 @@ func (lookup deliveryLookup) checkUnresolved(w Workstream, p abandonPreview) err
 				if match.State == "CLOSED" || match.State == "MERGED" || slices.Contains(p.Pulls, match) {
 					continue
 				}
-				return fmt.Errorf("cannot confirm ownership of %s#%d on %s; check it on GitHub before abandoning", repo, match.Number, branch)
+				return fmt.Errorf("cannot confirm ownership of %s#%d on %s; check it on %s before abandoning", repo, match.Number, branch, forgeOf(repo).Name())
 			}
 		}
 	}

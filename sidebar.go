@@ -97,7 +97,7 @@ type sidebarSince struct {
 
 type sidebarWork struct {
 	WS    string `json:"workstream"`
-	State string `json:"state"` // running, review, merge, merged, done, question, failed, stopped or deleted
+	State string `json:"state"` // running, review, merge, draft (left in fab), merged, done, question, failed, stopped or deleted
 	At    string `json:"at,omitempty"`
 }
 
@@ -120,6 +120,7 @@ type throughUpdate struct {
 const (
 	reviewPassed = "review passed"
 	awaitedMerge = "awaited merge" // unreviewed, or whatever the review said
+	leftInFab    = "left in fab"   // its draft, so no merge to wait for
 )
 
 const stepStuck = "step stuck"
@@ -131,6 +132,8 @@ var passedReview = regexp.MustCompile(`^Gate round \d+: PASS\.$`) // of the fina
 func (item wakeItem) then() string {
 	if o := item.Outcome; o != nil {
 		switch {
+		case o.Reached == "handoff" && o.Held:
+			return leftInFab
 		case o.Reached == "handoff" && passedReview.MatchString(o.Review):
 			return reviewPassed
 		case o.Reached == "handoff":
@@ -701,7 +704,7 @@ func tell(fresh []turnUpdate, paths formerPaths, work map[string]workNow) ([]sid
 					line = t.last.line
 				}
 				t.last, t.same = toldLast{line, item.At}, item.Same
-				if item.Then == reviewPassed || item.Then == awaitedMerge {
+				if slices.Contains([]string{reviewPassed, awaitedMerge, leftInFab}, item.Then) {
 					t.wait = t.last
 				}
 			}
@@ -729,7 +732,7 @@ func (t *told) says(now workNow) bool {
 		return t.last.line.Outcome == "merged" || t.last.line.Outcome == "done"
 	case "stopped":
 		return t.last.line.Outcome == "abandoned"
-	case "merge":
+	case "merge", "draft":
 		return t.wait.line != nil && t.wait.at == now.at
 	case "failed":
 		return t.last.at == now.at || t.last.line.Outcome == "failed"
@@ -898,6 +901,14 @@ func (s *Store) workNow(ctx context.Context, named map[string]bool) (map[string]
 			w.state = "failed"
 		case merge != "":
 			w.state, w.at = "merge", merge
+			// Left in fab, there is nothing to merge.
+			var pulls []trackedPull
+			if err := json.Unmarshal([]byte(prs), &pulls); err != nil {
+				return fmt.Errorf("%s: %w", ws, err)
+			}
+			if slices.ContainsFunc(pulls, func(p trackedPull) bool { return !p.Retired && p.held() }) {
+				w.state = "draft"
+			}
 		case phase == "gate":
 			w.state = "review"
 		default:
@@ -908,7 +919,7 @@ func (s *Store) workNow(ctx context.Context, named map[string]bool) (map[string]
 		}
 		out[ws] = w
 		return nil
-	}, `SELECT id,phase,iif(phase='done',coalesce(state->'$.prs','[]'),'[]'),
+	}, `SELECT id,phase,iif(phase='done' OR merge_since<>0,coalesce(state->'$.prs','[]'),'[]'),
 			coalesce((SELECT at FROM feed WHERE ws=w.id AND type='transition' ORDER BY seq DESC LIMIT 1),created_at),
 			iif(merge_since=0,'',coalesce((SELECT at FROM steps WHERE event_seq=merge_since),updated_at)),coalesce(error,'')
 		FROM workstreams w WHERE id IN (SELECT value FROM json_each(?))`, in); err != nil {

@@ -65,8 +65,10 @@ or at any time after. It applies to that whole conversation. Its chief can then
 make decisions, answer questions, and start, steer or notify work across
 Fab without asking you first. The switch doesn't change when the chief comes
 back, only what it may do then. Give the goal and any limits in chat, such as
-“stop if either blocks”. Merging, permission prompts, secrets, abandoning work and accepting a
-final BLOCK (**Mark ready anyway** or **Finish with findings**) stay yours.
+“stop if either blocks”. Merging, permission prompts, secrets, abandoning work, accepting a
+final BLOCK (**Mark ready anyway**, **Open anyway**, **Submit anyway** or
+**Finish with findings**) and confirming that a write didn't happen (**I
+verified no change**) stay yours.
 What it decides is recorded as the chief's, with its reason, under the
 header's **decisions** count and in the workstream's Activity. Switching off
 stops further decisions at once. Watches and work already started carry on.
@@ -114,6 +116,15 @@ asks you to **Reopen and steer** if the work is done by the time you send it.
   drafts. Adopt to wait for your merge. A draft can become ready after
   code review, but not from a metadata-only handoff. Adoption alone doesn't
   opt into description management or branch cleanup.
+- **Forges without draft PRs:** The builder pushes to your fork, and Fab
+  keeps the draft: the workstream shows **Draft in fab** with its description,
+  branch and diff, and no PR link. The branch is public, but nobody is asked
+  to look at it. Fab opens the PR itself after PASS, with the reviewed commit.
+  Later commits stay in Fab until they pass too, so the PR can show an older
+  version than the branch. Edits to an open PR's title or description show
+  at once. The builder can't change an open PR's target, which would show
+  the new one unreviewed; it asks you if the target must change. One PR per
+  workstream, with no stacks or images.
 - **Private results without a PR:** If the agreed deliverable is an
   investigation, design or supported no-change conclusion, the builder can
   explicitly finish with a private report and pinned RESULT revisions as
@@ -134,7 +145,8 @@ At least one of Build or Gate runs, and Deliver needs both.
 | Gate | Review existing PRs | The gate reaches a verdict |
 
 Without Deliver, Fab leaves the PRs exactly as the builder did: drafts stay
-drafts, with no footer, stack link or merge polling. Done completes the TASK
+drafts, with no footer, stack link or merge polling. A draft kept in Fab
+isn't opened. Done completes the TASK
 and unblocks its dependents while the PRs are open. The final report follows.
 Without Gate, the workstream and its report say **Not reviewed**. Skipping a
 stage relaxes nothing else: push leases, approvals, blocking questions and

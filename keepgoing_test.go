@@ -194,12 +194,32 @@ func TestKeepGoingAuthority(t *testing.T) {
 		call(t, f.srv, "POST", "/v1/questions/"+url.PathEscape(q)+"/answer", map[string]string{"answer": "Retry"}, 200, nil)
 		answer(q, "Retry", "", 409)
 	})
+	// That a write didn't happen is what the owner found when they looked.
+	t.Run("attesting no change", func(t *testing.T) {
+		id := open(t, true)
+		began(t, id, 2)
+		const word = "I verified no change (4XV6OPIFJJCJH6NDKH6HWXI2FA)"
+		ask := func(n string) string {
+			return "/v1/questions/" + url.PathEscape(f.question("a/x", QuestionSpec{ID: n, Kind: "failed", Text: "Deliver failed: lost response", Options: []string{"Retry", "Abandon", word}})) + "/answer"
+		}
+		q := ask("Q-1")
+		for _, a := range []string{word, " " + strings.ToLower(word) + "\nnothing is listed", "C", "c"} {
+			expect(t, a, 403, q, map[string]string{"answer": a}, "nothing is listed", "only the owner")
+		}
+		expect(t, "Retry", 200, q, map[string]string{"answer": "Retry"}, "it only looks again", "")
+		f.settled("a/x")
+		q = ask("Q-2")
+		f.say(id, "I looked, nothing opened. Tell it so.")
+		expect(t, "the owner's word, passed on", 200, q, map[string]string{"answer": word}, "", "")
+	})
 	// With Deliver on or off, accepting a final BLOCK releases what waits on
 	// the work: the owner's. Another repair, or leaving drafts, isn't.
 	for name, c := range map[string]struct {
 		options, his, its []string
 	}{
 		"final BLOCK, delivering":     {[]string{"Keep fixing", "Mark ready anyway", "Leave as draft", "Abandon"}, []string{"Mark ready anyway", " mark ready anyway\nit is fine", "B"}, []string{"Leave as draft", "Keep fixing"}},
+		"final BLOCK, unopened":       {[]string{"Keep fixing", "Open anyway", "Leave as draft", "Abandon"}, []string{"Open anyway", " open anyway\nit is fine", "B"}, []string{"Leave as draft", "Keep fixing"}},
+		"final BLOCK, not shown":      {[]string{"Keep fixing", "Submit anyway", "Keep the last version", "Abandon"}, []string{"Submit anyway", " submit anyway\nit is fine", "B"}, []string{"Keep the last version", "Keep fixing"}},
 		"final BLOCK, not delivering": {[]string{"Keep fixing", "Finish with findings", "Abandon"}, []string{"Finish with findings", " finish with findings\nit is fine", "b"}, []string{"Keep fixing"}},
 	} {
 		t.Run(name, func(t *testing.T) {

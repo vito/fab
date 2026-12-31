@@ -72,6 +72,10 @@ machine or tailnet, unauthenticated.
 Don't break these. If a change seems to need it, ask with a QUESTION note.
 
 - Merging is the owner's. Build opens **draft** PRs. Deliver marks reviewed drafts ready; fab never merges.
+  On a forge without drafts the draft stays in fab (`InHouse`/`DraftKey` in
+  `pulls.go`, `held` in the factory): Deliver opens the PR, and gives an
+  open one later commits, only after PASS or the owner's word, with exactly
+  the reviewed commit. A push alone never changes such a PR.
 - **PR descriptions never link to fab**: it's private. They link to Dagger
   Cloud traces only. Never quote the owner's brief in a PR; the builder
   writes the body, and fab appends a deterministic footer (traces, gate
@@ -109,8 +113,9 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
     happened (receipts, leases, authorization, reviewed heads, recovery)
     is decided once, in `delivery/` and the runner.
   - Drafts, stacks and image attachments are optional abilities. Refuse
-    what a forge lacks by name. `fab-dev/testdata/forge` has a second forge
-    that lacks them all: extend it with the interface.
+    what a forge lacks by name, except drafts, which fab then keeps itself.
+    `fab-dev/testdata/forge` has a second forge that lacks them all: extend
+    it with the interface.
 - Don't pass `gh pr edit --base` unless the base really changes. GitHub
   refuses any base edit on a stacked PR.
 

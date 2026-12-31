@@ -155,7 +155,7 @@ func (t *upgradeTarget) checkIdle(ctx context.Context) error {
 func latestPull(prs []trackedPull, branch string) *trackedPull {
 	for i := len(prs) - 1; i >= 0; i-- {
 		p := &prs[i]
-		if p.Branch == branch && p.Number != nil && *p.Number > 0 {
+		if p.Branch == branch && (p.held() || p.Number != nil && *p.Number > 0) {
 			return p
 		}
 	}
@@ -201,7 +201,7 @@ func (r *Runner) checkPushed(ctx context.Context, w Workstream, raw []byte, c *C
 	}
 	if len(state.Plan.Layers) == 0 {
 		for _, p := range state.PRs {
-			if p.Number != nil && !p.Retired {
+			if (p.Number != nil || p.held()) && !p.Retired {
 				state.Plan.Layers = append(state.Plan.Layers, struct{ Branch, Head string }{p.Branch, p.Head})
 			}
 		}
@@ -220,7 +220,7 @@ func (r *Runner) checkPushed(ctx context.Context, w Workstream, raw []byte, c *C
 			if latest != nil && latest.State == "MERGED" {
 				continue
 			}
-			if latest == nil || (latest.State != "OPEN" && latest.State != "CLOSED") {
+			if latest == nil || latest.held() || (latest.State != "OPEN" && latest.State != "CLOSED") {
 				break
 			}
 			status, err := forge.PullState(ctx, repoName(w.Repo), *latest.Number)
@@ -251,7 +251,7 @@ func (r *Runner) checkPushed(ctx context.Context, w Workstream, raw []byte, c *C
 		// workspace check below. A moved ref still fails as before.
 		if (err != nil || head == "") && len(active) == 1 && len(layers) > 1 {
 			pr := latestPull(state.PRs, layer.Branch)
-			if pr != nil && (pr.State == "OPEN" || pr.State == "CLOSED" || pr.State == "MERGED") {
+			if pr != nil && !pr.held() && (pr.State == "OPEN" || pr.State == "CLOSED" || pr.State == "MERGED") {
 				merged, lookupErr := forge.MergedHead(ctx, repoName(w.Repo), *pr.Number, layer.Branch)
 				if lookupErr != nil {
 					return fmt.Errorf("cannot verify PR #%d: %w", *pr.Number, lookupErr)

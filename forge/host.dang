@@ -16,10 +16,9 @@ interface Host {
   gitAuth: GitAuth
   # The repository as a push writes to it, with the credential for that.
   pushTo(repo: String!): Dagger.GitRepository!
-  # Have a pull request show the commit just pushed to its branch, where a
-  # push alone doesn't. It is asked again when in doubt, so it must do nothing
-  # if that is already so.
-  pushed(repo: String!, number: Int!, sha: String!): Void
+  # Where the branch of a new pull request to repo goes: repo itself, or the
+  # owner's fork of it.
+  headRepo(repo: String!): String!
 
   # Who its writes are by, which decides what they need approval for.
   actor: String!
@@ -33,12 +32,17 @@ interface Host {
   # are read this way, so one request should do.
   branchHeads(repo: String!, branches: [String!]!): [String!]!
 
-  # Open a pull request, as a draft if there are drafts. Returns "", or what
-  # the forge said if that proves it opened none. Any other failure raises:
-  # it may have followed a write.
+  # Open a pull request, as a draft if there are drafts, and else showing
+  # content.sha. Returns "", or what the forge said if that proves it opened
+  # none. Any other failure raises: it may have followed a write.
   open(repo: String!, headRepo: String!, branch: String!, content: Content!): String!
   # Change only what content has.
   edit(repo: String!, number: Int!, content: Content!): Void
+  # Have an open pull request show this commit of its branch, as a new
+  # version. Asked only where there are no drafts, and only once the commit
+  # has passed review, so a push must not do the same by itself. It is asked
+  # again when in doubt: it must do nothing if that is already so.
+  submit(repo: String!, number: Int!, sha: String!): Void
   close(repo: String!, number: Int!, reason: String!): Void
 
   # What a forge may not have: null.
@@ -78,7 +82,8 @@ interface Attachments {
 }
 
 # A pull request as its forge has it now. head and baseOid can lag behind the
-# branches themselves.
+# branches themselves. Where there are no drafts, head is the commit the pull
+# request shows, however far its branch has moved on.
 type Pull {
   repo: String!
   headRepo: String! = ""
@@ -102,6 +107,8 @@ type Content {
   base: String = null
   title: String = null
   body: String = null
+  # The commit to open it with, where there are no drafts.
+  sha: String! = ""
   # What body shows by path.
   images: Dagger.Directory = null
   paths: [String!]! = []

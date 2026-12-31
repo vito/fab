@@ -185,6 +185,11 @@ branch and commit. If someone replaced the original body, restore the
 receipt marker shown in the failure only on that verified original PR.
 Don't copy it onto another PR. An empty listing isn't proof of failure.
 
+On a forge without drafts, a PR Fab opened names its draft in an invisible
+comment in the description. If the response to opening it is lost, Fab looks
+for that comment instead of opening another. If the forge can't be read either,
+or doesn't list the PR yet, the workstream stops; **Retry** looks again.
+
 Git confirms pushes. Review uses the open PR's repository and branch
 names, but resolves the commits from the branch refs themselves. A cached
 PR head or base SHA needs no intervention, and neither does the target
@@ -212,6 +217,10 @@ reads the outcome again, including the branch ref for a push. If inspection
 establishes the change did not happen, choose **I verified no change** on
 the failed-build question for that receipt. This releases only that receipt,
 without a repeat write; the builder can then correct the problem.
+Opening a PR on a forge without drafts is the exception: Fab looks for it once
+more, takes it if it is there by then, and otherwise opens it. If you steered
+the work back to Build meanwhile, the builder continues first, and Fab does
+this after the next PASS.
 If still unsure, don't confirm. Keep the workstream parked for inspection.
 
 A **partial** write is different: for example, GitHub may have changed

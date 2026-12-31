@@ -964,6 +964,23 @@ pre.code {
   .result-toggle, .report-note, .report-tools { padding: 14px; }
   .expanded-result { padding: 0 14px 14px; }
 }
+/* What a forge without drafts doesn't show yet. */
+.draft-card { padding: 14px 18px; overflow-wrap: anywhere; }
+.draft-card h3 { margin: 0; font-size: 15px; }
+.draft-card > p { margin: 4px 0 10px; }
+.draft-card > .kv > span:nth-child(odd) { color: var(--fg-muted); }
+.draft-card > .compact { margin-top: 6px; font-size: 13px; }
+.draft-card > .kv + .compact { margin-top: 12px; }
+.draft-card > .compact > summary { font-weight: 550; }
+.draft-card > .draft-description[open] > div { padding: 4px 4px 8px 20px; }
+.draft-card :is(.added, .removed) { color: color-mix(in srgb, var(--red) 75%, var(--fg)); }
+.draft-card .added { color: color-mix(in srgb, var(--green) 75%, var(--fg)); }
+.draft-diff > :not(summary) { margin-left: 20px; }
+.draft-file > summary, .draft-file-plain { display: flex; align-items: baseline; gap: 4px 10px; }
+.draft-file-plain { padding: 7px 4px 7px 20px; }
+.draft-file .mono { font-size: 12px; white-space: nowrap; }
+.draft-file .draft-path { flex: 1; min-width: 0; white-space: normal; }
+.draft-card .draft-patch { white-space: pre; overflow-wrap: normal; }
 .instructions { position: relative; margin-top: 6px; font-size: 14px; }
 .instructions summary, .task-link { display: flex; gap: 8px; align-items: center; min-height: 46px; padding: 10px 15px; }
 .instructions summary { flex-wrap: wrap; }

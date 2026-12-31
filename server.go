@@ -91,6 +91,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /v1/workstreams/{ws}/preflight", s.needRunner(s.preflight))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/provenance", s.needRunner(s.provenance))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/neighbors", s.needRunner(s.neighbors))
+	mux.HandleFunc("GET /v1/workstreams/{ws}/diff", s.needRunner(s.getDraftDiff))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/attachments", s.callback(s.putAttachment))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/attachments", s.needRunner(s.getAttachment))
 	mux.HandleFunc("GET /v1/questions", s.needRunner(s.listQuestions))
@@ -668,6 +669,15 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
+	diff, err := s.st.draftDiff(ctx, id)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	if diff != nil {
+		// The page asks for the patch once it is opened.
+		diff.HasPatch, diff.Patch = diff.Patch != "", ""
+	}
 	// Give the reader exact steer boundaries, independent of the feed's
 	// window. The state brief, not this list, determines what's in effect.
 	said, err := s.st.strings(ctx, `SELECT json_object('text', e.body->>'$.text', 'by', coalesce(e.body->>'$.by', '')) FROM events e
@@ -709,6 +719,7 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 		"session":       session,
 		"state":         state,
 		"delivery":      delivery,
+		"draftDiff":     diff,
 		"agents":        agents,
 		"questions":     qs,
 		"reports":       reports,
@@ -720,6 +731,21 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 		"sessions": sessions,
 		"fabTrace": s.r.ControlTrace,
 	})
+}
+
+// getDraftDiff is what a draft fab keeps changes, with the patch if fab has it.
+func (s *server) getDraftDiff(w http.ResponseWriter, r *http.Request) {
+	diff, err := s.st.draftDiff(r.Context(), r.PathValue("ws"))
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	if diff == nil {
+		httpError(w, http.StatusNotFound, errors.New("no diff of a draft here"))
+		return
+	}
+	diff.HasPatch = diff.Patch != ""
+	writeJSON(w, http.StatusOK, diff)
 }
 
 func (s *server) steer(w http.ResponseWriter, r *http.Request) {

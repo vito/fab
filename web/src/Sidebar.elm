@@ -724,6 +724,9 @@ work clock name w =
                 "merge" ->
                     "to merge"
 
+                "draft" ->
+                    "draft in fab"
+
                 "failed" ->
                     "step stuck"
 

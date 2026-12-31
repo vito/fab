@@ -293,7 +293,7 @@ view m =
                                 [ verb Icon.eye "A watch" "is the chief’s reason to return to a workstream. Whenever the work can’t go on by itself, Fab starts a turn here that says where it stopped and why: Build waiting for an answer, Gate at its repair limit, Deliver waiting for your merge. The same watch carries on through answers, repairs and retries until the work is Done or Abandoned. Reviews, repairs and other steps Fab can take itself don’t bring the chief back. Close the page or keep talking."
                                 , Html.p [] [ text "The chief can watch without asking, and you can cancel any watch. An event is not a request from you: with Keep going off, the chief reports and recommends. Each such turn is a line in the conversation’s entry in the list, saying what had happened by then, until you write there or dismiss them. Dismissing means you have caught up: proposals stay listed until you decide each, and nothing else changes." ]
                                 , verb Icon.zap "Keep going" "is your switch, in the message box, for the whole conversation. You can start one with it on. On, its chief can decide, answer questions, and start, steer or notify work anywhere in Fab without asking you first. The switch changes what the chief may do, not when it comes back. Set the goal and the limits in chat: “just these two”, “stop if either blocks”."
-                                , Html.p [] [ text "Its decisions are recorded as the chief’s, with the reason, and never as yours. Merging, permission prompts, secrets, abandoning and accepting a final BLOCK stay with you. Switching off stops further decisions at once, even mid-turn. Watches and work already started carry on." ]
+                                , Html.p [] [ text "Its decisions are recorded as the chief’s, with the reason, and never as yours. Merging, permission prompts, secrets, abandoning, accepting a final BLOCK and confirming that a write didn’t happen stay with you. Switching off stops further decisions at once, even mid-turn. Watches and work already started carry on." ]
                                 , Html.p [] [ text "If a turn here fails or is interrupted, Fab doesn’t try again by itself, whatever the switch says. Events wait until you Retry or write, and that turn finishes." ]
                                 ]
                             ]
@@ -765,9 +765,9 @@ stay : String -> String
 stay here =
     case here of
         "intake" -> "Runs Build, Gate and Deliver unless you choose fewer. Change the remaining stages any time before Done, even while the builder works. Steer adds to the brief."
-        "build" -> "Publish a real draft early and repair it in place. Hand off one PR or one linear stack. Blocking questions wait for answers. Saving a result alone doesn’t finish the task."
+        "build" -> "Publish a real draft early and repair it in place. On a forge without drafts, push the branch and keep the draft in fab. Hand off one PR or one linear stack. Blocking questions wait for answers. Saving a result alone doesn’t finish the task."
         "gate" -> "Review changed code and recheck open Build blockers. With neither, skip review without marking drafts ready. Third BLOCK: you decide. INCOMPLETE: rerun the gate."
-        "deliver" -> "Check the PRs are still the reviewed commits against the same target; the target itself may move. If they build on other PRs, even another workstream’s, confirm GitHub has them as one stack or ask you. Mark eligible drafts ready without waiting for CI. Already-ready PRs stay ready. Only you merge."
+        "deliver" -> "Check the PRs are still the reviewed commits against the same target; the target itself may move. If they build on other PRs, even another workstream’s, confirm GitHub has them as one stack or ask you. Mark eligible drafts ready without waiting for CI. On a forge without drafts, open the PR now, or give it the reviewed commit. Already-ready PRs stay ready. Only you merge."
         "done" -> "Without Deliver, open PRs are the intended outcome, and dependents unblock. If Gate was off, nothing was reviewed and fab says so. The reporter may still be writing."
         "abandoned" -> "TASK dropped · history stays · no Retry or Steer"
         _ -> "Awaiting Retry or Abandon · TASK still open"
@@ -931,7 +931,7 @@ activity m step =
                     , Ui.when (not fixed) (Ui.mono "42") ]
         number = (pulls m.frames).number
         cancelled = builderQuestion m
-        pr state = Ui.pullBadge span (Api.Pull m.repo (exampleBranch m) "main" 1 (taskAt m).text number "" state (step == Draft "Draft"))
+        pr state = Ui.pullBadge span (Api.Pull m.repo (exampleBranch m) "main" 1 (taskAt m).text number "" state (step == Draft "Draft") Nothing)
         building = [ head Icon.bot "Builder" (Ui.pill Blue [] [ text "Working" ]), Ui.iconLabel Icon.notebookPen ("Brief · UTC · " ++ m.answer), Ui.mono ("+ export." ++ String.toLower m.answer), auto "Open draft, test & repair" ]
         review result = head Icon.shieldCheck "Review" (Ui.verdict result)
     in

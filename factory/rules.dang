@@ -178,8 +178,17 @@ type Step {
   # Into "failed" with a question: retry returns to `where`.
   let fail(where: String!, error: String!): Step! {
     let d = stop(where, error)
-    if (where == "build" and state.uncertain != "") {
-      return d.ask("failed", `Build failed: ${error} Retry checks again without replaying the write. Only after inspecting GitHub, confirm non-application to release this receipt without replay.`,
+    if ((where == "build" or where == "deliver") and state.uncertain != "") {
+      # Only Deliver opens a draft fab keeps, and it does so again if told
+      # that nothing opened. After a steer, another build and review come first.
+      let opening = state.prs.any { p => p.held and state.unresolvedOpens.contains(p.branch) }
+      let choices = if (opening) {
+        `Retry looks again without opening anything. Only after inspecting ${forgeName(state)}, confirm that no pull request opened: ` +
+          (if (where == "deliver") { "fab then looks once more, and opens it if it finds none." } else { "the builder then continues, and fab looks for the pull request again after the next PASS, before opening one." })
+      } else {
+        `Retry checks again without replaying the write. Only after inspecting ${forgeName(state)}, confirm non-application to release this receipt without replay.`
+      }
+      return d.ask("failed", `${stageLabels([where])} failed: ${error} ${choices}`,
         ["Retry", "Abandon", absenceOption(state.uncertain)], "Retry", true)
     }
     d.ask("failed", `${where} failed: ${error}`, ["Retry", "Abandon"], "Retry", false)
@@ -472,6 +481,7 @@ let decide(s: State!, e: Event!, o: Observed!, prov: Provenance! = Provenance())
         p.state = update.state
         p.draft = update.draft
       }
+      if (p.held) { p.state = "CLOSED" }
       p
     }
     return abandon(d)
@@ -671,7 +681,7 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = [], handoff: String
     return r.fail("build", "Missing handoff: push a coherent change and open a real draft with openPullRequest. It said: " + `"${excerpt(reply, 300)}"`)
   }
   if (r.state.prs.any { p => !p.retired and p.state == "CLOSED" }) {
-    return r.fail("build", "A tracked PR closed outside this build. Verify it on GitHub before Retry.")
+    return r.fail("build", `A tracked PR closed outside this build. Verify it on ${forgeName(r.state)} before Retry.`)
   }
   let errChain = stackError(activeLayers(r.state))
   if (errChain != "") { return r.fail("build", errChain) }
@@ -681,7 +691,7 @@ let building(d: Step!, o: Observed!, waitingOn: [String!]! = [], handoff: String
     return r.fail("build", "All open PRs must have observed heads, base branches and base commits. It said: " + `"${excerpt(reply, 300)}"`)
   }
   r.state.publication = ""
-  if ((r.state.lastGate.snapshot ?? []).map { l => l.number } != orderedActivePulls(r.state).map { p => p.number }) { r.state = relink(r.state) }
+  if ((r.state.lastGate.snapshot ?? []).map { l => l.ident } != orderedActivePulls(r.state).map { p => p.ident }) { r.state = relink(r.state) }
   r.state.round.repairGate = null
   let top = tipPull(r.state)!
   r.state.lastBuild = LastBuild(round: n, reply: reply, head: top.head)
@@ -701,7 +711,7 @@ let relink(s: State!): State! {
 }
 
 let missedMerge(s: State!, p: Pull!): String! {
-  let tip = s.prs.find { x => x.number == p.number }.pushedHead ?? ""
+  let tip = s.prs.find { x => x.ident == p.ident }.pushedHead ?? ""
   `${pullLabel(p)} merged at ${p.head}, not the pushed head ${tip}. Inspect the missing change and steer for a new draft if needed.`
 }
 
@@ -812,12 +822,12 @@ let gating(d: Step!, o: Observed!): Step! {
 let changedInGate(d: Step!, o: Observed!, action: String!): Step! {
   let live = o.pulls
   let closed = live.find { p => p.state == "CLOSED" }
-  if (closed != null) { return d.fail("gate", `${pullLabel(closed)} (${closed.branch}) closed without merging. Reopen it on GitHub before Retry, or steer.`) }
+  if (closed != null) { return d.fail("gate", `${pullOn(closed)} closed without merging. Reopen it on ${forgeName(d.state)} before Retry, or steer.`) }
   let first = changedPull(d.state, live, o.parents)!
   if (first.state == "MERGED") { return d.fail("gate", missedMerge(d.state, first)) }
   # Accepting takes on every PR as it is now, so name each change.
   let changes = live.flatMap { p =>
-    let old = d.state.prs.find { x => x.number == p.number }!
+    let old = d.state.prs.find { x => x.ident == p.ident }!
     [headChange(p, old.head), targetChange(p, old.base)]
   }
   reviewable(d, live).askChange(changes.filter { c => c != "" }.join("; "), action)
@@ -847,8 +857,7 @@ let gateRecord(s: State!, n: Int!, head: String!, verdict: String!, report: Stri
 let askCap(r: Step!, g: LastGate!): Step! {
   let checked = g.review
   let blockers = if (checked != null) { reviewAttention(r.state, checked, false) } else { g.report }
-  let eligible = activeOpenPulls(r.state).any { p => publicationTarget(p) and p.draft }
-  let options = if (!runs(r.state, "deliver")) { [finishBlocked] } else if (eligible) { ["Mark ready anyway", "Leave as draft"] } else { [] }
+  let options = if (!runs(r.state, "deliver")) { [finishBlocked] } else { choicesOnBlock(r.state) }
   r.ask(
     "gate-cap",
     `Gate round ${g.round}: BLOCK at ${short(g.head)}. Automatic repairs stopped. The verdict and evidence will be retained.` + "\n\n" + blockers,
@@ -941,10 +950,10 @@ let delivering(d: Step!, o: Observed!, prov: Provenance! = Provenance()): Step! 
     # Until verification succeeds the skipped handoff's inventory is its
     # snapshot. A temporary close must not remove a layer from Retry.
     if (d.state.synced >= 0) { d.state = view }
-    let named = closed.map { p => `${pullLabel(p)} (${p.branch})` }.join(", ")
+    let named = closed.map { p => pullOn(p) }.join(", ")
     let stranded = activeOpenPulls(view).filter { p => closed.any { c => c.branch == p.base and c.headRepo.toLower == p.repo.toLower } }
     let above = stranded.map { p => ` ${pullLabel(p)} still targets ${p.base}.` }.join("")
-    return d.ask("pr-closed", `${named} closed without merging.${above} Reopen on GitHub and retry, steer, or abandon.`, ["Retry", "Abandon"], "Retry", true)
+    return d.ask("pr-closed", `${named} closed without merging.${above} Reopen on ${forgeName(view)} and retry, steer, or abandon.`, ["Retry", "Abandon"], "Retry", true)
   }
   # After the closed question: reviewing without that PR is not what this
   # one would say it accepts.
@@ -1064,9 +1073,14 @@ let pullLabel(pr: Pull!): String! {
   if (pr.number != null) { `#${toString(pr.number)}` } else { pr.url ?? pr.branch }
 }
 
+# The same with its branch, if that isn't the label already.
+let pullOn(pr: Pull!): String! {
+  if (pr.number == null) { "the draft of " + pr.branch } else { `${pullLabel(pr)} (${pr.branch})` }
+}
+
 # A layer's latest pull request: its last one fab opened (or found).
 let latestPull(s: State!, branch: String!): Pull {
-  s.prs.filter { p => p.branch == branch and p.number != null }.takeLast[0]
+  s.prs.filter { p => p.branch == branch and (p.number != null or p.held) }.takeLast[0]
 }
 
 # The current layers' latest pull requests, bottom first.
@@ -1079,12 +1093,12 @@ let isOwnedPull(p: Pull!): Boolean! {
 }
 
 let migrateState(s: State!): State! {
-  s.prs = s.prs.filter { p => p.number != null }.map { p =>
+  s.prs = s.prs.filter { p => p.number != null or p.held }.map { p =>
     if (p.repo == "") { p.repo = repoSlug(s.workstream.repo) }
     if (p.headRepo == "") { p.headRepo = p.repo }
     if (p.ownership == "") { p.ownership = "owned" }
     if (p.descriptionPolicy == "") { p.descriptionPolicy = if (isOwnedPull(p)) { "managed" } else { "preserve" } }
-    p.pid = `pr:${p.repo}#${p.number!}`
+    p.pid = if (p.number == null) { "draft:" + p.draftKey } else { `pr:${p.repo}#${p.number!}` }
     if (p.pinnedHead == "") { p.pinnedHead = p.head }
     if (p.priorBase == "") { p.priorBase = p.base }
     p
@@ -1149,7 +1163,7 @@ let answered(d: Step!, e: Event!, o: Observed!, prov: Provenance! = Provenance()
     let choice = q.options[i ?? 0] ?? "Keep fixing"
     if (choice == "Abandon" or choice == "Stop") { return d }
     if (choice == finishBlocked) { return endRoute(r, who(e) + ` accepted gate round ${r.state.round.gate}'s findings (BLOCK)`) }
-    if (choice == "Mark ready anyway" or choice == "Leave as draft") {
+    if ((goAhead + holdBack).contains(choice)) {
       r.state.publication = choice
       return enterDeliver(r, choice + " despite BLOCK")
     }
@@ -1471,7 +1485,7 @@ let retryGuidance(s: State!, guidance: String!, replacement: Boolean! = false): 
 # Active PRs only, always ordered by their actual bases.
 let activeLayers(s: State!): [Layer!]! {
   orderedActivePulls(s).map { p, i =>
-    Layer(layer: i + 1, branch: p.branch, base: p.base, head: p.head, title: p.title, number: p.number, repo: p.repo, headRepo: p.headRepo, baseOid: p.baseOid)
+    Layer(layer: i + 1, branch: p.branch, base: p.base, head: p.head, title: p.title, number: p.number, draftKey: p.draftKey, repo: p.repo, headRepo: p.headRepo, baseOid: p.baseOid)
   }
 }
 
@@ -1498,6 +1512,12 @@ let repoSlug(repo: String!): String! {
   let plain = name.containsMatch(`^[^/.:@]+/[^/]+$`) and !name.hasSuffix(".git")
   if (name == "" or plain) { name } else { Dagger.forge.repo(name) }
 }
+
+# What the workstream's forge can do, and what it is called.
+let abilitiesOf(s: State!): Dagger.ForgeAbilities! { Dagger.forge.abilities(s.workstream.repo) }
+let forgeName(s: State!): String! { abilitiesOf(s).name rescue "its forge" }
+let forgeDrafts(s: State!): Boolean! { abilitiesOf(s).drafts rescue true }
+let forgeImages(s: State!): Boolean! { abilitiesOf(s).attachments rescue true }
 
 let slugify(text: String!): String! {
   let s = text.toLower.replaceMatches(`[^a-z0-9]+`, with: "-").trim("-").truncate(40).trim("-")
@@ -1539,21 +1559,21 @@ let firstLine(text: String!): String! {
 # constraints and the answers it waited on (GET /v1/brief?fold=decisions),
 # "" for none.
 let trackedPRsSummary(s: State!): [String!]! {
-  let active = orderedActivePulls(s).filter { p => p.number != null }
+  let active = orderedActivePulls(s)
   if (active.isEmpty) { return [] }
   let lines = ["", "Tracked pull requests on this workstream:"]
   active.each { p, i =>
     let rp = prRepo(s, p)
     let hr = prHeadRepo(s, p)
     let forkNote = if (hr.toLower != rp.toLower) { ` (cross-fork: base ${rp}, push headRepo ${hr})` } else { ` (repo ${rp})` }
-    let kind = (if (p.ownership == "external") { "external" } else { "owned" }) + " · " + (if (p.draft) { "draft" } else { "ready" })
+    let kind = (if (p.ownership == "external") { "external" } else { "owned" }) + " · " + (if (p.held) { "draft in fab, no pull request yet" } else if (p.inHouse) { "open" + (if (p.behind) { `, still showing ${short(p.shown)} until review passes` } else { "" }) } else if (p.draft) { "draft" } else { "ready" })
     let pin = p.head
     let pinNote = if (pin != "") { ` · pinned head ${short(pin)} (${pin})` } else { "" }
     let urlNote = if ((p.url ?? "") != "") { ` (${p.url!})` } else { "" }
     let t = p.title
     let titleNote = if (t != "") { ` · "${t}"` } else { "" }
     let effBase = p.base
-    lines += [`- #${toString(p.number!)}${urlNote} · ${kind}${forkNote} · branch ${p.branch} -> ${effBase}${pinNote}${titleNote}`]
+    lines += [`- ${pullLabel(p)}${urlNote} · ${kind}${forkNote} · branch ${p.branch} -> ${effBase}${pinNote}${titleNote}`]
     lines += [`  Push directly to ${p.branch} in ${hr}. Only change metadata with updatePullRequest.`]
   }
   lines
@@ -1567,10 +1587,11 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
   let resumeWork = resuming and !completedStack(s)
   let checkoutRepoSlug = builderHeadRepo(s)
   let activeOrdered = orderedActivePulls(s)
-  let activeSeeded = activeOrdered.filter { p => p.number != null }
+  let activeSeeded = activeOrdered
   let topActive = activeOrdered.takeLast[0]
   let topPin = if (topActive != null) { topActive!.head } else { "" }
-  let checkedOutPinned = topActive != null and topActive!.number != null and topPin != "" and (s.round.build == 0 or !resuming)
+  let checkedOutPinned = topActive != null and topPin != "" and (s.round.build == 0 or !resuming)
+  let drafts = forgeDrafts(s)
   let start = if (checkedOutPinned) {
     `Your workspace is ${checkoutRepoSlug} at pinned commit ${short(topPin)} (${topPin}) from ${pullLabel(topActive!)} (${topActive!.branch}, detached HEAD). Read its commits (log against ${Dagger.forge.url(w.repo)}#${w.base}) before making changes.`
   } else if (resumeWork) {
@@ -1612,11 +1633,11 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     "- For behavior changes, identify the main observable guarantee the owner relies on and try to disprove it before handoff. Exercise the most plausible nearby case that could break it, not just the supplied example. Verify the result where the caller or user consumes it.",
     "  Would this check fail if the specific fault you're guarding against were still present? If so, an existing check is enough. A preview, mock or intermediate success alone doesn't prove the final result. For bug fixes, show failure before and success after where feasible.",
     if (continuing) { "- Never push to " + w.base + "." } else { "- Commit in focused commits, and push your branches; push nowhere else, never to " + w.base + "." },
-    if (continuing) { remainingWork(s) } else if (!activeSeeded.isEmpty) { "- Follow the push rule listed for each tracked PR above. A workstream delivers one PR or one linear stack (no parallel PRs or branching trees — put independent PRs in separate workstreams). To extend or insert a prerequisite PR into the stack, push a new branch (e.g. fab/" + w.wsid + "/<slug>) to " + checkoutRepoSlug + " and call openPullRequest(branch, base, title, body) (plus updatePullRequest(pr, base:) in the same turn when inserting below an existing PR)." } else { "- A workstream delivers one PR or one linear stack (never parallel PRs off " + w.base + " or branching trees — independent PRs belong in separate workstreams). By default it is one pull request, on " + defaultBranch(s) + ". When the brief asks for a stack of pull requests, build one linear chain bottom first (e.g. fab/" + w.wsid + "/<slug> for each layer), each based on the one below (layer 1 on " + w.base + "), each a coherent change that builds and passes its tests on its own. Push every layer with push(branch: ...). If the brief is unclear about the shape, make one pull request." },
-    "- Push and open a real draft with openPullRequest as soon as a coherent change is worth sharing, even if you are still testing. Keep testing and repairing on that PR. No placeholders or push per commit.",
-    "- PR tools act immediately. Only update or close when requested; omission preserves PRs. Only the owner merges.",
+    if (continuing) { remainingWork(s) } else if (!drafts) { "- A workstream delivers one PR, no stacks. " + (if (activeSeeded.isEmpty) { "Push it with push(branch: \"" + defaultBranch(s) + "\")." } else { "Follow the push rule listed for the one tracked above." }) } else if (!activeSeeded.isEmpty) { "- Follow the push rule listed for each tracked PR above. A workstream delivers one PR or one linear stack (no parallel PRs or branching trees — put independent PRs in separate workstreams). To extend or insert a prerequisite PR into the stack, push a new branch (e.g. fab/" + w.wsid + "/<slug>) to " + checkoutRepoSlug + " and call openPullRequest(branch, base, title, body) (plus updatePullRequest(pr, base:) in the same turn when inserting below an existing PR)." } else { "- A workstream delivers one PR or one linear stack (never parallel PRs off " + w.base + " or branching trees — independent PRs belong in separate workstreams). By default it is one pull request, on " + defaultBranch(s) + ". When the brief asks for a stack of pull requests, build one linear chain bottom first (e.g. fab/" + w.wsid + "/<slug> for each layer), each based on the one below (layer 1 on " + w.base + "), each a coherent change that builds and passes its tests on its own. Push every layer with push(branch: ...). If the brief is unclear about the shape, make one pull request." },
+    if (drafts) { "- Push and open a real draft with openPullRequest as soon as a coherent change is worth sharing, even if you are still testing. Keep testing and repairing on that PR. No placeholders or push per commit." } else { inHouseRule(s) },
+    if (drafts) { "- PR tools act immediately. Only update or close when requested; omission preserves PRs. Only the owner merges." } else { "- Only update or close when requested; omission preserves the draft. fab never merges." },
     "- Describe the work itself in titles and bodies (what changes and why, how verified, what to look at); never quote the brief or mention fab. If revising a managed PR's body, keep published image URLs from " + Dagger.forge.readBody(w.repo) + " when temporary files are missing, and omit the footer between fab:footer:start and fab:footer:end markers.",
-    "- If you took screenshots during your dev/QA loop, include the relevant ones in the pull request: reference each in its body as a Markdown image by its path in your workspace (e.g. ![after](tmp/after.png)), and fab attaches it scoped to that PR.",
+    if (forgeImages(s)) { "- If you took screenshots during your dev/QA loop, include the relevant ones in the pull request: reference each in its body as a Markdown image by its path in your workspace (e.g. ![after](tmp/after.png)), and fab attaches it scoped to that PR." } else { `- ${forgeName(s)} takes no images with a pull request. Never embed one by its workspace path: link to images that are already on the web, or describe what your screenshots show.` },
   ] + (if (repairing) { [] } else { [submitGuide(s)] }) + [
     "Use writeNote() for lasting knowledge and work. Decisions guide you; they aren't assignments. For distinct intended work record or update a TASK in its own product/repo's home scope (not this workstream's own TASK, which fab keeps). Keep context strictly opt-in: omit by default, and use it only for non-blocking cross-scope paths whose direct decisions or results the work genuinely needs. File each QUESTION under the TASK it concerns, e.g. a relative slug here. Use blocking: true only if the task waits for it. Give each useful output its own RESULT path under the TASK; revise it for corrections.",
     "Before writing or revising a TASK, could a fresh builder follow its text literally and miss a decision? Preserve owner edits, findings, why, agreed design and exclusions, exact wording, examples and checks that matter. Label recommendations and open choices; replace stale guidance.",
@@ -1637,6 +1658,10 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     parts += ["", guidance]
   }
   parts.join("\n")
+}
+
+let inHouseRule(s: State!): String! {
+  `- ${forgeName(s)} has no drafts, so don't show unfinished work there. Push as soon as a coherent change is worth sharing, even if you are still testing, and record its draft in fab with openPullRequest. Keep testing and repairing on it. No placeholders or push per commit.`
 }
 
 let kickBackHeading(s: State!, round: String!): String! {
@@ -1693,7 +1718,15 @@ let assignmentID(s: State!): String! {
 # What follows the build, so the builder doesn't count on a review that
 # won't happen. The owner can change it meanwhile without a message.
 let routeGuide(s: State!): String! {
-  let next = if (runs(s, "deliver")) {
+  let next = if (!forgeDrafts(s)) {
+    if (runs(s, "deliver")) {
+      `Next: Gate reviews the pushed branch. Only after it passes does fab show ${forgeName(s)} that exact commit: it opens the pull request with the title and description current then, or gives the open one a new version.`
+    } else if (runs(s, "gate")) {
+      `Next: Gate reviews the pushed branch. After it passes the workstream is done; fab shows ${forgeName(s)} nothing of it.`
+    } else {
+      `Next: nothing. No review follows, so verify the work yourself. Submitting finishes the workstream; fab shows ${forgeName(s)} nothing of it.`
+    }
+  } else if (runs(s, "deliver")) {
     "Next: Gate reviews the actual heads, then Deliver marks eligible drafts ready."
   } else if (runs(s, "gate")) {
     "Next: Gate reviews the actual heads. After it passes the workstream is done; fab leaves the PRs as you left them, drafts included."
@@ -1795,7 +1828,7 @@ let gateBriefing(s: State!, scope: GateScope!): String! {
   let b = s.lastBuild
   if (b != null) {
     if (b.reply.trimSpace != "") {
-      parts += ["", "Review targets: " + ls.map { l => `${l.repo}#${l.number!} (${l.branch} at ${l.head})` }.join(", ")]
+      parts += ["", "Review targets: " + ls.map { l => (if (l.number == null) { `a draft for ${l.repo}` } else { `${l.repo}#${l.number!}` }) + ` (${l.branch} at ${l.head})` }.join(", ")]
       parts += ["", "Builder's submitted report:", "", b.reply]
     }
   }
@@ -1993,7 +2026,7 @@ let layerFindings(g: LastGate!, layer: Layer!, branches: [String!]!): LayerFindi
     let branch = if (g.branches.length == 1) { g.branches[0]! } else { findingBranch(g, f.layer) }
     let reviewed = g.snapshot.find { l => l.branch == branch }
     if (reviewed != null) {
-      if (reviewed.number == layer.number) { own += [f] }
+      if (reviewed.ident == layer.ident) { own += [f] }
     } else if (!stack or single or branch == layer.branch) {
       own += [f]
     } else if (layer.layer == branches.length and !branches.contains(branch)) {
@@ -2041,8 +2074,8 @@ let footer(s: State!, p: Provenance!, layer: Layer!): String! {
     let covered = earlier.reverse.find { g => coveredBy(g, layer) }!
     lines += [`This layer was unchanged at ${short(layer.head)} since review in round ${covered.round}; it was not re-reviewed in this round.`, ""]
   }
-  if (lg.verdict == "BLOCK" and s.publication == "Mark ready anyway") {
-    lines += ["The owner explicitly authorized marking ready despite BLOCK.", ""]
+  if (lg.verdict == "BLOCK" and goAhead.contains(s.publication)) {
+    lines += ["The owner explicitly authorized " + (if (s.publication == "Mark ready anyway") { "marking ready" } else { "showing this commit" }) + " despite BLOCK.", ""]
   }
   if (!current.own.isEmpty) {
     lines += [current.own.map { f => currentEntry(s, lg, f) }.join("\n\n"), ""]
@@ -2165,7 +2198,7 @@ let reporterTask(s: State!, pulls: [Pull!]!, notifications: String!): String! {
     } else if (current.verdict == "BLOCK" and !delivers) {
       parts += ["The owner chose to finish with these findings. The BLOCK stands."]
     } else if (current.verdict == "BLOCK") {
-      parts += [if (s.publication == "Mark ready anyway") { "The owner accepted the risk and chose Mark ready anyway. The BLOCK stands." } else { "The owner, or his chief under Keep going, chose Leave as draft. The BLOCK stands." }]
+      parts += [if (goAhead.contains(s.publication)) { `The owner accepted the risk and chose ${s.publication}. The BLOCK stands.` } else { `The owner, or his chief under Keep going, chose ${s.publication}. The BLOCK stands.` }]
     }
     let review = current.review
     if (review != null and review.attention != "") { parts += ["", review.attention] }

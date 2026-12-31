@@ -97,6 +97,7 @@ type watchOutcome struct {
 	Stages   []string      `json:"stages"`
 	Review   string        `json:"review"`
 	PRs      []outcomePull `json:"prs"`
+	Held     bool          `json:"held,omitempty"` // its draft was left in fab
 	Evidence []string      `json:"evidence,omitempty"` // of a private finish
 }
 
@@ -236,6 +237,7 @@ func outcomeOf(ws, got, reason, at string, state State) watchOutcome {
 	o := watchOutcome{Reached: got, Reason: reason, At: at, Stages: nonNil(f.Workstream.Stages),
 		Review: reviewStatus(state), PRs: []outcomePull{}, Evidence: f.ResultEvidence}
 	for _, p := range f.PRs {
+		o.Held = o.Held || got == "handoff" && p.held() && !p.Retired
 		if p.Retired || p.URL == "" {
 			continue
 		}
@@ -289,6 +291,9 @@ func (o watchOutcome) headline() string {
 		return "Done."
 	case "stopped":
 		return "Abandoned, not completed."
+	}
+	if o.Held {
+		return "Its draft stays in fab, as decided on the BLOCK. No pull request was opened, so there is nothing to merge."
 	}
 	return "Its open pull requests wait for the owner to merge them; fab never merges. That says nothing about CI, or whether they can merge."
 }

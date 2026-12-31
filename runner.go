@@ -632,7 +632,9 @@ func idlePhase(phase string, s State) bool {
 				continue
 			}
 			switch {
-			case p.Number != nil && strings.EqualFold(p.State, "OPEN"):
+			// A draft left in fab after a final BLOCK waits as one left on
+			// its forge does.
+			case (p.Number != nil || p.held()) && strings.EqualFold(p.State, "OPEN"):
 				open++
 			case p.Number != nil && strings.EqualFold(p.State, "MERGED"):
 			// Closed with no question open: superseded by a new plan, or

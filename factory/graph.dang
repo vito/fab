@@ -6,7 +6,7 @@ type PRRef {
 }
 
 let sameIdentity(p: Pull!, live: Pull!): Boolean! {
-  p.number != null and p.number == live.number and p.repo.toLower == live.repo.toLower and
+  p.ident == live.ident and (p.held or p.number == live.number) and p.repo.toLower == live.repo.toLower and
     p.headRepo.toLower == live.headRepo.toLower and p.branch == live.branch
 }
 
@@ -14,7 +14,7 @@ let sameIdentity(p: Pull!, live: Pull!): Boolean! {
 # rewrites review history or transfers provenance to another PR number.
 let withPulls(s: State!, pulls: [Pull!]!): State! {
   pulls.each { p =>
-    let old = s.prs.find { x => x.number == p.number }
+    let old = s.prs.find { x => x.ident == p.ident }
     if (old != null) {
       if (!sameIdentity(old, p)) { raise "PR identity changed" }
       p.ownership = old.ownership
@@ -31,11 +31,11 @@ let withPulls(s: State!, pulls: [Pull!]!): State! {
       p.lastSyncedRound = p.lastSyncedRound ?? old.lastSyncedRound
       if (p.lastSyncedHead == "") { p.lastSyncedHead = old.lastSyncedHead }
     }
-    s.prs = s.prs.reject { x => x.number == p.number } + [p]
+    s.prs = s.prs.reject { x => x.ident == p.ident } + [p]
   }
   s = migrateState(s)
   let ordered = orderedActivePulls(s)
-  let history = s.prs.reject { x => ordered.any { p => p.number == x.number } }
+  let history = s.prs.reject { x => ordered.any { p => p.ident == x.ident } }
   s.prs = history + ordered.map { p, i => p.layer = i + 1; p }
   s
 }
@@ -47,7 +47,7 @@ let withPulls(s: State!, pulls: [Pull!]!): State! {
 let changedPull(s: State!, live: [Pull!]!, parents: [Pull!]! = []): Pull {
   let known = withMerged(s, live) + parents
   withMerged(s, live).find { p =>
-    let old = s.prs.find { x => x.number == p.number }
+    let old = s.prs.find { x => x.ident == p.ident }
     if (old == null) { false } else if (p.state == "MERGED") {
       old.pushedHead != "" and old.pushedHead != p.head
     } else {
@@ -58,7 +58,7 @@ let changedPull(s: State!, live: [Pull!]!, parents: [Pull!]! = []): Pull {
 
 # A merge may already have been observed on an earlier steer or edit.
 let withMerged(s: State!, live: [Pull!]!): [Pull!]! {
-  live + s.prs.filter { p => p.state == "MERGED" and !p.retired and !live.any { x => x.number == p.number } }
+  live + s.prs.filter { p => p.state == "MERGED" and !p.retired and !live.any { x => x.ident == p.ident } }
 }
 
 # GitHub retargets a PR to its parent's target when the parent merges and
@@ -67,7 +67,7 @@ let withMerged(s: State!, live: [Pull!]!): [Pull!]! {
 let followsMerge(from: String!, repo: String!, to: String!, known: [Pull!]!): Boolean! {
   let parent = mergedOn(from, repo, known)
   if (parent == null) { return false }
-  parent.base == to or followsMerge(parent.base, repo, to, known.reject { x => x.number == parent.number })
+  parent.base == to or followsMerge(parent.base, repo, to, known.reject { x => x.ident == parent.ident })
 }
 
 # The PR whose merge ended this branch. Null while one is open from it, or
@@ -83,9 +83,9 @@ let formerTargets(s: State!, p: Pull!): [String!]! {
   let deliver = s.workstream.phase == "deliver"
   if (p.state != "OPEN" or (deliver and (s.synced >= s.round.gate or s.mergedBefore != ""))) { return [] }
   let bases = if (deliver and s.publication != "No code changes") {
-    (s.lastGate.snapshot ?? []).filter { l => l.number == p.number }.map { l => l.base }
+    (s.lastGate.snapshot ?? []).filter { l => l.ident == p.ident }.map { l => l.base }
   } else {
-    s.prs.filter { x => x.number == p.number }.map { x => x.base }
+    s.prs.filter { x => x.ident == p.ident }.map { x => x.base }
   }
   bases.filter { b => b != "" and b != p.base }
 }
@@ -95,7 +95,7 @@ let formerTargets(s: State!, p: Pull!): [String!]! {
 let headChange(p: Pull!, head: String!): String! {
   if (p.head == head or p.state == "CLOSED") { "" } else if (p.state == "MERGED") {
     `${pullLabel(p)} merged at ${short(p.head)}, not ${short(head)}`
-  } else { `${pullLabel(p)} (${p.branch}) moved from ${short(head)} to ${short(p.head)}` }
+  } else { `${pullOn(p)} moved from ${short(head)} to ${short(p.head)}` }
 }
 
 let targetChange(p: Pull!, base: String!): String! {
@@ -120,24 +120,27 @@ let publicationDrift(s: State!, live: [Pull!]!, parents: [Pull!]! = []): Drift {
   # A handoff without new code has no verdict to publish. Only confirm the
   # PRs are the ones handed off.
   let verifying = s.publication == "No code changes"
-  if (!verifying and (g == null or g.build == 0 or g.round != s.round.gate or g.snapshot.isEmpty or (g.verdict != "PASS" and !(g.verdict == "BLOCK" and ["Mark ready anyway", "Leave as draft"].contains(s.publication))))) {
+  if (!verifying and (g == null or g.build == 0 or g.round != s.round.gate or g.snapshot.isEmpty or (g.verdict != "PASS" and !(g.verdict == "BLOCK" and (goAhead + holdBack).contains(s.publication))))) {
     return Drift(next: "fail", why: "No current review snapshot. Steer to review the live PRs.")
   }
   let snapshot = if (verifying) { activeLayers(s) } else { g.snapshot ?? [] }
   let known = withMerged(s, live)
   let unknown = snapshot.find { l =>
-    let p = known.find { x => x.number == l.number }
+    let p = known.find { x => x.ident == l.ident }
     p == null or p.repo.toLower != l.repo.toLower or p.headRepo.toLower != l.headRepo.toLower or p.branch != l.branch
   }
   if (unknown != null) {
     return Drift(next: "fail", why: `PR identity changed: ${unknown.branch} is no longer the reviewed pull request. Verify the assignment, then steer.`)
   }
-  let changes = live.filter { p => !snapshot.any { l => l.number == p.number } }.map { p => `${pullLabel(p)} (${p.branch}) was not part of the review` }
+  let changes = live.filter { p => !snapshot.any { l => l.ident == p.ident } }.map { p => `${pullOn(p)} was not part of the review` }
   let follows: [String!]! = []
   snapshot.each { l =>
-    let p = known.find { x => x.number == l.number }!
+    let p = known.find { x => x.ident == l.ident }!
     let target = targetChange(p, l.base)
-    changes += [headChange(p, l.head)]
+    let moved = headChange(p, l.head)
+    # Nobody else is shown an in-house branch, so a new commit on it needs
+    # only the review it would have had before opening.
+    if (moved != "" and p.inHouse and p.state == "OPEN") { follows += [moved] } else { changes += [moved] }
     if (target != "" and followsMerge(l.base, l.repo, p.base, known + parents)) { follows += [target + " (the PR below it merged)"] } else {
       changes += [target]
       # Only a branch whose PR already merged can move under an open one.
@@ -214,7 +217,7 @@ let prRepo(s: State!, p: Pull): String! {
 }
 
 let activeOpenPulls(s: State!): [Pull!]! {
-  s.prs.filter { p => p.number != null and !p.retired and p.state == "OPEN" }
+  s.prs.filter { p => (p.number != null or p.held) and !p.retired and p.state == "OPEN" }
 }
 
 # Deterministic topological sort (Kahn's algorithm): base before dependent,
@@ -353,7 +356,7 @@ let layerBaseChanged(s: State!, l: Layer!): Boolean! {
 # The bottom PR's target is outside the stack and moves on its own. Above
 # it the base is the PR below, so its commit is part of the change.
 let sameRevision(old: Layer!, l: Layer!): Boolean! {
-  old.number == l.number and old.repo == l.repo and old.branch == l.branch and old.headRepo == l.headRepo and
+  old.ident == l.ident and old.repo == l.repo and old.branch == l.branch and old.headRepo == l.headRepo and
     old.base == l.base and old.head == l.head and (old.baseOid == l.baseOid or (old.layer == 1 and l.layer == 1))
 }
 
@@ -365,8 +368,18 @@ let coveredBy(g: LastGate!, l: Layer!): Boolean! {
 
 # Only layers eligible for a footer or promotion need publication coverage.
 let publicationTarget(p: Pull!): Boolean! {
-  isOwnedPull(p) and (p.createdHere or p.assigned == true) and (p.draft or p.descriptionPolicy == "managed")
+  isOwnedPull(p) and (p.createdHere or p.assigned == true) and (p.draft or p.behind or p.descriptionPolicy == "managed")
 }
+
+# The owner's choices on a final BLOCK, by what is waiting for a review: a
+# draft on the forge, one fab keeps, or a new version of a pull request.
+let choicesOnBlock(s: State!): [String!]! {
+  let waiting = activeOpenPulls(s).filter { p => publicationTarget(p) and (if (p.inHouse) { p.behind } else { p.draft }) }
+  let p = waiting[0]
+  if (p == null) { [] } else if (p.held) { ["Open anyway", "Leave as draft"] } else if (p.inHouse) { ["Submit anyway", "Keep the last version"] } else { ["Mark ready anyway", "Leave as draft"] }
+}
+let goAhead: [String!]! = ["Mark ready anyway", "Open anyway", "Submit anyway"]
+let holdBack: [String!]! = ["Leave as draft", "Keep the last version"]
 
 let lacksCoverage(s: State!, l: Layer!): Boolean! {
   publicationTarget(latestPull(s, l.branch)!) and !gatesOf(s).any { g => coveredBy(g, l) }
@@ -451,7 +464,7 @@ let gateScopeOf(s: State!): GateScope! {
   let bottom = reviewed[0]!
   let bottomPr = latestPull(s, bottom.branch)
   let delta = if (g != null and g.deltaBase != "") { g.snapshot.find { l => l.branch == g.branches[0] } } else { null }
-  let retainPin = delta != null and delta.number == bottom.number and (delta.head == bottom.head or blocked)
+  let retainPin = delta != null and delta.ident == bottom.ident and (delta.head == bottom.head or blocked)
   if (bottomPr != null and bottomPr.assigned == true and (bottomPr.ownership == "external" or (recheck and retainPin)) and !layerBaseChanged(s, bottom)) {
     # The last attempt's head is the incremental comparison, not the
     # assignment baseline. Keep the delta range stable through repairs.

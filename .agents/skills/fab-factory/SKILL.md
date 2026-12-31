@@ -161,5 +161,5 @@ dagger check playwright/projects/tests/test --playwright-test-file=tests/deliver
 Add a canned case for every new rule, a fake-`gh` case (`Factory.deliverWith`)
 for every new gh behaviour, and a real-path case whenever agent composition
 changes. A change to `forge/`'s interface needs the `forges` api case, which
-runs `forge/` and `delivery/` with a second forge. A case is a name in a
+runs `forge/`, `delivery/` and the whole lifecycle with a second forge. A case is a name in a
 suite's list and an arm in its run function (`fab-dev/suites.dang`).

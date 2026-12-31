@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -343,7 +344,7 @@ func ownerOnlyQuestion(kind string) bool { return kind == "dispatch-lost" || kin
 
 // delegable refuses the answers which only the owner can give: abandoning,
 // accepting a final BLOCK, attesting what they checked. A repair or leaving
-// the pull requests as drafts accepts nothing, so the chief can choose it.
+// the pull requests as they are accepts nothing, so the chief can choose it.
 func delegable(q Question, answer string) error {
 	first, _, _ := strings.Cut(strings.TrimSpace(answer), "\n")
 	first = strings.TrimSpace(first)
@@ -353,8 +354,11 @@ func delegable(q Question, answer string) error {
 		}
 	}
 	// With Deliver on or off, these end the work on a BLOCK.
-	accepts := strings.EqualFold(first, "Mark ready anyway") || strings.EqualFold(first, "Finish with findings")
-	if ownerOnlyQuestion(q.Kind) || abandons(q, answer) || accepts {
+	accepts := slices.ContainsFunc([]string{"Mark ready anyway", "Open anyway", "Submit anyway", "Finish with findings"}, func(opt string) bool { return strings.EqualFold(first, opt) })
+	// The factory's absenceOption, whose key varies. It says what the owner
+	// checked, and fab may then repeat a public write.
+	attests := strings.HasPrefix(strings.ToLower(first), "i verified no change (")
+	if ownerOnlyQuestion(q.Kind) || abandons(q, answer) || accepts || attests {
 		return errNotAllowed{"only the owner can answer this one, or answer it this way. Leave it in Needs you with your recommendation"}
 	}
 	return nil

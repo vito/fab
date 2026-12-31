@@ -753,6 +753,7 @@ rollup ctx =
             prCounts =
                 [ ( countPr (\p -> isOpenPr p && not p.draft), "open" )
                 , ( countPr (\p -> isOpenPr p && p.draft), "draft" )
+                , ( List.concatMap .prs rollupItems |> List.filter (\p -> Api.held p && String.toUpper p.state == "OPEN") |> List.length, "draft in fab" )
                 , ( countPr (\p -> String.toUpper p.state == "MERGED"), "merged" )
                 , ( countPr (\p -> String.toUpper p.state == "CLOSED"), "closed" )
                 ]

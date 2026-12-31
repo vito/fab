@@ -1,12 +1,72 @@
 # forge/ with a second forge, for the checks alone. It is as unlike GitHub as
 # the interface allows: names with a host and any depth, its own pull request
-# paths, no credential, no drafts, stacks or attachments, and a push that a
-# pull request doesn't follow by itself.
+# paths, branches in the owner's fork, no credential, no drafts, stacks or
+# attachments, and a pull request that doesn't follow its branch.
 let hosts(githubToken: Secret, gh: Container): [Host!]! {
-  [ForgeTest, GitHub(githubToken, gh)]
+  [ForgeTest(gh), GitHub(githubToken, gh)]
 }
 
+# The forge itself, in the /remote a check mounts: refs/<owner>/<branch>, and
+# prs/<n> with the commit each shows as head. calls has every write it was
+# asked for. lose-<write> does it and fails, blind-<write> can't be read
+# afterwards either, and deny-<write> fails without doing it. While unlisted
+# exists, no pull request is found by its marker.
+let remoteScript: String! = '''
+  set -eu
+  cd /remote
+  if [ -e down ]; then rm down; echo 'Forge Test is away' >&2; exit 1; fi
+  asked() { echo "$1" >> calls; if [ -e "deny-$1" ]; then rm "deny-$1"; echo "$1 failed" >&2; exit 1; fi; }
+  done_() {
+    if [ -e "blind-$1" ]; then mv "blind-$1" down; echo "lost $1 response" >&2; exit 1; fi
+    if [ -e "lose-$1" ]; then rm "lose-$1"; echo "lost $1 response" >&2; exit 1; fi
+  }
+  case "$OP" in
+    pull) cat "prs/$N" ;;
+    ref) cat "refs/$OWNER/$BRANCH" 2>/dev/null || true ;;
+    marked)
+      if [ -e unlisted ]; then exit 0; fi
+      for f in prs/*; do
+        [ -e "$f" ] || continue
+        jq -r --rawfile marker /in/text --arg branch "$BRANCH" --arg from "$HEAD_REPO" 'select(.branch == $branch and .headRepo == $from and (.body | contains($marker))) | .number' "$f"
+      done ;;
+    open)
+      asked open
+      n=$(($(ls prs | wc -l) + 1))
+      jq -n --rawfile body /in/text --argjson n "$n" '{repo: env.REPO, headRepo: env.HEAD_REPO, number: $n, url: "http://\(env.REPO)/changes/\($n)",
+        branch: env.BRANCH, base: env.BASE, head: env.SHA, author: "tester", title: env.TITLE, body: $body, state: "OPEN"}' > "prs/$n"
+      done_ open ;;
+    edit)
+      asked edit
+      jq --slurpfile new /in/text '. + $new[0]' "prs/$N" > next; mv next "prs/$N"
+      done_ edit ;;
+    submit)
+      asked submit
+      jq '.head = env.SHA' "prs/$N" > next; mv next "prs/$N"
+      done_ submit ;;
+    close)
+      asked close
+      jq '.state = "CLOSED"' "prs/$N" > next; mv next "prs/$N"
+      done_ close ;;
+  esac
+'''
+
 type ForgeTest implements Host {
+  let remote: Container
+
+  new(remote: Container) {
+    self.remote = remote
+    self
+  }
+
+  let on(op: String!, text: String! = ""): Container! {
+    let r = remote
+    if (r == null) { raise "Forge Test was asked for a pull request" }
+    r.withEnvVariable("OP", op).withEnvVariable("NONCE", Random.string).withNewFile("/in/text", text)
+  }
+  let said(asked: Container!): String! {
+    scriptOutput(asked, remoteScript).trimSpace rescue { err: Error! => raise "Forge Test: " + plain(err.message) }
+  }
+
   name: String! { "Forge Test" }
 
   # The host stays part of the name. Any will do, since the engine picks the
@@ -30,25 +90,41 @@ type ForgeTest implements Host {
 
   gitAuth: GitAuth { null }
   pushTo(repo: String!): Dagger.GitRepository! { git(url(repo)) }
+  headRepo(repo: String!): String! { repo.replaceMatches(`/~[^/]+/`, with: "/~tester/") }
 
-  # Two open pull requests, from the branches one and two. Only #1 has been
-  # told of its last push.
   actor: String! { "tester" }
   pullAt(repo: String!, number: Int!): Pull! {
-    let branch = if (number == 1) { "one" } else { "two" }
-    Pull(repo: repo, headRepo: repo, number: number, url: `${url(repo)}/changes/${toString(number)}`, branch: branch, head: "old", base: if (number == 1) { "trunk" } else { "one" }, author: "tester", title: "Change " + branch, body: "Prose", state: "OPEN")
+    JSON.decode(said(on("pull").withEnvVariable("N", toString(number))))
   }
-  marked(repo: String!, headRepo: String!, branch: String!, marker: String!): Int { null }
-  branchHead(repo: String!, branch: String!): String! { "tip-" + branch }
+  marked(repo: String!, headRepo: String!, branch: String!, marker: String!): Int {
+    let n = said(on("marked", marker).withEnvVariable("HEAD_REPO", headRepo).withEnvVariable("BRANCH", branch))
+    if (n == "") { null } else { n.toInt }
+  }
+  branchHead(repo: String!, branch: String!): String! {
+    said(on("ref").withEnvVariable("OWNER", repo.split("/")[1]!).withEnvVariable("BRANCH", branch))
+  }
   branchHeads(repo: String!, branches: [String!]!): [String!]! { branches.map { b => branchHead(repo, b) } }
-  pushed(repo: String!, number: Int!, sha: String!): Void {
-    if (number != 1) { raise `Forge Test: #${toString(number)} doesn't show ${sha}` }
+
+  open(repo: String!, headRepo: String!, branch: String!, content: Content!): String! {
+    said(on("open", content.body!).withEnvVariable("REPO", repo).withEnvVariable("HEAD_REPO", headRepo).withEnvVariable("BRANCH", branch)
+      .withEnvVariable("BASE", content.base!).withEnvVariable("TITLE", content.title!).withEnvVariable("SHA", content.sha))
+  }
+  edit(repo: String!, number: Int!, content: Content!): Void {
+    let changed: Map[String!]! = [:]
+    if (content.base != null) { changed = changed.with("base", content.base!) }
+    if (content.title != null) { changed = changed.with("title", content.title!) }
+    if (content.body != null) { changed = changed.with("body", content.body!) }
+    said(on("edit", JSON.encode(changed)).withEnvVariable("N", toString(number)))
     null
   }
-
-  open(repo: String!, headRepo: String!, branch: String!, content: Content!): String! { raise "Forge Test was written to: open" }
-  edit(repo: String!, number: Int!, content: Content!): Void { raise "Forge Test was written to: edit" }
-  close(repo: String!, number: Int!, reason: String!): Void { raise "Forge Test was written to: close" }
+  submit(repo: String!, number: Int!, sha: String!): Void {
+    said(on("submit").withEnvVariable("N", toString(number)).withEnvVariable("SHA", sha))
+    null
+  }
+  close(repo: String!, number: Int!, reason: String!): Void {
+    said(on("close").withEnvVariable("N", toString(number)))
+    null
+  }
 
   drafts: Drafts { null }
   stacks: Stacks { null }

@@ -933,6 +933,10 @@ func (s *Store) applyStep(ctx context.Context, tx *sql.Tx, ev Event, raw []byte,
 	if err := noteMergeWait(ctx, tx, ev, res); err != nil {
 		return err
 	}
+	// The step's grant ends with it; a reporter it spawned gets the token.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM delivery_grants WHERE ws=? AND handle=?`, ev.WS, stepGrant); err != nil {
+		return err
+	}
 	// A tick that changed nothing (a merge poll of a PR still open, say)
 	// leaves no trace but its step row: every few minutes, those would
 	// push everything else out of the feed.

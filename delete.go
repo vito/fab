@@ -1185,7 +1185,7 @@ func applyDeleteTx(ctx context.Context, tx *sql.Tx, p DeletePreview, res DeleteR
 			return err
 		}
 	}
-	for _, table := range []string{"workstreams", "events", "steps", "agents", "questions", "reports", "ws_sessions", "prompts", "reviews", "finding_links", "delivery_grants", "submissions", "final_reports", "notifications"} {
+	for _, table := range []string{"workstreams", "events", "steps", "agents", "questions", "reports", "ws_sessions", "prompts", "reviews", "finding_links", "delivery_grants", "draft_diffs", "submissions", "final_reports", "notifications"} {
 		col := "ws"
 		if table == "workstreams" {
 			col = "id"

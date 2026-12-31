@@ -17,9 +17,14 @@
 # types.dang and the docs on `step`.
 #
 # Build writes real drafts. The runner journals individual write receipts,
-# not future instructions. Gate records each numbered PR as reviewed;
+# not future instructions. Gate records each PR as reviewed;
 # Deliver verifies the chain once, then updates managed footers and marks
 # eligible drafts ready, checking for each only what that write relies on.
+#
+# A forge without drafts is shown nothing before review. There the draft is
+# fab's own record (Pull.inHouse): Build pushes the branch and keeps the
+# draft, Gate reviews the branch, and Deliver opens the pull request with the
+# reviewed commit, or gives an open one its new version.
 #
 # Structure: `step` first observes (effects: spawn a builder, read the
 # builder, its receipts and the branches, run the reviewer gate, publish or read
@@ -242,6 +247,7 @@ type Factory {
     Delivery tools; its task carries what is decided in the workstream's
     scope and above it (fab's decisions fold, when fab is tunneled in).
     -> build. Push and open drafts with scoped tools. No deferred publication.
+    On a forge without drafts, openPullRequest records the draft here.
     For an agreed result without a PR, it cites saved RESULT revisions and
     submits its private report with the assignment ID in its instructions.
     Build retries and steers advance round.assignment even within a round.
@@ -279,7 +285,9 @@ type Factory {
     back; one that can't be linked, or that targets the branch of a merged
     or closed PR, asks ("unlinked"), naming the PRs, before anything else is
     published. Update managed footers without changing human text. Mark
-    eligible drafts ready on PASS or explicit override. Wait only for owned
+    eligible drafts ready on PASS or explicit override. On a forge without
+    drafts, open the PR with the reviewed commit instead, or have an open one
+    show it; a branch that moved goes back to gate first. Wait only for owned
     merges. A retarget because the PR below merged, or an adopted PR without
     a review -> gate. Another head or target -> failed, with a "changed"
     question. Only its first option, verbatim, accepts what it shows -> gate.
@@ -303,7 +311,8 @@ type Factory {
     builder, or respawning it if it is gone or stopped); Abandon retires it.
     At the cap: Keep fixing, Mark ready anyway, Leave as draft, or Abandon
     with preview (Finish with findings in place of the two delivery choices
-    without Deliver). Incomplete reviews can be retried, never promoted;
+    without Deliver; Open anyway or Submit anyway, and Keep the last version,
+    on a forge without drafts). Incomplete reviews can be retried, never promoted;
     without Deliver the owner can also finish without a verdict.
   - abandon: owner-confirmed retirement in deliver, parked build, failed
     or gate-cap. The runner verifies recorded PRs before committing it.
@@ -961,10 +970,10 @@ type Factory {
           let result: {{partial: String}}! = JSON.decode(raw)
           problem = result.partial ?? ""
         }
-        if (p.number != null) {
+        if (p.number != null or p.held) {
           if (r.kind == "push") { p.pushedHead = p.head }
           # Before open the confirmed branch push has no PR number.
-          if (r.kind == "open" and r.target.createdBranch == true) { p.pushedHead = r.target.head }
+          if ((r.kind == "open" or r.kind == "draft") and r.target.createdBranch == true and r.target.draftKey == "") { p.pushedHead = r.target.head }
           p.rewritten = r.rewrite and p.head == r.sha
           s = withPulls(s, [p])
         }
@@ -1064,6 +1073,8 @@ type Factory {
     let view = withPulls(s, live)
     let open = orderedActivePulls(view)
     if (s.stack != "" or s.publication == "No code changes" or s.mergedBefore != "" or s.synced >= s.round.gate or s.lastGate == null or open.isEmpty) { return null }
+    # A forge without drafts has one PR per workstream.
+    if (open.any { p => p.inHouse }) { return null }
     # Someone else's PRs, here only for review, are not ours to link.
     let edits = open.any { p => p.createdHere } or runs(s, "build")
     if (!edits or open.any { p => !p.createdHere and p.assigned != true }) { return null }
@@ -1096,24 +1107,33 @@ type Factory {
         after.lastSyncedRound = s.round.gate
         after.lastSyncedHead = after.head
       }
-      Observed(pulls: live.map { p => if (p.number == after.number) { after } else { p } }, more: true)
+      Observed(pulls: live.map { p => if (p.ident == after.ident) { after } else { p } }, more: true)
     }
     if (s.publication != "No code changes" and s.mergedBefore == "" and s.synced < s.round.gate and gate != null and !open.isEmpty) {
       let eligible = open.filter { p => publicationTarget(p) }
-      let upTo(p: Pull!): String! { JSON.encode(open.takeWhile { x => x.number != p.number } + [p]) }
+      let upTo(p: Pull!): String! { JSON.encode(open.takeWhile { x => x.ident != p.ident } + [p]) }
+      let approved = gate.verdict == "PASS" or goAhead.contains(s.publication)
+      let behind = eligible.find { p => p.behind }
+      if (behind != null and approved) {
+        # Opened with this round's footer, so that isn't written again.
+        let opening = behind.held and behind.descriptionPolicy == "managed"
+        let text = if (opening) { footer(s, prov, gate.snapshot.find { l => l.ident == behind.ident }!) } else { "" }
+        return written(github(s, gh).publish(JSON.encode(behind), text, assignmentID(s)), opening)
+      }
       let managed = eligible.find { p =>
         let previous = p.lastSyncedRound ?? 0
-        p.descriptionPolicy == "managed" and previous < gate.round and (previous == 0 or p.lastSyncedHead != p.head or gate.branches.contains(p.branch))
+        # This verdict isn't about what a PR still behind it shows.
+        p.descriptionPolicy == "managed" and !p.behind and previous < gate.round and (previous == 0 or p.lastSyncedHead != p.head or gate.branches.contains(p.branch))
       }
       if (managed != null) {
-        let layer = gate.snapshot.find { l => l.number == managed.number }!
+        let layer = gate.snapshot.find { l => l.ident == managed.ident }!
         let text = footer(s, prov, layer)
         let parent = dependsOn(view, layer)
         if (parent != null) { text = `Depends on #${parent!}` + "\n\n" + text }
         return written(github(s, gh).refreshFooter(upTo(managed), text), true)
       }
-      let draft = eligible.find { p => p.draft }
-      if (draft != null and (gate.verdict == "PASS" or s.publication == "Mark ready anyway")) {
+      let draft = eligible.find { p => p.draft and !p.inHouse }
+      if (draft != null and approved) {
         return written(github(s, gh).markReady(upTo(draft)), false)
       }
     }

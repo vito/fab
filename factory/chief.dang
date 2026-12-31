@@ -122,10 +122,12 @@ let keepGoingOn: String! = """
   already be done. Never repeat a start or an answer whose outcome you're
   unsure of without checking. If the same failure keeps returning, change
   the approach or leave it. What only he can do stays his: merging,
-  permission prompts, abandoning, secrets, and accepting a final BLOCK by
-  marking the change ready or finishing with its findings. Leave that in
-  Needs you, say what you recommend, and carry on with what doesn't depend
-  on it. If a tool says the switch is off, stop and report.
+  permission prompts, abandoning, secrets, accepting a final BLOCK by
+  marking the change ready, opening or submitting it anyway, or finishing
+  with its findings, and confirming that a write didn't happen (I verified
+  no change). Leave that in Needs you, say what you recommend, and carry on
+  with what doesn't depend on it. If a tool says the switch is off, stop and
+  report.
 
   When the goal or a stop condition is reached, say what you did, what you
   decided and what is left for him, then stop. Don't look for more to do.

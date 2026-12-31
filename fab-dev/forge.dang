@@ -1,26 +1,26 @@
 # forge/'s own code with a second forge added (testdata/forge), and delivery/
-# on top of it, in a synthetic workspace: hosts.dang is all that says which
-# forges there are.
+# and factory/ on top of it, in a synthetic workspace: hosts.dang is all that
+# says which forges there are.
 let checkForges(source: Workspace!): Void {
   let forge = directory
     .withDirectory("", source.directory("forge", include: ["*.dang"]))
     .withFile("hosts.dang", source.file("fab-dev/testdata/forge/hosts.dang"))
   let config = source.file("forge/dagger-module.toml").contents
-  let probe = directory
+  let probe = ["callback", "delivery", "factory", "reviewer", "jev", "fabapi", "notes"].reduce(directory) { d, name => d.withDirectory(name, source.directory(name)) }
     .withDirectory("probe", forge)
     .withDirectory("probe", source.directory("fab-dev/testdata/forge"))
     .withNewFile("probe/dagger-module.toml", config.replace(`name = "forge"`, `name = "probe"`))
     .withDirectory("forge", forge)
     .withNewFile("forge/dagger-module.toml", config)
-    .withDirectory("callback", source.directory("callback"))
-    .withDirectory("delivery", source.directory("delivery"))
-    .withDirectory("refusals", source.directory("fab-dev/testdata/forge-delivery"))
-    .withNewFile("refusals/dagger-module.toml", source.file("delivery/dagger-module.toml").contents
-      .replace(`name = "delivery"`, `name = "refusals"`).replace(`name = "forge"`, `name = "delivery"`).replace("../forge", "../delivery"))
-    .withNewFile("dagger.toml", "[modules.probe]\nsource = \"probe\"\n\n[modules.refusals]\nsource = \"refusals\"\n")
+    .withDirectory("lifecycle", source.directory("fab-dev/testdata/forge-delivery"))
+    .withFile("lifecycle/git.py", source.file("fab-dev/testdata/forge/git.py"))
+    .withNewFile("lifecycle/dagger-module.toml", source.file("delivery/dagger-module.toml").contents
+      .replace(`name = "delivery"`, `name = "lifecycle"`).replace(`name = "forge"`, `name = "delivery"`).replace("../forge", "../delivery") +
+      "\n[[dependencies]]\nname = \"factory\"\nsource = \"../factory\"\n")
+    .withNewFile("dagger.toml", "[modules.probe]\nsource = \"probe\"\n\n[modules.lifecycle]\nsource = \"lifecycle\"\n")
     .asWorkspace
-  let ran = ["probe/**", "refusals/**"].flatMap { uri => probe.artifacts.filterUri(uri: uri).asChecks.{{pass, error.{{message}}}} }
-  assert(message: `${toString(ran.length)} of the checks were found`) { ran.length == 6 }
+  let ran = ["probe/**", "lifecycle/**"].flatMap { uri => probe.artifacts.filterUri(uri: uri).asChecks.{{pass, error.{{message}}}} }
+  assert(message: `${toString(ran.length)} of the checks were found`) { ran.length == 13 }
   let failed = ran.filter { c => !c.pass }.map { c => c.error.message ?? "failed" }
   assert(message: failed.join("\n")) { failed.isEmpty }
   null
