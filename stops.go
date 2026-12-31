@@ -47,6 +47,8 @@ func (item wakeItem) label() string {
 		return "the stack wasn’t linked"
 	case "dispatch-lost":
 		return "lost track of an action"
+	case openingKind:
+		return "was waiting for you to open the pull request"
 	}
 	return "was waiting for an answer"
 }
@@ -58,7 +60,7 @@ func (item wakeItem) stoppedIn() string {
 		return "done"
 	case item.Outcome != nil && item.Outcome.Reached == "stopped":
 		return "abandoned"
-	case item.Outcome != nil, item.Ask == "pr-closed", item.Ask == "unlinked":
+	case item.Outcome != nil, item.Ask == "pr-closed", item.Ask == "unlinked", item.Ask == openingKind:
 		return "deliver"
 	case item.Kind == "note":
 		return "build"
@@ -83,7 +85,7 @@ func (item wakeItem) text() string {
 	where = strings.ToUpper(where[:1]) + where[1:]
 	if !item.ends() {
 		why := strings.TrimPrefix(item.label(), "was ")
-		where += " · " + strings.Replace(why, "your merge", "the owner's merge", 1)
+		where += " · " + strings.NewReplacer("your merge", "the owner's merge", "for you to", "for the owner to").Replace(why)
 	}
 	out := fmt.Sprintf("%s (%s): %s", item.WS, item.Title, where)
 	if item.At != "" {
@@ -98,7 +100,9 @@ func (item wakeItem) text() string {
 		out += "\n" + item.Outcome.text()
 	case "question":
 		out += fmt.Sprintf("\nQuestion %s (%s): %s", item.ID, item.Ask, item.Text)
-		if ownerOnlyQuestion(item.Ask) {
+		if item.Ask == openingKind {
+			out += "\nThe owner opens it in fab's UI, where he can add a note of his own and edit the text. You can't, whoever asks: leave it in Needs you and continue what doesn't depend on it."
+		} else if ownerOnlyQuestion(item.Ask) {
 			out += "\nOnly the owner can answer this one: leave it in Needs you with your recommendation and continue what doesn't depend on it."
 		}
 	case "note":

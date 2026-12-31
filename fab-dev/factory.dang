@@ -710,6 +710,67 @@ let checkFactoryUnsigned(f: Dagger.Factory!): String! {
   "unsigned: no footer on Tangled"
 }
 
+# fab still holds the draft of a pull request on someone else's project. It
+# asks, and only the form's own answer opens it (forges tries it on a forge).
+let checkFactoryOpening(f: Dagger.Factory!): String! {
+  let there(text: String!): String! {
+    text.replace("github.com/vito/fab", "tangled.org/team.test/core")
+      .replace(`"headRepo":"vito/fab"`, `"headRepo":"tangled.org/alice.test/core"`)
+      .replace("vito/fab", "tangled.org/team.test/core")
+      .replace(`"number":42`, `"number":null,"inHouse":true,"draftKey":"KEY"`)
+  }
+  let draftOf(state: String!): {{title: String!, body: String!, ownerNote: String!, openAt: String!, head: String!}}! {
+    let s: {{prs: [{{title: String!, body: String!, ownerNote: String!, openAt: String!, head: String!}}!]!}}! = JSON.decode(state)
+    assert(message: state) { s.prs.length == 1 }
+    s.prs[0]!
+  }
+  # What Deliver observes: the draft, waiting for the owner.
+  let waiting(state: String!): String! {
+    let s: Map[Decoded!]! = JSON.decode(state)
+    let pull = JSON.encode(s["prs"]).trimPrefix("[").trimSuffix("]")
+    `{"pulls":[${pull}],"opening":${pull}}`
+  }
+  let build = nextState(stepOf(f, there(ws0), ev("created"), JSON.encode({{spawned: builderH}})))
+  let gate = nextState(stepOf(f, build, settledEv(builderH), there(idle("done", "h1"))))
+  let deliver = nextState(stepOf(f, gate, ev("tick"), gateSaid("h1", passReport)))
+  let o = stepOf(f, deliver, ev("tick"), waiting(deliver))
+  let asked = parsed(o)
+  let q = asked.questions[0]!
+  assert(message: o) {
+    asked.state.workstream.phase == "deliver" and asked.questions.length == 1 and q.kind == "opening" and q.options.isEmpty and q.design
+  }
+  assert(message: q.text) {
+    q.text.hasPrefix("Ready to open on team.test/core\n\nReview passed. This isn't your project") and draftOf(nextState(o)).openAt == ""
+  }
+
+  # Words aren't the form: it is still the owner's to open.
+  let words = stepOf(f, nextState(o), answerEv(q.id, "Open pull request"), none)
+  assert(message: words) { parsed(words).questions.map { x => x.kind } == ["opening"] and draftOf(nextState(words)).openAt == "" }
+
+  let form = JSON.encode({{kind: "answered", question: q.id, answer: "Open pull request", opening: {{note: "Hello!", title: " A better title ", body: "What it does."}}}})
+  let opened = stepOf(f, nextState(o), form, none)
+  let draft = draftOf(nextState(opened))
+  assert(message: opened) {
+    parsed(opened).questions.isEmpty and parsed(opened).again and draft.ownerNote == "Hello!" and draft.title == "A better title"
+      and draft.body == "What it does." and draft.openAt == "h1"
+  }
+
+  # Back in Build, his word to open it is spent and his note isn't.
+  let steered = draftOf(nextState(stepOf(f, nextState(opened), steerEv("Also the footer."), none)))
+  assert(message: JSON.encode(steered)) { steered.openAt == "" and steered.ownerNote == "Hello!" and steered.body == "What it does." }
+
+  # A BLOCK he opens anyway asks too, and says so.
+  let capped = gate.replace(`"kickbacks":0`, `"kickbacks":9`)
+  assert { capped != gate }
+  let block = stepOf(f, capped, ev("tick"), gateSaid("h1", blockReport))
+  let cap = parsed(block).questions[0]!
+  assert(message: block) { cap.kind == "gate-cap" and cap.options.contains("Open anyway") }
+  let anyway = nextState(stepOf(f, nextState(block), answerEv(cap.id, "Open anyway"), none))
+  let again = parsed(stepOf(f, anyway, ev("tick"), waiting(anyway))).questions
+  assert(message: JSON.encode(again)) { again.length == 1 and again[0]!.kind == "opening" and again[0]!.text.contains("BLOCK") and !again[0]!.text.contains("Review passed") }
+  "opening: asked, opened by the form alone, asked again"
+}
+
 let checkFactoryFindingScope(f: Dagger.Factory!): String! {
   let start = JSON.encode({{
     workstream: {{

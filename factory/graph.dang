@@ -30,7 +30,13 @@ let withPulls(s: State!, pulls: [Pull!]!): State! {
       p.lastReviewedHead = old.lastReviewedHead
       p.lastSyncedRound = p.lastSyncedRound ?? old.lastSyncedRound
       if (p.lastSyncedHead == "") { p.lastSyncedHead = old.lastSyncedHead }
+    } else if (p.held) {
+      # A builder can close its draft and record another. The owner's words
+      # were about the work.
+      old = s.prs.reverse.find { x => x.held and x.ownerNote != "" }
     }
+    p.ownerNote = old.ownerNote ?? ""
+    p.openAt = if (old != null and old.ident == p.ident) { old.openAt } else { "" }
     s.prs = s.prs.reject { x => x.ident == p.ident } + [p]
   }
   s = migrateState(s)
@@ -370,6 +376,22 @@ let coveredBy(g: LastGate!, l: Layer!): Boolean! {
 let publicationTarget(p: Pull!): Boolean! {
   isOwnedPull(p) and (p.createdHere or p.assigned == true) and (p.draft or p.behind or p.descriptionPolicy == "managed")
 }
+
+# A pull request on a project of someone else's, whatever the forge: from a
+# fork, to a repository of another account. An account is all of a
+# repository's name but its last part. This is the one place that says so: a
+# forge that can tell whether the owner may push to the target (his fork of a
+# project he maintains isn't someone else's) refines it here.
+let othersProject(p: Pull!): Boolean! {
+  let account(repo: String!): String! { repo.toLower.split("/").dropLast(1).join("/") }
+  p.headRepo != "" and p.headRepo.toLower != p.repo.toLower and account(p.headRepo) != account(p.repo)
+}
+
+# fab doesn't open one there until the owner has had the chance to add his
+# own words. His word is for the commit it was given on. What waits for it is
+# a draft fab still holds. fab can't start one from a fork on GitHub yet; a
+# new layer on an assigned PR from a fork opens there during Build.
+let awaitsOwner(p: Pull!): Boolean! { p.held and othersProject(p) and p.openAt != p.head }
 
 # The owner's choices on a final BLOCK, by what is waiting for a review: a
 # draft on the forge, one fab keeps, or a new version of a pull request.

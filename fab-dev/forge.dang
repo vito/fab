@@ -21,7 +21,7 @@ let checkForges(source: Workspace!): Void {
     .withNewFile("dagger.toml", "[modules.probe]\nsource = \"probe\"\n\n[modules.lifecycle]\nsource = \"lifecycle\"\n")
     .asWorkspace
   let ran = ["probe/**", "lifecycle/**"].flatMap { uri => probe.artifacts.filterUri(uri: uri).asChecks.{{pass, error.{{message}}}} }
-  assert(message: `${toString(ran.length)} of the checks were found`) { ran.length == 19 }
+  assert(message: `${toString(ran.length)} of the checks were found`) { ran.length == 21 }
   let failed = ran.filter { c => !c.pass }.map { c => c.error.message ?? "failed" }
   assert(message: failed.join("\n")) { failed.isEmpty }
   null

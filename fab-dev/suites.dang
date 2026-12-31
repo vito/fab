@@ -24,6 +24,7 @@ let ruleNames: [String!]! = [
   "stages",
   "results",
   "waiting",
+  "opening",
   "steer",
   "delegated",
   "report",
@@ -96,6 +97,8 @@ let runRule(source: Workspace!, name: String!): Void {
     "stages" => print(checkFactoryStages(f))
     "results" => print(checkFactoryResults(f))
     "waiting" => print(checkFactoryWaiting(f))
+    # A draft for someone else's project waits for the owner's form.
+    "opening" => print(checkFactoryOpening(f))
     # Steers: into the brief, to the builder, reopening a finished workstream.
     "steer" => print(checkFactorySteer(f))
     # What a conversation's chief decides under Keep going isn't the owner's.

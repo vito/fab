@@ -14,7 +14,7 @@ let none: Workspace! { directory.asWorkspace }
 type Said {
   let out: String!
   let r: {{
-    state: {{workstream: {{phase: String!}}!, prs: [{{number: Int, url: String, state: String!, head: String!, shown: String!, title: String!, draftKey: String!}}!]!, publication: String!, synced: Int!, receiptSeq: Int!, failure: {{error: String!}}, questions: [{{id: String!}}!]!}}!,
+    state: {{workstream: {{phase: String!}}!, prs: [{{number: Int, url: String, state: String!, head: String!, shown: String!, title: String!, body: String!, ownerNote: String!, draftKey: String!}}!]!, publication: String!, synced: Int!, asked: Int!, receiptSeq: Int!, failure: {{error: String!}}, questions: [{{id: String!}}!]!}}!,
     transitions: [{{from: String!, to: String!}}!]!, questions: [{{id: String!, kind: String!, text: String!, options: [String!]!}}!]!, again: Boolean!
   }}! { JSON.decode(out) }
   let state: String! { JSON.encode((JSON.decode(out) :: Map[Decoded!]!)["state"]) }
@@ -71,17 +71,30 @@ type World {
   }
   let settle(state: String!): Said! { Said(out: factory.settleWith(state, gh, "Done.")) }
   let deliverOnce(state: String!): Said! { Said(out: factory.deliverWith(state, gh)) }
-  # Until there is nothing more to do at once.
+  # Until there is nothing more to do at once. The owner opens it as soon as
+  # he is asked, and adds nothing.
   let deliver(state: String!): Said! {
     let steps = 0
     let out: Said = null
     loop {
       out = deliverOnce(reconcile(state))
-      state = recorded(out!.state)
+      let asked = out!.r.questions.any { q => q.kind == "opening" }
+      state = recorded(if (asked) { opens(out!, "").state } else { out!.state })
       steps += 1
-      if (!out!.r.again or out!.phase != "deliver" or steps > 9) { break }
+      if ((!asked and !out!.r.again) or out!.phase != "deliver" or steps > 9) { break }
     }
     out!
+  }
+  # The owner's form, with the draft's own text unless he changed it.
+  let opens(asked: Said!, note: String!, title: String = null, body: String = null): Said! {
+    let q = asked.r.questions[0]!
+    let pr = asked.r.state.prs[0]!
+    assert(message: asked.out) { q.kind == "opening" and q.options.isEmpty and asked.phase == "deliver" and !asked.r.again and pr.number == null }
+    step(asked.state, JSON.encode({{kind: "answered", question: q.id, answer: "Open", opening: {{note, title: title ?? pr.title, body: body ?? pr.body}}}}))
+  }
+  # Passed, and the owner has said to open it.
+  let agreed(state: String!, note: String! = ""): String! {
+    recorded(opens(deliverOnce(reconcile(state)), note).state)
   }
 
   # A builder at work, and its draft handed to Gate at h1.
@@ -105,11 +118,12 @@ type World {
     out.state
   }
   # A steer, a push of h2, and Build's handoff of it.
-  let pushed(state: String!): String! {
-    let steered = recorded(step(state, `{"kind":"steer","text":"Deeper."}`).state)
-    push("h2", JSON.encode((JSON.decode(JSON.encode((JSON.decode(steered) :: Map[Decoded!]!)["prs"])) :: [Decoded!]!)[0]))
-    let gate = settle(reconcile(steered))
-    assert(message: gate.out) { gate.phase == "gate" and gate.r.state.prs[0]!.head == "h2" }
+  let pushed(state: String!): String! { handedOff(steered(state), "h2") }
+  let steered(state: String!): String! { recorded(step(state, `{"kind":"steer","text":"Deeper."}`).state) }
+  let handedOff(state: String!, sha: String!): String! {
+    push(sha, JSON.encode((JSON.decode(JSON.encode((JSON.decode(state) :: Map[Decoded!]!)["prs"])) :: [Decoded!]!)[0]))
+    let gate = settle(reconcile(state))
+    assert(message: gate.out) { gate.phase == "gate" and gate.r.state.prs[0]!.head == sha }
     recorded(gate.state)
   }
   let shows: String! { sh("jq -r .head prs/1") }
@@ -202,6 +216,93 @@ type Lifecycle {
   }
 
   """
+  On someone else's project, PASS opens nothing until the owner does. What he
+  wrote goes above the description and stays there: over another review,
+  another build and the builder's own edits of the open pull request.
+  """
+  noted: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let w = world
+    let note = "Hello! I use this every day.\n\n- Sam"
+    let asked = w.deliverOnce(w.review(w.held(w.build), pass, "h1").state)
+    let q = asked.r.questions[0]!
+    assert(message: asked.out) { q.kind == "opening" and q.text == "Ready to open on ~team/deep/repo\n\nReview passed. This isn't your project, so you may want to add a few words of your own first." }
+    assert(message: asked.out) { asked.phase == "deliver" and !asked.r.again and asked.r.state.synced == 0 and w.writes.isEmpty }
+    # Looking again, as after a restart, neither opens it nor asks twice.
+    let still = Said(out: w.factory.step(state: asked.state, event: `{"kind":"tick"}`))
+    assert(message: still.out) { still.r.questions.isEmpty and still.r.state.questions.map { x => x.id } == [q.id] and !still.r.again and w.writes.isEmpty }
+    # An answer that isn't the form's opens nothing.
+    let other = w.answer(asked, "Open pull request")
+    assert(message: other.out) { other.r.questions[0]!.kind == "opening" and !other.r.again }
+
+    # The branch moved while it waited.
+    w.sh(`printf h2 > 'refs/~tester/${topic}'`)
+    let moved = w.deliverOnce(w.opens(asked, note, title: "Go my way", body: "My prose").state)
+    assert(message: moved.out) { moved.r.transitions.map { t => [t.from, t.to] } == [["deliver", "gate"]] and w.writes.isEmpty }
+    let again = w.deliverOnce(w.review(moved.state, pass, "h2").state)
+    let pr = again.r.state.prs[0]!
+    assert(message: again.out) { again.r.questions[0]!.kind == "opening" and pr.ownerNote == note and pr.title == "Go my way" and pr.body == "My prose" and w.writes.isEmpty }
+
+    # Steered instead. The builder's text is current, and the note his own.
+    let rebuilt = w.handedOff(w.steered(again.state), "h3")
+    w.tool.updatePullRequest(ws: none, pr: topic, title: "Go deeper", body: "Deeper prose")
+    let third = w.deliverOnce(w.review(w.reconcile(rebuilt), pass, "h3").state)
+    let now = third.r.state.prs[0]!
+    assert(message: third.out) { third.r.questions[0]!.kind == "opening" and now.ownerNote == note and now.title == "Go deeper" and now.body == "Deeper prose" and w.writes.isEmpty }
+
+    let out = w.deliver(w.recorded(w.opens(third, note, title: "Go deepest").state))
+    assert(message: out.out) { out.r.state.prs[0]!.number == 1 and out.r.state.prs[0]!.ownerNote == note and out.r.state.synced == 3 and out.r.questions.isEmpty }
+    let top(text: String!): String! { note + "\n\n" + text + "\n\n<!-- draft:" }
+    let shown: String! { w.sh("jq -r .body prs/1") }
+    assert(message: shown) { shown.hasPrefix(top("Deeper prose")) and shown.contains("round 3: PASS") }
+    assert { w.writes == ["open"] and w.sh(`jq -r '"\(.title) \(.head)"' prs/1`) == "Go deepest h3" }
+
+    # The builder's edits go under it, even if it copied the note.
+    let editing = w.steered(out.state)
+    w.tool.updatePullRequest(ws: none, pr: "#1", body: "New prose")
+    assert(message: shown) { shown.hasPrefix(top("New prose")) }
+    w.tool.updatePullRequest(ws: none, pr: "#1", body: note + "\n\nNewer prose")
+    assert(message: shown) { shown.hasPrefix(top("Newer prose")) }
+    # A new version is shown without asking.
+    w.sh(": > calls")
+    let next = w.deliver(w.review(w.handedOff(editing, "h4"), pass, "h4").state)
+    assert(message: next.out) { next.r.state.synced == 4 and next.r.state.asked == out.r.state.asked and w.shows == "h4" and w.writes == ["submit", "edit"] }
+    assert(message: shown) { shown.hasPrefix(top("Newer prose")) and shown.contains("round 4: PASS") }
+
+    # Edited on the site, the description is his.
+    w.sh(`jq '.body |= sub("every day"; "daily")' prs/1 > next; mv next prs/1; : > calls`)
+    w.steered(next.state)
+    let refused = w.tool.updatePullRequest(ws: none, pr: "#1", body: "Newest prose", title: "Never") rescue { err: Error! => err.message }
+    assert(message: refused) { refused.contains("The owner's note no longer opens the description") and w.writes.isEmpty }
+    w.tool.updatePullRequest(ws: none, pr: "#1", title: "Retitled")
+    assert(message: shown) { w.writes == ["edit"] and shown.hasPrefix("Hello! I use this daily.") and shown.contains("Newer prose") and w.sh("jq -r .title prs/1") == "Retitled" }
+    w.fab.stop
+    null
+  }
+
+  """
+  Someone else's project is one of another account than the fork's.
+  """
+  whose: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let w = world
+    let passed = w.review(w.held(w.build), pass, "h1").state
+    [
+      ["forge.test/~tangled.org/core", "forge.test/~toogeneric.com/tangled-core", "asks"],
+      ["forge.test/~toogeneric.com/tangled-core", "forge.test/~toogeneric.com/tangled-core", "opens"],
+      ["forge.test/~toogeneric.com/fab-test-repo", "forge.test/~toogeneric.com/fab-test-repo-fork", "opens"],
+      # An account that only starts the same.
+      ["forge.test/~toogeneric.com.au/core", "forge.test/~toogeneric.com/core", "asks"],
+    ].each { row =>
+      let owner(name: String!): String! { name.split("/")[1]! }
+      w.sh(`rm -rf refs prs; mkdir prs; : > calls; mkdir -p 'refs/${owner(row[0]!)}' 'refs/${owner(row[1]!)}/fab/atlas/deep'; printf b0 > 'refs/${owner(row[0]!)}/trunk'; printf h1 > 'refs/${owner(row[1]!)}/${topic}'`)
+      let out = w.deliverOnce(passed.replace(fork, "HEAD").replace(repo, row[0]!).replace("HEAD", row[1]!))
+      let did = if (out.r.questions.any { q => q.kind == "opening" } and w.writes.isEmpty) { "asks" } else if (w.writes == ["open"] and out.r.questions.isEmpty) { "opens" } else { out.out }
+      assert(message: row.join(" ") + ": " + did) { did == row[2] }
+    }
+    w.fab.stop
+    null
+  }
+
+  """
   A final BLOCK opens nothing, unless the owner goes ahead anyway.
   """
   blocked: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
@@ -214,7 +315,11 @@ type Lifecycle {
     # Abandoned from there, it was never on the target repository.
     let gone = w.step(left.state, `{"kind":"abandon","retired":[]}`)
     assert(message: gone.out) { gone.phase == "abandoned" and gone.r.state.prs.all { p => p.state == "CLOSED" } and w.sh("ls prs") == "" and w.writes.isEmpty }
-    let ahead = w.deliver(w.answer(asked, "Open anyway").state)
+    # On someone else's project, he still gets to add his own words.
+    let anyway = w.deliverOnce(w.answer(asked, "Open anyway").state)
+    let why = anyway.r.questions[0]!.text
+    assert(message: why) { why.contains("The review ended with a BLOCK, and you chose to open it anyway.") and !why.contains("Review passed") and w.writes.isEmpty }
+    let ahead = w.deliver(w.opens(anyway, "").state)
     let body = w.sh("jq -r .body prs/1")
     assert(message: ahead.out + body) { w.writes == ["open"] and body.contains("round 1: BLOCK") and body.contains("The owner explicitly authorized showing this commit despite BLOCK") }
     w.fab.stop
@@ -250,12 +355,13 @@ type Lifecycle {
 
     # fab stops between the opening and its record, and that step is lost.
     let x = world
-    let before = x.review(x.held(x.build), pass, "h1").state
+    let before = x.agreed(x.review(x.held(x.build), pass, "h1").state, note: "Hi!")
     x.post("/forget", "{}")
     let lost = x.deliverOnce(before)
     assert(message: lost.out) { lost.r.state.failure!.error.contains("fab stopped") and x.writes == ["open"] }
     let after = x.deliver(x.reconcile(before))
     assert(message: after.out) { after.r.state.prs[0]!.number == 1 and after.r.state.synced == 1 and x.writes == ["open"] and x.sh("ls prs") == "1" }
+    assert { x.sh("jq -r .body prs/1").hasPrefix("Hi!\n\nProse\n") }
     x.fab.stop
 
     # It may have opened, and the forge can't say: the owner hears of it, and
@@ -562,7 +668,8 @@ type Lifecycle {
 
     let w = world
     let gate = w.held(w.build)
-    let passed = w.review(gate, pass, "h1").state
+    let unasked = w.review(gate, pass, "h1").state
+    let passed = w.agreed(unasked)
     let f = Dagger.factory(ws: none, fab: w.fab, githubToken: github, tangledHandle: "alice.test", tangledPassword: password)
     [["github", "vito/fab", "tester/fab"], ["tangled", "tangled.org/team.test/core", "tangled.org/alice.test/core-fork"]].each { site =>
       let on(state: String!): String! { state.replace(repo, site[1]!).replace(fork, site[2]!).replace(`"h1"`, `"${sha}"`) }
@@ -577,6 +684,10 @@ type Lifecycle {
       taking.each { call => assert(message: said.join("\n")) { !during(site[0]! + "-" + call).isEmpty } }
       # It got as far as writing.
       assert(message: said[3]!) { said[3]!.contains(if (site[0] == "github") { "Unresolved create" } else { "Connect your Tangled account" }) }
+      # Without the owner's word it wouldn't have, on a forge with drafts too,
+      # once fab holds one there.
+      let asked = Said(out: f.deliverWith(on(unasked).replace(`"inHouse":true`, `"inHouse":false`), by("asked")))
+      assert(message: asked.out) { asked.r.questions[0]!.text.hasPrefix("Ready to open on ") and !asked.r.again and asked.phase == "deliver" }
     }
     let log = seen
     ours.each { secret => assert(message: log.join("\n")) { !log.any { l => l.contains(secret) } } }
