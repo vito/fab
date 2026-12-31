@@ -141,17 +141,25 @@ func TestDeliverStepGrant(t *testing.T) {
 	postDelivery(t, srv, "submit", open, 200)
 	push := open
 	push.Nonce, push.Receipt = rand.Text(), &writeReceipt{Key: rand.Text(), Kind: "push", Actor: "tester", Target: json.RawMessage(heldDraft)}
-	postDelivery(t, srv, "submit", push, 409)
-	postDelivery(t, srv, "inventory", deliveryInput{Token: open.Token}, 409)
+	postDelivery(t, srv, "submit", push, 503)
+	postDelivery(t, srv, "inventory", deliveryInput{Token: open.Token}, 503)
 
 	// Fab stopped before it recorded the step: the next attempt is told.
 	body, err := r.Store.deliveryEvent(ctx, &ev, state, ev.Body)
 	if err != nil || !strings.Contains(string(body), open.Receipt.Key) {
 		t.Fatalf("%s, %v", body, err)
 	}
-	if err := r.Store.ApplyStep(ctx, ev, []byte(`{}`), StepResult{State: state}, nil); err != nil {
+	// The reporter this step starts has the same token, and can be done
+	// before the step is. It waits for its own grant; 409 would end it.
+	report := deliveryInput{Token: ev.writer, Attempt: "1:1", Nonce: rand.Text(), HTML: "<html>Report"}
+	postDelivery(t, srv, "attempt", deliveryInput{Token: ev.writer}, 503)
+	postDelivery(t, srv, "submit", report, 503)
+	reporting := State(strings.Replace(string(state), `"prs"`, `"report":{"handle":"R","round":1,"status":"writing"},"prs"`, 1))
+	if err := r.Store.ApplyStep(ctx, ev, []byte(`{}`), StepResult{State: reporting, Agents: []StepAgent{{Handle: "R", Role: "report"}}}, nil); err != nil {
 		t.Fatal(err)
 	}
+	postDelivery(t, srv, "attempt", deliveryInput{Token: ev.writer}, 200)
+	postDelivery(t, srv, "submit", report, 200)
 	open.Nonce, open.Token = rand.Text(), ev.writer
 	postDelivery(t, srv, "submit", open, 409)
 	var left int

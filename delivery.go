@@ -495,11 +495,14 @@ func (s *server) submitDelivery(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// A step's own grant works only during it, everyone else's only between.
-	if busy && role != "deliver" {
+	// Anything but the open it is for comes from the agent the step spawned
+	// with the same token, whose own grant comes when the step ends.
+	opens := role == "deliver" && in.Receipt != nil && in.Receipt.Kind == "open"
+	if busy && !opens {
 		httpError(w, 503, errors.New("step in progress"))
 		return
 	}
-	if h == "" || !cur.allows(h, role, in.Answer) || role == "deliver" && (!busy || in.Receipt == nil || in.Receipt.Kind != "open") {
+	if h == "" || !cur.allows(h, role, in.Answer) || role == "deliver" && !busy {
 		httpError(w, 409, conflict)
 		return
 	}
