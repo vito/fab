@@ -46,11 +46,14 @@ paths to check, even if all three use the same `gh` login:
 
 ## Connect Tangled
 
-Skip this unless you contribute to public repositories on
-[Tangled](https://tangled.org). Private ones aren't supported.
+Skip this unless you work on public repositories on
+[Tangled](https://tangled.org), your own or someone else's. Private ones
+aren't supported.
 
-1. Fork the repository on the site. Fab pushes to your fork and opens the pull
-   request from there, but it doesn't make the fork.
+1. If you don't own the repository, fork it on the site, even if you are a
+   collaborator. Fab doesn't make the fork. It pushes to your fork and opens
+   the pull request from there. A repository you own needs no fork: Fab pushes
+   the branch straight to it. If you do have a fork of it, Fab uses that.
 2. Make an app password for the account and store it, for example in 1Password.
 3. From the Fab checkout, as the service user:
 

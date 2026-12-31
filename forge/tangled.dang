@@ -1,6 +1,7 @@
 # Tangled, for public repositories, through the helper in tangled/. Pull
-# requests come from the owner's fork, and show a new commit only once they
-# are given it as a new version.
+# requests come from the owner's fork, or from the repository itself if it is
+# his and he has no fork of it. They show a new commit only once they are given
+# it as a new version.
 #
 # Reads are anonymous. Only what writes is given the password, which goes to
 # the owner's account server alone: a knot gets a token for one call.

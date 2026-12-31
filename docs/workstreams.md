@@ -116,8 +116,9 @@ asks you to **Reopen and steer** if the work is done by the time you send it.
   drafts. Adopt to wait for your merge. A draft can become ready after
   code review, but not from a metadata-only handoff. Adoption alone doesn't
   opt into description management or branch cleanup.
-- **Forges without draft PRs:** The builder pushes to your fork, and Fab
-  keeps the draft: the workstream shows **Draft in fab** with its description,
+- **Forges without draft PRs:** The builder pushes to your fork, or to the
+  repository itself if you own it and have no fork of it. Fab keeps the
+  draft: the workstream shows **Draft in fab** with its description,
   branch and diff, and no PR link. The branch is public, but nobody is asked
   to look at it. Fab opens the PR itself after PASS, with the reviewed commit.
   Later commits stay in Fab until they pass too, so the PR can show an older

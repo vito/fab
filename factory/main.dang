@@ -62,8 +62,8 @@ type Factory {
     """
     githubToken: Secret = null,
     """
-    Your account on Tangled, to contribute to public repositories there:
-    its handle, and an app password of it.
+    Your account on Tangled, to work on public repositories there, your own
+    or through a fork: its handle, and an app password of it.
 
         dagger settings --global factory tangledHandle alice.example
         dagger settings --global factory tangledPassword 'op://vault/item/password?cacheKey=tangled'
