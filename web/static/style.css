@@ -968,6 +968,7 @@ pre.code {
 .draft-card { padding: 14px 18px; overflow-wrap: anywhere; }
 .draft-card h3 { margin: 0; font-size: 15px; }
 .draft-card > p { margin: 4px 0 10px; }
+.draft-card > .kv > span:nth-child(odd) { color: var(--fg-muted); }
 .draft-card > .compact { margin-top: 6px; font-size: 13px; }
 .draft-card > .kv + .compact { margin-top: 12px; }
 .draft-card > .compact > summary { font-weight: 550; }
