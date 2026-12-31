@@ -1149,6 +1149,49 @@ func TestDeleteCrossForkOwnedPR(t *testing.T) {
 	}
 }
 
+// On a project the owner can't push to, only the branches on his fork are
+// offered: before a draft is recorded, while fab keeps it, and once its pull
+// request is closed.
+func TestDeleteOthersProject(t *testing.T) {
+	const branch = "fab/theirs/fix"
+	draft := `{"repo":"other/lib","headRepo":"owner/renamed","branch":"` + branch + `","draftKey":"K","ownership":"owned","createdBranch":true,`
+	for name, prs := range map[string]string{
+		"pushed": `[]`,
+		"kept":   `[` + draft + `"inHouse":true,"draft":true,"state":"OPEN"}]`,
+		"closed": `[` + draft + `"number":7,"state":"CLOSED"}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, ctx := newTestRunner(t, newFakeGQL(t, DemoFactory{}))
+			w, err := r.Create(ctx, Workstream{ID: "theirs", Title: "Theirs", Repo: "other/lib"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.Store.db.Exec(`UPDATE workstreams SET state=json_set(state,'$.ownerFork','owner/renamed','$.prs',json(?)) WHERE id=?`, prs, w.ID); err != nil {
+				t.Fatal(err)
+			}
+			g := &fakeGitHub{branches: map[string]bool{"owner/renamed:" + branch: true, "other/lib:" + branch: true}, pulls: map[string]ForgePull{}}
+			if name == "closed" {
+				g.pulls["other/lib#7"] = ForgePull{Number: 7, State: "CLOSED", Branch: branch, Fork: true, HeadRepo: "owner/renamed"}
+			}
+			r.Forges = []Forge{g}
+			p, err := r.PreviewDelete(ctx, "workstream", w.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if b := p.GitHub.Branches; len(b) != 1 || b[0].Repo != "owner/renamed" || !b[0].Deletable {
+				t.Fatalf("branches = %+v, want only the fork's", b)
+			}
+			res, err := r.Delete(ctx, "workstream", w.ID, DeleteOptions{Token: p.Token, CloseDraftPRs: true, DeleteBranches: true})
+			if err != nil || len(res.Errors) != 0 {
+				t.Fatalf("delete failed: %v %+v", err, res.Errors)
+			}
+			if g.branches["owner/renamed:"+branch] || !g.branches["other/lib:"+branch] {
+				t.Fatalf("left %+v, want only other/lib's", g.branches)
+			}
+		})
+	}
+}
+
 // Rules only a deleted workstream's branches match; {ws} rules never.
 func TestRuleOnlyFor(t *testing.T) {
 	gone := map[string]bool{"fab/junk": true}

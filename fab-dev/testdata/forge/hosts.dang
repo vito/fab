@@ -94,6 +94,7 @@ type ForgeTest implements Host {
   gitAuth: GitAuth { null }
   pushTo(repo: String!): Dagger.GitRepository! { git(url(repo)) }
   headRepo(repo: String!): String! { repo.replaceMatches(`/~[^/]+/`, with: "/~tester/") }
+  canPush(repo: String!): Boolean { null }
 
   actor: String! { "tester" }
   pullAt(repo: String!, number: Int!): Pull! {

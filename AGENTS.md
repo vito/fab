@@ -76,11 +76,15 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
   `pulls.go`, `held` in the factory): Deliver opens the PR, and gives an
   open one later commits, only after PASS or the owner's word, with exactly
   the reviewed commit. A push alone never changes such a PR.
+- On GitHub the draft also stays in fab if the owner can't push to the target
+  (`keepsDraft` in `delivery/remote.dang`). Deliver opens the PR ready for
+  review, and from then on pushes show at once. An answer about permission
+  that can't be read is an error, never a no.
 - Fab doesn't open a held draft on **someone else's project**, on any forge,
   until the owner does it with the form in the UI, after PASS or Open anyway.
   `othersProject` in `factory/graph.dang` is the one place that says whose
-  project it is. His note (`ownerNote`) is apart from `body`: no agent
-  writes, changes or suggests it. Once a description there isn't what fab
+  project a held draft is for. His note (`ownerNote`) is apart from `body`: no
+  agent writes, changes or suggests it. Once a description there isn't what fab
   last wrote (`written`), no agent replaces it. Only he can turn the question
   off, per repository (`automaticOpening`), and only for PRs fab hasn't asked
   about yet (`ownerAsked`). fab never infers that from earlier PRs.

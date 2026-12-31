@@ -271,12 +271,15 @@ func TestStateNeeds(t *testing.T) {
 		// As this factory leaves them on GitHub.
 		on("vito/fab", `,"repoId":"","prs":[{"number":1,"inHouse":false,"draftKey":"","shown":null}],"gates":[{"snapshot":[{"draftKey":""}]}]`): 2,
 
+		on("vito/fab", `,"ownerFork":"","prs":[]`): 2,
+
 		on("vito/fab", `,"repoId":"did:plc:x"`):                            4,
-		on("vito/fab", `,"prs":[{"number":1},{"inHouse":true}]`):           4,
-		on("vito/fab", `,"prs":[{"draftKey":"K"}]`):                        4,
+		on("vito/fab", `,"ownerFork":"me/fab"`):                            6,
+		on("vito/fab", `,"prs":[{"number":1},{"inHouse":true}]`):           6,
+		on("vito/fab", `,"prs":[{"draftKey":"K"}]`):                        6,
 		on("vito/fab", `,"prs":[{"shown":"h1"}]`):                          4,
-		on("vito/fab", `,"lastGate":{"snapshot":[{"draftKey":"K"}]}`):      4,
-		on("vito/fab", `,"gates":[{},{"snapshot":[{},{"draftKey":"K"}]}]`): 4,
+		on("vito/fab", `,"lastGate":{"snapshot":[{"draftKey":"K"}]}`):      6,
+		on("vito/fab", `,"gates":[{},{"snapshot":[{},{"draftKey":"K"}]}]`): 6,
 		on("vito/fab", `,"prs":[{"ownerNote":"Hi"}]`):                      4,
 		on("vito/fab", `,"prs":[{"written":"xxh3:1"}]`):                    4,
 		on("vito/fab", `,"prs":[{"ownerEdited":true}]`):                    4,
@@ -290,10 +293,10 @@ func TestStateNeeds(t *testing.T) {
 		on("", ""):                              4,
 		`{}`:                                    4,
 		`null`:                                  4,
-		``:                                      5,
-		`{"workstream":{"repo":"vito/fab"}`:     5,
-		`{"workstream":{"repo":["vito/fab"]}}`:  5,
-		`{"workstream":"vito/fab","prs":["K"]}`: 5,
+		``:                                      6,
+		`{"workstream":{"repo":"vito/fab"}`:     6,
+		`{"workstream":{"repo":["vito/fab"]}}`:  6,
+		`{"workstream":"vito/fab","prs":["K"]}`: 6,
 	} {
 		if got := stateNeeds(State(state)); got != want {
 			t.Errorf("%s needs %d, want %d", state, got, want)

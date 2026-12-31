@@ -803,6 +803,30 @@ let checkFactoryOpening(f: Dagger.Factory!): String! {
   let anyway = nextState(stepOf(f, nextState(block), answerEv(cap.id, "Open anyway"), none))
   let again = parsed(stepOf(f, anyway, ev("tick"), waiting(anyway))).questions
   assert(message: JSON.encode(again)) { again.length == 1 and again[0]!.kind == "opening" and again[0]!.text.contains("BLOCK") and !again[0]!.text.contains("Review passed") }
+
+  # On GitHub a builder hears of it only for a repository he can't push to:
+  # before there is a draft, while fab keeps it, and once it is open.
+  let task(state: String!): String! { f.replacementTask(state, kickback: false, resuming: false) }
+  let ours = nextState(stepOf(f, ws0, ev("created"), JSON.encode({{spawned: builderH}})))
+  let known(fork: String!): String! { ours.replace(`"ownerFork":null`, `"ownerFork":"${fork}"`) }
+  let usual = task(ours)
+  assert(message: usual) { known("") != ours and task(known("")) == usual and usual.contains("open a real draft with openPullRequest") and usual.contains("one linear stack") and usual.contains("tmp/after.png") and !usual.contains("someone else's project") }
+  let pull(more: String!): String! {
+    known("me/fork").replace(`"prs":[]`, `"prs":[{"repo":"vito/fab","headRepo":"me/fork","branch":"fab/typo/fix","base":"main","state":"OPEN","head":"h1","draftKey":"KEY",${more}}]`)
+  }
+  [known("me/fork"), pull(`"number":null,"inHouse":true,"draft":true`)].each { state =>
+    let theirs = task(state)
+    assert(message: theirs) {
+      theirs.contains("vito/fab is someone else's project, so nothing of this work appears there before its review") and theirs.contains("A push goes to the owner's fork") and theirs.contains("A workstream delivers one PR, no stacks.")
+        and theirs.contains("A draft fab keeps has no images.") and theirs.contains("Only after it passes does vito/fab see anything: the owner opens the pull request")
+        and !theirs.contains("real draft") and !theirs.contains("linear stack") and !theirs.contains("has no drafts") and !theirs.contains("tmp/after.png")
+    }
+  }
+  let public = task(pull(`"number":42,"draft":false`))
+  assert(message: public) {
+    public.contains("The pull request is open on vito/fab, someone else's project, and ready for review: a push shows there at once.") and public.contains("Only its maintainers merge.") and public.contains("tmp/after.png")
+      and !public.contains("real draft") and !public.contains("before its review") and !public.contains("linear stack")
+  }
   "opening: asked, opened by the form alone, asked again"
 }
 

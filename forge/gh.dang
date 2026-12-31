@@ -11,6 +11,19 @@ let run(c: Container!, script: String!): String! {
 # A branch as GitHub names it across repositories.
 let spec(headRepo: String!, branch: String!): String! { headRepo.split("/")[0]! + ":" + branch }
 
+# A token can be set and empty: a setting that reads one, where there is none.
+let permissionScript = '''
+  if [ -z "$GH_TOKEN" ]; then echo unset; exit; fi
+  gh api "repos/$REPO" --jq .permissions.push
+'''
+
+# Only those he owns, of this repository itself.
+let forksScript = '''
+  gh api graphql -f owner="${REPO%%/*}" -f name="${REPO#*/}" \
+    -f query='query($owner: String!, $name: String!) { viewer { login } repository(owner: $owner, name: $name) { forks(first: 100, affiliations: [OWNER]) { nodes { nameWithOwner } } } }' \
+    --jq '{login: .data.viewer.login, forks: [.data.repository.forks.nodes[].nameWithOwner]}'
+'''
+
 # Closed and merged PRs retain historical OIDs even after their branches go.
 let readScript = '''
   gh api "repos/$REPO/pulls/$NUM" --jq '{repo:.base.repo.full_name,headRepo:(.head.repo.full_name // ""),number,url:.html_url,branch:.head.ref,head:.head.sha,base:.base.ref,baseOid:.base.sha,onDefault:(.base.ref == .base.repo.default_branch),draft,author:(.user.login // ""),title,body:(.body // ""),state:(if .merged then "MERGED" else (.state|ascii_upcase) end)}'
@@ -41,7 +54,7 @@ let attached(c: Container!, images: Directory, paths: [String!]!): Container! {
 # kind is open, update or close.
 let write(c: Container!, kind: String!, content: Content!): String! {
   let body = content.body
-  c = attached(c, content.images, content.paths).withEnvVariable("KIND", kind)
+  c = attached(c, content.images, content.paths).withEnvVariable("KIND", kind).withEnvVariable("DRAFT", if (content.ready) { "" } else { "--draft" })
     .withEnvVariable("BASE", content.base ?? "").withEnvVariable("TITLE", content.title ?? "")
   if (body != null) { c = c.withNewFile("/body", body) }
   run(c, editScript)
@@ -62,7 +75,7 @@ let editScript = '''
   set --
   for image in $IMAGES; do set -- "$@" --attach "$image"; done
   if [ "$KIND" = open ]; then
-    gh pr create --draft --repo "$REPO" --head "$SPEC" --base "$BASE" --title "$TITLE" --body-file /body "$@"
+    gh pr create $DRAFT --repo "$REPO" --head "$SPEC" --base "$BASE" --title "$TITLE" --body-file /body "$@"
   elif [ "$KIND" = close ]; then
     gh pr close "$NUM" --repo "$REPO" --comment "$REASON"
   else

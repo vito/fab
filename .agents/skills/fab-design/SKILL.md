@@ -97,8 +97,8 @@ How a phase reacts to an event:
   blockers also need delta attribution and a verified citation in a changed
   file. IMPORTANT outside the delta is an owner advisory, not a kick-back.
   - PASS → verify the review snapshot and mark eligible drafts ready.
-    Without drafts on the forge, open the PR fab holds, or give the open one
-    the reviewed commit (`publishNext`).
+    Open the PR of a draft fab holds, and without drafts on the forge, give
+    an open one the reviewed commit (`publishNext`).
   - BLOCK → two automatic repairs, then Keep fixing, Mark ready anyway,
     Leave as draft (when applicable), or Abandon through the preview.
     `choicesOnBlock` words them for a forge without drafts.

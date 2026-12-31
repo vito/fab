@@ -1,8 +1,8 @@
 module Page.Draft exposing (Model, Msg, init, loaded, update, view)
 
-{-| What a forge without drafts doesn't show yet: a pull request fab hasn't
-opened, or the next version of one it has. The files changed come with the
-workstream; the patch is read once you open it.
+{-| What a project isn't shown yet: a pull request fab hasn't opened, or on a
+forge without drafts, the next version of one it has. The files changed come
+with the workstream; the patch is read once you open it.
 -}
 
 import Api

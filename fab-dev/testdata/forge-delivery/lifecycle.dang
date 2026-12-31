@@ -25,10 +25,17 @@ type World {
   let gh: Container!
   let fab: Service!
   let origin: GitRepository
+  # Where the pull request goes, where it comes from, and where /remote has
+  # that one's branches.
+  let target: String!
+  let from: String!
+  let tips: String!
 
   let factory: Dagger.Factory! { Dagger.factory(ws: none, fab: fab) }
-  let tool: Dagger.Delivery! {
-    Dagger.delivery(workstream: "atlas/deep", repo: repo, base: "trunk", fab: fab, writer: "test", gh: gh, origin: origin, token: setSecret("lifecycle-github", "ghp_lifecycle"))
+  let tool: Dagger.Delivery! { tools }
+  # headRepo is the fork of a pull request the workstream was assigned.
+  let tools(headRepo: String! = "", token: String! = "ghp_lifecycle"): Dagger.Delivery! {
+    Dagger.delivery(workstream: "atlas/deep", repo: target, headRepo: headRepo, base: "trunk", fab: fab, writer: "test", gh: gh, origin: origin, token: setSecret("lifecycle-github-" + token, token))
   }
 
   # The forge: read or change it, and the writes it was asked for.
@@ -42,7 +49,7 @@ type World {
   }
   # What a push tool records, once its commit is the branch's.
   let push(sha: String!, target: String!, lost: Boolean! = false): Void {
-    sh(`printf %s ${sha} > 'refs/~tester/${topic}'`)
+    sh(`printf %s ${sha} > '${tips}/${topic}'`)
     let done = if (lost) { "" } else { `,"push":{"ref":"refs/heads/${topic}","sha":"${sha}"}` }
     post("/v1/workstreams/atlas%2Fdeep/delivery/submit", `{"attempt":"1:0","receipt":{"key":"push-${sha}","kind":"push","actor":"tester","sha":"${sha}","target":${target}${done}}}`)
     null
@@ -99,9 +106,9 @@ type World {
 
   # A builder at work, and its draft handed to Gate at h1.
   let build: String! {
-    step(`{"schema":1,"privateRepo":false,"workstream":{"id":"atlas/deep","title":"Go deep","brief":"Go deep.","repo":"${repo}","base":"trunk"}}`, `{"kind":"created"}`, `{"spawned":"B"}`).state
+    step(`{"schema":1,"privateRepo":false,"workstream":{"id":"atlas/deep","title":"Go deep","brief":"Go deep.","repo":"${target}","base":"trunk"}}`, `{"kind":"created"}`, `{"spawned":"B"}`).state
   }
-  let fresh: String! { `{"repo":"${repo}","headRepo":"${fork}","branch":"${topic}","createdBranch":true}` }
+  let fresh: String! { `{"repo":"${target}","headRepo":"${from}","branch":"${topic}","createdBranch":true}` }
   let held(state: String!): String! {
     push("h1", fresh)
     let opened = tool.openPullRequest(ws: none, branch: topic, base: "trunk", title: "Go deep", body: "Prose")
@@ -159,7 +166,7 @@ type Lifecycle {
       .withDirectory("/seed", seed).withExec(["cp", "-a", "/seed/.", "/remote/"])
     let fab = container.from("python:3.13-alpine").withFile("/journal.py", currentModule.source.file("journal.py"))
       .withEnvVariable("INSTANCE", Random.string).withExposedPort(7070).asService(args: ["python", "/journal.py"]).start
-    World(gh: gh, fab: fab, origin: origin)
+    World(gh: gh, fab: fab, origin: origin, target: repo, from: fork, tips: "refs/~tester")
   }
 
   """
@@ -762,8 +769,11 @@ type Lifecycle {
     }
     let said(name: String!, handle: String! = "alice.test", headRepo: String! = "", has: Boolean! = true): String! {
       let secret = if (has) { setSecret("setup-tangled", password) } else { null }
-      Dagger.delivery(workstream: "atlas/deep", repo: "tangled.org/" + name, headRepo: headRepo, base: "main", gh: client, tangledHandle: handle, tangledPassword: secret)
-        .checkPush rescue { err: Error! => "refused: " + err.message }
+      let raw = Dagger.delivery(workstream: "atlas/deep", repo: "tangled.org/" + name, headRepo: headRepo, base: "main", gh: client, tangledHandle: handle, tangledPassword: secret)
+        .checkPush rescue { err: Error! => return "refused: " + err.message }
+      let place: {{to: String!, kept: Boolean!}}! = JSON.decode(raw)
+      assert(message: raw) { place.kept }
+      place.to
     }
     let fork = said("team.test/core")
     assert(message: fork) { fork == "tangled.org/alice.test/core-fork" }
@@ -798,9 +808,266 @@ type Lifecycle {
       let wrong = said(name)
       assert(message: wrong) { wrong.contains("refused alice.test's app password. Connect again in Settings, then Retry.") and !wrong.contains(password) }
     }
-    # GitHub is not asked for this.
-    assert { !Dagger.forge.abilities("vito/fab").pushCheck and Dagger.forge.abilities("tangled.org/team.test/core").pushCheck }
+    assert { ["vito/fab", "tangled.org/team.test/core"].all { name => Dagger.forge.abilities(name).pushCheck } }
     site.stop
+    null
+  }
+
+  # GitHub as gh and git show it, in /remote: refs/<repository>/<branch>, and
+  # prs/<n> without what follows the branches. push has the answer to whether
+  # the owner may push to theirs, and forks what GitHub lists as his.
+  let theirs: String! = "theirs/lib"
+  let hisFork: String! = "tester/their-lib"
+  let onGitHub(push: String! = "false", forks: [String!]! = [hisFork]): World! {
+    let w = world
+    let gh = w.gh
+      .withNewFile("/usr/local/bin/git", '''
+        #!/bin/sh
+        set -eu
+        for a in "$@"; do
+          case "$a" in
+            https://github.com/*) r=${a#https://github.com/}; r=${r%.git} ;;
+            refs/heads/*) f=/remote/refs/$r/${a#refs/heads/}; if [ -f "$f" ]; then printf '%s\t%s\n' "$(cat "$f")" "$a"; fi ;;
+          esac
+        done
+      ''', permissions: 493)
+      .withNewFile("/usr/local/bin/gh", '''
+        #!/bin/sh
+        set -eu
+        cd /remote
+        asked() { echo "$1" >> calls; }
+        change() { jq "$@" "prs/$n" > next; mv next "prs/$n"; }
+        case "$1 $2" in
+          'api user') echo tester ;;
+          'api graphql')
+            case "$*" in *"owner=theirs "*"name=lib "*) cat forks ;; *) echo "unexpected: $*" >&2; exit 1 ;; esac ;;
+          'api -X')
+            for f in prs/*; do [ -e "$f" ] && cat "$f"; done | jq -s --arg spec "$SPEC" 'map(select((.headRepo | split("/")[0]) + ":" + .branch == $spec))' ;;
+          'api repos/'*)
+            path=${2#repos/}
+            case "$path" in
+              */git/matching-refs/heads/*)
+                f=refs/${path%%/git/*}/${path#*/heads/}
+                if [ -f "$f" ]; then jq -n --rawfile sha "$f" --arg ref "refs/heads/${path#*/heads/}" '[{$ref, object: {$sha}}]'; else echo '[]'; fi ;;
+              */stacks*) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+              */pulls/*)
+                f=prs/${path##*/}
+                jq -c --rawfile head "refs/$(jq -r '.headRepo + "/" + .branch' "$f")" --rawfile oid "refs/$(jq -r '.repo + "/" + .base' "$f")" '. + {$head, baseOid: $oid}' "$f" ;;
+              *)
+                if [ "$(cat push)" = fail ]; then echo 'gh: Bad gateway (HTTP 502)' >&2; exit 1; fi
+                cat push ;;
+            esac ;;
+          'pr create')
+            draft=false
+            shift 2
+            while [ "$#" -gt 0 ]; do
+              case "$1" in
+                --draft) draft=true; shift; continue ;;
+                --repo) repo=$2 ;; --head) head=$2 ;; --base) base=$2 ;; --title) title=$2 ;; --body-file) body=$2 ;;
+                *) echo "unexpected: $1" >&2; exit 1 ;;
+              esac
+              shift 2
+            done
+            if [ "$draft" = true ]; then asked "open --draft"; else asked open; fi
+            branch=${head#*:}
+            for d in "refs/${head%%:*}"/*; do if [ -f "$d/$branch" ]; then from=${d#refs/}; fi; done
+            n=$(($(ls prs | wc -l) + 1))
+            jq -n --rawfile body "$body" --arg repo "$repo" --arg from "$from" --arg branch "$branch" --arg base "$base" --arg title "$title" --argjson n "$n" --argjson draft "$draft" \
+              '{$repo, headRepo: $from, number: $n, url: "https://github.com/\($repo)/pull/\($n)", $branch, $base, onDefault: true, author: "tester", $title, $body, $draft, state: "OPEN"}' > "prs/$n" ;;
+          'pr edit')
+            n=$3
+            asked edit
+            shift 5
+            while [ "$#" -gt 0 ]; do
+              case "$1" in
+                --title) change --arg to "$2" '.title = $to' ;;
+                --body-file) change --rawfile to "$2" '.body = $to' ;;
+                --attach) first=${first:-$2} ;;
+                *) echo "unexpected: $1" >&2; exit 1 ;;
+              esac
+              shift 2
+            done
+            # Only the first image makes it.
+            if [ -n "${first:-}" ]; then
+              change --arg at "($first)" '.body |= (split($at) | join("(https://github.com/user-attachments/assets/1)"))'
+              echo 'upload failed' >&2
+              exit 1
+            fi ;;
+          *) asked "$1 $2"; echo "unexpected: $*" >&2; exit 1 ;;
+        esac
+      ''', permissions: 493)
+    let out = World(gh: gh, fab: w.fab, origin: null, target: theirs, from: hisFork, tips: "refs/" + hisFork)
+    out.sh(`rm -rf refs; mkdir -p 'refs/${theirs}' 'refs/${hisFork}/fab/atlas/deep'; printf b0 > 'refs/${theirs}/trunk'`)
+    allows(out, push, forks)
+    out
+  }
+  let allows(w: World!, push: String!, forks: [String!]!): Void {
+    w.sh(`printf %s '${push}' > push; echo '${JSON.encode({{login: "tester", forks}})}' > forks`)
+    null
+  }
+  let untouched(w: World!): Boolean! { w.writes.isEmpty and w.sh("ls prs") == "" }
+
+  """
+  Where a branch for a GitHub repository goes: to it if the owner can push
+  there, else to his fork, whatever its name. Without one place for it, or
+  without an answer, no builder starts and nothing is pushed.
+  """
+  places: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let w = onGitHub
+    let tip = history.directory("/src").asGit.head
+    [
+      {{push: "true", forks: [hisFork], to: theirs, kept: false, why: ""}},
+      {{push: "false", forks: [hisFork], to: hisFork, kept: true, why: ""}},
+      {{push: "false", forks: [] :: [String!]!, to: "", kept: true, why: "tester can't push to theirs/lib and has no fork of it: make one at https://github.com/theirs/lib/fork, then Retry"}},
+      {{push: "false", forks: [hisFork, "tester/lib"], to: "", kept: true, why: "tester has more than one fork of theirs/lib: tester/their-lib, tester/lib. fab can't tell which to push to: keep one, then Retry"}},
+      {{push: "fail", forks: [hisFork], to: "", kept: true, why: "can't tell whether you can push to theirs/lib. Retry. GitHub: gh: Bad gateway (HTTP 502)"}},
+      {{push: "null", forks: [hisFork], to: "", kept: true, why: "can't tell whether you can push to theirs/lib: GitHub didn't say. Retry."}},
+    ].each { row =>
+      allows(w, row.push, row.forks)
+      let said = w.tool.checkPush rescue { err: Error! => err.message }
+      assert(message: said) { if (row.why == "") { said == JSON.encode({{to: row.to, kept: row.kept}}) } else { said.hasPrefix(row.why) } }
+      # The factory keeps the answer, or stops there.
+      let state = w.factory.placeWith(w.build, w.gh) rescue { err: Error! => err.message }
+      let fork = if (row.kept) { row.to } else { "" }
+      assert(message: state) { if (row.why == "") { state.contains(`"ownerFork":"${fork}"`) } else { state.contains(row.why) } }
+      # As does the push itself, stopped here by a branch of that name there. A
+      # real one would ask whoever runs this check to approve it.
+      if (row.to != "") { w.sh(`mkdir -p 'refs/${row.to}/fab/atlas/deep'; printf h1 > 'refs/${row.to}/${topic}'`) }
+      let pushed = w.tool.push(branch: topic, ws: tip.asWorkspace) rescue { err: Error! => err.message }
+      let stopped = if (row.why == "") { "existing branch: assign the PR before pushing" } else { row.why }
+      assert(message: pushed) { pushed.contains(stopped) }
+      w.sh(`rm -f refs/*/*/${topic}`)
+    }
+    # Without a login there is nobody to ask about.
+    allows(w, "false", [])
+    let signedOut = w.tools(token: "").checkPush
+    assert(message: signedOut) { signedOut == JSON.encode({{to: theirs, kept: false}}) }
+
+    # A step asks before it spawns anything. GitHub won't take this token.
+    let created = `{"schema":1,"privateRepo":false,"workstream":{"id":"atlas/deep","title":"Go deep","brief":"Go deep.","repo":"vito/fab","base":"main"}}`
+    let started = Said(out: Dagger.factory(ws: none, fab: w.fab, githubToken: setSecret("lifecycle-refused", "ghp_refused"))
+      .step(state: created, event: `{"kind":"created","delivery":{}}`))
+    assert(message: started.out) { started.phase == "failed" and started.r.state.failure!.error.hasPrefix("can't tell whether you can push to vito/fab. Retry.") and started.out.contains(`"agents":[]`) }
+    w.fab.stop
+    null
+  }
+
+  """
+  A pull request from the owner's fork to a GitHub repository he can't push
+  to. The project sees nothing of it before he opens it, and then one, ready
+  for review. From then on it is like any other there, but keeps his note.
+  """
+  contributed: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let w = onGitHub
+    let note = "Hello! I use this every day."
+    let gate = w.held(w.factory.placeWith(w.build, w.gh))
+    assert(message: gate) { gate.contains(`"headRepo":"${hisFork}"`) and gate.contains(`"descriptionPolicy":"preserve"`) and w.factory.gateScope(gate, w.gh).contains(`"head":"h1"`) }
+    let shown = w.tool.updatePullRequest(ws: none, pr: topic, body: "![after](shot.png)") rescue { err: Error! => err.message }
+    assert(message: shown) { shown.contains("fab keeps this draft until GitHub can have it, without images") }
+    let blocked = w.review(gate, block, "h1")
+    assert(message: blocked.out) { blocked.phase == "build" and untouched(w) }
+    let second = w.review(w.handedOff(w.recorded(blocked.state), "h2"), pass, "h2")
+    let asked = w.deliverOnce(second.state)
+    assert(message: asked.out) { asked.r.questions[0]!.text == "Ready to open on theirs/lib\n\nReview passed. This isn't your project, so you may want to add a few words of your own first." and untouched(w) }
+    let out = w.deliver(w.recorded(w.opens(asked, note, title: "Go my way").state))
+    let pr = out.r.state.prs[0]!
+    assert(message: out.out) { out.phase == "deliver" and pr.number == 1 and pr.url == "https://github.com/theirs/lib/pull/1" and pr.head == "h2" and pr.shown == "" and out.out.contains(`"inHouse":false`) and out.r.state.synced == 2 and out.r.questions.isEmpty and out.r.state.failure == null }
+    let there: String! { w.sh(`jq -r '"\(.repo) \(.headRepo) \(.branch) \(.base) \(.draft) \(.title)"' prs/1`) }
+    let body: String! { w.sh("jq -r .body prs/1") }
+    let marker = `<!-- draft:${pr.draftKey} -->`
+    assert(message: there + w.writes.join(" ")) { there == `theirs/lib ${hisFork} ${topic} trunk false Go my way` and w.writes == ["open"] }
+    assert(message: body) { body == note + "\n\nProse\n\n" + marker }
+
+    # The builder's next push is there at once, and still reviewed. Nothing is
+    # asked or written again, and the note stays over the builder's text.
+    let editing = w.steered(out.state)
+    # Half an upload leaves a description that the builder can still correct.
+    let shots = directory.withNewFile("a.gif", "GIF89a").withNewFile("b.gif", "GIF89a").asWorkspace
+    let half = w.tool.updatePullRequest(ws: shots, pr: "#1", body: "![a](a.gif) ![b](b.gif)") rescue { err: Error! => err.message }
+    assert(message: half + body) { half.contains("upload failed") and body.contains("![a](https://github.com/user-attachments/assets/1) ![b](b.gif)") }
+    w.tool.updatePullRequest(ws: none, pr: "#1", body: "New prose")
+    w.sh(": > calls")
+    let next = w.handedOff(editing, "h3")
+    assert(message: next) { w.factory.gateScope(next, w.gh).contains(`"head":"h3"`) }
+    let last = w.deliver(w.review(next, pass, "h3").state)
+    assert(message: last.out) { last.phase == "deliver" and last.r.state.synced == 3 and last.r.state.prs[0]!.head == "h3" and last.r.questions.isEmpty and last.r.state.asked == out.r.state.asked and last.r.state.failure == null }
+    assert(message: body + w.writes.join(" ")) { body == note + "\n\nNew prose\n\n" + marker and w.writes.isEmpty }
+
+    # Once someone has edited it on the site, a builder leaves it alone.
+    w.sh(`jq '.body |= sub("New"; "Better")' prs/1 > next; mv next prs/1`)
+    w.steered(last.state)
+    let refused = w.tool.updatePullRequest(ws: none, pr: "#1", body: "Newer prose") rescue { err: Error! => err.message }
+    assert(message: refused) { refused.contains("is not what fab last wrote there") and w.writes.isEmpty }
+
+    # Its maintainers merge it, or close it.
+    [["CLOSED", "deliver", "pr-closed"], ["MERGED", "done", ""]].each { ending =>
+      w.sh(`jq '.state = "${ending[0]!}"' prs/1 > next; mv next prs/1`)
+      let ended = w.deliverOnce(last.state)
+      assert(message: ended.out) { ended.phase == ending[1] and ended.r.questions.map { q => q.kind }.join(" ") == ending[2] and w.writes.isEmpty and w.sh("ls prs") == "1" }
+    }
+    w.fab.stop
+    null
+  }
+
+  """
+  There too, one opening makes one pull request, a BLOCK none, and the owner
+  can have them opened without asking.
+  """
+  contributedOnce: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    # fab stops between the opening and its record, and that step is lost.
+    let w = onGitHub
+    let gate = w.held(w.build)
+    let passed = w.review(gate, pass, "h1").state
+    let before = w.agreed(passed, note: "Hi!")
+    w.post("/forget", "{}")
+    let lost = w.deliverOnce(before)
+    assert(message: lost.out) { lost.r.state.failure!.error.contains("fab stopped") and w.writes == ["open"] }
+    let after = w.deliver(w.reconcile(before))
+    assert(message: after.out) { after.r.state.prs[0]!.number == 1 and after.r.state.synced == 1 and w.writes == ["open"] and w.sh("ls prs") == "1" }
+
+    let x = onGitHub
+    let held = x.held(x.build)
+    let capped = x.review(held.replace(`"kickbacks":0`, `"kickbacks":2`), block, "h1")
+    assert(message: capped.out) { capped.r.questions[0]!.options == ["Keep fixing", "Open anyway", "Leave as draft", "Abandon"] and untouched(x) }
+    let anyway = x.deliverOnce(x.answer(capped, "Open anyway").state)
+    assert(message: anyway.out) { anyway.r.questions[0]!.kind == "opening" and anyway.r.questions[0]!.text.contains("you chose to open it anyway") and untouched(x) }
+
+    let on = JSON.encode([{{repo: theirs, id: ""}}])
+    let unasked = x.deliverOnce(x.reconcile(x.review(held, pass, "h1").state), automatic: on)
+    assert(message: unasked.out) { unasked.r.questions.isEmpty and unasked.r.state.prs[0]!.number == 1 and x.writes == ["open"] and x.sh("jq -r .draft prs/1") == "false" }
+    [w, x].each { each => each.fab.stop }
+    null
+  }
+
+  """
+  A workstream given a pull request from a fork can open another from there
+  as a draft on GitHub, if the owner can push to the project. If he can't, fab
+  opens none by itself.
+  """
+  assigned: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let w = onGitHub(push: "true")
+    let first = `{"repo":"${theirs}","headRepo":"${hisFork}","branch":"theirs","base":"trunk","number":1,"url":"https://github.com/${theirs}/pull/1","title":"First","body":"Prose","author":"tester","draft":false,"state":"OPEN"}`
+    w.sh(`printf h1 > '${w.tips}/theirs'; printf '%s' '${first}' > prs/1`)
+    w.post("/recorded", `{"receiptSeq":0,"prs":[${first.trimSuffix("}")},"head":"h1","assigned":true,"ownership":"external","createdBranch":false}]}`)
+    w.push("h2", w.fresh)
+    let tool = w.tools(headRepo: hisFork)
+    let open: String! { tool.openPullRequest(ws: none, branch: topic, base: "theirs", title: "Second", body: "More") rescue { err: Error! => err.message } }
+    # A base in the fork is not one of the project's.
+    w.sh(`printf h1 > 'refs/${theirs}/theirs'`)
+
+    allows(w, "false", [hisFork])
+    let refused = open
+    assert(message: refused) { refused.contains("The owner can't push to theirs/lib, so fab opens nothing there by itself") and refused.contains("ask the owner") }
+    allows(w, "fail", [hisFork])
+    let unknown = open
+    assert(message: unknown) { unknown.contains("can't tell whether you can push to theirs/lib. Retry.") }
+    let journal = callback.request(fab: w.fab, path: "/journal").contents
+    assert(message: journal) { !journal.contains(`"kind": "draft"`) and !journal.contains(`"kind": "open"`) and w.writes.isEmpty and w.sh("ls prs") == "1" }
+
+    allows(w, "true", [hisFork])
+    let opened = open
+    assert(message: opened) { opened.contains(`"number":2`) and opened.contains(`"inHouse":false`) and w.writes == ["open --draft"] and w.sh("jq -r .draft prs/2") == "true" }
+    w.fab.stop
     null
   }
 
@@ -813,7 +1080,7 @@ type Lifecycle {
     let factory = currentTypeDefs.{{asObject.{{name, constructor.{{args.{{typeDef.{{asObject.{{name}}}}}}}}, functions.{{name, args.{{typeDef.{{asObject.{{name}}}}}}}}}}}}
       .map { t => t.asObject }.find { o => o.name == "Factory" }!
     let taking = factory.functions.filter { f => f.args.any { a => a.typeDef.asObject.name == "Container" } }.map { f => f.name }.sort
-    assert(message: taking.join(" ")) { taking == ["deliverWith", "gateScope", "recoverWith", "settleWith"] }
+    assert(message: taking.join(" ")) { taking == ["deliverWith", "gateScope", "placeWith", "recoverWith", "settleWith"] }
     assert { !factory.constructor.args!.any { a => a.typeDef.asObject.name == "Container" } }
 
     let ours = ["ghp_factorysetting", "factory-setting-password"]
@@ -859,8 +1126,11 @@ type Lifecycle {
         f.settleWith(on(gate), by("settleWith"), "Done."),
         f.recoverWith(on(gate), lost, by("recoverWith")),
         f.deliverWith(on(passed), by("deliverWith")),
+        f.placeWith(on(gate), by("placeWith")) rescue { err: Error! => err.message },
       ]
-      taking.each { call => assert(message: said.join("\n")) { !during(site[0]! + "-" + call).isEmpty } }
+      # On Tangled, a place to push starts with a login, which it has none for.
+      taking.filter { call => site[0] == "github" or call != "placeWith" }
+        .each { call => assert(message: said.join("\n")) { !during(site[0]! + "-" + call).isEmpty } }
       # It got as far as writing.
       assert(message: said[3]!) { said[3]!.contains(if (site[0] == "github") { "Unresolved create" } else { "Connect your Tangled account" }) }
       # Without the owner's word it wouldn't have, on a forge with drafts too,

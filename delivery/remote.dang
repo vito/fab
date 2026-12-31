@@ -85,8 +85,9 @@ type Remote {
   createdHere: Boolean! = false
   createdBranch: Boolean = null
   retired: Boolean! = false
-  # On a forge without drafts. Until its review passes, fab keeps the draft
-  # and the forge has no PR yet (number is null), or only an earlier version.
+  # What the forge shows waits for a review. Until one passes, fab keeps the
+  # draft and the forge has no PR yet (number is null), or, on a forge without
+  # drafts, only an earlier version.
   inHouse: Boolean! = false
   # Names a draft fab keeps, and still the PR it becomes. "" for any other.
   draftKey: String! = ""
@@ -146,6 +147,13 @@ type Site {
   readBody: String! { forge.readBody(repo) }
   pushTo(on: String!): GitRepository! { forge.pushTo(on) }
   headRepo: String! { ask { forge.headRepo(repo) } }
+  # Whether fab keeps the draft of a new pull request from there: the forge has
+  # none, or the owner can't push to the repository, so it comes from his fork.
+  keepsDraft(from: String!): Boolean! {
+    if (!drafts) { return true }
+    if (from.toLower == repo.toLower) { return false }
+    ask { JSON.encode(forge.canPush(repo)) } == "false"
+  }
 
   let ask(&question: String!): String! {
     question rescue { err: Error! => raise err.message.replaceMatches(` \[traceparent:[0-9a-f-]+\]`, with: "").trimSpace }
@@ -171,9 +179,10 @@ type Site {
     }
   }
 
-  # What the forge said if that proves it opened none.
+  # What the forge said if that proves it opened none. A draft fab kept has
+  # been reviewed, so it opens ready.
   open(p: Remote!, base: String!, title: String!, body: String!, images: Directory!, paths: [String!]!): String! {
-    ask { forge.open(repo, p.headRepo, p.branch, base, title, body, images: images, paths: paths, sha: p.head) }
+    ask { forge.open(repo, p.headRepo, p.branch, base, title, body, images: images, paths: paths, sha: p.head, ready: p.held) }
   }
   edit(number: Int!, base: String = null, title: String = null, body: String = null, images: Directory = null, paths: [String!]! = []): String! {
     tell { forge.edit(repo, number, base: base, title: title, body: body, images: images, paths: paths) }
@@ -397,6 +406,8 @@ let checkMetadata(site: Site!, r: Receipt!, live: Remote!): Remote! {
     }
   }
   if (applied) {
+    # A half-finished upload is fab's own text, for the builder to correct.
+    if (live.written != "" and live.body.contains(attachmentMarker(r.key))) { live.written = prose(live.body) }
     live.partial = `Partial ${r.kind} on ${live.repo}#${live.number!}: inspect ${site.name} and correct ${missing.join(", ")} with updatePullRequest. Preserve successful fields and uploaded URLs.`
     return live
   }

@@ -60,12 +60,14 @@ curl -fsS "$api/brief?scope=fab&fold=decisions"
   for up to 50 events. Omit `kind` for all; while `more` is true, pass the
   last sequence as the exclusive `since`. `GET /events?ws=atlas%2Fexport`
   streams new events (SSE); resume with `Last-Event-ID` or `since`.
-- On a forge without draft PRs, an entry of `state.prs` with a `draftKey` and
-  a null `number` is a draft Fab keeps. `shown` is the commit an opened one
-  shows, which can be behind `head`. `draftDiff` lists the files changed;
-  `GET /workstreams/{ws}/diff` adds the `patch`, empty above 512 KiB, and is
-  a 404 without a draft. `ownerNote` is the owner's, above `body` in the PR,
-  and `ownerEdited` says that he changed the title or `body` in the form.
+- An entry of `state.prs` with a `draftKey` and a null `number` is a draft Fab
+  keeps. `state.ownerFork` is the fork it comes from on GitHub, empty if the
+  owner can push to the repository. On a forge without draft PRs, `shown` is
+  the commit an opened one shows, which can be behind `head`. `draftDiff` lists
+  the files changed; `GET /workstreams/{ws}/diff` adds the `patch`, empty above
+  512 KiB, and is a 404 without a draft. `ownerNote` is the owner's, above
+  `body` in the PR, and `ownerEdited` says that he changed the title or `body`
+  in the form.
 - `GET /workstreams/{ws}/diffstat` reads how many files and lines the builder
   at work has changed so far, pushed or not. `diffstat` is null when none is.
   It is for display only, and can be about 20 seconds old.

@@ -383,9 +383,9 @@ let publicationTarget(p: Pull!): Boolean! {
 
 # A pull request on a project of someone else's, whatever the forge: from a
 # fork, to a repository of another account. An account is all of a
-# repository's name but its last part. This is the one place that says so: a
-# forge that can tell whether the owner may push to the target (his fork of a
-# project he maintains isn't someone else's) refines it here.
+# repository's name but its last part. This is the one place that says so, and
+# only of a draft fab keeps or kept: on GitHub, only where the owner can't push
+# to the target (Site.keepsDraft in delivery/).
 let othersProject(p: Pull!): Boolean! {
   let account(repo: String!): String! { repo.toLower.split("/").dropLast(1).join("/") }
   p.headRepo != "" and p.headRepo.toLower != p.repo.toLower and account(p.headRepo) != account(p.repo)
@@ -393,8 +393,7 @@ let othersProject(p: Pull!): Boolean! {
 
 # fab doesn't open one there until the owner has had the chance to add his
 # own words. His word is for the commit it was given on. What waits for it is
-# a draft fab still holds. fab can't start one from a fork on GitHub yet; a
-# new layer on an assigned PR from a fork opens there during Build.
+# a draft fab still holds.
 let awaitsOwner(p: Pull!): Boolean! { p.held and othersProject(p) and p.openAt != p.head }
 
 # Unless he chose, for that very repository, not to be asked again. fab never
