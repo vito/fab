@@ -38,9 +38,9 @@ type Delivery {
   let client: Container = null
   let credential: Secret = null
   let repository: String! = ""
-  let pushRepo: String! = ""
+  let headRepo: String! = ""
   let origin: GitRepository = null
-  let plumbing = ["workstream", "agent", "reportTools", "observe", "linkStack", "confirmation", "recover", "refreshFooter", "markReady"]
+  let plumbing = ["workstream", "agent", "reportTools", "observe", "linkStack", "confirmation", "recover", "refreshFooter", "markReady", "publish"]
 
   new(
     workstream: String!,
@@ -66,7 +66,7 @@ type Delivery {
   ) {
     self.origin = origin
     self.repository = repo
-    self.pushRepo = if (headRepo == "") { repo } else { headRepo }
+    self.headRepo = headRepo
     self.client = gh
     self.credential = token
     self.writer = writer
@@ -80,7 +80,8 @@ type Delivery {
   The delivery tools.
   """
   agent(base: LLM!): LLM! {
-    base.withTools(currentNode, except: plumbing).withSystemPrompt(deliveryGuide(site.readBody))
+    let guided = base.withTools(currentNode, except: plumbing).withSystemPrompt(deliveryGuide(site.readBody))
+    if (site.drafts) { guided } else { guided.withSystemPrompt(inHouseGuide(site.name)) }
   }
 
   """
@@ -264,6 +265,7 @@ type Delivery {
   """
   push(branch: String!, expectedRemoteSha: String = null, ws: Workspace = null): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let inventory = loadInventory("push", branch)
+    let pushRepo = pushRepo
     let actor = site.actor
     let target = inventory.prs.reverse.find { x => !x.retired and x.state == "OPEN" and x.branch == branch }
     let tip = ws!.git.head
@@ -284,9 +286,12 @@ type Delivery {
       if (lease == null and tip.commonAncestor(remote.ref(p.head)).commitSha != p.head) {
         raise "non-fast-forward; inspect history before an explicit leased rewrite"
       }
-      p.author = readMetadata(site, p, true).author
-      let waited = authorize(p, actor, "push", key, `head ${sha}, lease ${p.head}, base ${p.base}, rewrite ${lease != null}`)
-      if (waited and readMetadata(site, p, true).author != p.author) { raise "PR author changed during authorization" }
+      # A held draft is on a branch this workstream made, under no PR yet.
+      if (!p.held) {
+        p.author = readMetadata(site, p, true).author
+        let waited = authorize(p, actor, "push", key, `head ${sha}, lease ${p.head}, base ${p.base}, rewrite ${lease != null}`)
+        if (waited and readMetadata(site, p, true).author != p.author) { raise "PR author changed during authorization" }
+      }
     }
     let r = Receipt(kind: "push", key: key, actor: actor, target: p, sha: sha, rewrite: lease != null)
     let started = record(inventory.attempt, r)
@@ -296,20 +301,18 @@ type Delivery {
         (pushed.disposition == GitPushDisposition.FORCED and lease == null)) {
       raise "unexpected push receipt"
     }
-    if (p.number != null) {
-      # Until then the receipt stays open, and reading it back tries again.
-      site.pushed(p.number!, sha) rescue { err: Error! =>
-        raise `Git confirmed ${p.headRepo}:${pushed.ref} at ${sha}, but ${p.repo}#${p.number!} may not show it yet. Do not push again. ${err.message}`
-      }
-    }
     r.push = BranchUpdate(ref: pushed.ref, sha: pushed.sha, previousSha: pushed.previousSha, disposition: toString(pushed.disposition))
     let committed = record(inventory.attempt, r) rescue { err: Error! =>
       raise `Git confirmed ${p.headRepo}:${pushed.ref} at ${sha}, but the receipt was not acknowledged. Do not push again. ${err.message}`
     }
+    if (p.inHouse) { shareDiff(p.base, tip) }
     JSON.encode(pushed)
   }
 
   let site: Site! { Site(repository, credential, client) }
+  # A fork given by name is an assigned PR's. Else the forge says where new
+  # branches go.
+  let pushRepo: String! { if (headRepo == "" or headRepo.toLower == repository.toLower) { site.headRepo } else { headRepo } }
 
   # Project a journal entry. Only incomplete operations need a remote read.
   recover(receipt: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
@@ -412,6 +415,62 @@ type Delivery {
     effect(result.live)
   }
 
+  # Have a forge without drafts show the reviewed commit, on PASS or the
+  # owner's word: open the PR fab kept as a draft, or give the open one a new
+  # version. Answers as the two effects above. attempt is the assignment the
+  # opening is journaled under. The draft is read here, as it is now: nothing
+  # was queued before. footer is "" to leave the description alone.
+  publish(draft: String!, footer: String!, attempt: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let p: Remote! = JSON.decode(draft)
+    let actor = site.actor rescue { err: Error! => return JSON.encode({{unread: err.message}}) }
+    if (!p.held) {
+      let live = stillReviewed(site, [p]) rescue { err: Error! => return JSON.encode({{unread: err.message}}) }
+      if (live == null) { return effect(null) }
+      if (live.shown == p.head) { return effect(live) }
+      let current = approved([p], live, actor, "submit a new version of")
+      if (current == null) { return effect(null) }
+      if (current.shown == p.head) { return effect(current) }
+      let result = settle(site, p) { site.submit(p.number!, p.head) }
+      if (result.live.shown != p.head) { raise (if (result.error == "") { `${site.name} did not confirm ${p.head} on ${p.repo}#${p.number!}` } else { result.error }) }
+      return effect(result.live)
+    }
+    let tips = branchTips(site, [p]) rescue { err: Error! => return JSON.encode({{unread: err.message}}) }
+    if (tips[0] != p.head) { return effect(null) }
+    let body = p.body + "\n\n" + draftMarker(p.draftKey)
+    if (footer != "") { body = withFooter(Remote(repo: p.repo, branch: p.branch, body: body), footer) }
+    let r = Receipt(kind: "open", key: Random.string, actor: actor, target: p)
+    let started = record(attempt, r)
+    let error = ""
+    let rejection = site.open(p, p.base, p.title, body, directory, []) rescue { err: Error! => {
+      error = err.message
+      ""
+    } }
+    if (rejection != "") {
+      r.rejected = true
+      let rejected = record(attempt, r)
+      raise rejection
+    }
+    # A lost response is settled by the marker, now or on the next step, and
+    # never by opening another.
+    r.observed = observePR(site, r) rescue { err: Error! => raise (if (error == "") { err.message } else { error + " " + err.message }) }
+    let committed = record(attempt, r)
+    effect(r.tracked)
+  }
+
+  # Give fab the diff of a commit no forge shows yet, for the owner to look
+  # at. The write before it is done, so nothing here may fail it.
+  let shareDiff(base: String!, tip: GitRef!): String! {
+    {
+      let from = tip.commonAncestor((origin ?? site.pushTo(repository)).ref(site.branchHead(repository, base)))
+      let changes = tip.targetCommit.changes(against: from.targetCommit)
+      let files = changes.diffStats.{{path, kind, addedLines, removedLines}}.filter { f => !f.path.hasSuffix("/") }
+        .map { f => {{path: f.path, kind: toString(f.kind), added: f.addedLines, removed: f.removedLines}} }
+      let patch = changes.asPatch
+      let text = if (patch.size > maxPatchBytes) { "" } else { patch.contents }
+      post(fabSvc, workstream, "diff", JSON.encode({{token: writer, diff: {{head: tip.commitSha, files, patch: text}}}}))
+    } rescue { err: Error! => "" }
+  }
+
   let effect(pr: Remote): String! { JSON.encode({{pr}}) }
 
   # The PR to write to. Waiting for approval takes time in which someone
@@ -444,8 +503,8 @@ type Delivery {
       }
       if (!r.rejected and !r.pending) {
         let p = r.tracked
-        if (p.number == null) { inventory.branches += [p] } else {
-          inventory.prs = inventory.prs.reject { x => x.number == p.number } + [p]
+        if (p.number == null and !p.held) { inventory.branches += [p] } else {
+          inventory.prs = inventory.prs.reject { x => x.ident == p.ident } + [p]
         }
       }
     }
@@ -455,11 +514,14 @@ type Delivery {
   let writeNow(kind: String!, selector: String!, ws: Workspace, base: String = null, title: String = null, body: String = null, reason: String! = ""): String! {
     let opening = kind == "open"
     let imgs = imagesIn(body ?? "")
-    if (opening and !site.drafts) { raise `${site.name} has no draft pull requests, and fab opens every pull request as a draft` }
     if (!imgs.isEmpty and !site.attachments) { raise `${site.name} takes no images with a pull request: link to them instead` }
     let inventory = loadInventory(kind, selector)
     let actor = site.actor
-    let target = inventory.prs.reverse.find { x => !x.retired and x.state == "OPEN" and (if (opening) { x.branch == selector } else { matches(x, selector) }) }
+    let pushRepo = pushRepo
+    let live = inventory.prs.reverse.filter { x => !x.retired and x.state == "OPEN" }
+    let target = live.find { x => if (opening) { x.branch == selector } else { matches(x, selector) } }
+    let keeping = if (target == null) { opening and !site.drafts } else { target.held }
+    if (keeping and !imgs.isEmpty) { raise `fab keeps this draft until ${site.name} can have it, without images: link to them instead` }
     let p = Remote(repo: repository, headRepo: pushRepo, branch: selector, base: base ?? "", createdBranch: true)
     let key = Random.string
     if (target == null) {
@@ -469,13 +531,43 @@ type Delivery {
       p.head = remote
     } else {
       if (opening) { raise "already tracked: use updatePullRequest" }
-      p = readPR(site, target!)
-      authorize(p, actor, kind, key, `base ${base ?? p.base}, title ${title ?? "unchanged"}, reason ${reason}, body ${body ?? "unchanged"}`)
+      if (target!.held) { p = target! } else {
+        p = readPR(site, target!)
+        authorize(p, actor, kind, key, `base ${base ?? p.base}, title ${title ?? "unchanged"}, reason ${reason}, body ${body ?? "unchanged"}`)
+      }
     }
     if (base != null and (opening or base != p.base)) {
       let oid = site.branchHead(repository, base!)
       if (oid == "") { raise `Base branch ${repository}:${base!} does not exist; correct the base and try again.` }
       if (opening) { p.baseOid = oid }
+    }
+    if (keeping) {
+      if (opening and !live.isEmpty) { raise `${live[0]!.branch} is already this workstream's pull request. ${site.name} has no stacks: deliver one, and put independent work in another workstream` }
+      let r = Receipt(kind: "draft", key: key, actor: actor, target: p)
+      if (opening) {
+        p.draftKey = key
+        p.inHouse = true
+        p.draft = true
+        p.state = "OPEN"
+        p.author = actor
+        p.createdHere = true
+      }
+      if (kind == "close") {
+        p.state = "CLOSED"
+        p.retired = true
+      }
+      if (base != null and base != p.base) {
+        p.base = base
+        p.baseOid = site.branchHead(repository, base)
+      }
+      p.title = title ?? p.title
+      p.body = body ?? p.body
+      r.observed = p
+      let kept = record(inventory.attempt, r)
+      if (opening or base != null) {
+        shareDiff(p.base, (if (origin != null) { origin! } else { site.pushTo(p.headRepo) }).ref(p.head))
+      }
+      return JSON.encode(p)
     }
     let images = directory
     imgs.each { path =>
@@ -490,7 +582,9 @@ type Delivery {
     if (title != null) { r.fields += ["title"] }
     if (body != null) {
       r.fields += ["body"]
-      let suffix = if (opening) { "\n\n<!-- draft:" + key + " -->" } else { existingFooter(p.body) }
+      # The marker of a PR fab opened itself, after keeping its draft.
+      let own = if (p.draftKey == "") { "" } else { "\n\n" + draftMarker(p.draftKey) }
+      let suffix = if (opening) { "\n\n" + draftMarker(key) } else { own + existingFooter(p.body) }
       let marker = if (!opening and !imgs.isEmpty) { "\n\n" + attachmentMarker(key) } else { "" }
       expectedBody = body! + marker + suffix
       body!.matchAll(imageRef).each { m, i => if (imgs.contains(m.captures[1]!)) { r.uploads += [i] } }
@@ -642,6 +736,17 @@ let reportProblems(html: String!): [String!]! {
   out
 }
 
+let inHouseGuide(forge: String!): String! { """
+  ${forge} has no draft pull requests, so nobody there is asked to look at
+  unreviewed work. openPullRequest records the draft in fab instead (its
+  number stays null), and push only updates the branch. Work the same way:
+  push, describe the change with openPullRequest, keep both current, submit.
+  Once review passes, fab opens the pull request with the reviewed commit and
+  the current title and description, or gives an open one its new version.
+  Never open or resubmit it yourself. One pull request per workstream, no
+  stacks. On one already open, title and description edits show at once.
+""" }
+
 let deliveryGuide(readBody: String!): String! { """
   Finish the agreed objective. Ask the owner with a blocking QUESTION before
   changing the deliverable. For an agreed result without a PR, save RESULT
@@ -679,6 +784,8 @@ let deliveryGuide(readBody: String!): String! { """
 # the same).
 let maxImages: Int! = 20
 let maxImageBytes: Int! = 5242880
+# A larger patch is left out of a draft's diff, which then has its files only.
+let maxPatchBytes: Int! = 524288
 
 let validBranch(b: String!): Boolean! {
   b != "" and

@@ -16,6 +16,8 @@ type Receipt {
   rejected: Boolean! = false
 
   let pending: Boolean! { push == null and observed == null and !rejected }
+  # What tells the PR this opened from any other on its branch.
+  let marker: String! { draftMarker(if (target.draftKey == "") { key } else { target.draftKey }) }
 
   # Project the receipt onto the assignment, not a fresh PR observation.
   # Both the next tool call and factory reconciliation use this transition.
@@ -29,6 +31,8 @@ type Receipt {
       return p
     }
     let pr = observed!
+    # A draft fab keeps is only ever what was recorded.
+    if (kind == "draft") { return pr }
     # A readback cannot grant a new lease or retarget the assignment.
     # Even a partial edit may have applied the requested base independently.
     if (pr.state == "OPEN") {
@@ -81,10 +85,23 @@ type Remote {
   createdHere: Boolean! = false
   createdBranch: Boolean = null
   retired: Boolean! = false
+  # On a forge without drafts. Until its review passes, fab keeps the draft
+  # and the forge has no PR yet (number is null), or only an earlier version.
+  inHouse: Boolean! = false
+  # Names a draft fab keeps, and still the PR it becomes. "" for any other.
+  draftKey: String! = ""
+  # The commit the forge shows of an in-house PR; "" while there is none.
+  shown: String! = ""
+
+  let held: Boolean! { number == null and draftKey != "" }
+  let ident: String! { if (draftKey == "") { `#${toString(number ?? 0)}` } else { draftKey } }
 }
 
+let draftMarker(key: String!): String! { "<!-- draft:" + key + " -->" }
+
 let matches(p: Remote!, selector: String!): Boolean! {
-  let n = toString(p.number ?? 0)
+  if (p.number == null) { return selector == p.branch }
+  let n = toString(p.number!)
   selector == p.branch or selector == "#" + n or selector == p.repo + "#" + n or selector.trimSuffix("/") == p.url
 }
 
@@ -104,6 +121,7 @@ type Site {
   attachments: Boolean! { can.attachments }
   readBody: String! { forge.readBody(repo) }
   pushTo(on: String!): GitRepository! { forge.pushTo(on) }
+  headRepo: String! { ask { forge.headRepo(repo) } }
 
   let ask(&question: String!): String! {
     question rescue { err: Error! => raise err.message.replaceMatches(` \[traceparent:[0-9a-f-]+\]`, with: "").trimSpace }
@@ -131,14 +149,14 @@ type Site {
 
   # What the forge said if that proves it opened none.
   open(p: Remote!, base: String!, title: String!, body: String!, images: Directory!, paths: [String!]!): String! {
-    ask { forge.open(repo, p.headRepo, p.branch, base, title, body, images: images, paths: paths) }
+    ask { forge.open(repo, p.headRepo, p.branch, base, title, body, images: images, paths: paths, sha: p.head) }
   }
   edit(number: Int!, base: String = null, title: String = null, body: String = null, images: Directory = null, paths: [String!]! = []): String! {
     tell { forge.edit(repo, number, base: base, title: title, body: body, images: images, paths: paths) }
   }
   close(number: Int!, reason: String!): String! { tell { forge.close(repo, number, reason) } }
   ready(number: Int!): String! { tell { forge.ready(repo, number) } }
-  pushed(number: Int!, sha: String!): String! { tell { forge.pushed(repo, number, sha) } }
+  submit(number: Int!, sha: String!): String! { tell { forge.submit(repo, number, sha) } }
   checkImages(images: Directory!, paths: [String!]!): String! { tell { forge.checkImages(repo, images, paths) } }
 
   # Null if the repository can't have any.
@@ -162,6 +180,11 @@ let readMetadata(site: Site!, expected: Remote!, requireOpen: Boolean!): Remote!
   actual.createdHere = expected.createdHere
   actual.createdBranch = expected.createdBranch
   actual.retired = expected.retired
+  actual.draftKey = expected.draftKey
+  if (!site.drafts) {
+    actual.inHouse = true
+    actual.shown = actual.head
+  }
   actual
 }
 
@@ -200,7 +223,8 @@ let withFooter(p: Remote!, footer: String!): String! {
   let start = p.body.split(startMarker)
   let end = p.body.split(endMarker)
   if (start.length != 2 or end.length != 2 or !start[1]!.contains(endMarker)) {
-    raise `Ambiguous footer markers on ${p.repo}#${p.number!}: leave one fab:footer:start and fab:footer:end pair, or none, then Retry.`
+    let on = if (p.number == null) { p.branch } else { `${p.repo}#${p.number!}` }
+    raise `Ambiguous footer markers on ${on}: leave one fab:footer:start and fab:footer:end pair, or none, then Retry.`
   }
   start[0]! + marked + end[1]!
 }
@@ -226,13 +250,13 @@ let resolveRefs(site: Site!, p: Remote!): Remote! {
 }
 
 # A whole inventory: each PR once, then the tips of all their branches and
-# bases together, straight from Git.
+# bases together, straight from Git. The forge has nothing on a held draft.
 let readChain(site: Site!, prs: [Remote!]!): [Remote!]! {
-  let live = prs.map { p => readMetadata(site, p, false) }
+  let live = prs.map { p => if (p.held) { p } else { readMetadata(site, p, false) } }
   let open = live.filter { p => p.state == "OPEN" }
   let tips = branchTips(site, open + open.map { p => Remote(repo: p.repo, headRepo: p.repo, branch: p.base) })
   live.map { p =>
-    let i = open.map { x => x.number }.indexOf(p.number)
+    let i = open.map { x => x.ident }.indexOf(p.ident)
     if (i != null) {
       p.head = tips[i]!
       p.baseOid = tips[open.length + i]!
@@ -350,11 +374,9 @@ let readBack(site: Site!, receipt: Receipt!): Receipt! {
     if (ref == "" or ref != receipt.sha) {
       # Inventory also includes historical branch creates, even after
       # confirmed absence. No proof for open; recover still fails closed.
-      if (p.number == null) { return receipt }
+      if (p.number == null and !p.held) { return receipt }
       raise `Unresolved push on ${p.headRepo}:${p.branch}: expected ${receipt.sha}, branch ${ref}. Retry checks the ref without pushing.`
     }
-    # The push can have been lost before the PR had it.
-    if (p.number != null) { site.pushed(p.number!, ref) }
     receipt.push = BranchUpdate(ref: "refs/heads/" + p.branch, sha: ref)
   } else {
     receipt.observed = observePR(site, receipt)
@@ -365,13 +387,14 @@ let readBack(site: Site!, receipt: Receipt!): Receipt! {
 let observePR(site: Site!, receipt: Receipt!): Remote! {
   let p = receipt.target
   if (receipt.kind == "open") {
-    let n = site.marked(p, "<!-- draft:" + receipt.key + " -->")
+    let marker = receipt.marker
+    let n = site.marked(p, marker)
     if (n == null) {
-      raise `Unresolved create on ${p.headRepo}:${p.branch}. Retry reads ${site.name} again; it does not create another PR. Verify any same-branch PR manually. If the original description was replaced, restore its marker <!-- draft:${receipt.key} --> only on the verified original draft.`
+      raise `Unresolved create on ${p.headRepo}:${p.branch}. Retry reads ${site.name} again; it does not create another PR. Verify any same-branch PR manually. If the original description was replaced, restore its marker ${marker} only on the verified original draft.`
     }
     p.number = n
     let found = readPR(site, p, false)
-    if (found.author.toLower != receipt.actor.toLower or !found.body.contains("<!-- draft:" + receipt.key + " -->")) { raise "cannot identify created draft" }
+    if (found.author.toLower != receipt.actor.toLower or !found.body.contains(marker)) { raise "cannot identify created draft" }
     found.createdHere = true
     if (!receipt.uploads.isEmpty) { return checkMetadata(site, receipt, found) }
     return found

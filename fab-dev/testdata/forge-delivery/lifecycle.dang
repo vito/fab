@@ -1,0 +1,319 @@
+# A workstream on the second forge of ../forge/hosts.dang, which has no
+# drafts: the real delivery tools and factory from Build to merge, with only
+# the builder, its pushes and the reviewers played.
+let repo: String! = "forge.test/~team/deep/repo"
+let fork: String! = "forge.test/~tester/deep/repo"
+let topic: String! = "fab/atlas/deep/topic"
+
+let pass: String! = "PASS\nRound 1 of at most 3.\n\nRan 2 finders and an editor."
+let block: String! = "BLOCK · 1 important\nRound 1 of at most 3.\n\nIMPORTANT:\n- #1 deep.go:3 — it drops the last row\n  worth it: data loss\n  > rows[:n-1]\n  fix: keep it\n\nRan 2 finders and an editor."
+
+# A module's calls get no workspace of their own.
+let none: Workspace! { directory.asWorkspace }
+
+type Said {
+  let out: String!
+  let r: {{
+    state: {{workstream: {{phase: String!}}!, prs: [{{number: Int, url: String, state: String!, head: String!, shown: String!, title: String!, draftKey: String!}}!]!, publication: String!, synced: Int!, receiptSeq: Int!, failure: {{error: String!}}, questions: [{{id: String!}}!]!}}!,
+    transitions: [{{from: String!, to: String!}}!]!, questions: [{{id: String!, kind: String!, text: String!, options: [String!]!}}!]!, again: Boolean!
+  }}! { JSON.decode(out) }
+  let state: String! { JSON.encode((JSON.decode(out) :: Map[Decoded!]!)["state"]) }
+  let phase: String! { r.state.workstream.phase }
+}
+
+type World {
+  let gh: Container!
+  let fab: Service!
+  let origin: GitRepository
+
+  let factory: Dagger.Factory! { Dagger.factory(ws: none, fab: fab) }
+  let tool: Dagger.Delivery! {
+    Dagger.delivery(workstream: "atlas/deep", repo: repo, base: "trunk", fab: fab, writer: "test", gh: gh, origin: origin, token: setSecret("lifecycle-github", "ghp_lifecycle"))
+  }
+
+  # The forge: read or change it, and the writes it was asked for.
+  let sh(script: String!): String! {
+    gh.withWorkdir("/remote").withEnvVariable("READ", Random.string).withExec(["sh", "-ec", script]).stdout.trimSpace
+  }
+  let writes: [String!]! { sh("cat calls").split("\n").filter { l => l != "" } }
+
+  let post(path: String!, body: String!): String! {
+    callback.request(fab: fab, path: path, body: directory.withNewFile("body", body).file("body")).contents
+  }
+  # What a push tool records, once its commit is the branch's.
+  let push(sha: String!, target: String!, lost: Boolean! = false): Void {
+    sh(`printf %s ${sha} > 'refs/~tester/${topic}'`)
+    let done = if (lost) { "" } else { `,"push":{"ref":"refs/heads/${topic}","sha":"${sha}"}` }
+    post("/v1/workstreams/atlas%2Fdeep/delivery/submit", `{"attempt":"1:0","receipt":{"key":"push-${sha}","kind":"push","actor":"tester","sha":"${sha}","target":${target}${done}}}`)
+    null
+  }
+  # What the next step makes of the writes since the last.
+  let reconcile(state: String!): String! {
+    let raw = factory.recoverWith(state, callback.request(fab: fab, path: "/pending").contents, gh)
+    let result: {{problem: String!}}! = JSON.decode(raw)
+    assert(message: raw) { result.problem == "" }
+    recorded(Said(out: raw).state)
+  }
+  let recorded(state: String!): String! {
+    let s = JSON.decode(state) :: Map[Decoded!]!
+    post("/recorded", JSON.encode({{prs: s["prs"], receiptSeq: s["receiptSeq"]}}))
+    state
+  }
+  let step(state: String!, event: String!, observed: String! = "{}"): Said! {
+    Said(out: factory.step(state: state, event: event, observed: observed))
+  }
+  let tick(state: String!, observed: String! = "{}"): Said! { step(state, `{"kind":"tick"}`, observed) }
+  let answer(asked: Said!, choice: String!): Said! {
+    step(asked.state, JSON.encode({{kind: "answered", question: asked.r.questions[0]!.id, answer: choice}}))
+  }
+  let review(state: String!, report: String!, head: String!): Said! {
+    tick(state, JSON.encode({{head, gate: report, legacyVerdict: report.split("\n")[0]!.split(" ")[0]!}}))
+  }
+  let settle(state: String!): Said! { Said(out: factory.settleWith(state, gh, "Done.")) }
+  let deliverOnce(state: String!): Said! { Said(out: factory.deliverWith(state, gh)) }
+  # Until there is nothing more to do at once.
+  let deliver(state: String!): Said! {
+    let steps = 0
+    let out: Said = null
+    loop {
+      out = deliverOnce(reconcile(state))
+      state = recorded(out!.state)
+      steps += 1
+      if (!out!.r.again or out!.phase != "deliver" or steps > 9) { break }
+    }
+    out!
+  }
+
+  # A builder at work, and its draft handed to Gate at h1.
+  let build: String! {
+    step(`{"schema":1,"privateRepo":false,"workstream":{"id":"atlas/deep","title":"Go deep","brief":"Go deep.","repo":"${repo}","base":"trunk"}}`, `{"kind":"created"}`, `{"spawned":"B"}`).state
+  }
+  let fresh: String! { `{"repo":"${repo}","headRepo":"${fork}","branch":"${topic}","createdBranch":true}` }
+  let held(state: String!): String! {
+    push("h1", fresh)
+    let opened = tool.openPullRequest(ws: none, branch: topic, base: "trunk", title: "Go deep", body: "Prose")
+    assert(message: opened) { opened.contains(`"number":null`) and opened.contains(`"inHouse":true`) and !opened.contains("changes/") }
+    let gate = settle(reconcile(state))
+    assert(message: gate.out) { gate.phase == "gate" and gate.r.state.prs.length == 1 and gate.r.state.prs[0]!.number == null }
+    recorded(gate.state)
+  }
+  # The same, opened on PASS.
+  let opened: String! {
+    let out = deliver(review(held(build), pass, "h1").state)
+    assert(message: out.out) { out.r.state.prs[0]!.number == 1 and out.phase == "deliver" and out.r.state.failure == null }
+    sh(": > calls")
+    out.state
+  }
+  # A steer, a push of h2, and Build's handoff of it.
+  let pushed(state: String!): String! {
+    let steered = recorded(step(state, `{"kind":"steer","text":"Deeper."}`).state)
+    push("h2", JSON.encode((JSON.decode(JSON.encode((JSON.decode(steered) :: Map[Decoded!]!)["prs"])) :: [Decoded!]!)[0]))
+    let gate = settle(reconcile(steered))
+    assert(message: gate.out) { gate.phase == "gate" and gate.r.state.prs[0]!.head == "h2" }
+    recorded(gate.state)
+  }
+  let shows: String! { sh("jq -r .head prs/1") }
+}
+
+type Lifecycle {
+  let world(origin: GitRepository = null, h1: String! = "h1", trunk: String! = "b0"): World! {
+    let seed = directory.withNewFile("calls", "").withNewDirectory("prs").withNewFile("refs/~team/trunk", trunk).withNewFile("refs/~tester/" + topic, h1)
+    let gh = container.from("alpine:3.22").withExec(["apk", "add", "jq", "git"])
+      .withMountedCache("/remote", cacheVolume("forge-test-" + Random.string))
+      .withDirectory("/seed", seed).withExec(["cp", "-a", "/seed/.", "/remote/"])
+    let fab = container.from("python:3.13-alpine").withFile("/journal.py", currentModule.source.file("journal.py"))
+      .withEnvVariable("INSTANCE", Random.string).withExposedPort(7070).asService(args: ["python", "/journal.py"]).start
+    World(gh: gh, fab: fab, origin: origin)
+  }
+
+  """
+  Build records a draft in fab, Gate reviews its branch, and PASS opens one
+  pull request with the reviewed commit and the text as it is then.
+  """
+  opened: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let w = world
+    let gate = w.held(w.build)
+    assert(message: gate) { w.factory.gateScope(gate, w.gh).contains(`"head":"h1"`) }
+    let shown = w.tool.updatePullRequest(ws: none, pr: topic, body: "![after](shot.png)") rescue { err: Error! => err.message }
+    assert(message: shown) { shown.contains("Forge Test takes no images") }
+    # Retitled after the review was asked for: nothing sent earlier is replayed.
+    w.tool.updatePullRequest(ws: none, pr: topic, title: "Go deeper", body: "Current prose")
+    let second = w.tool.openPullRequest(ws: none, branch: topic + "-2", base: "trunk", title: "Another", body: "Prose") rescue { err: Error! => err.message }
+    assert(message: second) { second.contains("push this workstream branch first") }
+    let passed = w.review(w.reconcile(gate), pass, "h1")
+    assert(message: passed.out) { passed.phase == "deliver" and passed.r.again and w.writes.isEmpty }
+    let out = w.deliver(passed.state)
+    let pr = out.r.state.prs[0]!
+    assert(message: out.out) { out.phase == "deliver" and out.r.state.synced == 1 and out.r.questions.isEmpty and out.r.state.failure == null }
+    assert(message: out.out) { pr.number == 1 and pr.url == `http://${repo}/changes/1` and pr.head == "h1" and pr.shown == "h1" }
+    let there = w.sh(`jq -r '"\(.headRepo) \(.branch) \(.base) \(.head) \(.title)"' prs/1`)
+    assert(message: there) { there == `${fork} ${topic} trunk h1 Go deeper` }
+    let body = w.sh("jq -r .body prs/1")
+    assert(message: body) { body.hasPrefix("Current prose\n") and body.contains(`<!-- draft:${pr.draftKey} -->`) and body.contains("round 1: PASS") }
+    # Later polls write nothing. Its maintainers merge it.
+    let poll = w.deliverOnce(out.state)
+    assert(message: poll.out) { !poll.r.again and w.writes == ["open"] }
+    w.sh(`jq '.state = "MERGED"' prs/1 > next; mv next prs/1`)
+    let merged = w.deliverOnce(poll.state)
+    assert(message: merged.out) { merged.phase == "done" and w.writes == ["open"] }
+    w.fab.stop
+    null
+  }
+
+  """
+  A final BLOCK opens nothing, unless the owner goes ahead anyway.
+  """
+  blocked: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let w = world
+    let gate = w.held(w.build)
+    let asked = w.review(gate.replace(`"kickbacks":0`, `"kickbacks":2`), block, "h1")
+    assert(message: asked.out) { asked.phase == "gate" and asked.r.questions[0]!.options == ["Keep fixing", "Open anyway", "Leave as draft", "Abandon"] }
+    let left = w.deliver(w.answer(asked, "Leave as draft").state)
+    assert(message: left.out) { left.phase == "deliver" and left.r.state.synced == 1 and left.r.state.prs[0]!.number == null and w.writes.isEmpty }
+    # Abandoned from there, it was never on the target repository.
+    let gone = w.step(left.state, `{"kind":"abandon","retired":[]}`)
+    assert(message: gone.out) { gone.phase == "abandoned" and gone.r.state.prs.all { p => p.state == "CLOSED" } and w.sh("ls prs") == "" and w.writes.isEmpty }
+    let ahead = w.deliver(w.answer(asked, "Open anyway").state)
+    let body = w.sh("jq -r .body prs/1")
+    assert(message: ahead.out + body) { w.writes == ["open"] and body.contains("round 1: BLOCK") and body.contains("The owner explicitly authorized showing this commit despite BLOCK") }
+    w.fab.stop
+    null
+  }
+
+  """
+  A branch that moved after PASS is reviewed again before anything opens.
+  """
+  moved: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let w = world
+    let passed = w.review(w.held(w.build), pass, "h1")
+    w.sh(`printf h2 > 'refs/~tester/${topic}'`)
+    let again = w.deliverOnce(passed.state)
+    assert(message: again.out) { again.r.transitions.map { t => [t.from, t.to] } == [["deliver", "gate"]] and again.r.questions.isEmpty and w.writes.isEmpty }
+    assert { w.factory.gateScope(again.state, w.gh).contains(`"head":"h2"`) }
+    let out = w.deliver(w.review(again.state, pass, "h2").state)
+    assert(message: out.out) { w.writes == ["open"] and w.shows == "h2" and out.r.state.synced == 2 }
+    w.fab.stop
+    null
+  }
+
+  """
+  An opening fab didn't hear back from is found, never repeated.
+  """
+  interrupted: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    # The forge's response is lost: the same step finds the pull request.
+    let w = world
+    w.sh("touch lose-open")
+    let out = w.deliver(w.review(w.held(w.build), pass, "h1").state)
+    assert(message: out.out) { out.r.state.prs[0]!.number == 1 and out.r.state.failure == null and w.writes == ["open"] }
+    w.fab.stop
+
+    # fab stops between the opening and its record, and that step is lost.
+    let x = world
+    let before = x.review(x.held(x.build), pass, "h1").state
+    x.post("/forget", "{}")
+    let lost = x.deliverOnce(before)
+    assert(message: lost.out) { lost.r.state.failure!.error.contains("fab stopped") and x.writes == ["open"] }
+    let after = x.deliver(x.reconcile(before))
+    assert(message: after.out) { after.r.state.prs[0]!.number == 1 and after.r.state.synced == 1 and x.writes == ["open"] and x.sh("ls prs") == "1" }
+    x.fab.stop
+
+    # It may have opened, and the forge can't say: the owner hears of it, and
+    # Retry only looks.
+    let y = world
+    y.sh("touch blind-open")
+    let unknown = y.deliver(y.review(y.held(y.build), pass, "h1").state)
+    assert(message: unknown.out) { unknown.phase == "failed" and unknown.r.questions[0]!.text.contains("lost open response") }
+    let retried = y.answer(unknown, "Retry")
+    let found = y.deliver(y.reconcile(retried.state))
+    assert(message: found.out) { found.r.state.prs[0]!.number == 1 and y.writes == ["open"] }
+    y.fab.stop
+    null
+  }
+
+  """
+  An open pull request keeps showing the reviewed version until the next one
+  passes, and is then given that one once.
+  """
+  resubmitted: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let w = world
+    let first = w.opened
+    let gate = w.pushed(first)
+    assert(message: gate) { w.writes.isEmpty and w.shows == "h1" and w.factory.gateScope(gate, w.gh).contains(`"head":"h2"`) }
+    let asked = w.review(gate.replace(`"kickbacks":0`, `"kickbacks":2`), block, "h2")
+    assert(message: asked.out) { asked.r.questions[0]!.options == ["Keep fixing", "Submit anyway", "Keep the last version", "Abandon"] }
+    let kept = w.deliver(w.answer(asked, "Keep the last version").state)
+    assert(message: kept.out) { kept.r.state.synced == 2 and kept.r.state.failure == null and w.writes.isEmpty and w.shows == "h1" }
+    let poll = w.deliverOnce(kept.state)
+    assert(message: poll.out) { !poll.r.again and poll.phase == "deliver" and poll.r.questions.isEmpty and w.writes.isEmpty }
+
+    # PASS, with the response to the new version lost.
+    w.sh("touch lose-submit")
+    let passed = w.review(gate, pass, "h2")
+    let out = w.deliver(passed.state)
+    assert(message: out.out) { out.r.state.synced == 2 and out.r.state.prs[0]!.shown == "h2" and w.shows == "h2" and w.writes == ["submit", "edit"] }
+    # That step was lost with the process: from the state before it, the new
+    # version is found.
+    let replayed = w.deliver(passed.state)
+    assert(message: replayed.out) { replayed.r.state.synced == 2 and w.writes == ["submit", "edit"] }
+    assert { w.sh("jq -r .body prs/1").contains("round 2: PASS") and w.sh("ls prs") == "1" }
+    w.fab.stop
+    null
+  }
+
+  """
+  A push whose response was lost is settled by the branch alone.
+  """
+  recovered: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let w = world
+    let steered = w.recorded(w.step(w.opened, `{"kind":"steer","text":"Deeper."}`).state)
+    let pr = JSON.encode((JSON.decode(JSON.encode((JSON.decode(steered) :: Map[Decoded!]!)["prs"])) :: [Decoded!]!)[0])
+    w.push("h2", pr, lost: true)
+    # The builder's next tool finds it first, and may still edit the text.
+    let edited = w.tool.updatePullRequest(ws: none, pr: "#1", title: "Deeper still")
+    assert(message: edited) { edited.contains(`"head":"h2"`) and edited.contains(`"shown":"h1"`) }
+    let gate = w.settle(w.reconcile(steered))
+    assert(message: gate.out) { gate.phase == "gate" and gate.r.state.prs[0]!.head == "h2" and gate.r.state.prs[0]!.shown == "h1" }
+    assert { w.writes == ["edit"] and w.shows == "h1" and w.sh("jq -r .title prs/1") == "Deeper still" and w.sh("jq -r .body prs/1").contains(pr.split(`"draftKey":"`)[1]!.split(`"`)[0]!) }
+    w.fab.stop
+    null
+  }
+
+  """
+  fab gets the diff of a draft no forge shows.
+  """
+  diffed: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let fixture = container
+      .from("python:3.13-alpine")
+      .withExec(["apk", "add", "--no-cache", "git", "git-daemon"])
+      .withEnvVariable("INSTANCE", Random.string)
+      .withExec(["sh", "-ec", '''
+        git init -qb trunk /src
+        cd /src
+        git config user.name fixture; git config user.email fixture@example.org
+        printf 'one\ntwo\n' > deep.go; git add .; git commit -qm base
+        git switch -qc topic
+        printf 'one\n2\nthree\n' > deep.go; echo new > new.go; git add .; git commit -qm topic
+        git rev-parse HEAD > /topic
+        git switch -q trunk
+        echo upstream > other.go; git add .; git commit -qm upstream
+        git rev-parse HEAD > /trunk
+        git clone -q --bare . /repos/repo.git
+      '''])
+      .withFile("/git.py", currentModule.source.file("git.py"))
+      .withExposedPort(80)
+    let tip = fixture.file("/topic").contents.trimSpace
+    let server = fixture.asService(args: ["python", "/git.py"]).start
+    let w = world(origin: git(`http://${server.hostname}/~team/${Random.string}`, experimentalServiceHost: server), h1: tip, trunk: fixture.file("/trunk").contents.trimSpace)
+    w.push(tip, w.fresh)
+    w.tool.openPullRequest(ws: none, branch: topic, base: "trunk", title: "Go deep", body: "Prose")
+    let raw = callback.request(fab: w.fab, path: "/journal").contents
+    let journal: {{diffs: [{{head: String!, patch: String!, files: [{{path: String!, kind: String!, added: Int!, removed: Int!}}!]!}}!]!}}! = JSON.decode(raw)
+    # Not what trunk gained meanwhile.
+    let d = journal.diffs[0]
+    assert(message: raw) { d != null and d.head == tip and d.files.map { f => `${f.path} ${f.kind} +${f.added} -${f.removed}` } == ["deep.go MODIFIED +2 -1", "new.go ADDED +1 -0"] }
+    assert(message: raw) { d!.patch.contains("+three") and !d!.patch.contains("upstream") }
+    server.stop
+    w.fab.stop
+    null
+  }
+}

@@ -146,12 +146,12 @@ type Forge {
   }
 
   """
-  Have a pull request show the commit just pushed to its branch, on a forge
-  where a push alone doesn't. Safe to repeat.
+  Where the branch of a new pull request goes: the repository itself, or the
+  owner's fork of it.
   """
-  pushed(repo: String!, number: Int!, sha: String!): Void @cache(policy: FunctionCachePolicy.NEVER) {
+  headRepo(repo: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let host = at(repo)
-    host.pushed(host.repo(repo)!, number, sha)
+    host.headRepo(host.repo(repo)!)
   }
 
   """
@@ -205,9 +205,13 @@ type Forge {
     The images body shows, at these paths.
     """
     images: Directory = null, paths: [String!]! = [],
+    """
+    The commit it must show, on a forge without drafts.
+    """
+    sha: String! = "",
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let host = at(repo)
-    host.open(host.repo(repo)!, headRepo, branch, Content(base: base, title: title, body: body, images: images, paths: paths))
+    host.open(host.repo(repo)!, headRepo, branch, Content(base: base, title: title, body: body, sha: sha, images: images, paths: paths))
   }
 
   """
@@ -219,6 +223,15 @@ type Forge {
   ): Void @cache(policy: FunctionCachePolicy.NEVER) {
     let host = at(repo)
     host.edit(host.repo(repo)!, number, Content(base: base, title: title, body: body, images: images, paths: paths))
+  }
+
+  """
+  Have an open pull request show this commit of its branch as a new version,
+  on a forge without drafts. Safe to repeat.
+  """
+  submit(repo: String!, number: Int!, sha: String!): Void @cache(policy: FunctionCachePolicy.NEVER) {
+    let host = at(repo)
+    host.submit(host.repo(repo)!, number, sha)
   }
 
   """

@@ -164,7 +164,7 @@ let rechecks(s: State!, gate: LastGate, scope: GateScope = null): LastGate {
   let hadFindings = !review.findings.isEmpty
   # A surviving stack must still answer its blockers, including those
   # on a merged parent. Don't transfer them to unrelated new PRs.
-  let continuing = gate.verdict == "BLOCK" and layers.any { l => gate.snapshot.any { old => old.number == l.number and old.repo == l.repo } }
+  let continuing = gate.verdict == "BLOCK" and layers.any { l => gate.snapshot.any { old => old.ident == l.ident and old.repo == l.repo } }
   review.findings = review.findings.reject { f =>
     !(continuing and f.section == "IMPORTANT") and (retired.length == gate.branches.length or excluded.contains(findingBranch(gate, f.layer)))
   }

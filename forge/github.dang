@@ -43,8 +43,7 @@ type GitHub implements Host & Drafts & Stacks & Attachments {
     git(url(repo) + ".git", httpAuthUsername: auth.username, httpAuthToken: auth.token)
   }
 
-  # A push moves the pull request with its branch.
-  pushed(repo: String!, number: Int!, sha: String!): Void { null }
+  headRepo(repo: String!): String! { repo }
 
   # gh on one repository.
   let cli(repo: String!, number: Int = null): Container! {
@@ -99,6 +98,9 @@ type GitHub implements Host & Drafts & Stacks & Attachments {
     write(cli(repo, number), "update", content)
     null
   }
+
+  # A push moves the pull request with its branch.
+  submit(repo: String!, number: Int!, sha: String!): Void { null }
 
   close(repo: String!, number: Int!, reason: String!): Void {
     write(cli(repo, number).withEnvVariable("REASON", reason), "close", Content)

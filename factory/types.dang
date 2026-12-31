@@ -90,11 +90,12 @@ type AgentRef {
 }
 
 """
-An observed GitHub pull request.
+A pull request as its forge has it, or on a forge without drafts, the draft
+fab keeps until its review passes and it can be opened.
 """
 type Pull {
   """
-  Stable GitHub identity.
+  Stable identity: pr:<repo>#<number>, or draft:<draftKey> before there is one.
   """
   pid: String! @JSON.field(name: "id") = ""
   """
@@ -184,6 +185,31 @@ type Pull {
   means a legacy schema-1 record (migrated from state.synced).
   """
   lastSyncedRound: Int = null
+  """
+  On a forge without drafts. It shows a commit only once its review passes,
+  so until then there is no pull request, or one behind its branch.
+  """
+  inHouse: Boolean! = false
+  """
+  Names a draft fab keeps, and still the pull request it becomes. The
+  current draft is this record itself: opening it queues nothing.
+  """
+  draftKey: String! = ""
+  """
+  The commit the forge shows of an in-house pull request; "" while there is
+  none. `head` is its branch, which is what Gate reviews.
+  """
+  shown: String! = ""
+
+  let held: Boolean! { number == null and draftKey != "" }
+  # Reviewed work the forge doesn't show yet, once it may.
+  let behind: Boolean! { inHouse and shown != head }
+  let ident: String! { identOf(number, draftKey) }
+}
+
+# A draft keeps its key as the pull request it becomes. Others have a number.
+let identOf(number: Int, draftKey: String!): String! {
+  if (draftKey == "") { `#${toString(number ?? 0)}` } else { draftKey }
 }
 
 """
@@ -305,6 +331,9 @@ type Layer {
   head: String! = ""
   base: String! = ""
   title: String! = ""
+  draftKey: String! = ""
+
+  let ident: String! { identOf(number, draftKey) }
 }
 
 type WriteReceipt {
@@ -831,8 +860,8 @@ type Machine {
   steerImages: Boolean! = true
   # The runner's stateVersion (factory.go). It refuses to step a held
   # factory which would drop newer fields. 1 added stages, 2 a
-  # model per stage.
-  stateVersion: Int! = 2
+  # model per stage, 3 drafts fab keeps.
+  stateVersion: Int! = 3
   phases: [String!]!
   transitions: [Edge!]!
 }
