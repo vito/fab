@@ -149,12 +149,16 @@ without one. Only you can do this, not a chief or a builder.
 
 Until then nothing is on the project, and you can still steer or abandon. After
 a steer, or if the branch moves, review comes first and Fab asks again, with
-your note kept. If the draft changed since you loaded the form, nothing opens
-and the form shows what changed.
+your note kept. If Fab stops or fails before it could act on the form, what you
+wrote is still in it when Fab asks again. If the draft changed since you loaded
+the form, nothing opens and the form shows what changed.
 
 Later versions of the open PR go out after review without asking. The note stays
-yours: builders can change only the description under it. If you edit the note on
-the site, Fab leaves the whole description to you.
+yours: builders can change only the description under it, and are told if you
+edited that or the title in the form. If you edit the description on the site,
+anywhere in it and with or without a note, Fab leaves it to you: builders can
+then change only the title, also from another workstream you start on the PR.
+Fab still updates its own section at the end, if the forge has one.
 
 This applies wherever Fab holds a draft from a fork. Fab can't contribute from a
 fork on GitHub yet. A new PR stacked on an assigned PR from a fork there still
