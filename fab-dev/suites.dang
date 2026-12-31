@@ -344,6 +344,7 @@ let probeNames: [String!]! = [
   "gate-restart",
   "note-files",
   "upgrade-session",
+  "old-session",
   "change-model",
   "compaction",
   "no-compaction",
@@ -465,6 +466,9 @@ let runProbe(source: Workspace!, name: String!, run: String!): Void {
         )
         .stdout,
     )
+    # Sessions opened by the last fab with state version 2 finish their work
+    # under this one, unless their state needs more.
+    "old-session" => print(runOldSessionProbe(source))
     # A workstream's model change reaches the provider in the requests the
     # isolated engine actually sends, and the holder survives a serve restart.
     "change-model" => {
@@ -634,6 +638,29 @@ let runNotifyProbe(source: Workspace!, engine: Container!, passive: Boolean!): S
     .withEnvVariable("OPENAI_BASE_URL", "http://provider:8080/")
     .withEnvVariable("OPENAI_API_KEY", "fixture")
     .withExec(["python3", "-u", "fab-dev/notify.py"], disableDaggerInDagger: true)
+    .stdout
+}
+
+let runOldSessionProbe(source: Workspace!): String! {
+  let old = git("https://github.com/vito/fab").ref("3d86e2e0a01ae4833def89d4c4b6053131833727").tree
+  let provider = container.from("python:3.13-alpine")
+    .withExec(["apk", "add", "git", "git-daemon"])
+    .withFile("/probe.py", source.file("fab-dev/old-session.py"))
+    .withEnvVariable("INSTANCE", Random.string)
+    .withExposedPort(8080)
+    .asService(args: ["python", "/probe.py", "provider"])
+  devClient(source, provider: provider)
+    .withServiceBinding("provider", provider)
+    .withFile("/usr/local/bin/old-fab", fabBinary(old.asWorkspace))
+    .withExec(["apk", "add", "git", "python3"])
+    .withDirectory("/old", old, exclude: [".git"])
+    .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
+    .withWorkdir("/fab")
+    .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
+    .withEnvVariable("FAB_HOME", "/tmp/old-session")
+    .withEnvVariable("OPENAI_BASE_URL", "http://provider:8080/")
+    .withEnvVariable("OPENAI_API_KEY", "fixture")
+    .withExec(["python3", "-u", "fab-dev/old-session.py"], disableDaggerInDagger: true)
     .stdout
 }
 
