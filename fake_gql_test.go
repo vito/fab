@@ -1,6 +1,7 @@
 package fab
 
 import (
+	"cmp"
 	"context"
 	"crypto/md5"
 	"encoding/json"
@@ -72,6 +73,7 @@ type fakeGQL struct {
 	dieAfter func(event string) bool
 	// hangVersion never answers { version }.
 	hangVersion bool
+	version     string // what { version } answers, default "fake"; set before use
 
 	// promptQueues serves the engine's prompt queue (fake_prompts_test.go)
 	// to sessions that opted in (all of them, if allOptedIn).
@@ -310,7 +312,9 @@ func (e *fakeGQL) answer(ctx context.Context, session, q string, vars map[string
 		e.cloudN++
 		return map[string]any{"cloud": map[string]any{"traceUrl": "https://dagger.cloud/acme/traces/" + fakeTraceID(session, e.cloudN)}}, nil
 	case strings.Contains(q, "{ version }"):
-		return map[string]any{"version": "fake"}, nil
+		return map[string]any{"version": cmp.Or(e.version, "fake")}, nil
+	case strings.Contains(q, "{ engine { name } }"):
+		return map[string]any{"engine": map[string]any{"name": e.version + "-engine"}}, nil
 	case strings.Contains(q, "host {"):
 		id := fmt.Sprintf("ServiceID:%s:%v:%s", session, vars["port"], str("host"))
 		return map[string]any{"host": map[string]any{"service": map[string]any{"id": id}}}, nil

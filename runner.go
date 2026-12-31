@@ -296,6 +296,15 @@ func (r *Runner) worker(ws string, kick <-chan struct{}) {
 				backoff = delay
 				break
 			}
+			var held errEngineHeld
+			if errors.As(err, &held) {
+				// Its events wait for the owner (openAnotherEngine).
+				log.Printf("%s: step: %v", ws, err)
+				r.Store.SetWorkstreamError(r.ctx, ws, err.Error())
+				r.publish()
+				backoff = delay
+				break
+			}
 			log.Printf("%s: step: %v (retrying in %s)", ws, err, backoff)
 			r.Store.SetWorkstreamError(r.ctx, ws, err.Error())
 			r.publish()
@@ -510,7 +519,9 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 			}
 		}
 	}
-	if err := r.Store.ApplyStep(ctx, ev, raw, res, nil); err != nil {
+	if err := r.Store.ApplyStep(ctx, ev, raw, res, nil); errors.Is(err, errForeignAgent) {
+		return r.refuse(ctx, ev, raw, "refused: "+err.Error())
+	} else if err != nil {
 		return err
 	}
 	r.publish()
@@ -592,6 +603,12 @@ func (r *Runner) releaseIfIdle(ctx context.Context, ws string) {
 	r.released[ws] = false // releasing
 	r.mu.Unlock()
 	r.release(ctx, ws)
+	if idlePhase(w.Phase, State(state)) {
+		// Nothing was lost: later work may open a Cloud engine again.
+		if err := r.Store.allowEngine(ctx, ws); err != nil {
+			log.Printf("%s: %v", ws, err)
+		}
+	}
 	r.mu.Lock()
 	if _, unused := r.released[ws]; unused {
 		r.released[ws] = true // else sessionUsed: it may be open again
@@ -1194,6 +1211,9 @@ func (r *Runner) Create(ctx context.Context, w Workstream) (Workstream, error) {
 	}
 	if w.Base == "" {
 		w.Base = "main"
+	}
+	if err := r.placeEngine(ctx, &w); err != nil {
+		return w, err
 	}
 	w, _, err = r.Store.CreateWorkstream(ctx, w)
 	if err != nil {

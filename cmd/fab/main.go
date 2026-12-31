@@ -237,6 +237,7 @@ func serve(ctx context.Context, args []string) error {
 			Command:  strings.Fields(*sessionCmd),
 			Dir:      dir,
 			StateDir: filepath.Join(home, "sessions"),
+			Cloud:    &fab.CloudPlacement{Store: st, Rules: r.Rules},
 		}
 		// Sessions an earlier serve left held: their agents are still
 		// live, and the waits on them resume from the ledger in Start.

@@ -94,13 +94,18 @@ func HoldSession(ctx context.Context, name string, argv []string, dir, logPath s
 // holdSession is HoldSession, with extraEnv added to the session child's
 // environment (after SessionEnv).
 func holdSession(ctx context.Context, name string, argv []string, dir, logPath string, extraEnv []string) (*Held, error) {
+	return holdSessionIn(ctx, name, argv, dir, logPath, append(SessionEnv(os.Environ()), extraEnv...))
+}
+
+// holdSessionIn is HoldSession with the session child's whole environment.
+func holdSessionIn(ctx context.Context, name string, argv []string, dir, logPath string, env []string) (*Held, error) {
 	if len(argv) == 0 {
 		return nil, errors.New("empty session command")
 	}
 	// Not CommandContext: the session must outlive the request that opened it.
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = dir
-	cmd.Env = append(append(SessionEnv(os.Environ()), extraEnv...), "FAB_HOLD_NAME="+name)
+	cmd.Env = append(slices.Clone(env), "FAB_HOLD_NAME="+name)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -316,6 +321,10 @@ type HolderInfo struct {
 	TraceID string `json:"traceId,omitempty"`
 	// CloudURL is the engine's cloud.traceUrl for the session, if any.
 	CloudURL string `json:"cloudUrl,omitempty"`
+	// Engine is the Dagger Cloud engine the session is on, nil for the
+	// default engine. Error is why one didn't open: the holder is exiting.
+	Engine *SessionEngine `json:"engine,omitempty"`
+	Error  string         `json:"error,omitempty"`
 }
 
 // Client addresses the held session.
@@ -377,6 +386,9 @@ type HoldOptions struct {
 	// TraceParent, for a housekeeping session, is fab's trace context: the
 	// session child joins it instead of starting a trace of its own.
 	TraceParent string
+	// EnginePin, instead of Command, opens the session on a Dagger Cloud
+	// engine of that version, with EngineCLI (cloud_engine.go).
+	EnginePin, EngineCLI string
 }
 
 // HoldArgs are the arguments ParseHoldArgs reads back.
@@ -388,16 +400,22 @@ func (o HoldOptions) HoldArgs() []string {
 	if o.TraceParent != "" {
 		args = append(args, "--traceparent", o.TraceParent)
 	}
+	if o.EnginePin != "" {
+		return append(args, "--cloud-engine", o.EnginePin, "--cloud-cli", o.EngineCLI, o.Name)
+	}
 	return append(append(args, o.Name, "--"), o.Command...)
 }
 
 // ParseHoldArgs parses `fab hold --state-dir DIR [--housekeeping]
-// [--traceparent TP] NAME [-- COMMAND...]`.
+// [--traceparent TP] NAME [-- COMMAND...]`, or with --cloud-engine PIN
+// [--cloud-cli DAGGER] instead of a command.
 func ParseHoldArgs(args []string) (HoldOptions, error) {
 	fs := flag.NewFlagSet("hold", flag.ContinueOnError)
 	stateDir := fs.String("state-dir", "", "where NAME.json (port, token, pid) goes")
 	housekeeping := fs.Bool("housekeeping", false, "a short-lived session for a step that needs no agents, released after it")
 	traceParent := fs.String("traceparent", "", "with --housekeeping: the session joins this W3C trace context (fab's) instead of starting a trace of its own")
+	pin := fs.String("cloud-engine", "", "open the session on a Dagger Cloud engine of this version, instead of with COMMAND")
+	cli := fs.String("cloud-cli", "dagger", "with --cloud-engine: the dagger CLI that opens it")
 	if err := fs.Parse(args); err != nil {
 		return HoldOptions{}, err
 	}
@@ -414,7 +432,15 @@ func ParseHoldArgs(args []string) (HoldOptions, error) {
 		rest = rest[1:]
 	}
 	o.Command = rest
-	if len(o.Command) == 0 {
+	if *pin != "" {
+		o.EnginePin, o.EngineCLI = *pin, *cli
+		if err := checkEnginePin(o.EnginePin); err != nil {
+			return o, fmt.Errorf("hold: --cloud-engine: %w", err)
+		}
+		if o.Housekeeping || len(o.Command) > 0 {
+			return o, errors.New("hold: --cloud-engine takes no command, and isn't for housekeeping")
+		}
+	} else if len(o.Command) == 0 {
 		o.Command = DefaultSessionCommand
 	}
 	if o.StateDir == "" {
@@ -450,8 +476,19 @@ func RunHold(ctx context.Context, o HoldOptions) error {
 		// Only the trace context: never fab's exporters (see SessionEnv).
 		extraEnv = []string{"TRACEPARENT=" + o.TraceParent}
 	}
-	held, command, queue, err := holdSessionQueued(ctx, o.Name, o.Command, "", "", extraEnv)
-	if err != nil {
+	var held *Held
+	var command []string
+	var queue string
+	var err error
+	if o.EnginePin != "" {
+		held, command, info.Engine, err = holdCloudSession(ctx, o)
+		if err != nil {
+			// For the fab waiting on us, which removes it (or the next does).
+			writeHolderInfo(o.StateDir, HolderInfo{Name: o.Name, PID: pid, Error: err.Error()})
+			return err
+		}
+		log.Printf("hold %s: on Dagger Cloud engine %+v", o.Name, *info.Engine)
+	} else if held, command, queue, err = holdSessionQueued(ctx, o.Name, o.Command, "", "", extraEnv); err != nil {
 		removeHolderInfo(o.StateDir, o.Name, pid)
 		return err
 	}
@@ -576,6 +613,9 @@ type Holder struct {
 	HoldCommand []string
 	Dir         string // the workspace whose modules the sessions load
 	StateDir    string // holders' <name>.json and <name>.log
+	// Cloud, if set, says which sessions open on a Dagger Cloud engine
+	// instead of with Command, and whether they may.
+	Cloud *CloudPlacement
 	// StartTimeout bounds how long a holder may take to report its session
 	// (loading workspace modules can be slow the first time).
 	StartTimeout time.Duration
@@ -647,29 +687,57 @@ func (h *Holder) set(name string, p *holderProc) {
 func (h *Holder) Session(ctx context.Context, name string) (*Client, error) {
 	unlock := h.lock(name)
 	defer unlock()
-	if cur := h.get(name); cur != nil {
-		if cur.alive() {
-			return cur.client, nil
-		}
-		log.Printf("session %s: holder (pid %d) exited; starting another", name, cur.info.PID)
+	cur := h.get(name)
+	if cur != nil && !cur.alive() {
+		log.Printf("session %s: holder (pid %d) exited", name, cur.info.PID)
 		removeHolderInfo(h.StateDir, name, cur.info.PID)
 		h.set(name, nil)
+		cur = nil
 	}
 	// One an earlier fab left running?
-	if p := h.adopt(ctx, name); p != nil {
-		h.set(name, p)
-		return p.client, nil
+	if cur == nil {
+		if cur = h.adopt(ctx, name); cur != nil {
+			h.set(name, cur)
+		}
 	}
-	p, err := h.spawn(ctx, name)
+	if cur != nil && !(cur.info.Housekeeping && !Housekeeping(ctx) && h.Cloud != nil) {
+		return cur.client, nil
+	}
+	// Housekeeping is always local.
+	var engine *cloudEngineConfig
+	if h.Cloud != nil && !Housekeeping(ctx) {
+		var err error
+		if engine, err = h.Cloud.take(ctx, name); err != nil {
+			return nil, err
+		}
+	}
+	if cur != nil {
+		if engine == nil {
+			return cur.client, nil
+		}
+		// Its own work, but a local housekeeping session is in the way.
+		h.stop(cur)
+		h.set(name, nil)
+	}
+	p, err := h.spawn(ctx, name, engine)
 	if err != nil {
+		if engine != nil {
+			why := err.Error()
+			if ctx.Err() != nil {
+				why = "Fab stopped while the Cloud engine was opening"
+			}
+			h.Cloud.failed(ctx, name, why)
+			err = errEngineHeld{why}
+		}
 		return nil, err
 	}
 	h.set(name, p)
 	return p.client, nil
 }
 
-// spawn starts a detached holder for name and waits for its json.
-func (h *Holder) spawn(ctx context.Context, name string) (*holderProc, error) {
+// spawn starts a detached holder for name, on a Cloud engine if given one,
+// and waits for its json.
+func (h *Holder) spawn(ctx context.Context, name string, engine *cloudEngineConfig) (*holderProc, error) {
 	argv := h.HoldCommand
 	if len(argv) == 0 {
 		exe, err := os.Executable()
@@ -695,6 +763,10 @@ func (h *Holder) spawn(ctx context.Context, name string) (*holderProc, error) {
 	defer logf.Close() // the holder has its own descriptor
 
 	o := HoldOptions{Name: name, StateDir: h.StateDir, Command: session, Housekeeping: Housekeeping(ctx)}
+	if engine != nil {
+		o.Command, o.EnginePin, o.EngineCLI = nil, engine.Version, engine.CLI
+		log.Printf("session %s: opening a Dagger Cloud engine, version %s", name, engine.Version)
+	}
 	if o.Housekeeping {
 		// fab's own trace context, as `dagger api with-session` gave it.
 		if tp := os.Getenv("TRACEPARENT"); traceID(tp) != "" {
@@ -736,6 +808,10 @@ func (h *Holder) spawn(ctx context.Context, name string) (*holderProc, error) {
 		var why error
 		select {
 		case <-p.exited:
+			if info, err := ReadHolderInfo(h.StateDir, name); err == nil && info.PID == pid && info.Error != "" {
+				removeHolderInfo(h.StateDir, name, pid)
+				return nil, fmt.Errorf("The Cloud engine didn't open: %s (see %s)", info.Error, logPath)
+			}
 			return nil, fmt.Errorf("session %s: holder exited before reporting its session (see %s)", name, logPath)
 		case <-ctx.Done():
 			why = ctx.Err()
