@@ -27,7 +27,7 @@ sessions must reach the same engine, except a workstream's on Dagger Cloud.
   engine holding one can message the agent.
 - **`messages` / `tokenUsage`** are cached by the conversation's digest;
   `transcript` / `lastReply` aren't.
-- **Passive sends** (dagger/dagger#15633, after v1.0.0): `send(passive: true)`
+- **Passive sends** (v1.0.1): `send(passive: true)`
   joins the turn's next model step if there is one, and otherwise expires. It
   never wakes an agent, extends a turn or waits out a pause. `delivery` blocks
   until `STEERED` (in the model's context) or `EXPIRED`; read it with
