@@ -469,7 +469,7 @@ impl Host {
             .await
             .map_err(|error| match error.status().map(|status| status.as_u16()) {
                 Some(400 | 401) => anyhow!(
-                    "Tangled refused {handle}'s app password ({error}). Make a new one and put it where the factory's tangledPassword setting reads it"
+                    "Tangled refused {handle}'s app password ({error}). Make a new one and put it where the factory's tangledPassword setting reads it. This session may remember the old one: use Upgrade session, then Retry"
                 ),
                 _ => anyhow!(error).context(format!("logging in to Tangled as {handle}")),
             })

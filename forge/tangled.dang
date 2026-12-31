@@ -66,7 +66,14 @@ type Tangled implements Host {
   }
 
   let said(asked: Container!): String! {
-    scriptOutput(asked, `fab-tangled "$OP"`).trimSpace rescue { err: Error! => raise "Tangled: " + plain(err.message) }
+    scriptOutput(asked, `fab-tangled "$OP"`).trimSpace rescue { err: Error! => raise "Tangled: " + locked(plain(err.message)) }
+  }
+
+  # What to do about a password the engine couldn't get, which it says so.
+  let locked(why: String!): String! {
+    if (why.contains(`secret env "TANGLED_PASSWORD"`)) {
+      `can't read ${handle!}'s app password. Unlock or correct what the factory's tangledPassword setting points to, then Retry. ` + why
+    } else { why }
   }
 
   # Logs in, so that a password that can't be read or is refused says so
