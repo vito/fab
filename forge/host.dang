@@ -11,6 +11,9 @@ interface Host {
   url(repo: String!): String!
   # A line of a file at a commit, on the web.
   codeUrl(repo: String!, commit: String!, path: String!, line: String!): String!
+  # What still finds a repository after it, or its owner, is renamed. "" on a
+  # forge that sends the old name on to the new one.
+  repoId(repo: String!): String!
   # What Git sends with a read of url. Null if there is nothing to send. A
   # forge that mints its credentials does it here.
   gitAuth: GitAuth
@@ -49,6 +52,10 @@ interface Host {
   drafts: Drafts
   stacks: Stacks
   attachments: Attachments
+
+  # Whether fab ends descriptions there with its own section, on how the work
+  # was done and reviewed.
+  footers: Boolean!
 
   # Give an agent tools to read with, which can't write.
   agentTools(base: Dagger.LLM!): Dagger.LLM!
@@ -134,6 +141,7 @@ type Abilities {
   drafts: Boolean!
   stacks: Boolean!
   attachments: Boolean!
+  footers: Boolean!
 }
 
 type AgentProblem {
@@ -152,6 +160,15 @@ type GitAuth {
   token: Secret!
   # What to say when Git fails with it.
   hint: String! = ""
+}
+
+# Every forge's credential, as the factory's settings have them.
+type Keys {
+  github: Secret = null
+  tangledHandle: String = null
+  tangledPassword: Secret = null
+  # See Tangled.known.
+  tangledRepo: String! = ""
 }
 
 # ref without what a URL adds to a repository's name.

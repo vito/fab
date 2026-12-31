@@ -1,0 +1,156 @@
+# forge/ against tangled.org itself, on the owner's two test repositories: the
+# second is the first's fork, and has none of its own. What only a real Tangled
+# can say is checked here; the api suite's forges case has the rest, on fakes.
+
+let liveRepo = "tangled.org/toogeneric.com/fab-test-repo"
+let liveFork = liveRepo + "-fork"
+
+# main's first commit, always the same one, then the given files as one more
+# commit each. Two repositories share a history only if they got it from here.
+let liveCommits(files: [String!]!): GitRef! {
+  container.from("alpine:3.22").withExec(["apk", "add", "--no-cache", "git"])
+    .withEnvVariable("FILES", files.join(" "))
+    .withEnvVariable("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z").withEnvVariable("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
+    .withExec(["sh", "-ec", '''
+      git init -qb main /repo
+      cd /repo
+      git config user.name "fab's checks"
+      git config user.email fab-dev@example.org
+      echo "Test pull requests go here." > README.md
+      git add . && git commit -qm "Start with a README"
+      for f in $FILES; do echo "$f" > "$f"; git add . && git commit -qm "Add $f"; done
+    '''])
+    .directory("/repo").asGit.head
+}
+
+let checkTangledLive(password: Secret!, stopHalfway: Boolean!): String! {
+  let run = Random.string.truncate(12).toLower
+  let f = forge(tangledHandle: "toogeneric.com", tangledPassword: password)
+  let said: [String!]! = []
+  let note(line: String!): Void {
+    said += [line]
+    print(line)
+    null
+  }
+
+  note("logged in as " + f.actor(liveRepo))
+  assert(message: `${liveFork} has a fork by now`) { f.headRepo(liveRepo) == liveFork and f.headRepo(liveFork) == liveFork }
+  [liveRepo, liveFork].each { repo =>
+    if (f.branchHead(repo, "main") == "") {
+      note(`${repo} was empty: pushed ${liveCommits([]).push(to: f.pushTo(repo), branch: "main").sha} to main`)
+    }
+  }
+
+  if (stopHalfway) {
+    let first = liveCommits([run + "-1"])
+    let branch = "fab/live/halfway-" + run
+    let marker = `<!-- draft:${run} -->`
+    first.push(to: f.pushTo(liveFork), branch: branch).sha
+    let open(by: Dagger.Forge!): String! { by.open(liveRepo, liveFork, branch, "main", "Halfway " + run, "Opened by a check.\n\n" + marker, sha: first.commitSha) }
+    let halting = forge(tangledHandle: "toogeneric.com", tangledPassword: password, gh: container.from("alpine:3.22")
+      .withExec(["apk", "add", "--no-cache", "git"]).withEnvVariable("TANGLED_STOP_HALFWAY", "1"))
+    let stopped = { open(halting); "" } rescue { err: Error! => err.message }
+    assert(message: "it did not stop between the ticket and its version") { stopped != "" }
+    assert(message: "a ticket without a version was taken for a pull request") { f.marked(liveRepo, liveFork, branch, marker) == null }
+    note("stopped between the ticket and its version, and it isn't taken for a pull request")
+    let refused = open(f)
+    assert(message: refused) { refused == "" }
+    let number = f.marked(liveRepo, liveFork, branch, marker)!
+    # As after a response that was lost.
+    assert { open(f) == "" and f.marked(liveRepo, liveFork, branch, marker) == number }
+    note(`finished that one as https://${liveRepo}/pulls/${toString(number)}, and opening it again made no other`)
+    f.close(liveRepo, number, "")
+    let closed: {{state: String!}}! = JSON.decode(f.pullAt(liveRepo, number))
+    assert { closed.state == "CLOSED" }
+    note("closed it")
+  }
+  liveWorkstream(f, password, liveRepo, liveFork, run).each { line => note(line) }
+  liveWorkstream(f, password, liveFork, liveFork, run + "-own").each { line => note(line) }
+  said.join("\n")
+}
+
+# A workstream on target whose branch goes to source: its fork, or target
+# itself. The delivery tools and the factory do it all. Only the builder, the
+# reviewers and the runner's ledger are played. Returns what it saw.
+let liveWorkstream(f: Dagger.Forge!, password: Secret!, target: String!, source: String!, run: String!): [String!]! {
+  let said: [String!]! = []
+  # main may have moved on since, so start from the commit both have.
+  let first = liveCommits([run + "-1"])
+  let second = liveCommits([run + "-1", run + "-2"])
+  let id = "live/" + run
+  let branch = `fab/${id}/topic`
+  let journal = container.from("python:3.13-alpine").withFile("/journal.py", currentModule.source.file("testdata/forge-delivery/journal.py"))
+    .withEnvVariable("INSTANCE", Random.string).withExposedPort(7070).asService(args: ["python", "/journal.py"]).start
+  let repoId = f.repoId(target)
+  let rules = factory(ws: directory.asWorkspace, fab: journal, tangledHandle: "toogeneric.com", tangledPassword: password)
+  let tool = Dagger.delivery(workstream: id, repo: target, base: "main", fab: journal, writer: "test", tangledHandle: "toogeneric.com", tangledPassword: password, tangledRepo: target + " " + repoId)
+  let recorded(out: String!): String! {
+    let state = JSON.decode(nextState(out)) :: Map[Decoded!]!
+    callback.request(fab: journal, path: "/recorded", body: directory.withNewFile("body", JSON.encode({{prs: state["prs"], receiptSeq: state["receiptSeq"]}})).file("body")).contents
+    nextState(out)
+  }
+  let writes: String! { callback.request(fab: journal, path: "/pending").contents.trimSpace.trimSuffix("}") }
+  let settle(state: String!, sha: String!): String! {
+    let gate = recorded(stepOf(rules, state, `{"kind":"agent-settled","handle":"${builderH}","delivery":${writes},"handoff":"Done."}}`, `{"builderState":"IDLE","head":"${sha}"}`))
+    assert(message: gate) { phaseOf(gate) == "gate" }
+    let scope = rules.gateScope(gate)
+    assert(message: scope) { scope.contains(`"head":"${sha}"`) }
+    gate
+  }
+  # PASS, and what the factory then does about it, for real.
+  let deliver(gate: String!, sha: String!): String! {
+    let state = recorded(stepOf(rules, gate, ev("tick"), gateSaid(sha, passReport)))
+    let steps = 0
+    let out = ""
+    loop {
+      out = rules.step(state: state, event: `{"kind":"tick","delivery":${writes}}}`)
+      state = recorded(out)
+      steps += 1
+      if (!parsed(out).again or phaseOf(state) != "deliver" or steps > 6) { break }
+    }
+    assert(message: out) { phaseOf(state) == "deliver" and parsed(out).state.failure == null and !parsed(out).again }
+    out
+  }
+
+  let title = "Live check " + run
+  let body = "Opened by a check.\n\nIt has `code` and a [link](https://example.org)."
+  let build = nextState(stepOf(rules, JSON.encode({{privateRepo: false, repoId, workstream: {{id, title, brief: "A live check.", repo: "https://" + target, base: "main"}}}}), ev("created"), JSON.encode({{spawned: builderH}})))
+  tool.push(branch: branch, ws: first.asWorkspace)
+  let held = tool.openPullRequest(ws: first.asWorkspace, branch: branch, base: "main", title: title, body: body)
+  let gate = settle(build, first.commitSha)
+  let kept: {{prs: [{{headRepo: String!, draftKey: String!}}!]!}}! = JSON.decode(gate)
+  let marker = `<!-- draft:${kept.prs[0]!.draftKey} -->`
+  assert(message: gate) { held.contains(`"number":null`) and kept.prs[0]!.headRepo == source and f.marked(target, source, branch, marker) == null }
+  assert { f.branchHead(source, branch) == first.commitSha and (source == target or f.branchHead(target, branch) == "") }
+  said += [`pushed to ${source} alone, and kept the draft`]
+  let opened = deliver(gate, first.commitSha)
+  let number = parsed(opened).state.prs[0]!.number!
+  let shows(head: String!, title: String!): Void {
+    let p: {{repo: String!, headRepo: String!, branch: String!, base: String!, head: String!, title: String!, body: String!, state: String!, author: String!}}! = JSON.decode(f.pullAt(target, number))
+    assert(message: JSON.encode(p)) {
+      p.repo == target and p.headRepo == source and p.branch == branch and p.base == "main" and p.head == head and
+        p.title == title and p.body == body + "\n\n" + marker and p.state == "OPEN" and p.author == "toogeneric.com"
+    }
+    null
+  }
+  shows(first.commitSha, title)
+  said += [`on PASS, opened https://${target}/pulls/${toString(number)} from ${source} with the reviewed commit and text`]
+  # As after a response that was lost.
+  let again = f.open(target, source, branch, "main", title, body + "\n\n" + marker, sha: first.commitSha)
+  assert(message: again) { again == "" and f.marked(target, source, branch, marker) == number }
+  said += ["opening it again found it, and made no other"]
+
+  let steered = recorded(stepOf(rules, nextState(opened), steerEv("Another commit."), none))
+  tool.push(branch: branch, ws: second.asWorkspace)
+  shows(first.commitSha, title)
+  said += ["a push alone changed nothing on it"]
+  deliver(settle(steered, second.commitSha), second.commitSha)
+  shows(second.commitSha, title)
+  assert { f.marked(target, source, branch, marker) == number }
+  said += ["on the next PASS, gave it a second version: " + second.commitSha]
+  tool.updatePullRequest(ws: second.asWorkspace, pr: "#" + toString(number), title: title + ", edited")
+  shows(second.commitSha, title + ", edited")
+  said += ["edited its title, leaving the description"]
+  journal.stop
+  said
+}

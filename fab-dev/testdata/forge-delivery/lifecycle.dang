@@ -183,6 +183,25 @@ type Lifecycle {
   }
 
   """
+  Where fab adds no footer, the description is the builder's alone, and both
+  an opening and a new version are still finished with.
+  """
+  unsigned: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let w = world
+    let gate = w.recorded(w.held(w.build).replace(`"descriptionPolicy":"managed"`, `"descriptionPolicy":"preserve"`))
+    let first = w.deliver(w.review(gate, pass, "h1").state)
+    let pr = first.r.state.prs[0]!
+    assert(message: first.out) { pr.number == 1 and pr.shown == "h1" and first.phase == "deliver" and !first.r.again and first.r.state.failure == null }
+    let next = w.deliver(w.review(w.pushed(first.state), pass, "h2").state)
+    assert(message: next.out) { next.r.state.prs[0]!.shown == "h2" and next.phase == "deliver" and !next.r.again and next.r.state.failure == null }
+    assert { w.writes == ["open", "submit"] and w.shows == "h2" }
+    let body = w.sh("jq -r .body prs/1")
+    assert(message: body) { body == "Prose\n\n" + `<!-- draft:${pr.draftKey} -->` }
+    w.fab.stop
+    null
+  }
+
+  """
   A final BLOCK opens nothing, unless the owner goes ahead anyway.
   """
   blocked: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
@@ -400,10 +419,191 @@ type Lifecycle {
   }
 
   """
-  fab gets the diff of a draft no forge shows.
+  On Tangled, the branch for a repository the owner has no fork of goes to
+  that repository itself, and then never to its base branch.
   """
-  diffed: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
-    let fixture = container
+  own: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let mine = "tangled.org/alice.test/own"
+    let site = container.from("python:3.13-alpine").withFile("/tangled.py", currentModule.source.file("tangled.py"))
+      .withEnvVariable("INSTANCE", Random.string).withExposedPort(8001).withExposedPort(8002).withExposedPort(8003)
+      .asService(args: ["python", "/tangled.py"]).start
+    let client = container.from("alpine:3.22").withExec(["apk", "add", "--no-cache", "git"])
+      .withEnvVariable("TOPIC", topic).withEnvVariable("MINE", mine)
+      .withExec(["sh", "-ec", '''
+        git init -qb main /src; cd /src
+        git -c user.name=fixture -c user.email=fixture@example.org commit -qm base --allow-empty
+        git branch "$TOPIC"
+        git config --global url./src.insteadOf "https://$MINE"
+      '''])
+      .withServiceBinding("tangled", site)
+      .withEnvVariable("TANGLED_API", "http://tangled:8001").withEnvVariable("TANGLED_KNOT", "http://tangled:8002").withEnvVariable("TANGLED_PDS", "http://tangled:8003")
+    let commit = client.directory("/src").asGit.head
+    let sha = commit.commitSha
+    let w = world
+    let tool = Dagger.delivery(workstream: "atlas/deep", repo: mine, base: "main", fab: w.fab, writer: "test", gh: client, tangledHandle: "alice.test", tangledPassword: setSecret("lifecycle-tangled", "lifecycle-tangled-password"))
+    let push(branch: String!): String! { tool.push(branch: branch, ws: commit.asWorkspace) rescue { err: Error! => err.message } }
+    let untracked = push("main")
+    assert(message: untracked) { untracked.contains("use a fresh workstream branch") }
+    # Even if it is a pull request's own branch.
+    w.post("/recorded", `{"receiptSeq":0,"prs":[{"repo":"${mine}","headRepo":"${mine}","branch":"main","base":"release","number":1,"head":"${sha}","state":"OPEN"}]}`)
+    let tracked = push("main")
+    assert(message: tracked) { tracked.contains("cannot push to the base branch") }
+    w.post("/recorded", `{"receiptSeq":0,"prs":[]}`)
+    let journal = callback.request(fab: w.fab, path: "/journal").contents
+    assert(message: journal) { journal.contains(`"receipts": []`) }
+
+    # The draft of a branch pushed there is of that repository alone.
+    w.post("/v1/workstreams/atlas%2Fdeep/delivery/submit", `{"attempt":"1:0","receipt":{"key":"push","kind":"push","actor":"alice.test","sha":"${sha}","target":{"repo":"${mine}","headRepo":"${mine}","branch":"${topic}","createdBranch":true},"push":{"ref":"refs/heads/${topic}","sha":"${sha}"}}}`)
+    let draft = tool.openPullRequest(ws: commit.asWorkspace, branch: topic, base: "main", title: "Go deep", body: "Prose")
+    assert(message: draft) { draft.contains(`"headRepo":"${mine}"`) and draft.contains(`"number":null`) }
+    site.stop
+    w.fab.stop
+    null
+  }
+
+  """
+  The owner checks the settings for Tangled before any work relies on them.
+  """
+  login: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let password = "login-tangled-password"
+    let site = container.from("python:3.13-alpine").withFile("/tangled.py", currentModule.source.file("tangled.py"))
+      .withEnvVariable("INSTANCE", Random.string).withExposedPort(8001).withExposedPort(8002).withExposedPort(8003)
+      .asService(args: ["python", "/tangled.py"]).start
+    let client = container.from("alpine:3.22").withServiceBinding("tangled", site)
+      .withEnvVariable("TANGLED_API", "http://tangled:8001").withEnvVariable("TANGLED_KNOT", "http://tangled:8002").withEnvVariable("TANGLED_PDS", "http://tangled:8003")
+    let ask(path: String!): String! {
+      client.withEnvVariable("READ", Random.string).withExec(["wget", "-qO-", "http://tangled:8001/" + path]).stdout
+    }
+    # What the factory asks of its settings.
+    let login(handle: String): String! {
+      Dagger.forge(tangledHandle: handle, tangledPassword: setSecret("login-tangled", password), gh: client)
+        .actor("https://tangled.org/team.test/core") rescue { err: Error! => "refused: " + err.message }
+    }
+    let settings(repo: String!): String! { Dagger.factory(ws: none).login(repo: repo) rescue { err: Error! => err.message } }
+    let missing = settings("https://tangled.org/team.test/core")
+    assert(message: missing) { missing.contains("Tangled credentials required") }
+    let github = settings("vito/fab")
+    assert(message: github) { github.contains("GitHub credentials required") }
+    let said = login("alice.test")
+    assert(message: said) { said == "alice.test" }
+    ask("set?login=no")
+    let wrong = login("alice.test")
+    assert(message: wrong) { wrong.contains("refused alice.test's app password") and !wrong.contains(password) }
+    let unset = login(null)
+    assert(message: unset) { unset.contains("set the factory's tangledHandle and tangledPassword") }
+    # It logged in, and out again when it could, and that is all.
+    let log: [{{server: String!, method: String!}}!]! = JSON.decode(ask("log"))
+    let sent = log.filter { r => r.server != "api" }.map { r => r.server + " " + r.method.trimPrefix("com.atproto.server.") }
+    assert(message: JSON.encode(log)) { sent == ["pds createSession", "pds getSession", "pds deleteSession", "pds createSession"] }
+    site.stop
+    null
+  }
+
+  """
+  A container that a caller gives the factory never sees a credential from its
+  settings.
+  """
+  secrets: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    # Every function that takes one, so that a new one has to be added below.
+    let factory = currentTypeDefs.{{asObject.{{name, constructor.{{args.{{typeDef.{{asObject.{{name}}}}}}}}, functions.{{name, args.{{typeDef.{{asObject.{{name}}}}}}}}}}}}
+      .map { t => t.asObject }.find { o => o.name == "Factory" }!
+    let taking = factory.functions.filter { f => f.args.any { a => a.typeDef.asObject.name == "Container" } }.map { f => f.name }.sort
+    assert(message: taking.join(" ")) { taking == ["deliverWith", "gateScope", "recoverWith", "settleWith"] }
+    assert { !factory.constructor.args!.any { a => a.typeDef.asObject.name == "Container" } }
+
+    let ours = ["ghp_factorysetting", "factory-setting-password"]
+    let github = setSecret("secrets-github", ours[0]!)
+    let password = setSecret("secrets-tangled", ours[1]!)
+    # Its shell writes down all that each command could see.
+    let client = container.from("alpine:3.22").withExec(["apk", "add", "--no-cache", "git", "jq"])
+      .withEnvVariable("TOPIC", topic)
+      .withExec(["sh", "-ec", '''
+        git init -qb trunk /src; cd /src
+        git -c user.name=fixture -c user.email=fixture@example.org commit -qm base --allow-empty
+        git branch "$TOPIC"
+        for url in https://github.com/vito/fab.git https://github.com/tester/fab.git https://tangled.org/team.test/core https://tangled.org/alice.test/core-fork; do
+          git config --global --add url./src.insteadOf "$url"
+        done
+      '''])
+      .withNewFile("/usr/local/bin/gh", '''
+        #!/bin/sh
+        case "$*" in "api user"*) echo tester ;; *) echo '[]' ;; esac
+      ''', permissions: 493)
+      .withNewFile("/usr/local/bin/sh", '''
+        #!/bin/sh
+        echo $(env) >> /seen/env
+        exec /bin/sh "$@"
+      ''', permissions: 493)
+      .withMountedCache("/seen", cacheVolume("factory-secrets-" + Random.string))
+      .withEnvVariable("TANGLED_API", "http://127.0.0.1:9")
+    let sha = client.directory("/src").asGit.head.commitSha
+    let seen: [String!]! { client.withEnvVariable("READ", Random.string).withExec(["cat", "/seen/env"]).stdout.split("\n") }
+    let during(call: String!): [String!]! { seen.filter { l => (l + " ").contains(`CALL=${call} `) } }
+
+    let w = world
+    let gate = w.held(w.build)
+    let passed = w.review(gate, pass, "h1").state
+    let f = Dagger.factory(ws: none, fab: w.fab, githubToken: github, tangledHandle: "alice.test", tangledPassword: password)
+    [["github", "vito/fab", "tester/fab"], ["tangled", "tangled.org/team.test/core", "tangled.org/alice.test/core-fork"]].each { site =>
+      let on(state: String!): String! { state.replace(repo, site[1]!).replace(fork, site[2]!).replace(`"h1"`, `"${sha}"`) }
+      let by(call: String!): Container! { client.withEnvVariable("CALL", site[0]! + "-" + call) }
+      let lost = `{"receiptSeq":1,"receipts":[{"key":"lost","kind":"open","actor":"tester","sequence":1,"target":{"repo":"${site[1]!}","headRepo":"${site[2]!}","branch":"${topic}","base":"trunk"}}]}`
+      let said = [
+        f.gateScope(on(gate), by("gateScope")),
+        f.settleWith(on(gate), by("settleWith"), "Done."),
+        f.recoverWith(on(gate), lost, by("recoverWith")),
+        f.deliverWith(on(passed), by("deliverWith")),
+      ]
+      taking.each { call => assert(message: said.join("\n")) { !during(site[0]! + "-" + call).isEmpty } }
+      # It got as far as writing.
+      assert(message: said[3]!) { said[3]!.contains(if (site[0] == "github") { "Unresolved create" } else { "Tangled credentials required" }) }
+    }
+    let log = seen
+    ours.each { secret => assert(message: log.join("\n")) { !log.any { l => l.contains(secret) } } }
+    # Whoever brings both does get to use them.
+    let brought = Dagger.forge(githubToken: github, tangledHandle: "alice.test", tangledPassword: password, gh: client.withEnvVariable("CALL", "brought"))
+    ["vito/fab", "tangled.org/team.test/core"].each { repo => brought.actor(repo) rescue { err: Error! => "" } }
+    ours.each { secret => assert { during("brought").any { l => l.contains(secret) } } }
+    w.fab.stop
+    null
+  }
+
+  """
+  A repository whose owner took another name is still found by its ID.
+  """
+  renamed(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let fixture = history
+    let server = fixture.asService(args: ["python", "/git.py"]).start
+    # By its address, which needs no service binding.
+    let host = container.from("alpine:3.22").withServiceBinding("fixture", server).withEnvVariable("READ", Random.string)
+      .withExec(["sh", "-c", "getent hosts fixture | cut -d ' ' -f 1"]).stdout.trimSpace
+    let path = "deep/" + Random.string
+    let tip = fixture.file("/topic").contents.trimSpace
+    let trunk = fixture.file("/trunk").contents.trimSpace
+    let state(more: String!): String! {
+      `{"schema":1,${more}"workstream":{"id":"atlas/deep","title":"Go deep","brief":"Go deep.","repo":"${host}/~renamed/${path}","base":"trunk","phase":"build"}}`
+    }
+    let known = state(`"repoId":"${host}/~team/${path}",`)
+    let f = Dagger.factory(ws: source)
+    let heads(state: String!): {{baseHead: String!, branchHead: String!}}! { JSON.decode(f.preflight(state)) }
+    let found = heads(known)
+    assert(message: JSON.encode(found)) { found == {{baseHead: trunk, branchHead: ""}} }
+    let builder = llm(model: "recording/W10=").withWorkspace(git(`http://${host}/~team/${path}`).ref(tip).asWorkspace).spawn(name: "renamed").handle
+    let changes(state: String!): String! { f.builderChanges(state, builder) rescue { err: Error! => "error: " + err.message } }
+    let changed = changes(known)
+    assert(message: changed) { changed == `{"files":2,"added":3,"removed":1}` }
+    # By that name alone it isn't.
+    let lost = heads(state(""))
+    assert(message: JSON.encode(lost)) { lost.baseHead.hasPrefix("error: ") and lost.branchHead.hasPrefix("error: ") }
+    let unread = changes(state(""))
+    assert(message: unread) { unread.hasPrefix("error: ") }
+    server.stop
+    null
+  }
+
+  # A topic of two changed files, and a trunk that moved on, for git.py.
+  let history: Container! {
+    container
       .from("python:3.13-alpine")
       .withExec(["apk", "add", "--no-cache", "git", "git-daemon"])
       .withEnvVariable("INSTANCE", Random.string)
@@ -422,6 +622,13 @@ type Lifecycle {
       '''])
       .withFile("/git.py", currentModule.source.file("git.py"))
       .withExposedPort(80)
+  }
+
+  """
+  fab gets the diff of a draft no forge shows.
+  """
+  diffed: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let fixture = history
     let tip = fixture.file("/topic").contents.trimSpace
     let server = fixture.asService(args: ["python", "/git.py"]).start
     let w = world(origin: git(`http://${server.hostname}/~team/${Random.string}`, experimentalServiceHost: server), h1: tip, trunk: fixture.file("/trunk").contents.trimSpace)

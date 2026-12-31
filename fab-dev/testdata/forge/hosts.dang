@@ -2,8 +2,8 @@
 # the interface allows: names with a host and any depth, its own pull request
 # paths, branches in the owner's fork, no credential, no drafts, stacks or
 # attachments, and a pull request that doesn't follow its branch.
-let hosts(githubToken: Secret, gh: Container): [Host!]! {
-  [ForgeTest(gh), GitHub(githubToken, gh)]
+let hosts(keys: Keys!, client: Container): [Host!]! {
+  [ForgeTest(client, keys.tangledRepo), GitHub(keys.github, client), Tangled(keys.tangledHandle, keys.tangledPassword, keys.tangledRepo, client)]
 }
 
 # The forge itself, in the /remote a check mounts: refs/<owner>/<branch>, and
@@ -52,9 +52,12 @@ let remoteScript: String! = '''
 
 type ForgeTest implements Host {
   let remote: Container
+  # As Tangled's, but with another repository for an ID.
+  let known: String!
 
-  new(remote: Container) {
+  new(remote: Container, known: String!) {
     self.remote = remote
+    self.known = known
     self
   }
 
@@ -82,7 +85,7 @@ type ForgeTest implements Host {
     if (p == null or repo(p.repo) == null) { null } else { p }
   }
 
-  url(repo: String!): String! { "http://" + repo }
+  url(repo: String!): String! { "http://" + (if (known.hasPrefix(repo + " ")) { known.trimPrefix(repo + " ") } else { repo }) }
 
   codeUrl(repo: String!, commit: String!, path: String!, line: String!): String! {
     `${url(repo)}/tree/${commit}/${path}?line=${line}`
@@ -134,4 +137,6 @@ type ForgeTest implements Host {
   agentLogin(source: Dagger.Workspace!): String! { "@reader" }
   agentProblem: AgentProblem { null }
   readBody: String! { "forge-test show" }
+  footers: Boolean! { true }
+  repoId(repo: String!): String! { "" }
 }

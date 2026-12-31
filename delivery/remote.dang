@@ -111,9 +111,14 @@ let matches(p: Remote!, selector: String!): Boolean! {
 type Site {
   let repo: String!
   let githubToken: Secret
+  let tangledHandle: String
+  let tangledPassword: Secret
+  let tangledRepo: String!
   let gh: Container
 
-  let forge: Dagger.Forge! { Dagger.forge(githubToken: githubToken, gh: gh) }
+  let forge: Dagger.Forge! {
+    Dagger.forge(githubToken: githubToken, tangledHandle: tangledHandle, tangledPassword: tangledPassword, tangledRepo: tangledRepo, gh: gh)
+  }
   let can: Dagger.ForgeAbilities! { forge.abilities(repo) }
   name: String! { can.name }
   drafts: Boolean! { can.drafts }

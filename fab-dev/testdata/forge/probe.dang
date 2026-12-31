@@ -30,11 +30,24 @@ type Probe {
     }
 
     # On no known forge: named as it is, never as something on GitHub.
-    ["https://tangled.org/tangled.org/core", "git@github.com:vito/fab.git", "https://github.com/vito"].each { ref =>
+    ["https://codeberg.org/tangled/core", "https://tangled.org/core", "git@github.com:vito/fab.git", "https://github.com/vito"].each { ref =>
       let said = f.url(ref) rescue { err: Error! => err.message }
-      assert(message: said) { said.contains("is not a repository on Forge Test or GitHub") and !said.contains("https://github.com/") }
+      assert(message: said) { said.contains("is not a repository on Forge Test or GitHub or Tangled") and !said.contains("https://github.com/") }
     }
-    assert { f.repo("https://tangled.org/tangled.org/core") == "tangled.org/tangled.org/core" }
+    assert { f.repo("https://codeberg.org/tangled/core") == "codeberg.org/tangled/core" }
+
+    let core = "tangled.org/tangled.org/core"
+    [core, "https://" + core, `https://${core}.git`, core + "/"].each { ref =>
+      assert(message: ref) { f.repo(ref) == core and f.url(ref) == "https://" + core }
+    }
+    [`https://${core}/pulls/7`, core + "#7"].each { ref =>
+      assert(message: ref) { pull(ref) == core + " 7" }
+    }
+    assert { pull(`https://${core}/issues/7`) == "" }
+    assert { f.codeUrl(core, "abc", "a/b.go", "12") == `https://${core}/blob/abc/a/b.go#L12` }
+    # Its owner's handle may be another by now: the ID still finds it.
+    let known = Forge(tangledRepo: core + " did:plc:abc")
+    assert { known.url(core) == "https://tangled.org/did:plc:abc" and known.url("tangled.org/alice.test/core") == "https://tangled.org/alice.test/core" }
     null
   }
 
@@ -59,6 +72,152 @@ type Probe {
     let anonymous = f.actor("vito/fab") rescue { err: Error! => err.message }
     assert(message: anonymous) { anonymous.contains("GitHub credentials required") }
     assert { f.agentProblem("vito/fab") != null and f.agentProblem(deep) == null }
+    null
+  }
+
+  """
+  Tangled's adapter against a Tangled of our own: who is sent what, and what
+  becomes of an opening that is refused, lost or cut short.
+  """
+  tangled: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let github = "ghp_tangledprobe"
+    let password = "tangled-probe-password"
+    let server = container.from("python:3.13-alpine").withFile("/tangled.py", currentModule.source.file("tangled.py"))
+      .withEnvVariable("INSTANCE", Random.string).withExposedPort(8001).withExposedPort(8002).withExposedPort(8003)
+      .asService(args: ["python", "/tangled.py"]).start
+    # Git and gh are the checks' too: tangled.org is a repository here, and gh
+    # says which of the two secrets it could see.
+    let client = tools
+      .withNewFile("/usr/local/bin/gh", [
+        "#!/bin/sh",
+        `if env | grep -q ${github}; then echo its own; fi`,
+        `if env | grep -q ${password}; then echo and another; fi`,
+      ].join("\n"), permissions: 493)
+      .withExec(["sh", "-ec", '''
+        git init -qb main /src; cd /src
+        git -c user.name=fixture -c user.email=fixture@example.org commit -qm base --allow-empty
+        git config --global url./src.insteadOf https://tangled.org/team.test/core
+        git config --global --add url./src.insteadOf https://tangled.org/alice.test/own
+      '''])
+      .withServiceBinding("tangled", server)
+      .withEnvVariable("TANGLED_API", "http://tangled:8001").withEnvVariable("TANGLED_KNOT", "http://tangled:8002").withEnvVariable("TANGLED_PDS", "http://tangled:8003")
+    let ask(path: String!): String! {
+      client.withEnvVariable("READ", Random.string).withExec(["wget", "-qO-", "http://tangled:8001/" + path]).stdout
+    }
+    let state: {{tickets: Map[Decoded!]!, patches: [Decoded!]!, attested: [Decoded!]!}}! { JSON.decode(ask("state")) }
+    let on(client: Container!): Forge! {
+      Forge(githubToken: setSecret("tangled-probe-github", github), tangledHandle: "alice.test", tangledPassword: setSecret("tangled-probe", password), gh: client)
+    }
+    let f = on(client)
+    let repo = "tangled.org/team.test/core"
+    let fork = "tangled.org/alice.test/core-fork"
+    let main = f.branchHead(repo, "main")
+    let head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let next = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    let open(by: Forge!, key: String!, title: String! = "Topic"): String! {
+      by.open(repo, fork, "topic", "main", title, "Prose\n\n" + `<!-- draft:${key} -->`, sha: head) rescue { err: Error! => "raised: " + err.message }
+    }
+    let found(key: String!): Int { f.marked(repo, fork, "topic", `<!-- draft:${key} -->`) }
+
+    assert { f.headRepo(repo) == fork and f.actor(repo) == "alice.test" and f.repoId(repo) == "did:plc:repoooooooooooooooooooo" }
+    let said = open(f, "ONE")
+    assert(message: said) { said == "" and found("ONE") == 1 }
+    let pull(n: Int!): {{headRepo: String!, head: String!, title: String!, body: String!, state: String!, author: String!, url: String!}}! { JSON.decode(f.pullAt(repo, n)) }
+    let first = pull(1)
+    assert(message: JSON.encode(first)) { first == {{headRepo: fork, head, title: "Topic", body: "Prose\n\n<!-- draft:ONE -->", state: "OPEN", author: "alice.test", url: `https://${repo}/pulls/1`}} }
+    # A new version once, however often it is asked for, and an edit.
+    f.submit(repo, 1, next)
+    f.submit(repo, 1, next)
+    f.edit(repo, 1, title: "Better", body: first.body)
+    f.edit(repo, 1, title: "Better", body: first.body)
+    assert(message: ask("state")) { pull(1).head == next and pull(1).title == "Better" and state.patches.length == 2 }
+    let moved = { f.edit(repo, 1, base: "other"); "" } rescue { err: Error! => err.message }
+    assert(message: moved) { moved.contains("target can't be changed") }
+
+    # Stopped between the two writes. The ticket isn't a pull request, and
+    # asking again makes it one, as the description is by now.
+    let cut = open(on(client.withEnvVariable("TANGLED_STOP_HALFWAY", "1")), "TWO")
+    assert(message: cut) { cut.hasPrefix("raised: ") and state.tickets["2"] != null and found("TWO") == null }
+    let resumed = open(f, "TWO", title: "Retitled")
+    assert(message: resumed) { resumed == "" and found("TWO") == 2 and pull(2).title == "Retitled" }
+    assert(message: ask("state")) { state.tickets["3"] == null and state.patches.length == 3 }
+    # The version was taken and its answer lost: that proves nothing, and
+    # asking again finds it.
+    ask("set?patch=lost")
+    let lost = open(f, "THREE")
+    assert(message: lost) { lost == "" or lost.hasPrefix("raised: ") }
+    assert(message: ask("state")) { found("THREE") == 3 and open(f, "THREE") == "" and state.tickets["4"] == null and state.patches.length == 4 }
+    # Refused: it says so, and leaves no open ticket behind.
+    ask("set?patch=no")
+    let refused = open(f, "FOUR")
+    assert(message: refused + ask("state")) { refused.contains("not on the source branch") and found("FOUR") == null and JSON.encode(state.tickets["4"]).contains(`"state":"closed"`) }
+    f.close(repo, 1, "Not needed")
+    assert { pull(1).state == "CLOSED" }
+
+    # Where a branch goes: a repository he owns takes it itself, unless he has
+    # a fork of it. Another's needs one fork of his.
+    let from(name: String!): String! { f.headRepo("tangled.org/" + name) rescue { err: Error! => err.message } }
+    assert { from("alice.test/own") == "tangled.org/alice.test/own" and from("alice.test/tool") == "tangled.org/alice.test/tool-1" }
+    let none = from("team.test/bare")
+    assert(message: none) { none.contains("alice.test has no fork of tangled.org/team.test/bare: make one at https://tangled.org/team.test/bare/fork") }
+    let two = from("team.test/twice")
+    assert(message: two) { two.contains("more than one fork") and two.contains("twice-1, tangled.org/alice.test/twice-2") and two.contains("keep one") }
+    # And a pull request from there, given its next version and found again.
+    ask("set?patch=yes")
+    let own = "tangled.org/alice.test/own"
+    let mark = "<!-- draft:OWN -->"
+    let mine: String! { ask("state?repo=" + f.repoId(own)) }
+    let ours: {{headRepo: String!, head: String!, state: String!}}! { JSON.decode(f.pullAt(own, 1)) }
+    let openOwn: String! { f.open(own, own, "topic", "main", "Topic", "Prose\n\n" + mark, sha: head) }
+    assert(message: mine) { openOwn == "" and openOwn == "" and f.marked(own, own, "topic", mark) == 1 and ours == {{headRepo: own, head, state: "OPEN"}} }
+    f.submit(own, 1, next)
+    let kept: {{tickets: Map[Decoded!]!, patches: [{{value: {{ticket: String!, source: {{repo: String!, branch: String!}}!}}!}}!]!}}! = JSON.decode(mine)
+    assert(message: mine) { ours.head == next and openOwn == "" and f.marked(own, own, "topic", mark) == 1 and kept.tickets["2"] == null }
+    assert(message: mine) { kept.patches.map { p => p.value } == [{{ticket: "1", source: {{repo: f.repoId(own), branch: "topic"}}}}, {{ticket: "1", source: {{repo: f.repoId(own), branch: "topic"}}}}] }
+
+    # Every record is vouched for by the account, one cut short included.
+    let vouched = JSON.encode(state.attested)
+    ["ticket/1", "ticket/2", "ticket/3", "patch/0", "patch/1", "patch/2"].each { record =>
+      assert(message: vouched) { vouched.contains(record) }
+    }
+
+    # What each server was sent. Reads carry nothing, and only a login the
+    # password.
+    let log: [{{server: String!, method: String!, auth: String!, sent: String!}}!]! = JSON.decode(ask("log"))
+    log.each { r =>
+      let all = r.auth + r.sent
+      assert(message: JSON.encode(r)) { !all.contains(github) and (!all.contains(password) or (r.server == "pds" and r.method == "com.atproto.server.createSession")) }
+      assert(message: JSON.encode(r)) { r.server == "pds" or (r.auth != "") == r.method.containsMatch(`(createRecord|putRecord|deleteRecord|submitPatch)$`) }
+    }
+    assert(message: "no login was seen") { log.any { r => r.sent.contains(password) } }
+    # And GitHub's client nothing of Tangled's.
+    let seen = f.actor("vito/fab")
+    assert(message: seen) { seen.trimSpace == "its own" }
+
+    # A refused login says what to renew, before anything is written.
+    ask("set?login=no")
+    let before = ask("state")
+    let expired = f.actor(repo) rescue { err: Error! => err.message }
+    [expired, open(f, "FIVE")].each { said =>
+      assert(message: said) { said.contains("refused alice.test's app password") and said.contains("tangledPassword") and said.contains(`"Renew Tangled's password" in docs/operations.md`) and !said.contains(password) }
+    }
+    assert { ask("state") == before }
+    # Without a handle it says which settings to make, and asks nothing.
+    let asked = ask("log")
+    [null, "", "  "].each { name =>
+      let nobody = Forge(tangledHandle: name, tangledPassword: setSecret("tangled-probe", password), gh: client)
+      let places = nobody.headRepo(repo) rescue { err: Error! => err.message }
+      let logins = nobody.actor(repo) rescue { err: Error! => err.message }
+      [places, logins].each { said =>
+        assert(message: said) { said.contains("Tangled credentials required: set the factory's tangledHandle and tangledPassword") and said.contains("A session that is already open doesn't see new settings") and said.contains(`save commits that aren't pushed: see "Renew Tangled's password" in docs/operations.md`) }
+      }
+    }
+    assert { ask("log") == asked }
+    # Without a password it can still be read.
+    let reading = Forge(tangledHandle: "alice.test", gh: client)
+    let unset = reading.actor(repo) rescue { err: Error! => err.message }
+    assert(message: unset) { unset.contains("tangledHandle and tangledPassword") and reading.headRepo(repo) == fork and JSON.encode(JSON.decode(reading.pullAt(repo, 2)) :: Decoded!).contains(`"OPEN"`) }
+    server.stop
     null
   }
 

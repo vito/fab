@@ -1,6 +1,7 @@
 # Git over HTTP for a second forge. Any path serves the one repository, so a
 # check can use a name no cache has seen; one with "private" in it always asks
-# for a login. GET /requests lists every other request and the login it sent.
+# for a login, and one with "~renamed" isn't there. GET /requests lists every
+# other request and the login it sent.
 import base64
 import http.server
 import json
@@ -19,6 +20,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         seen.append({"path": self.path, "login": login})
         if "private" in self.path:
             return self.answer(401, [("WWW-Authenticate", 'Basic realm="forge"')], b"")
+        if "~renamed" in self.path:
+            return self.answer(404, [], b"")
         path, _, query = self.path.partition("?")
         service = "/info/refs" if path.endswith("/info/refs") else "/git-upload-pack"
         body = self.body()
