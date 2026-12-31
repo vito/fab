@@ -15,6 +15,7 @@ module Ui exposing
     , growingTextarea
     , icon
     , iconLabel
+    , lines
     , liveDot
     , loading
     , localTime
@@ -308,6 +309,17 @@ plural n one =
             else
                 one ++ "s"
            )
+
+
+{-| lines is how many a diff adds and removes.
+-}
+lines : Int -> Int -> Html msg
+lines added removed =
+    span [ class "mono diff-lines" ]
+        [ span [ class "added" ] [ text ("+" ++ String.fromInt added) ]
+        , text " "
+        , span [ class "removed" ] [ text ("−" ++ String.fromInt removed) ]
+        ]
 
 
 {-| avatar is an agent's role as a round badge.

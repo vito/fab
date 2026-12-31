@@ -155,7 +155,7 @@ changes model head diff =
         ]
         (summary []
             [ text (Ui.plural (List.length diff.files) "file" ++ ", ")
-            , counts added removed
+            , Ui.lines added removed
             , Ui.when (diff.head /= head) (span [ class "muted" ] [ text (" · as of " ++ short diff.head) ])
             ]
             :: List.map (file patches) diff.files
@@ -169,22 +169,13 @@ changes model head diff =
         )
 
 
-counts : Int -> Int -> Html msg
-counts added removed =
-    span [ class "mono" ]
-        [ span [ class "added" ] [ text ("+" ++ String.fromInt added) ]
-        , text " "
-        , span [ class "removed" ] [ text ("−" ++ String.fromInt removed) ]
-        ]
-
-
 file : Dict String String -> Api.DraftFile -> Html msg
 file patches f =
     let
         name =
             [ span [ class "mono draft-path" ] [ text f.path ]
             , Ui.when (f.kind /= "MODIFIED") (span [ class "muted" ] [ text (String.toLower f.kind) ])
-            , counts f.added f.removed
+            , Ui.lines f.added f.removed
             ]
     in
     case Dict.get f.path patches of
