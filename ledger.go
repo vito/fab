@@ -446,6 +446,9 @@ func (s *Store) CreateWorkstream(ctx context.Context, w Workstream) (Workstream,
 	if w.Stages, err = checkStages(w.Stages); err != nil {
 		return w, Event{}, ErrInvalidWorkstream{err.Error()}
 	}
+	if err := guardSeeds(ctx, tx, w.seedPulls); err != nil {
+		return w, Event{}, err
+	}
 	state, err := json.Marshal(InitialState(w))
 	if err != nil {
 		return w, Event{}, err
@@ -876,7 +879,8 @@ type StepRecord struct {
 const stepFailed = "step failed: "
 
 // FailStep records that ev's step failed or was refused: the event is
-// consumed and the workstream's state is unchanged.
+// consumed and the workstream's state is unchanged, but for the owner's text
+// in the form that opens a pull request.
 func (s *Store) FailStep(ctx context.Context, ev Event, raw []byte, reason string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -896,8 +900,16 @@ func (s *Store) FailStep(ctx context.Context, ev Event, raw []byte, reason strin
 	if ev.Kind == "answered" {
 		// The state still holds the question open, so the answer didn't
 		// land: reopen it to be answered again.
-		var body struct{ Question string }
+		var body struct {
+			Question string
+			Opening  *openingText
+		}
 		json.Unmarshal(ev.Body, &body)
+		if body.Opening != nil {
+			if err := keepOpening(ctx, tx, ev.WS, *body.Opening); err != nil {
+				return err
+			}
+		}
 		r, err := tx.ExecContext(ctx, `UPDATE questions SET answer = NULL, answered_at = NULL, answered_by = ''
 			WHERE ws = ? AND key = ? AND closed_at IS NULL`, ev.WS, body.Question)
 		if err != nil {

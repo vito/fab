@@ -249,10 +249,11 @@ const stateVersion = 4
 // that can't be read, needs the newest.
 //
 // 3 added a pull request's inHouse, draftKey and shown, a reviewed layer's
-// draftKey, and the state's repoId. 4 added a pull request's ownerNote and
-// openAt. None is set on GitHub while fab opens its drafts there in Build, so
-// 2 will do for a state without them. Elsewhere a factory from before 4 would
-// also open a pull request on someone else's project unasked.
+// draftKey, and the state's repoId. 4 added a pull request's ownerNote,
+// written, ownerEdited and openAt. None is set on GitHub while fab opens its
+// drafts there in Build, so 2 will do for a state without them. Elsewhere a
+// factory from before 4 would also open a pull request on someone else's
+// project unasked.
 func stateNeeds(s State) int {
 	var f struct {
 		Workstream struct{ Repo string }
@@ -262,7 +263,7 @@ func stateNeeds(s State) int {
 		return stateVersion
 	}
 	onGitHub := f.Workstream.Repo != "" && forgeOf(f.Workstream.Repo) == githubRefs{}
-	if !onGitHub || sets(all, "inHouse", "draftKey", "shown", "repoId", "ownerNote", "openAt") {
+	if !onGitHub || sets(all, "inHouse", "draftKey", "shown", "repoId", "ownerNote", "written", "ownerEdited", "openAt") {
 		return stateVersion
 	}
 	return 2

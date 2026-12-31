@@ -42,20 +42,75 @@ var (
 
 // draftToOpen is what question q asks to open, or nil if state has none.
 func draftToOpen(q Question, state State) *openingDraft {
+	i, p := draftIn(state)
+	if i < 0 {
+		return nil
+	}
+	d := openingDraft{Repo: p.Repo, Name: repoTitle(p.Repo), Head: p.Head, Base: p.Base, Note: p.OwnerNote, Title: p.Title, Body: p.Body}
+	raw, _ := json.Marshal([]any{q.Instance, d, p.HeadRepo})
+	sum := sha256.Sum256(raw)
+	d.Revision = hex.EncodeToString(sum[:])
+	return &d
+}
+
+// draftIn is the draft fab keeps in state and its place in prs, or -1.
+func draftIn(state State) (int, trackedPull) {
 	var f struct{ PRs []trackedPull }
 	json.Unmarshal(state, &f)
 	i := slices.IndexFunc(f.PRs, func(p trackedPull) bool {
 		return p.held() && !p.Retired && cmp.Or(p.State, "OPEN") == "OPEN"
 	})
 	if i < 0 {
+		return i, trackedPull{}
+	}
+	return i, f.PRs[i]
+}
+
+// keepOpening puts the text of a form into its draft when the step that
+// should have done so was refused, so that the form has it when fab asks
+// again. With a lost step the factory does the same (withOwnersText).
+func keepOpening(ctx context.Context, tx *sql.Tx, ws string, said openingText) error {
+	var state string
+	if err := tx.QueryRowContext(ctx, `SELECT coalesce(state,'') FROM workstreams WHERE id=?`, ws).Scan(&state); err != nil {
+		return err
+	}
+	i, p := draftIn(State(state))
+	if i < 0 {
 		return nil
 	}
-	p := f.PRs[i]
-	d := openingDraft{Repo: p.Repo, Name: repoTitle(p.Repo), Head: p.Head, Base: p.Base, Note: p.OwnerNote, Title: p.Title, Body: p.Body}
-	raw, _ := json.Marshal([]any{q.Instance, d, p.HeadRepo})
-	sum := sha256.Sum256(raw)
-	d.Revision = hex.EncodeToString(sum[:])
-	return &d
+	edited := p.OwnerEdited || said.Title != strings.TrimSpace(p.Title) || said.Body != plainLines(p.Body)
+	at := fmt.Sprintf("$.prs[%d].", i)
+	_, err := tx.ExecContext(ctx, `UPDATE workstreams SET state=json_set(state, ?,?, ?,?, ?,?, ?,json(?)) WHERE id=?`,
+		at+"ownerNote", said.Note, at+"title", said.Title, at+"body", said.Body, at+"ownerEdited", fmt.Sprint(edited), ws)
+	return err
+}
+
+// guardSeeds gives pull requests assigned to a new workstream what protects
+// the owner's words on them where another one already records them.
+func guardSeeds(ctx context.Context, tx *sql.Tx, seeds []trackedPull) error {
+	for i, seed := range seeds {
+		rows, err := tx.QueryContext(ctx, `SELECT p.value FROM workstreams w, json_each(nullif(w.state,''),'$.prs') p
+			WHERE json_extract(p.value,'$.number')=? ORDER BY w.updated_at DESC, w.id`, seed.Number)
+		if err != nil {
+			return err
+		}
+		for rows.Next() && seeds[i].pullGuard == (pullGuard{}) {
+			var raw string
+			if err := rows.Scan(&raw); err != nil {
+				rows.Close()
+				return err
+			}
+			var p trackedPull
+			if json.Unmarshal([]byte(raw), &p) == nil && strings.EqualFold(repoName(p.Repo), repoName(seed.Repo)) {
+				seeds[i].pullGuard = p.pullGuard
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // repoTitle is a repository's name without its forge's host, as people
@@ -88,9 +143,13 @@ func (s *Store) attachOpenings(ctx context.Context, qs []Question) error {
 type openingInput struct {
 	Instance int64  `json:"instance"`
 	Revision string `json:"revision"`
-	Note     string `json:"note"`
-	Title    string `json:"title"`
-	Body     string `json:"body"`
+	openingText
+}
+
+type openingText struct {
+	Note  string `json:"note"`
+	Title string `json:"title"`
+	Body  string `json:"body"`
 }
 
 // openPull answers the question id with the owner's text, unless what the
@@ -127,9 +186,9 @@ func (s *Store) openPull(ctx context.Context, id string, in openingInput) (Quest
 	if d := draftToOpen(q, State(state)); in.Instance != q.Instance || d == nil || d.Revision != in.Revision {
 		return q, errOpeningChanged
 	}
-	text := map[string]string{"note": ownersNote(in.Note), "title": strings.TrimSpace(in.Title), "body": plainLines(in.Body)}
+	text := openingText{Note: ownersNote(in.Note), Title: strings.TrimSpace(in.Title), Body: plainLines(in.Body)}
 	answer := "Open pull request"
-	if text["note"] == "" {
+	if text.Note == "" {
 		answer = "Open without a note"
 	}
 	q, _, err = recordAnswer(ctx, tx, q, answer, "", map[string]any{"kind": "answered", "question": q.Key, "answer": answer, "opening": text})

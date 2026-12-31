@@ -39,7 +39,7 @@ func (f *watchFixture) asked(ws, qid string) Question {
 }
 
 func asShown(q Question, note string) openingInput {
-	return openingInput{Instance: q.Instance, Revision: q.Opening.Revision, Note: note, Title: q.Opening.Title, Body: q.Opening.Body}
+	return openingInput{Instance: q.Instance, Revision: q.Opening.Revision, openingText: openingText{Note: note, Title: q.Opening.Title, Body: q.Opening.Body}}
 }
 
 func (f *watchFixture) lastAnswer(ws string) map[string]any {
@@ -125,6 +125,101 @@ func TestOpenPull(t *testing.T) {
 	got = f.lastAnswer("a/x")
 	if o, _ := got["opening"].(map[string]any); got["answer"] != "Open without a note" || o["note"] != "" {
 		t.Errorf("%v", got)
+	}
+}
+
+// The step that should have put his text in the draft was refused. Whoever
+// opens the form next, in whatever browser, finds it there.
+func TestOpeningRefused(t *testing.T) {
+	f := newWatchFixture(t, func(*playedTurn) string { return "ok" })
+	f.start("a/x")
+	id, q := f.readyToOpen("a/x", "Q-1", nil)
+	f.do("a/x", played{Set: map[string]any{"refuse": "no engine"}})
+	submit := func(in openingInput) {
+		t.Helper()
+		call(t, f.srv, "POST", openPath(id), in, 200, nil)
+		eventually(t, "the refusal", func() bool {
+			evs, err := f.r.Store.PendingEvents(context.Background(), "a/x")
+			w, _, _ := f.r.Store.Workstream(context.Background(), "a/x")
+			return err == nil && len(evs) == 0 && w.Error == stepFailed+"no engine"
+		})
+	}
+	drafts := func() []trackedPull {
+		t.Helper()
+		_, state, err := f.r.Store.Workstream(context.Background(), "a/x")
+		var s struct{ PRs []trackedPull }
+		if err == nil {
+			err = json.Unmarshal(state, &s)
+		}
+		if err != nil || len(s.PRs) != 2 || s.PRs[0].Title != "Before" || s.PRs[0].OwnerNote != "" {
+			t.Fatalf("%v: %s", err, state)
+		}
+		return s.PRs
+	}
+	submit(asShown(q, "Hi!"))
+	q = f.asked("a/x", "Q-1")
+	if d := q.Opening; d.Note != "Hi!" || d.Title != "Go deep" || d.Body != "Prose" || drafts()[1].OwnerEdited {
+		t.Errorf("%+v", d)
+	}
+	in := asShown(q, "Hello!\n\n- \"Sam\"")
+	in.Title, in.Body = "Go my way", "My prose\nand more"
+	submit(in)
+	same := func(d *openingDraft) {
+		t.Helper()
+		if d.Note != in.Note || d.Title != in.Title || d.Body != in.Body || !drafts()[1].OwnerEdited {
+			t.Errorf("%+v", d)
+		}
+	}
+	same(f.asked("a/x", "Q-1").Opening)
+
+	// He steers instead, and fab asks again after another review.
+	raw, _ := json.Marshal(played{To: []string{"gate"}, Set: map[string]any{"refuse": ""}})
+	call(t, f.srv, "POST", wsURL("a/x")+"/steer", map[string]string{"text": string(raw)}, 202, nil)
+	f.cleared("a/x")
+	f.do("a/x", played{To: []string{"deliver"}, Ask: &QuestionSpec{ID: "Q-2", Kind: "opening", Text: "Ready to open", Options: []string{}, Design: true}})
+	same(f.asked("a/x", "Q-2").Opening)
+}
+
+// Another workstream on the open pull request protects his words as well.
+func TestSeededPullIsGuarded(t *testing.T) {
+	withForge(t, testForgeRefs{})
+	_, r := apiServer(t)
+	r.Forges = []Forge{testForgeHost{}}
+	seed := func(id string) trackedPull {
+		t.Helper()
+		w := Workstream{ID: id, Title: "Deep", PRs: []string{testRepo + "#7"}}
+		if err := r.resolveSeedPRs(t.Context(), &w); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := r.Store.CreateWorkstream(t.Context(), w); err != nil {
+			t.Fatal(err)
+		}
+		_, raw, err := r.Store.Workstream(t.Context(), id)
+		var st struct{ PRs []trackedPull }
+		if err == nil {
+			err = json.Unmarshal(raw, &st)
+		}
+		if err != nil || len(st.PRs) != 1 {
+			t.Fatalf("%v: %s", err, raw)
+		}
+		return st.PRs[0]
+	}
+	record := func(id, repo string, number int, guard pullGuard) {
+		t.Helper()
+		state, _ := json.Marshal(map[string]any{"prs": []trackedPull{{Repo: repo, Number: &number, DraftKey: "KEY", pullGuard: guard}}})
+		if _, err := r.Store.db.Exec(`INSERT INTO workstreams(id,title,phase,state,created_at,updated_at) VALUES(?,?,'done',?,?,?)`, id, id, string(state), now(), now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record("b/number", testRepo, 8, pullGuard{OwnerNote: "Another number"})
+	record("b/repo", "forge.test/~team/other", 7, pullGuard{OwnerNote: "Another project"})
+	if p := seed("a/plain"); p.pullGuard != (pullGuard{}) {
+		t.Errorf("%+v", p.pullGuard)
+	}
+	his := pullGuard{OwnerNote: "Hello!", Written: "xxh3:1", OwnerEdited: true}
+	record("b/his", strings.Replace(testRepo, "~team", "~Team", 1), 7, his)
+	if p := seed("a/second"); p.pullGuard != his || p.DraftKey != "" {
+		t.Errorf("%+v", p)
 	}
 }
 

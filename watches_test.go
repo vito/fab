@@ -19,7 +19,7 @@ import (
 
 // playedFactory does what a "played" event (or a steer) from the test says,
 // in JSON, and keeps anything else it is told in state.told. An event's
-// refuse is the error its step answers with.
+// refuse is the error its step answers with, and state.refuse an answer's.
 type playedFactory struct{}
 
 type played struct {
@@ -36,6 +36,9 @@ func (playedFactory) Step(_ context.Context, _ string, state State, event json.R
 	var ev struct{ Kind, Text, By, Answer, Refuse string }
 	json.Unmarshal(state, &s)
 	json.Unmarshal(event, &ev)
+	if why, _ := s["refuse"].(string); ev.Kind == "answered" {
+		ev.Refuse = why
+	}
 	if ev.Refuse != "" {
 		return nil, GraphQLErrors{{Message: ev.Refuse}}
 	}

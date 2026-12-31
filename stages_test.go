@@ -278,6 +278,8 @@ func TestStateNeeds(t *testing.T) {
 		on("vito/fab", `,"lastGate":{"snapshot":[{"draftKey":"K"}]}`):      4,
 		on("vito/fab", `,"gates":[{},{"snapshot":[{},{"draftKey":"K"}]}]`): 4,
 		on("vito/fab", `,"prs":[{"ownerNote":"Hi"}]`):                      4,
+		on("vito/fab", `,"prs":[{"written":"xxh3:1"}]`):                    4,
+		on("vito/fab", `,"prs":[{"ownerEdited":true}]`):                    4,
 		on("vito/fab", `,"prs":[{"openAt":"h1"}]`):                         4,
 		on(testRepo, ""):                        4,
 		on("tangled.org/alice.test/lib", ""):    4,
