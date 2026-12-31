@@ -431,7 +431,7 @@ panelView shared model scope =
                 , case model.needs.items of
                     Nothing -> Ui.when (model.needs.error == Nothing) Ui.loading
                     Just needs ->
-                        Html.map NeedsMsg (Needs.view shared.clock { showWs = True, stale = model.needs.error /= Nothing } needs model.cards)
+                        Html.map NeedsMsg (Needs.view shared.clock { showWs = True, stale = model.needs.error /= Nothing, openings = shared.openings } needs model.cards)
                 -- Back restores the Start link as soon as it mounts. Wait
                 -- for the preceding cards so they can't push it offscreen.
                 , if model.needs == loading then Ui.none else outsideReady model

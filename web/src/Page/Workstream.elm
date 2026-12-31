@@ -1019,7 +1019,7 @@ page shared model d =
                 , activity shared model d
                 ]
             , Html.aside [ class "rail" ]
-                [ Html.map NeedsMsg (Needs.view shared.clock { showWs = False, stale = False } needs model.cards)
+                [ Html.map NeedsMsg (Needs.view shared.clock { showWs = False, stale = False, openings = shared.openings } needs model.cards)
                 , blockedBy blockers model.blockers.byId
                 , taskEvidence d.task st.prs
                 , delivery d st

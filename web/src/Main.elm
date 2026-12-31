@@ -19,6 +19,7 @@ import Icon
 import Needs
 import NoteIndex
 import NoteRef
+import Opening
 import Json.Decode as D
 import Page.Conversations as Chats
 import Page.Home as Home
@@ -170,6 +171,7 @@ type Msg
     | TogglePicker
     | Filter String
     | PickTheme String
+    | Openings Opening.Store
     | ChatMsg Chats.Msg
 
 
@@ -205,7 +207,7 @@ init raw url key =
             D.decodeValue flagsDecoder raw |> Result.withDefault { themes = [], theme = "", dark = False, now = 0 }
 
         shared =
-            { key = key, clock = { now = flags.now, zone = Time.utc } }
+            { key = key, clock = { now = flags.now, zone = Time.utc }, openings = Dict.empty }
 
         depth = D.decodeValue (D.field "readerDepth" D.int) raw |> Result.withDefault 0
 
@@ -803,6 +805,9 @@ update msg model =
         PickTheme slug ->
             ( { model | theme = slug }, setTheme slug )
 
+        Openings store ->
+            ( { model | shared = { shared | openings = store } }, Cmd.none )
+
         ChatMsg m ->
             Chats.update shared m model.chats |> Tuple.mapBoth (\x -> { model | chats = x }) (Cmd.map ChatMsg)
 
@@ -858,6 +863,7 @@ subscriptions model =
         , Sub.map ActivityMsg (Activity.subscriptions model.live)
         , systemDark SystemDark
         , themeChanged ThemeChanged
+        , Opening.stored Openings
         , Time.every 10000 Tick
         , Time.every 30000 Refresh
         ]

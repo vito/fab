@@ -142,6 +142,9 @@ module Api exposing
     , answerNote
     , answerPrompt
     , answerQuestion
+    , Opening
+    , OpeningText
+    , openPull
     , changedPreview
     , cloudUrl
     , conversationUrl
@@ -963,7 +966,26 @@ type alias Question =
     , answer : Maybe String
     , askedAt : Int
     , closedAt : Maybe Int
+    , opening : Maybe Opening
     }
+
+
+{-| The draft an open question of kind "opening" would open, on someone
+else's project. note is the owner's from the last time fab asked; revision
+names all of it.
+-}
+type alias Opening =
+    { repo : String
+    , note : String
+    , title : String
+    , body : String
+    , revision : String
+    }
+
+
+opening : Decoder Opening
+opening =
+    D.map5 Opening (str "repo") (str "note") (str "title") (str "body") (str "revision")
 
 
 question : Decoder Question
@@ -981,6 +1003,7 @@ question =
         |> andMap (opt "answer" (D.map Just D.string) Nothing)
         |> andMap (time "askedAt")
         |> andMap (maybeTime "closedAt")
+        |> andMap (opt "opening" (D.map Just opening) Nothing)
 
 
 type alias Report =
@@ -2070,6 +2093,27 @@ answerQuestion : Question -> String -> (Result Error () -> msg) -> Cmd msg
 answerQuestion q answer =
     post ("/v1/questions/" ++ escape q.id ++ "/answer")
         (E.object [ ( "answer", E.string answer ), ( "expected", E.int q.instance ) ])
+        (D.succeed ())
+
+
+type alias OpeningText =
+    { note : String, title : String, body : String }
+
+
+{-| Open the pull request with this text, unless the draft is no longer the
+one shown.
+-}
+openPull : Question -> Opening -> OpeningText -> (Result Error () -> msg) -> Cmd msg
+openPull q draft said =
+    post ("/v1/questions/" ++ escape q.id ++ "/open")
+        (E.object
+            [ ( "instance", E.int q.instance )
+            , ( "revision", E.string draft.revision )
+            , ( "note", E.string said.note )
+            , ( "title", E.string said.title )
+            , ( "body", E.string said.body )
+            ]
+        )
         (D.succeed ())
 
 
