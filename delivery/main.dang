@@ -37,6 +37,9 @@ type Delivery {
   # Public for the factory, never tools.
   let client: Container = null
   let credential: Secret = null
+  let tangledHandle: String = null
+  let tangledPassword: Secret = null
+  let tangledRepo: String! = ""
   let repository: String! = ""
   let headRepo: String! = ""
   let origin: GitRepository = null
@@ -55,13 +58,17 @@ type Delivery {
     base: String! = "",
     repo: String! = "", headRepo: String! = "",
     """
-    A container with a fake gh in it, for the checks.
+    A container with the forge's fake client in it, for the checks.
     """
     gh: Container = null,
     """
     GitHub's token. forge/ alone uses it.
     """
     token: Secret = null,
+    """
+    The same for Tangled: see forge/.
+    """
+    tangledHandle: String = null, tangledPassword: Secret = null, tangledRepo: String! = "",
     origin: GitRepository = null,
   ) {
     self.origin = origin
@@ -69,6 +76,9 @@ type Delivery {
     self.headRepo = headRepo
     self.client = gh
     self.credential = token
+    self.tangledHandle = tangledHandle
+    self.tangledPassword = tangledPassword
+    self.tangledRepo = tangledRepo
     self.writer = writer
     self.workstream = workstream
     self.baseBranch = base
@@ -309,7 +319,7 @@ type Delivery {
     JSON.encode(pushed)
   }
 
-  let site: Site! { Site(repository, credential, client) }
+  let site: Site! { Site(repository, credential, tangledHandle, tangledPassword, tangledRepo, client) }
   # A fork given by name is an assigned PR's. Else the forge says where new
   # branches go.
   let pushRepo: String! { if (headRepo == "" or headRepo.toLower == repository.toLower) { site.headRepo } else { headRepo } }

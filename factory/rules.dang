@@ -528,7 +528,7 @@ let adopted(d: Step!, e: Event!): Step! {
       let q = p
       q.ownership = "owned"
       q.assigned = true
-      if (e.manageDescription) {
+      if (e.manageDescription and forgeFooters(d.state)) {
         q.descriptionPolicy = "managed"
       } else if (q.descriptionPolicy == "") {
         q.descriptionPolicy = "preserve"
@@ -1097,7 +1097,7 @@ let migrateState(s: State!): State! {
     if (p.repo == "") { p.repo = repoSlug(s.workstream.repo) }
     if (p.headRepo == "") { p.headRepo = p.repo }
     if (p.ownership == "") { p.ownership = "owned" }
-    if (p.descriptionPolicy == "") { p.descriptionPolicy = if (isOwnedPull(p)) { "managed" } else { "preserve" } }
+    if (p.descriptionPolicy == "") { p.descriptionPolicy = if (isOwnedPull(p) and forgeFooters(s)) { "managed" } else { "preserve" } }
     p.pid = if (p.number == null) { "draft:" + p.draftKey } else { `pr:${p.repo}#${p.number!}` }
     if (p.pinnedHead == "") { p.pinnedHead = p.head }
     if (p.priorBase == "") { p.priorBase = p.base }
@@ -1518,6 +1518,13 @@ let abilitiesOf(s: State!): Dagger.ForgeAbilities! { Dagger.forge.abilities(s.wo
 let forgeName(s: State!): String! { abilitiesOf(s).name rescue "its forge" }
 let forgeDrafts(s: State!): Boolean! { abilitiesOf(s).drafts rescue true }
 let forgeImages(s: State!): Boolean! { abilitiesOf(s).attachments rescue true }
+let forgeFooters(s: State!): Boolean! { abilitiesOf(s).footers rescue true }
+
+# forge/'s tangledRepo: the repository by the name fab has for it, and what
+# finds it even if that name has changed.
+let knownRepo(s: State!): String! {
+  if ((s.repoId ?? "") == "") { "" } else { repoSlug(s.workstream.repo) + " " + s.repoId! }
+}
 
 let slugify(text: String!): String! {
   let s = text.toLower.replaceMatches(`[^a-z0-9]+`, with: "-").trim("-").truncate(40).trim("-")

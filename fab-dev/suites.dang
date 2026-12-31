@@ -85,6 +85,7 @@ let runRule(source: Workspace!, name: String!): Void {
     "footer" => {
       print(checkPublicFindings(f))
       print(checkFooterLinks(f))
+      print(checkFactoryUnsigned(f))
     }
     "handoff" => {
       checkHandoff(f)

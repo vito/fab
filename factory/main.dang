@@ -42,6 +42,10 @@ done, failed and abandoned).
 """
 type Factory {
   let token: Secret = null
+  let tangledHandle: String = null
+  let tangledPassword: Secret = null
+  # forge/'s tangledRepo, for this step's workstream.
+  let tangledRepo: String! = ""
   let environments: Environments! = Environments()
 
   new(
@@ -57,6 +61,18 @@ type Factory {
     including forks.
     """
     githubToken: Secret = null,
+    """
+    Your account on Tangled, to contribute to public repositories there:
+    its handle, and an app password of it.
+
+        dagger settings --global factory tangledHandle alice.example
+        dagger settings --global factory tangledPassword 'op://vault/item/password?cacheKey=tangled'
+
+    With ?cacheKey= the password is read only when something is written to
+    Tangled. Without, it is read on every step, GitHub work included. Only
+    your account server is sent it.
+    """
+    tangledHandle: String = null, tangledPassword: Secret = null,
     """
     The vito/fab workspace, injected from the caller's context (a session
     opened in a vito/fab checkout). Its reviewer/ and jev/ are fab's copy of
@@ -75,6 +91,8 @@ type Factory {
   ) {
     self.fabSvc = fab
     self.token = githubToken
+    self.tangledHandle = tangledHandle
+    self.tangledPassword = tangledPassword
     # A Workspace cannot be stored on an object; its directories can.
     let w = ws
     if (w != null) {
@@ -172,6 +190,7 @@ type Factory {
                       "stages": ["build", "gate", "deliver"],
                       "models": {"build": {"model": "", "provider": "", "effort": ""}, "gate": ..., "report": ...}},  # "": engine defaults
        "privateRepo": null,                   # requires authenticated Git reads, once known
+       "repoId": null,                        # finds the repository after a rename, once known; "" if its name always does
        "agents": [{"handle", "role": "builder" | "report", "unit": "U1"}],
        "prs": [{"repo", "branch", "base", "layer", "number"?, "url"?, "state", "draft", "head"}],
        "answers": [{"round", "finding", "status", "commit", "note"}],
@@ -333,6 +352,7 @@ type Factory {
     if (s.schema != 1) {
       raise `unsupported state schema ${toString(s.schema)}: this factory reads schema 1`
     }
+    self.tangledRepo = knownRepo(s)
     let e: Event! = JSON.decode(event)
     # A terminal receipt error never retries the original observation.
     # Preserve unresolved draft tracking and require an owner decision.
@@ -377,6 +397,8 @@ type Factory {
       }
       if ((w != "builder" or submitted.finish == null) and s.privateRepo == null and (w == "builder" or w == "gate" or w == "kickback" or w == "liveness")) {
         s.privateRepo = forge.needsAuth(s.workstream.repo)
+        if (s.repoId == null) { s.repoId = forge.repoId(s.workstream.repo) }
+        self.tangledRepo = knownRepo(s)
       }
       # Handoff fixes the PRs for the review/skip decision. Launch is a
       # separate, durable tick (also used after downtime or a Gate retry):
@@ -944,7 +966,8 @@ type Factory {
   let github(s: State!, fakeGh: Container = null): Dagger.Delivery! {
     let auth = if (fakeGh == null) { token } else { setSecret(name: "fixture", plaintext: "fixture") }
     Dagger.delivery(workstream: s.workstream.wsid, base: s.workstream.base, fab: fabSvc, writer: writer,
-      repo: repoSlug(s.workstream.repo), headRepo: builderHeadRepo(s), gh: fakeGh, token: auth)
+      repo: repoSlug(s.workstream.repo), headRepo: builderHeadRepo(s), gh: fakeGh, token: auth,
+      tangledHandle: tangledHandle, tangledPassword: if (fakeGh == null) { tangledPassword } else { null }, tangledRepo: knownRepo(s))
   }
 
   # Disposable recovery seam, like deliverWith. Never supplies real credentials.
@@ -1246,7 +1269,9 @@ type Factory {
 
   # The one place the factory gives its credential to read a repository;
   # forge/ sends it only to the host it is for.
-  let forge: Dagger.Forge! { Dagger.forge(githubToken: token) }
+  let forge: Dagger.Forge! {
+    Dagger.forge(githubToken: token, tangledHandle: tangledHandle, tangledPassword: tangledPassword, tangledRepo: tangledRepo)
+  }
 
   let branchHead(s: State!): String! {
     forge.head(builderHeadRepo(s), "refs/heads/" + branchOf(s))

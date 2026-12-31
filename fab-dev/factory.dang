@@ -271,10 +271,10 @@ let checkFactoryPreflight(source: Workspace!): String! {
   # A repository on a host fab doesn't know is refused, not looked for on
   # GitHub.
   let elsewhere: {{repo: String!, baseHead: String!, branchHead: String!}}! = JSON.decode(
-    bogus.preflight(state.replace("vito/fab", "https://tangled.org/tangled.org/core")),
+    bogus.preflight(state.replace("vito/fab", "https://codeberg.org/tangled/core")),
   )
   assert(message: JSON.encode(elsewhere)) {
-    elsewhere.repo == "tangled.org/tangled.org/core" and elsewhere.baseHead == "error: tangled.org/tangled.org/core is not a repository on GitHub, the only place fab can work" and elsewhere.branchHead == elsewhere.baseHead
+    elsewhere.repo == "codeberg.org/tangled/core" and elsewhere.baseHead == "error: codeberg.org/tangled/core is not a repository on GitHub or Tangled, the only place fab can work" and elsewhere.branchHead == elsewhere.baseHead
   }
   # The gate's cap is the usual run's (a live report printed "Round 1 of at
   # most 99"), raised when rounds go past it, so the gate never escalates.
@@ -692,6 +692,22 @@ let deliveryServer(binary: File!, db: File!): Service! {
 let inGate(f: Dagger.Factory!): String! {
   let o1 = stepOf(f, ws0, ev("created"), JSON.encode({{spawned: builderH}}))
   nextState(stepOf(f, nextState(o1), settledEv(builderH), idle("done", "h1")))
+}
+
+# On Tangled a description stays as the builder wrote it, where GitHub's gets
+# fab's footer. A PR recorded before there was a policy is no exception.
+let checkFactoryUnsigned(f: Dagger.Factory!): String! {
+  let policies(state: String!): [String!]! {
+    let s: {{prs: [{{descriptionPolicy: String!}}!]!}}! = JSON.decode(state)
+    s.prs.map { p => p.descriptionPolicy }
+  }
+  let there(text: String!): String! { text.replace("github.com/vito/fab", "tangled.org/team.test/core").replace("vito/fab", "tangled.org/team.test/core") }
+  let build = nextState(stepOf(f, there(ws0), ev("created"), JSON.encode({{spawned: builderH}})))
+  let gate = nextState(stepOf(f, build, settledEv(builderH), there(idle("done", "h1"))))
+  assert(message: gate) { phaseOf(gate) == "gate" and policies(gate) == ["preserve"] and policies(inGate(f)) == ["managed"] }
+  let old = nextState(stepOf(f, gate.replace(`"descriptionPolicy":"preserve"`, `"descriptionPolicy":""`), ev("tick"), none))
+  assert(message: old) { policies(old) == ["preserve"] }
+  "unsigned: no footer on Tangled"
 }
 
 let checkFactoryFindingScope(f: Dagger.Factory!): String! {

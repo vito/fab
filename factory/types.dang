@@ -153,7 +153,8 @@ type Pull {
   """
   How fab handles the PR description: "managed" (writes body on create or
   explicit text revision, manages footer) or "preserve" (never injects a
-  footer or edits title/body during routine sync).
+  footer or edits title/body during routine sync). Always "preserve" on a
+  forge fab gives no footers.
   """
   descriptionPolicy: String! = ""
   """
@@ -481,6 +482,9 @@ type State {
   # Does this repository require Git authentication? Unknown on older
   # workstreams and until the first token-configured build.
   privateRepo: Boolean = null
+  # What still finds the repository after a rename (forge/'s repoId).
+  # Unknown until the first build, and "" where its name always does.
+  repoId: String = null
   agents: [AgentRef!]! = []
   prs: [Pull!]! = []
   """
