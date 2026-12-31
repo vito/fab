@@ -209,7 +209,7 @@ type Probe {
       let places = nobody.headRepo(repo) rescue { err: Error! => err.message }
       let logins = nobody.actor(repo) rescue { err: Error! => err.message }
       [places, logins].each { said =>
-        assert(message: said) { said.contains("Tangled credentials required: set the factory's tangledHandle and tangledPassword") }
+        assert(message: said) { said.contains("Tangled credentials required: set the factory's tangledHandle and tangledPassword") and said.contains("A session that is already open doesn't see new settings") and said.contains(`save commits that aren't pushed: see "Renew Tangled's password" in docs/operations.md`) }
       }
     }
     assert { ask("log") == asked }

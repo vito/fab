@@ -257,11 +257,13 @@ existing PR plan or review repair still follows the PR path.
 ## Renew Tangled's password
 
 A held session remembers the password it read from 1Password, even after you
-change it there. It takes a new session to use another, and ending a session
-loses whatever its builder hasn't pushed.
+change it there. Nor does it see settings you make or correct after it opened.
+Either takes a new session, and ending a session loses whatever its builder
+hasn't pushed.
 
-1. Put the new app password where the setting reads it, and
-   [check it](configuration.md#connect-tangled) with `factory login`.
+1. Put the new app password where the setting reads it, or make the missing
+   settings, and [check them](configuration.md#connect-tangled) with
+   `factory login`.
 2. If everything is pushed, for example when only opening the pull request
    was refused, use **Upgrade session**, then **Retry**. Upgrade refuses in
    Build, and if the builder has anything that isn't pushed. Then go on here.
@@ -326,7 +328,7 @@ Holder logs are in `$FAB_HOME/sessions/`; `atlas/export` uses
 | Factory won't load | Check the working directory and its `dagger.toml`. Run `fab probe --factory`; inspect `baseHead` and `builderGithub` even if the command succeeded. The probe uses `vito/fab`, not your target repo. |
 | Checkout, push or delivery fails | Check the corresponding [GitHub access](configuration.md#connect-github) for the target. `GET /v1/workstreams/{ws}/preflight` checks the actual repo (encode slashes as `%2F`). Retry rechecks visibility after a repo goes private. Refresh held settings if needed. |
 | Tangled's app password can't be read | Unlock 1Password, then **Retry**. If the [setting](configuration.md#connect-tangled) itself was wrong, correct it and [change sessions](#renew-tangleds-password) as for a new password. |
-| Tangled refuses the app password | [Renew it](#renew-tangleds-password). Don't end the session before its commits are safe. |
+| Tangled refuses the app password, or its settings are missing | [Renew it, or make them, and change sessions](#renew-tangleds-password). Don't end the session before its commits are safe. |
 | A model fails after successful probes | The probes don't test inference. Verify the provider and model credentials in the service environment. |
 | A draft merged but work is still in delivery | Check all layers and the host's `gh` login. The default delivery poll interval is two minutes. |
 

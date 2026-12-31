@@ -72,8 +72,8 @@ aren't supported.
    and doesn't show the password. The first run compiles a helper, which takes
    several minutes.
 5. Start a workstream with `https://tangled.org/<handle>/<name>` as the repo.
-   Sessions already held [need refreshing](operations.md#pick-up-new-tools)
-   to use the settings.
+   A session that was already open doesn't see the settings:
+   [start a new one](operations.md#renew-tangleds-password).
 
 Keep `?cacheKey=`: with it the password is read only for a write to Tangled.
 Without it, every step reads it, even for work on GitHub. If it can't be read,

@@ -55,7 +55,9 @@ type Tangled implements Host {
     said(reader("fork", repo))
   }
 
-  let unset: String! { "Tangled credentials required: set the factory's tangledHandle and tangledPassword" }
+  let unset: String! {
+    `Tangled credentials required: set the factory's tangledHandle and tangledPassword. A session that is already open doesn't see new settings. Before you end it, save commits that aren't pushed: see "Renew Tangled's password" in docs/operations.md.`
+  }
 
   let reader(op: String!, repo: String!, number: Int = null): Container! {
     let c = (client ?? tools).withFile("/usr/local/bin/fab-tangled", tangledHelper)
