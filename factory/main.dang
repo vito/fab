@@ -475,6 +475,7 @@ type Factory {
   """
   preflight(state: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let s = decodeState(state)
+    self.tangledRepo = knownRepo(s)
     let tw = toolsWs.id
     # Builders get their GitHub tools from forge/ instead, reported as
     # builderGithub.
@@ -509,6 +510,7 @@ type Factory {
   """
   builderChanges(state: String!, builder: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let s = decodeState(state)
+    self.tangledRepo = knownRepo(s)
     let at = Dagger.agent(handle: builder).snapshot.workspace
     let bottom = orderedActivePulls(s)[0]
     let base = if (bottom == null) { s.workstream.base } else { bottom.base }

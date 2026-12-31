@@ -136,6 +136,40 @@ func TestTangledReads(t *testing.T) {
 	}
 }
 
+// A repository whose owner took another handle is still found, by the DID a
+// step saved: the poll, Upgrade and Abandon all ask by the old name.
+func TestTangledFollowsARename(t *testing.T) {
+	r, ctx := newTestRunner(t, newFakeGQL(t, DemoFactory{}))
+	const old = "tangled.org/old.test/core"
+	f := fakeTangled(t)
+	f.DID = r.Store.TangledDID
+	if _, err := f.PullState(ctx, old, 3); err == nil {
+		t.Error("found by a name nobody has")
+	}
+	_, ev, err := r.Store.CreateWorkstream(ctx, Workstream{ID: "atlas/deep", Title: "Deep", Repo: "https://" + old + ".git"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := State(`{"schema":1,"workstream":{"id":"atlas/deep","phase":"deliver","repo":"` + old + `"},"repoId":"did:plc:repo"}`)
+	if err := r.Store.ApplyStep(ctx, ev, []byte(`{}`), StepResult{State: state}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.PullState(ctx, old, 3); got != "MERGED" || err != nil {
+		t.Errorf("%q, %v", got, err)
+	}
+	if head, err := f.MergedHead(ctx, old, 3, "topic"); head != "m1" || err != nil {
+		t.Errorf("%q, %v", head, err)
+	}
+	pulls, err := f.Pulls(ctx, old, "topic")
+	if err != nil || len(pulls) != 2 || pulls[0].HeadRepo != tangledFork || !pulls[0].Fork || pulls[1].HeadRepo != old || pulls[1].Fork {
+		t.Errorf("%+v, %v", pulls, err)
+	}
+	// Any other is found by its name.
+	if head, err := f.BranchHead(ctx, tangledFork, "topic"); head != "h3" || err != nil {
+		t.Errorf("%q, %v", head, err)
+	}
+}
+
 // fab serve has no login there: what needs one is left to the owner, with
 // where to do it, before he asks for it.
 func TestTangledLeavesDeletingToTheOwner(t *testing.T) {

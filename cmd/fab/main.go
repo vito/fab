@@ -266,7 +266,7 @@ func serve(ctx context.Context, args []string) error {
 		r.Chief = fab.EngineChief{Factory: ef, Store: st}
 		r.Factory = ef
 		r.Agents = &fab.EngineAgents{Sessions: sessions, Store: st}
-		r.Forges = []fab.Forge{fab.Tangled{}}
+		r.Forges = []fab.Forge{fab.Tangled{DID: st.TangledDID}}
 		if gh := strings.Fields(*ghCmd); len(gh) > 0 {
 			r.Forges = append(r.Forges, fab.GitHub{Command: gh})
 		}

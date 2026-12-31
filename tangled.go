@@ -61,6 +61,26 @@ type Tangled struct {
 	// API and Knot are the servers to ask, for tests. By default
 	// api.tangled.org, and the one each repository is on.
 	API, Knot string
+	// DID is the one saved for a repository, or "": its owner's handle can
+	// change, and then its name finds nothing, or another's.
+	DID func(ctx context.Context, repo string) string
+}
+
+// TangledDID is what the factory saved for a repository on Tangled.
+func (s *Store) TangledDID(ctx context.Context, repo string) string {
+	rows, err := s.db.QueryContext(ctx, `SELECT repo,json_extract(state,'$.repoId') FROM workstreams
+ WHERE repo LIKE '%tangled.org/%' AND json_extract(state,'$.repoId')<>'' ORDER BY updated_at DESC`)
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name, did string
+		if rows.Scan(&name, &did) == nil && strings.EqualFold(repoName(name), repo) {
+			return did
+		}
+	}
+	return ""
 }
 
 // tangledID is what a repository's name stands for.
@@ -139,6 +159,11 @@ func (t Tangled) resolve(ctx context.Context, repo string) (tangledID, error) {
 	if len(parts) != 3 {
 		return tangledID{}, fmt.Errorf("%s is not a repository on Tangled", repo)
 	}
+	if t.DID != nil {
+		if did := t.DID(ctx, repo); did != "" {
+			return t.byDID(ctx, did)
+		}
+	}
 	owner, _, err := t.identity(ctx, parts[1])
 	if err != nil {
 		return tangledID{}, err
@@ -150,13 +175,17 @@ func (t Tangled) resolve(ctx context.Context, repo string) (tangledID, error) {
 	return v.id()
 }
 
-// named is a repository's name, from its DID.
-func (t Tangled) named(ctx context.Context, did string) (string, error) {
+func (t Tangled) byDID(ctx context.Context, did string) (tangledID, error) {
 	var v tangledView
 	if err := t.api(ctx, "org.tangled.repo.getRepoByRepoDid", url.Values{"repoDid": {did}}, &v); err != nil {
-		return "", err
+		return tangledID{}, err
 	}
-	id, err := v.id()
+	return v.id()
+}
+
+// named is a repository's name, from its DID.
+func (t Tangled) named(ctx context.Context, did string) (string, error) {
+	id, err := t.byDID(ctx, did)
 	if err != nil {
 		return "", err
 	}

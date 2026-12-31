@@ -568,6 +568,39 @@ type Lifecycle {
     null
   }
 
+  """
+  A repository whose owner took another name is still found by its ID.
+  """
+  renamed(source: Workspace!): Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let fixture = history
+    let server = fixture.asService(args: ["python", "/git.py"]).start
+    # By its address, which needs no service binding.
+    let host = container.from("alpine:3.22").withServiceBinding("fixture", server).withEnvVariable("READ", Random.string)
+      .withExec(["sh", "-c", "getent hosts fixture | cut -d ' ' -f 1"]).stdout.trimSpace
+    let path = "deep/" + Random.string
+    let tip = fixture.file("/topic").contents.trimSpace
+    let trunk = fixture.file("/trunk").contents.trimSpace
+    let state(more: String!): String! {
+      `{"schema":1,${more}"workstream":{"id":"atlas/deep","title":"Go deep","brief":"Go deep.","repo":"${host}/~renamed/${path}","base":"trunk","phase":"build"}}`
+    }
+    let known = state(`"repoId":"${host}/~team/${path}",`)
+    let f = Dagger.factory(ws: source)
+    let heads(state: String!): {{baseHead: String!, branchHead: String!}}! { JSON.decode(f.preflight(state)) }
+    let found = heads(known)
+    assert(message: JSON.encode(found)) { found == {{baseHead: trunk, branchHead: ""}} }
+    let builder = llm(model: "recording/W10=").withWorkspace(git(`http://${host}/~team/${path}`).ref(tip).asWorkspace).spawn(name: "renamed").handle
+    let changes(state: String!): String! { f.builderChanges(state, builder) rescue { err: Error! => "error: " + err.message } }
+    let changed = changes(known)
+    assert(message: changed) { changed == `{"files":2,"added":3,"removed":1}` }
+    # By that name alone it isn't.
+    let lost = heads(state(""))
+    assert(message: JSON.encode(lost)) { lost.baseHead.hasPrefix("error: ") and lost.branchHead.hasPrefix("error: ") }
+    let unread = changes(state(""))
+    assert(message: unread) { unread.hasPrefix("error: ") }
+    server.stop
+    null
+  }
+
   # A topic of two changed files, and a trunk that moved on, for git.py.
   let history: Container! {
     container
