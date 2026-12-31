@@ -1278,8 +1278,9 @@ type Fab {
   Answer a factory question only when the owner asked in this conversation,
   or on your ownDecision under Keep going. Otherwise never decide for him.
   Some stay his even then: abandoning, accepting a final BLOCK (Mark ready
-  anyway, Open anyway, Submit anyway, Finish with findings), repeating a
-  write that may have happened, taking on someone else's change.
+  anyway, Open anyway, Submit anyway, Finish with findings), confirming that
+  a write didn't happen (I verified no change), repeating a write that may
+  have happened, taking on someone else's change.
   Abandon is UI only: direct the owner
   to the workstream's Abandon preview to review and confirm. For other
   choices use the offered option verbatim as the first line.

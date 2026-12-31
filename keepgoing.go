@@ -355,7 +355,10 @@ func delegable(q Question, answer string) error {
 	}
 	// With Deliver on or off, these end the work on a BLOCK.
 	accepts := slices.ContainsFunc([]string{"Mark ready anyway", "Open anyway", "Submit anyway", "Finish with findings"}, func(opt string) bool { return strings.EqualFold(first, opt) })
-	if ownerOnlyQuestion(q.Kind) || abandons(q, answer) || accepts {
+	// The factory's absenceOption, whose key varies. It says what the owner
+	// checked, and fab may then repeat a public write.
+	attests := strings.HasPrefix(strings.ToLower(first), "i verified no change (")
+	if ownerOnlyQuestion(q.Kind) || abandons(q, answer) || accepts || attests {
 		return errNotAllowed{"only the owner can answer this one, or answer it this way. Leave it in Needs you with your recommendation"}
 	}
 	return nil

@@ -65,9 +65,10 @@ or at any time after. It applies to that whole conversation. Its chief can then
 make decisions, answer questions, and start, steer or notify work across
 Fab without asking you first. The switch doesn't change when the chief comes
 back, only what it may do then. Give the goal and any limits in chat, such as
-“stop if either blocks”. Merging, permission prompts, secrets, abandoning work and accepting a
+“stop if either blocks”. Merging, permission prompts, secrets, abandoning work, accepting a
 final BLOCK (**Mark ready anyway**, **Open anyway**, **Submit anyway** or
-**Finish with findings**) stay yours.
+**Finish with findings**) and confirming that a write didn't happen (**I
+verified no change**) stay yours.
 What it decides is recorded as the chief's, with its reason, under the
 header's **decisions** count and in the workstream's Activity. Switching off
 stops further decisions at once. Watches and work already started carry on.
