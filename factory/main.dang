@@ -495,6 +495,17 @@ type Factory {
   }
 
   """
+  Log in to a repository's forge with these settings and say who as, to check
+  them before any work relies on them. Writes nothing there. gh is for the
+  checks: see forge/.
+
+      dagger api call factory login --repo https://tangled.org/alice.example/project
+  """
+  login(repo: String!, gh: Container = null): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    Dagger.forge(githubToken: token, tangledHandle: tangledHandle, tangledPassword: tangledPassword, gh: gh).actor(repo)
+  }
+
+  """
   How much a builder at work has changed so far, committed or not, since its
   work left the branch it is for. For display only: {"files", "added",
   "removed"} as JSON.

@@ -462,6 +462,38 @@ type Lifecycle {
   }
 
   """
+  The owner checks the settings for Tangled before any work relies on them.
+  """
+  login: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let password = "login-tangled-password"
+    let site = container.from("python:3.13-alpine").withFile("/tangled.py", currentModule.source.file("tangled.py"))
+      .withEnvVariable("INSTANCE", Random.string).withExposedPort(8001).withExposedPort(8002).withExposedPort(8003)
+      .asService(args: ["python", "/tangled.py"]).start
+    let client = container.from("alpine:3.22").withServiceBinding("tangled", site)
+      .withEnvVariable("TANGLED_API", "http://tangled:8001").withEnvVariable("TANGLED_KNOT", "http://tangled:8002").withEnvVariable("TANGLED_PDS", "http://tangled:8003")
+    let ask(path: String!): String! {
+      client.withEnvVariable("READ", Random.string).withExec(["wget", "-qO-", "http://tangled:8001/" + path]).stdout
+    }
+    let login(handle: String): String! {
+      Dagger.factory(ws: none, tangledHandle: handle, tangledPassword: setSecret("login-tangled", password))
+        .login(repo: "https://tangled.org/team.test/core", gh: client) rescue { err: Error! => "refused: " + err.message }
+    }
+    let said = login("alice.test")
+    assert(message: said) { said == "alice.test" }
+    ask("set?login=no")
+    let wrong = login("alice.test")
+    assert(message: wrong) { wrong.contains("refused alice.test's app password") and !wrong.contains(password) }
+    let unset = login(null)
+    assert(message: unset) { unset.contains("set the factory's tangledHandle and tangledPassword") }
+    # It logged in, and out again when it could, and that is all.
+    let log: [{{server: String!, method: String!}}!]! = JSON.decode(ask("log"))
+    let sent = log.filter { r => r.server != "api" }.map { r => r.server + " " + r.method.trimPrefix("com.atproto.server.") }
+    assert(message: JSON.encode(log)) { sent == ["pds createSession", "pds getSession", "pds deleteSession", "pds createSession"] }
+    site.stop
+    null
+  }
+
+  """
   fab gets the diff of a draft no forge shows.
   """
   diffed: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
