@@ -77,6 +77,13 @@ curl -fsS "$api/brief?scope=fab&fold=decisions"
 - `GET /settings` includes the default `models` for new workstreams.
   `POST /settings/models` replaces them; send all three. `cloudEngine` has the
   pinned `version`, or the `error` why Dagger Cloud can't be chosen.
+  `tangled` says whose account is `connected`, by its `handle`.
+- `POST /settings/tangled` with `{"handle":"…","password":"…"}` logs in, then
+  saves the [account](configuration.md#connect-tangled). Both are always
+  required. A 400 means the handle is unknown or the password refused, and a
+  502 that a server can't be reached; the saved account stays. `DELETE` the
+  same path to remove it. Only the owner's UI can do either, and no response
+  has the password.
 - `GET /workstreams/{ws}` gives a workstream on Dagger Cloud its `enginePin`,
   and each of its `sessions` the `engine` it got (`pin`, `version`, `name`).
 - `POST /workstreams/{ws}/stages` with e.g. `{"stages":["build"]}` changes

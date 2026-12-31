@@ -320,6 +320,8 @@ func (e *fakeGQL) answer(ctx context.Context, session, q string, vars map[string
 	case strings.Contains(q, "host {"):
 		id := fmt.Sprintf("ServiceID:%s:%v:%s", session, vars["port"], str("host"))
 		return map[string]any{"host": map[string]any{"service": map[string]any{"id": id}}}, nil
+	case strings.Contains(q, "secret(uri:"):
+		return map[string]any{"secret": map[string]any{"id": "SecretID:" + str("uri")}}, nil
 	case strings.Contains(q, "{ machine }"):
 		mach, err := e.factory.Machine(ctx, session)
 		if err != nil {

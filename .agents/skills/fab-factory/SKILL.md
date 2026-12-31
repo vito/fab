@@ -57,7 +57,10 @@ in the README. Explain shortcuts in context.
   config matches a workspace by its git origin. Synthetic workspaces have none.
   Pass the factory's own token on explicitly (`Dagger.forge(githubToken:
   token)`). The check must configure the token the way the owner does (a
-  `cmd://` setting), not as a literal.
+  `cmd://` setting), not as a literal. Tangled's account comes from fab's
+  Settings: the runner passes it on each step of work there
+  (`EngineFactory.account`), its password as a `file://` address. The probe
+  `tangled-setup` checks that path.
 - **Host.service ports.** Use `callback.request` for calls back to fab. It
   resolves the named TCP endpoint and handles dynamic ports before
   `withServiceBinding` starts the service. The engine caches a Host.service

@@ -104,7 +104,12 @@ func (s *server) getSettings(w http.ResponseWriter, r *http.Request) {
 	} else {
 		engine["version"] = cfg.Version
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"models": m, "cloudEngine": engine})
+	tangled, err := s.r.tangledStatus()
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"models": m, "cloudEngine": engine, "tangled": tangled})
 }
 
 // setDefaultModels affects workstreams started from now on, only.

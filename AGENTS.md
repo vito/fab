@@ -134,7 +134,7 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
   - notes: `notes.go`; scopes, the derived blocking index and leverage:
     `scopes.go`
   - forges: `forge.go` (the interface, names and links), `github.go`,
-    `tangled.go`
+    `tangled.go`, and the account Settings connects, `tangled_account.go`
   - PR polling: `pulls.go`
   - demo: `demo*.go`
 - `factory/`: the rules (`main.dang` effects, `rules.dang` pure decisions,
