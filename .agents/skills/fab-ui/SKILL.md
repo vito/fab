@@ -67,7 +67,9 @@ Links and layout that differ on purpose are not compared.
 - Links and the search form are plain ones, with real addresses. `fab-following`
   (`app/page.mjs`) hears those to this document and leaves the browser every other,
   a new tab's too. Back and Forward keep what a page has; a link to Usage from
-  Findings is a new visit to it.
+  Findings is a new visit to it. A link to where the page is adds no history.
+- Usage reads one summary at a time too, then the last one wanted. Coming back to
+  one that was read shows it again; one that failed is read again.
 - Views are remade whole for every message, and `embedView` makes the plans the
   compiler has for them of no use. That shows from several hundred rows or columns
   on. Measure on such data before adding to what a view does.
@@ -93,10 +95,12 @@ In Findings:
   again**, to the count (`keepFocus`). For the same reason, a control that can't
   be used while it has the focus is `aria-disabled`, not `disabled`, and
   `update` is what refuses it.
-- One read of the list at a time: HTTP refuses a page more than three reads.
-  Coming back during one (`Kept`), or a save, reads again after it, and only that
-  last answer counts, and only whole: a finding that can't be read is an error,
-  not a shorter list.
+- One read of the list at a time: HTTP refuses a page more than three reads, and
+  saves need room to be checked. Another search therefore waits for the read on
+  its way, however slow, and the page says it is loading. Once that one ends, or
+  fails, only the last search made is read. Coming back during a read (`Kept`), or
+  a save, reads again after it. Only that last answer counts, and only whole: a
+  finding that can't be read is an error, not a shorter list.
 - A follow-up is posted once, by a submit, and never again by the page. Only
   fab's own 200 or 4xx says what came of it. After anything else the outcome is
   unknown: the page reads the finding by its `ref`, says what it is linked to,

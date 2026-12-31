@@ -702,7 +702,7 @@ test('only fab’s own word is a save or a refusal', async ({ open, posts }) => 
 
 test('what never left the page is not sent, rather than not known', async ({ open, fab, posts }) => {
   const page = await open();
-  // Http checks what it is to send, and this makes the check fail, once.
+  // HTTP checks what it is to send, and this makes the check fail, once.
   await page.addInitScript(() => {
     const { parse } = JSON;
     JSON.parse = (...args) => {
@@ -731,7 +731,7 @@ test('refused over and over while the reads take long, a save still goes', async
   await answered(page, await lists(), real);
   await button(page, 'Promote to TASK').click();
   await shown(page);
-  // With the list's, as many reads as Http takes. The third refusal's isn't sent.
+  // With the list's, as many reads as HTTP takes. The third refusal's isn't sent.
   const list = await lists(), reads = [], bad = ['Not A Path', 'atlas/cursor', 'Nor This'];
   const before = await alone(fab);
   for (const [i, path] of bad.entries()) {

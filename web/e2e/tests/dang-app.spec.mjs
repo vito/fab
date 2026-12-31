@@ -1,7 +1,7 @@
 // The app in Dang (web/dang/app): Findings and Usage in one document, under one header.
 // Whichever is shown, the other goes on: what was typed in it, and what it has asked.
 import assert from 'node:assert/strict';
-import { again, answered, card, count, dang, elm, expect, fields, hold, ledger, place, scroll, search, seeded, test } from '../dang.mjs';
+import { again, answered, card, count, dang, elm, expect, fields, hold, ledger, place, scroll, search, seeded, shown, test } from '../dang.mjs';
 import { painted, quiet } from '../fixtures.mjs';
 import { activity } from '../usage.mjs';
 
@@ -218,6 +218,175 @@ test('a read that fails while the reader is away is said once they are back', as
   await answered(page, await lists(), { json: await seeded(fab, '') });
   await expect(count(page)).toHaveText('26 matching');
   await expect(again(page)).toHaveCount(0);
+});
+
+test('Usage that couldn’t be read is read again on coming back, once each time', async ({ open }) => {
+  const page = await open();
+  const asked = [];
+  await page.route(summary, route => { asked.push(route); });
+  const next = async n => { await expect.poll(() => asked.length).toBe(n); return asked[n - 1]; };
+  const failed = { status: 500, json: { error: 'database is locked' } };
+  const banner = page.locator('.usage .banner-error');
+  await begin(page, dang);
+  await nav(page, 'Usage').click();
+  await answered(page, await next(1), failed);
+  await expect(banner).toHaveText('database is locked');
+  await nav(page, 'Findings').click();
+  await at(page, 'Findings', {});
+  await page.goBack();
+  await at(page, 'Usage', { page: 'usage' });
+  // The error is gone while it tries, and there again if it fails again.
+  await expect(page.getByText('Loading…')).toBeVisible();
+  await expect(banner).toHaveCount(0);
+  // Away and back meanwhile asks nothing more.
+  await page.goForward();
+  await at(page, 'Findings', {});
+  await page.goBack();
+  await at(page, 'Usage', { page: 'usage' });
+  await answered(page, await next(2), failed);
+  await expect(banner).toHaveText('database is locked');
+  // It doesn't try by itself.
+  await page.waitForTimeout(300);
+  assert.equal(asked.length, 2);
+  // The browser may show this very document again, too.
+  await shown(page);
+  const third = await next(3);
+  await expect(banner).toHaveCount(0);
+  await answered(page, third, { json: activity() });
+  await expect(columns(page)).toHaveCount(12);
+  await expect(banner).toHaveCount(0);
+  // One that was read stays, and what was pinned in it.
+  await columns(page).nth(3).focus();
+  await page.goForward();
+  await at(page, 'Findings', {});
+  await page.goBack();
+  await expect(columns(page).nth(3)).toHaveAttribute('aria-pressed', 'true');
+  await shown(page);
+  await expect(columns(page).nth(3)).toHaveAttribute('aria-pressed', 'true');
+  await painted(page);
+  assert.equal(asked.length, 3);
+});
+
+test('a link to where the reader is adds nothing to the history', async ({ open }) => {
+  const page = await open();
+  await snapshots(page);
+  await begin(page, dang + '?page=usage');
+  await expect(columns(page)).toHaveCount(12);
+  const entries = () => page.evaluate(() => history.length);
+  const first = await entries();
+  await nav(page, 'Findings').click();
+  await at(page, 'Findings', {});
+  assert.equal(await entries(), first + 1);
+  for (let i = 0; i < 3; i++) await nav(page, 'Findings').click();
+  await at(page, 'Findings', {});
+  assert.equal(await entries(), first + 1);
+  await page.goBack();
+  await at(page, 'Usage', { page: 'usage' });
+  for (let i = 0; i < 2; i++) await nav(page, 'Usage').click();
+  assert.equal(await entries(), first + 1);
+  // As it is on a first load, with no address of its own yet.
+  await page.goto(dang);
+  await expect(count(page)).toBeVisible();
+  const loaded = await entries();
+  await nav(page, 'Findings').click();
+  await expect(count(page)).toHaveText('26 matching');
+  assert.equal(await entries(), loaded);
+  // Another search is another entry, and so is the way out of it.
+  await search(page).fill('cursor');
+  await search(page).press('Enter');
+  await page.waitForURL(/q=cursor/);
+  await expect(count(page)).toHaveText(/^\d matching$/);
+  await nav(page, 'Findings').click();
+  await expect(count(page)).toHaveText('26 matching');
+  assert.deepEqual(await fields(page), { scope: '', words: '', all: false });
+  assert.equal(await entries(), loaded + 2);
+  await page.goBack();
+  await expect(count(page)).toHaveText(/^\d matching$/);
+  assert.equal((await fields(page)).words, 'cursor');
+  await page.goBack();
+  await expect(count(page)).toHaveText('26 matching');
+  assert.equal(new URL(page.url()).search, '');
+});
+
+// One read of the list at a time: another search waits for the one before it.
+for (const [end, answer] of Object.entries({
+  answered: real => ({ json: real }), refused: () => ({ status: 500, json: { error: 'database is locked' } }), 'cut off': () => null,
+})) test(`searches made while a slow one is read: the last is what shows, that one ${end}`, async ({ open, fab, posts }) => {
+  const page = await open();
+  const lists = await hold(page), all = await seeded(fab), found = await seeded(fab, '?q=cursor');
+  await begin(page, dang);
+  await answered(page, await lists(), { json: await seeded(fab, '') });
+  // One finding saved, and another's draft.
+  const threads = card(page, 'Expired threads'), other = card(page, 'Legend disappears');
+  await threads.getByRole('button', { name: 'Promote to TASK' }).click();
+  await threads.locator('form input').fill('atlas/expiry');
+  await page.getByLabel('Include settled').check();
+  await search(page).press('Enter');
+  await page.waitForURL(/all=1/);
+  const slow = await lists();
+  await threads.locator('form input').press('Enter');
+  await expect(threads.getByText('Saved. Reading the link…')).toBeVisible();
+  await expect(threads.locator('form')).toHaveCount(0);
+  await page.evaluate(() => {
+    window.said = new Set();
+    const note = () => document.querySelectorAll('.finding-count, .finding-notice').forEach(el => { if (el.textContent) window.said.add(el.textContent); });
+    new MutationObserver(note).observe(document.querySelector('.page'), { subtree: true, childList: true, characterData: true });
+    note();
+  });
+  for (const [words, settled] of [['panoramic', true], ['cursor', false]]) {
+    await page.getByLabel('Include settled').setChecked(settled);
+    await search(page).fill(words);
+    await search(page).press('Enter');
+    await page.waitForURL(new RegExp('q=' + words));
+    // It says that it is reading, and has no results of another search.
+    await expect(page.getByText('Loading review history…')).toBeVisible();
+    await expect(count(page)).toHaveCount(0);
+    await expect(threads.getByText('Saved. Reading the link…')).toBeVisible();
+  }
+  await expect(other).toHaveCount(0);
+  assert.equal(lists.waiting(), 0);
+  const response = answer(all);
+  if (response) await answered(page, slow, response);
+  else await slow.abort();
+  const last = await lists();
+  assert.deepEqual(Object.fromEntries(new URL(last.request().url()).searchParams), { scope: '', q: 'cursor' });
+  await expect(page.getByText('Loading review history…')).toBeVisible();
+  await answered(page, last, { json: found });
+  await expect(count(page)).toHaveText(`${found.findings.length} matching`);
+  await painted(page);
+  assert.deepEqual(await page.evaluate(() => Array.from(window.said)), ['Loading review history…', `${found.findings.length} matching`]);
+  assert.equal(lists.waiting(), 0);
+  // The save's own read says what is linked, though this search hasn't the finding.
+  await expect(threads.getByRole('link', { name: 'Linked · TASK atlas/expiry' })).toBeVisible();
+  assert.equal(posts.length, 1);
+});
+
+test('a draft stays through searches made while a slow one is read', async ({ open, fab, posts }) => {
+  const page = await open();
+  const lists = await hold(page);
+  await begin(page, dang);
+  await answered(page, await lists(), { json: await seeded(fab, '') });
+  const threads = card(page, 'Expired threads');
+  await threads.getByRole('button', { name: 'Promote to TASK' }).click();
+  await threads.locator('form input').fill('atlas/expiry');
+  await threads.locator('form textarea').fill('Keep\ndrafts');
+  await page.getByLabel('Include settled').check();
+  await search(page).press('Enter');
+  const slow = await lists();
+  await search(page).fill('cursor');
+  await search(page).press('Enter');
+  await page.waitForURL(/q=cursor/);
+  const same = async () => {
+    await expect(threads.locator('form input')).toHaveValue('atlas/expiry');
+    await expect(threads.locator('form textarea')).toHaveValue('Keep\ndrafts');
+  };
+  await same();
+  await answered(page, slow, { json: await seeded(fab) });
+  await same();
+  await answered(page, await lists(), { json: await seeded(fab, '?q=cursor&all=1') });
+  await expect(count(page)).toHaveText(/^\d+ matching$/);
+  await same();
+  assert.deepEqual(posts, []);
 });
 
 test('Back is where the reader was, a link is the top, on each page and between searches', async ({ open }) => {

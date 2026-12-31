@@ -73,7 +73,9 @@ type Page implements Component[Msg!] {
         selection = next
         hover = null
         emit begin
-        if (fresh or !has) {
+        # One that couldn't be read is no answer to come back to.
+        let failed = v.entering and snapshot == null and reading == null
+        if (fresh or !has or failed) {
           wanted = Asked(next.window, next.ws)
           sort = Metric.INPUT
           if (!v.returning) { emit Kit.toTop }

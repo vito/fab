@@ -178,7 +178,7 @@ test('coming back, however often, reads once more after the read there is', asyn
   await page.goto(dang);
   const real = await seeded(fab);
   const some = n => ({ json: { ...real, findings: real.findings.slice(0, n) } });
-  // More often than Http lets a page read at once.
+  // More often than HTTP lets a page read at once.
   const often = async () => {
     for (let i = 0; i < 5; i++) await shown(page);
     await painted(page);
