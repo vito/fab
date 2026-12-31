@@ -401,7 +401,7 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	if _, live := r.Factory.(*EngineFactory); live && !m.DraftFirst {
 		return errors.New("pre-draft-first session: preserve local work and release the old holder before retrying")
 	}
-	if _, live := r.Factory.(*EngineFactory); live && m.StateVersion < stateVersion {
+	if _, live := r.Factory.(*EngineFactory); live && m.StateVersion < stateNeeds(State(cur)) {
 		return errors.New("this session's factory predates the saved state and would drop part of it: preserve local work and release the old holder (docs/operations.md)")
 	}
 	if _, ok := r.Sessions.(heldSessioner); ok {

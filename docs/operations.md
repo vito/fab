@@ -137,6 +137,18 @@ An agent that already failed because its conversation outgrew the model isn't
 repaired. Once its work is pushed and its session has ended, use **Retry** to
 start a new builder.
 
+### Upgrade to other forges
+
+The version that added Tangled saves a few more fields, which GitHub work
+leaves empty. When you restart serve on it:
+
+- Sessions opened by a version that already had per-workstream stages and
+  models can stay open, with their builders at work. They finish on the old
+  factory. New sessions get the new one.
+- End older sessions first, as [below](#upgrade-to-per-workstream-stages-and-models).
+- Work on Tangled needs a new session. If a held one is too old for what its
+  workstream has saved, the workstream shows an error and its events wait.
+
 ### Upgrade to per-workstream stages and models
 
 This converts saved records once, when the new server first opens `fab.db`.

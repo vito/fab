@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -20,7 +21,7 @@ type diffstat struct {
 }
 
 // changesReader is a Factory that can read one, from the session its builder
-// is in. It never opens a session: nil without one.
+// is in. It never opens a session: nil without one, or if its factory can't.
 type changesReader interface {
 	BuilderChanges(ctx context.Context, ws string, state State, builder string) (*diffstat, error)
 }
@@ -38,6 +39,9 @@ func (f *EngineFactory) BuilderChanges(ctx context.Context, ws string, state Sta
 	var data map[string]map[string]string
 	q := fmt.Sprintf(`query($state: String!, $builder: String!) { %s { builderChanges(state: $state, builder: $builder) } }`, f.field())
 	if err := c.Query(ctx, q, map[string]any{"state": string(state), "builder": builder}, &data); err != nil {
+		if strings.Contains(err.Error(), `Cannot query field "builderChanges"`) {
+			return nil, nil // the session's factory predates it
+		}
 		return nil, err
 	}
 	d := &diffstat{}
@@ -90,7 +94,7 @@ func (s *diffstatReads) get(ctx context.Context, key diffstatKey, read func(cont
 			defer cancel()
 			cur.d, cur.err = read(ctx)
 			if cur.d == nil && cur.err == nil {
-				forget() // no session was held, so nothing was read
+				forget() // nothing was read: no session is held, or it is too old
 			} else {
 				time.AfterFunc(diffstatReuse, forget)
 			}

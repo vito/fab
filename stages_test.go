@@ -230,11 +230,14 @@ func TestStagesStepIsPure(t *testing.T) {
 	}
 }
 
-type oldMachine struct{ DemoFactory }
+type oldMachine struct {
+	DemoFactory
+	version int
+}
 
 func (f oldMachine) Machine(ctx context.Context, ws string) (Machine, error) {
 	m, err := f.DemoFactory.Machine(ctx, ws)
-	m.StateVersion = 0
+	m.StateVersion = f.version
 	return m, err
 }
 
@@ -254,6 +257,81 @@ func TestOldFactoryNeverSteps(t *testing.T) {
 	_, after, _ := r.Store.Workstream(ctx, w.ID)
 	if pending, _ := r.Store.PendingEvents(ctx, w.ID); len(pending) != 1 || string(after) != string(before) || e.callsTo(w.ID, "step(") != 0 {
 		t.Errorf("pending %d, state %s", len(pending), after)
+	}
+}
+
+func TestStateNeeds(t *testing.T) {
+	withForge(t, testForgeRefs{})
+	on := func(repo, rest string) string {
+		return `{"schema":1,"workstream":{"id":"a","phase":"build","repo":"` + repo + `"}` + rest + `}`
+	}
+	for state, want := range map[string]int{
+		on("vito/fab", ""): 2,
+		on("https://github.com/vito/fab", `,"prs":[],"lastGate":null`): 2,
+		// As this factory leaves them on GitHub.
+		on("vito/fab", `,"repoId":"","prs":[{"number":1,"inHouse":false,"draftKey":"","shown":null}],"gates":[{"snapshot":[{"draftKey":""}]}]`): 2,
+
+		on("vito/fab", `,"repoId":"did:plc:x"`):                            3,
+		on("vito/fab", `,"prs":[{"number":1},{"inHouse":true}]`):           3,
+		on("vito/fab", `,"prs":[{"draftKey":"K"}]`):                        3,
+		on("vito/fab", `,"prs":[{"shown":"h1"}]`):                          3,
+		on("vito/fab", `,"lastGate":{"snapshot":[{"draftKey":"K"}]}`):      3,
+		on("vito/fab", `,"gates":[{},{"snapshot":[{},{"draftKey":"K"}]}]`): 3,
+		on(testRepo, ""):                        3,
+		on("tangled.org/alice.test/lib", ""):    3,
+		on("https://codeberg.org/vito/fab", ""): 3,
+		on("", ""):                              3,
+		`{}`:                                    3,
+		`null`:                                  3,
+		``:                                      3,
+		`{"workstream":{"repo":"vito/fab"}`:     3,
+		`{"workstream":{"repo":["vito/fab"]}}`:  3,
+		`{"workstream":"vito/fab","prs":["K"]}`: 3,
+	} {
+		if got := stateNeeds(State(state)); got != want {
+			t.Errorf("%s needs %d, want %d", state, got, want)
+		}
+	}
+}
+
+// A session's factory steps every state it would keep whole, and no other.
+func TestOldFactorySteps(t *testing.T) {
+	withForge(t, testForgeRefs{})
+	for _, c := range []struct {
+		version int
+		repo    string
+		repoID  string
+		steps   bool
+	}{
+		{0, "sample/atlas", "", false},
+		{1, "sample/atlas", "", false},
+		{2, "sample/atlas", "", true},
+		{3, "sample/atlas", "", true},
+		{2, "sample/atlas", "did:plc:x", false},
+		{3, "sample/atlas", "did:plc:x", true},
+		{2, testRepo, "", false},
+		{3, testRepo, "", true},
+	} {
+		t.Run(fmt.Sprintf("%d on %s %s", c.version, c.repo, c.repoID), func(t *testing.T) {
+			e := newFakeGQL(t, oldMachine{version: c.version})
+			r, ctx := newTestRunner(t, e)
+			w, err := r.Create(ctx, Workstream{Title: "Held", Repo: c.repo, Stages: []string{"build"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.Store.db.Exec(`UPDATE workstreams SET state=json_set(state,'$.repoId',?)`, c.repoID); err != nil {
+				t.Fatal(err)
+			}
+			_, before, _ := r.Store.Workstream(ctx, w.ID)
+			if err := r.Drain(ctx, w.ID); c.steps != (err == nil) || !c.steps && !strings.Contains(err.Error(), "predates the saved state") {
+				t.Fatal(err)
+			}
+			_, after, _ := r.Store.Workstream(ctx, w.ID)
+			pending, _ := r.Store.PendingEvents(ctx, w.ID)
+			if waits := len(pending) == 1 && string(after) == string(before) && e.callsTo(w.ID, "step(") == 0; waits == c.steps {
+				t.Errorf("pending %d, state %s", len(pending), after)
+			}
+		})
 	}
 }
 
