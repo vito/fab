@@ -44,6 +44,40 @@ paths to check, even if all three use the same `gh` login:
   on upgrade and optional GitHub cleanup. `fab serve --gh` selects the
   polling command.
 
+## Connect Tangled
+
+Skip this unless you contribute to public repositories on
+[Tangled](https://tangled.org). Private ones aren't supported.
+
+1. Fork the repository on the site. Fab pushes to your fork and opens the pull
+   request from there, but it doesn't make the fork.
+2. Make an app password for the account and store it, for example in 1Password.
+3. From the Fab checkout, as the service user:
+
+   ```sh
+   dagger settings --global factory tangledHandle alice.example
+   dagger settings --global factory tangledPassword 'op://Work/tangled/password?cacheKey=tangled'
+   ```
+
+4. Start a workstream with `https://tangled.org/<handle>/<name>` as the repo.
+   Sessions already held [need refreshing](operations.md#pick-up-new-tools)
+   to use the settings.
+
+Keep `?cacheKey=`: with it the password is read only for a write to Tangled.
+Without it, every step reads it, even for work on GitHub. If it can't be read,
+only Tangled work stops. Merges are still noticed, since reading needs no login.
+
+A session reads the password from 1Password once and remembers it. After you
+change it, use **Upgrade session**, then **Retry**. To have it read again now
+and then instead, which may prompt you again, end the setting with
+`?cacheKey=tangled&ttl=8h`.
+
+- The first use compiles a helper, which takes several minutes.
+- The reviewed draft [stays in Fab until PASS](workstreams.md#choose-a-path-and-start-work).
+  Fab adds no footer to a description there.
+- Cleanup can't close a pull request or delete a branch on Tangled. It links
+  to the page where you can.
+
 ## Select models and repository tools
 
 Configure provider credentials in the service user's Dagger environment.

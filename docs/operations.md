@@ -295,6 +295,7 @@ Holder logs are in `$FAB_HOME/sessions/`; `atlas/export` uses
 | No approval prompt | Check `fab probe --prompts`, Sessions and [automatic approvals](configuration.md#decide-what-needs-approval). Older CLIs can open sessions without a queue; reopening is required to enable it. |
 | Factory won't load | Check the working directory and its `dagger.toml`. Run `fab probe --factory`; inspect `baseHead` and `builderGithub` even if the command succeeded. The probe uses `vito/fab`, not your target repo. |
 | Checkout, push or delivery fails | Check the corresponding [GitHub access](configuration.md#connect-github) for the target. `GET /v1/workstreams/{ws}/preflight` checks the actual repo (encode slashes as `%2F`). Retry rechecks visibility after a repo goes private. Refresh held settings if needed. |
+| Tangled refuses or can't read the app password | Unlock 1Password and **Retry**. If you renewed the password, use **Upgrade session** first: the old one is remembered. See [Connect Tangled](configuration.md#connect-tangled). |
 | A model fails after successful probes | The probes don't test inference. Verify the provider and model credentials in the service environment. |
 | A draft merged but work is still in delivery | Check all layers and the host's `gh` login. The default delivery poll interval is two minutes. |
 

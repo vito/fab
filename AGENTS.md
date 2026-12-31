@@ -133,14 +133,17 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
   - provenance: `provenance.go`, `cloud.go`
   - notes: `notes.go`; scopes, the derived blocking index and leverage:
     `scopes.go`
-  - forges: `forge.go` (the interface, names and links), `github.go`
+  - forges: `forge.go` (the interface, names and links), `github.go`,
+    `tangled.go`
   - PR polling: `pulls.go`
   - demo: `demo*.go`
 - `factory/`: the rules (`main.dang` effects, `rules.dang` pure decisions,
   `types.dang` shapes).
 - `delivery/`: builder and reporter tools.
 - `forge/`: where repositories and PRs live. `host.dang` is the interface,
-  `github.dang` and `gh.dang` GitHub's side of it.
+  `github.dang` and `gh.dang` GitHub's side of it, `tangled.dang` and the
+  Rust helper in `tangled/` Tangled's, which `fab-dev tangled-live` tries on
+  tangled.org.
 - `notes/`: builders' `brief`, `readNote`, `noteFile` and `writeNote` tools.
 - `fabapi/`: the owner's chief-of-staff tools over `/v1`, installed as
   `fab` only in dagger.toml's `chief` env (`dagger agent --env chief`), so
