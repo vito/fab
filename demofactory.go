@@ -224,7 +224,7 @@ func (f DemoFactory) Step(ctx context.Context, ws string, state State, event jso
 					base = layers()[l.Layer-2].Branch
 				}
 				repo := deliveryRepo(s.Workstream.Repo)
-				s.PRs = append(s.PRs, map[string]any{"repo": repo, "branch": l.Branch, "layer": l.Layer, "base": base, "number": n, "url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, n), "title": l.Title, "state": "OPEN", "draft": true, "head": l.Head, "createdHere": true})
+				s.PRs = append(s.PRs, map[string]any{"repo": repo, "branch": l.Branch, "layer": l.Layer, "base": base, "number": n, "url": githubRefs{}.PullURL(repo, n), "title": l.Title, "state": "OPEN", "draft": true, "head": l.Head, "createdHere": true})
 			}
 		}
 		spawn("builder", "U1")

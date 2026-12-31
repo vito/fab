@@ -123,6 +123,7 @@ let checkAgainstMachine(f: Dagger.Factory!, before: String!, out: String!): Bool
 # Two commits served over smart HTTP. A unique origin keeps the engine's
 # mirror from satisfying a pinned checkout before Git asks for credentials.
 let checkFactoryCheckout(f: Dagger.Factory!): Void {
+  let forge = Dagger.forge
   let fixture = container
     .from("alpine:3.22")
     .withExec(["apk", "add", "--no-cache", "git", "busybox-extras", "git-daemon"])
@@ -158,16 +159,16 @@ let checkFactoryCheckout(f: Dagger.Factory!): Void {
   let tip = fixture.file("/tip").contents.trimSpace
   let serve = ["httpd", "-f", "-p", "8080", "-h", "/www"]
   let server = fixture.withNewFile("/etc/httpd.conf", "/:x-access-token:fixture\n").asService(args: serve).start
-  let anonymous = f.checkoutWith(server).ref(base).asWorkspace.file("dagger.toml").contents rescue {
+  let anonymous = forge.checkoutWith(server).ref(base).asWorkspace.file("dagger.toml").contents rescue {
     err: Error! => err.message
   }
   assert(message: anonymous) { anonymous.contains("git authentication failed") }
-  let refused = f.checkoutWith(server, setSecret("checkout-wrong", "wrong")).head.commitSha rescue {
+  let refused = forge.checkoutWith(server, setSecret("checkout-wrong", "wrong")).head.commitSha rescue {
     err: Error! => err.message
   }
   assert(message: refused) { refused.contains("git authentication failed") }
   let fake = setSecret("checkout-fixture", "fixture")
-  let repo = f.checkoutWith(server, fake)
+  let repo = forge.checkoutWith(server, fake)
   let sibling = fixture.file("/sibling").contents.trimSpace
   let stack = `{"workstream":{"id":"check","repo":"vito/fab"},"prs":[{"repo":"vito/fab","number":1,"state":"OPEN","branch":"lower","base":"main","head":"${base}"},{"repo":"vito/fab","number":2,"state":"OPEN","branch":"upper","base":"lower","baseOid":"${base}","head":"${tip}"}]}`
   assert { f.checkStack(stack, repo) == "" }
@@ -193,11 +194,11 @@ let checkFactoryCheckout(f: Dagger.Factory!): Void {
   assert { initial.file("dagger.toml").contents.trimSpace == "# fixture" }
   # Later stages use the stored access decision with a fresh ref. An
   # explicit false must not fall back to discovery, even on this server.
-  let cachedPublic = f.checkoutWith(server, fake, privateRepo: false).head.commitSha rescue {
+  let cachedPublic = forge.checkoutWith(server, fake, private: false).head.commitSha rescue {
     err: Error! => err.message
   }
   assert(message: cachedPublic) { cachedPublic.contains("git authentication failed") }
-  let head = f.checkoutWith(server, fake, privateRepo: true).ref(tip)
+  let head = forge.checkoutWith(server, fake, private: true).ref(tip)
   let resume = head.asWorkspace
   assert { resume.file("result").contents.trimSpace == "changed" }
   # A builder can commit locally and still read history and its origin.
@@ -218,7 +219,7 @@ let checkFactoryCheckout(f: Dagger.Factory!): Void {
     """,
     permissions: 493,
   ).asService(args: serve).start
-  let checkout = f.checkoutWith(public, fake).ref(base).asWorkspace
+  let checkout = forge.checkoutWith(public, fake).ref(base).asWorkspace
   assert { checkout.git.head.commitSha == base }
   let committedPublic = probeTip(checkout).asRepository
   let changed = container
@@ -228,7 +229,7 @@ let checkFactoryCheckout(f: Dagger.Factory!): Void {
     .stdout
   assert { changed.trimSpace == "advanced" }
   assert { committedPublic.remote("origin").repository.branch("pushed").commitSha == tip }
-  assert { f.checkoutWith(public).ref(base).asWorkspace.git.head.commitSha == base }
+  assert { forge.checkoutWith(public).ref(base).asWorkspace.git.head.commitSha == base }
   public.stop
   null
 }
@@ -267,6 +268,14 @@ let checkFactoryPreflight(source: Workspace!): String! {
   assert(message: pb.builderGithub) { pb.builderGithub.hasPrefix("none: gh api user") and pb.builderGithub.contains("Bad credentials") }
   # git with that token fails, and says why, rather than finding no base.
   assert(message: pb.baseHead) { pb.baseHead.hasPrefix("error: git ls-remote vito/fab refs/heads/sessions-index: fatal:") and pb.baseHead.hasSuffix("(is the factory's githubToken valid?)") }
+  # A repository on a host fab doesn't know is refused, not looked for on
+  # GitHub.
+  let elsewhere: {{repo: String!, baseHead: String!, branchHead: String!}}! = JSON.decode(
+    bogus.preflight(state.replace("vito/fab", "https://tangled.org/tangled.org/core")),
+  )
+  assert(message: JSON.encode(elsewhere)) {
+    elsewhere.repo == "tangled.org/tangled.org/core" and elsewhere.baseHead == "error: tangled.org/tangled.org/core is not a repository on GitHub, the only place fab can work" and elsewhere.branchHead == elsewhere.baseHead
+  }
   # The gate's cap is the usual run's (a live report printed "Round 1 of at
   # most 99"), raised when rounds go past it, so the gate never escalates.
   assert { p.gateMaxRounds == 3 }

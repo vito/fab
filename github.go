@@ -6,11 +6,56 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
+
+// githubRefs is how GitHub names repositories and pull requests.
+type githubRefs struct{}
+
+var (
+	githubPullURL = regexp.MustCompile(`^https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)/?$`)
+	githubRepo    = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+)
+
+func (githubRefs) Name() string { return "GitHub" }
+
+// Repo is "owner/name". A ref without a host is GitHub's, even one that
+// can't be a repository there: fab stored them before it knew of others.
+func (githubRefs) Repo(ref string) (string, bool) {
+	repo, hosted := strings.CutPrefix(trimRepo(ref), "github.com/")
+	if hosted {
+		owner, name, _ := strings.Cut(repo, "/")
+		return repo, owner != "" && name != "" && !strings.Contains(name, "/")
+	}
+	return repo, !namesHost(ref)
+}
+
+func (g githubRefs) Pull(ref string) (string, int, bool) {
+	if m := githubPullURL.FindStringSubmatch(ref); m != nil {
+		n, err := strconv.Atoi(m[2])
+		return m[1], n, err == nil
+	}
+	repo, n, ok := cutPullNumber(ref)
+	return repo, n, ok && githubRepo.MatchString(repo) && !namesHost(repo)
+}
+
+func (githubRefs) PullURL(repo string, number int) string {
+	return fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
+}
+
+func (githubRefs) PushRemotes(repo string) []string {
+	return []string{
+		"https://github.com/" + repo,
+		"https://github.com/" + repo + ".git",
+		"git@github.com:" + repo,
+		"git@github.com:" + repo + ".git",
+	}
+}
 
 // GitHub is what a deletion may do on GitHub, with the owner's opt-in: list
 // a workstream's fab/<path>/... branches and their pull requests, close its

@@ -114,14 +114,6 @@ type ruleVars struct {
 	Repo string // {repo}: its repo, "owner/name"
 }
 
-// repoName is a workstream's repo as {repo}: "owner/name".
-func repoName(repo string) string {
-	for _, p := range []string{"https://", "http://", "github.com/"} {
-		repo = strings.TrimPrefix(repo, p)
-	}
-	return strings.TrimSuffix(strings.TrimSuffix(repo, "/"), ".git")
-}
-
 // globMeta are the characters a glob gives meaning: * (any run, / too), ?
 // (one character), \ (escapes the next), and { (of {ws} and {repo}).
 const globMeta = `*?\{`
@@ -318,7 +310,7 @@ func parseFabConfig(data []byte) (fabConfig, error) {
 }
 
 // DefaultFabTOML is the fab.toml fab writes when there is none.
-const DefaultFabTOML = `# fab's settings. fab reads this file again whenever it changes, and
+var DefaultFabTOML = `# fab's settings. fab reads this file again whenever it changes, and
 # writes it afresh (with the rule below) whenever it is missing: to have no
 # rules, empty it rather than delete it.
 
@@ -375,14 +367,22 @@ report = "report"
 name = "fab-branches"
 kind = "git-push"
 subject = [
-  "https://github.com/{repo} @ refs/heads/fab/{ws}/*",
-  "https://github.com/{repo}.git @ refs/heads/fab/{ws}/*",
-  "git@github.com:{repo} @ refs/heads/fab/{ws}/*",
-  "git@github.com:{repo}.git @ refs/heads/fab/{ws}/*",
-]
+` + ownBranchSubjects() + `]
 module = "committer"
 answer = "session"
 `
+
+// ownBranchSubjects are DefaultFabTOML's: a push to the workstream's own
+// repo, by any URL its forge has for it.
+func ownBranchSubjects() string {
+	var b strings.Builder
+	for _, f := range forges {
+		for _, remote := range f.PushRemotes("{repo}") {
+			b.WriteString("  " + tomlString(remote+" @ refs/heads/fab/{ws}/*") + ",\n")
+		}
+	}
+	return b.String()
+}
 
 // PromptRules is fab.toml's rules, read again whenever the file changes.
 // A file that doesn't parse has no rules (every prompt is a card) until it

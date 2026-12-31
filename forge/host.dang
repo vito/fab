@@ -1,0 +1,47 @@
+# What one forge has to provide. Everything specific to it, its URLs and
+# credential above all, stays behind this.
+interface Host {
+  name: String!
+  # A repository as fab stores it, from any way of writing it. Null if it
+  # isn't on this forge.
+  repo(ref: String!): String
+  # A pull request's web URL, or <repo>#<number>. Null if it isn't here.
+  pull(ref: String!): PullRef
+  # Where a repository is on the web, which Git reads it from too.
+  url(repo: String!): String!
+  # A line of a file at a commit, on the web.
+  codeUrl(repo: String!, commit: String!, path: String!, line: String!): String!
+  # What Git sends with a read of url. Null if there is nothing to send. A
+  # forge that mints its credentials does it here.
+  gitAuth: GitAuth
+}
+
+type PullRef {
+  repo: String!
+  number: Int!
+}
+
+type GitAuth {
+  username: String!
+  token: Secret!
+  # What to say when Git fails with it.
+  hint: String! = ""
+}
+
+# ref without what a URL adds to a repository's name.
+let bare(ref: String!): String! {
+  ref.trimSpace.trimPrefix("https://").trimPrefix("http://").trimSuffix("/").trimSuffix(".git")
+}
+
+# Whether ref says where its repository is.
+let namesHost(ref: String!): Boolean! {
+  ref.trimSpace.containsMatch(`^[^/]*[.:@]`)
+}
+
+# <repo>#<number>, whatever the repo is.
+let numbered(ref: String!): PullRef {
+  let m = ref.trimSpace.match(`^(.+)#([1-9][0-9]*)$`)
+  if (m == null) { return null }
+  let n = (m.captures[1] ?? "").toInt rescue { err: Error! => return null }
+  PullRef(repo: m.captures[0]!, number: n)
+}

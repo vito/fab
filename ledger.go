@@ -198,7 +198,7 @@ type Workstream struct {
 	Engine    string `json:"engine,omitempty"`
 	EnginePin string `json:"enginePin,omitempty"`
 	// PRs and Adopt are creation-only inputs for seeding a workstream
-	// from existing GitHub pull requests (PR URLs or owner/repo#N).
+	// from existing pull requests (PR URLs or owner/repo#N).
 	PRs       []string      `json:"-"`
 	Adopt     bool          `json:"-"`
 	seedPulls []trackedPull // resolved at creation
@@ -350,8 +350,8 @@ func Slug(title string) string {
 	return s
 }
 
-// ErrInvalidWorkstream is a workstream fab can't create: a bad path, or a
-// blockedBy naming no note.
+// ErrInvalidWorkstream is a workstream fab can't create: a bad path, a
+// repository on a host fab doesn't know, or a blockedBy naming no note.
 type ErrInvalidWorkstream struct{ Reason string }
 
 func (e ErrInvalidWorkstream) Error() string { return "invalid workstream: " + e.Reason }
@@ -366,6 +366,9 @@ var ErrExists = errors.New("already exists")
 // suffixed to be unique. A TASK note already at the path (work split off
 // earlier) becomes the workstream's; any other note there refuses it.
 func (s *Store) CreateWorkstream(ctx context.Context, w Workstream) (Workstream, Event, error) {
+	if err := checkRepo(w.Repo); err != nil {
+		return w, Event{}, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return w, Event{}, err

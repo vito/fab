@@ -356,7 +356,7 @@ let publicPlace(s: State!, g: LastGate!, place: String!): String! {
   let m = place.match(`^(.+):([0-9]+)$`)
   if (m == null or place.contains("..") or place.hasPrefix("/") or !g.head.containsMatch(`^[0-9a-f]{7,40}$`)) { return code }
   let path = (m.captures[0] ?? "").replace(" ", "%20")
-  "[" + code + "](" + repoUrl(s.workstream.repo) + "/blob/" + g.head + "/" + path + "#L" + (m.captures[1] ?? "") + ")"
+  "[" + code + "](" + Dagger.forge.codeUrl(s.workstream.repo, g.head, path, m.captures[1] ?? "") + ")"
 }
 
 # A finding of the latest verdict in full: what, why it matters, how it

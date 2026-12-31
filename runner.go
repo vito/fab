@@ -985,8 +985,8 @@ func (r *Runner) poll() {
 	}
 }
 
-// parseSeedPullRef parses a GitHub PR URL ("https://github.com/owner/repo/pull/N")
-// or "owner/repo#N" (or "#N" when defaultRepo is given).
+// parseSeedPullRef parses a pull request's URL or "owner/repo#N", as its
+// forge writes them (or "#N" when defaultRepo is given).
 func parseSeedPullRef(raw, defaultRepo string) (string, int, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -994,7 +994,7 @@ func parseSeedPullRef(raw, defaultRepo string) (string, int, error) {
 	}
 	repo, num, ok := parsePRSelectorNumber(s)
 	if !ok {
-		return "", 0, ErrInvalidWorkstream{fmt.Sprintf("invalid pull request reference %q (expected PR URL or owner/repo#N)", raw)}
+		return "", 0, ErrInvalidWorkstream{fmt.Sprintf("invalid pull request reference %q (expected a PR URL on %s, or owner/repo#N)", raw, forgeNames())}
 	}
 	if repo == "" {
 		repo = repoName(defaultRepo)
@@ -1071,6 +1071,9 @@ func (r *Runner) resolveSeedPRs(ctx context.Context, w *Workstream) error {
 	if len(w.PRs) == 0 || len(w.seedPulls) > 0 {
 		return nil
 	}
+	if err := checkRepo(w.Repo); err != nil {
+		return err
+	}
 	resolver, ok := r.GitHub.(PullResolver)
 	if !ok {
 		return ErrInvalidWorkstream{"cannot resolve pull requests without GitHub"}
@@ -1126,7 +1129,7 @@ func (r *Runner) resolveSeedPRs(ctx context.Context, w *Workstream) error {
 			d.HeadRepo = repoName(d.HeadRepo)
 		}
 		if d.URL == "" {
-			d.URL = fmt.Sprintf("https://github.com/%s/pull/%d", d.Repo, d.Number)
+			d.URL = forgeOf(d.Repo).PullURL(d.Repo, d.Number)
 		}
 		resolved = append(resolved, d)
 	}

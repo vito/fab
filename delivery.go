@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"regexp"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -253,8 +252,6 @@ var (
 	planBranch   = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
 	fixSHA       = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
 	unsafeReport = regexp.MustCompile(`(?i)<script|<link\b|<iframe\b|<meta\b[^>]*http-equiv|@import|\bsrc\s*=\s*["']?(https?:|//)|url\(\s*["']?(https?:|//)|<[^>]*\bhref\s*=\s*["']?[^"'\s#]`)
-	prURLRE      = regexp.MustCompile(`^https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)/?$`)
-	prRefRE      = regexp.MustCompile(`^(?:pr:)?(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#([1-9][0-9]*)$`)
 )
 
 func deliveryBranch(ws, branch string, layer int) bool {
@@ -270,19 +267,6 @@ func validPlanBranch(branch, base string) bool {
 		!strings.HasPrefix(branch, "/") && !strings.HasPrefix(branch, ".") && !strings.HasPrefix(branch, "-") &&
 		!strings.HasSuffix(branch, "/") && !strings.HasSuffix(branch, ".") && !strings.HasSuffix(branch, ".lock") &&
 		!strings.Contains(branch, "..") && !strings.Contains(branch, "//") && !strings.Contains(branch, "/.") && !strings.Contains(branch, ".lock/")
-}
-
-func parsePRSelectorNumber(sel string) (repo string, num int, ok bool) {
-	sel = strings.TrimSpace(sel)
-	if m := prURLRE.FindStringSubmatch(sel); m != nil {
-		n, err := strconv.Atoi(m[2])
-		return m[1], n, err == nil && n > 0
-	}
-	if m := prRefRE.FindStringSubmatch(sel); m != nil {
-		n, err := strconv.Atoi(m[2])
-		return m[1], n, err == nil && n > 0
-	}
-	return "", 0, false
 }
 
 func (in deliveryInput) value() (string, any, error) {

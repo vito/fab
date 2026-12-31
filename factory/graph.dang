@@ -173,20 +173,17 @@ type TopoResult {
   cycle: [String!]! = []
 }
 
+# A pull request by URL, id (pr:<repo>#N) or <repo>#N; or #N, whose repo is
+# empty.
 let parsePRRef(selector: String!): PRRef {
-  let sel = selector.trimSpace
-  if (sel == "") { return null }
-  let u = sel.match(`^https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)/?$`)
-  if (u != null) {
-    let n = (u.captures[1] ?? "0").toInt rescue { err: Error! => 0 }
-    if (n > 0) { return PRRef(repo: repoSlug(u.captures[0] ?? ""), number: n) }
+  let sel = selector.trimSpace.trimPrefix("pr:")
+  let alone = sel.match(`^#([1-9][0-9]*)$`)
+  if (alone != null) {
+    return PRRef(repo: "", number: alone.captures[0]!.toInt) rescue { err: Error! => null }
   }
-  let r = sel.match(`^(?:pr:)?(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#([1-9][0-9]*)$`)
-  if (r != null) {
-    let n = (r.captures[1] ?? "0").toInt rescue { err: Error! => 0 }
-    if (n > 0) { return PRRef(repo: repoSlug(r.captures[0] ?? ""), number: n) }
-  }
-  null
+  if (!sel.contains("#") and !sel.contains("://")) { return null }
+  let named = Dagger.forge.pull(sel)
+  if (named == null) { null } else { PRRef(repo: named.repo, number: named.number) }
 }
 
 # Match a PR selector (URL, pid, #N, owner/repo#N, or branch) against open,

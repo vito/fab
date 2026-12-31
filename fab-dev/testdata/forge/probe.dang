@@ -1,0 +1,109 @@
+# Checks of forge/ from inside, with hosts.dang's second forge.
+type Probe {
+  """
+  Each forge parses, formats and links its own references, and no other's.
+  """
+  names: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let f = Forge
+    let deep = "forge.test/~team/deep/repo"
+    ["vito/fab", "github.com/vito/fab", "https://github.com/vito/fab.git", " http://github.com/vito/fab/ "].each { ref =>
+      assert(message: ref) { f.repo(ref) == "vito/fab" and f.url(ref) == "https://github.com/vito/fab" }
+    }
+    [deep, "http://" + deep, `https://${deep}.git`, deep + "/"].each { ref =>
+      assert(message: ref) { f.repo(ref) == deep and f.url(ref) == "http://" + deep }
+    }
+    assert { f.codeUrl("vito/fab", "abc", "a/b.go", "12") == "https://github.com/vito/fab/blob/abc/a/b.go#L12" }
+    assert { f.codeUrl(deep, "abc", "a/b.go", "12") == `http://${deep}/tree/abc/a/b.go?line=12` }
+
+    let pull(ref: String!): String! {
+      let p = f.pull(ref)
+      if (p == null) { "" } else { `${p.repo} ${toString(p.number)}` }
+    }
+    ["https://github.com/vito/fab/pull/42", "vito/fab#42"].each { ref =>
+      assert(message: ref) { pull(ref) == "vito/fab 42" }
+    }
+    [`http://${deep}/changes/7`, deep + "#7"].each { ref =>
+      assert(message: ref) { pull(ref) == deep + " 7" }
+    }
+    [`https://${deep}/pull/7`, "https://github.com/vito/fab/changes/7", "tangled.org/a/b#7", "vito/fab#0", "vito/fab"].each { ref =>
+      assert(message: ref) { pull(ref) == "" }
+    }
+
+    # On no known forge: named as it is, never as something on GitHub.
+    ["https://tangled.org/tangled.org/core", "git@github.com:vito/fab.git", "https://github.com/vito"].each { ref =>
+      let said = f.url(ref) rescue { err: Error! => err.message }
+      assert(message: said) { said.contains("is not a repository on Forge Test or GitHub") and !said.contains("https://github.com/") }
+    }
+    assert { f.repo("https://tangled.org/tangled.org/core") == "tangled.org/tangled.org/core" }
+    null
+  }
+
+  """
+  A Git server on another forge is never sent GitHub's token.
+  """
+  credentials: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let token = "ghp_forgeprobe"
+    let secret = setSecret("forge-probe-github", token)
+    let fixture = container
+      .from("python:3.13-alpine")
+      .withExec(["apk", "add", "--no-cache", "git", "git-daemon"])
+      .withEnvVariable("INSTANCE", Random.string)
+      .withExec(["sh", "-ec", '''
+        git init -qb main /src
+        cd /src
+        git -c user.name=fixture -c user.email=fixture@example.org commit -qm base --allow-empty
+        git rev-parse HEAD > /head
+        git clone -q --bare . /repos/repo.git
+      '''])
+      .withFile("/git.py", currentModule.source.file("git.py"))
+      .withExposedPort(80)
+    let head = fixture.file("/head").contents.trimSpace
+    let server = fixture.asService(args: ["python", "/git.py"]).start
+    let host = server.hostname
+    let requests: [{{path: String!, login: String!}}!]! {
+      let raw = container.from("alpine:3.22").withServiceBinding("fixture", server).withEnvVariable("READ", Random.string)
+        .withExec(["wget", "-qO-", "http://fixture/requests"]).stdout
+      JSON.decode(raw)
+    }
+    let fresh(kind: String!): String! { `${host}/~team/${kind}/${Random.string}` }
+    let f = Forge(githubToken: secret, service: server)
+
+    let listed = fresh("listed")
+    assert { f.head(listed, "refs/heads/main") == head }
+    let checkedOut = fresh("checkout")
+    # Even a workstream recorded as private has nothing of GitHub's to use.
+    [false, true].each { private =>
+      let repo = `${checkedOut}-${toString(private)}`
+      assert { f.checkout(repo, private).ref("refs/heads/main").asWorkspace.git.head.commitSha == head }
+    }
+    # A server that asks for a login still doesn't get it.
+    let asked = fresh("private")
+    let refusals = [
+      { f.head(asked, "refs/heads/main") rescue { err: Error! => "refused" } },
+      { f.checkout(asked, true).head.commitSha rescue { err: Error! => "refused" } },
+    ]
+    assert(message: refusals.join(", ")) { refusals.uniq == ["refused"] }
+    let unsent = requests
+    [listed, checkedOut + "-false", checkedOut + "-true", asked].each { repo =>
+      let got = unsent.filter { r => r.path.hasPrefix(repo.trimPrefix(host)) }
+      assert(message: "nothing asked for " + repo) { !got.isEmpty }
+      assert(message: JSON.encode(got)) { !got.any { r => r.login.contains(token) } }
+      # The engine answers a server that asks with its own prompt's text.
+      assert(message: JSON.encode(got)) { repo == asked or got.all { r => r.login == "" } }
+    }
+    assert { f.needsAuth(listed) == null }
+
+    # The same server does record a credential it is sent.
+    let auth = GitAuth(username: "x-access-token", token: secret)
+    let sent = fresh("sent")
+    assert { refAt("http://" + sent, "refs/heads/main", auth, server) == head }
+    let sentCheckout = fresh("sent")
+    assert { repositoryAt("http://" + sentCheckout, auth, server).head.commitSha == head }
+    let logins = requests
+    [sent, sentCheckout].each { repo =>
+      assert(message: JSON.encode(logins)) { logins.any { r => r.path.hasPrefix(repo.trimPrefix(host)) and r.login == "x-access-token:" + token } }
+    }
+    server.stop
+    null
+  }
+}
