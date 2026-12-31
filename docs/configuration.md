@@ -172,9 +172,10 @@ Check the generated `[[prompts.rules]]` before starting work. By default
 Fab answers `git-push` approvals for the builder's `fab/<workstream>/*`
 branches in that workstream's repo. This doesn't cover a separate remote
 approval (`git-push-remote`) or a force-push prompt. Nor does it cover
-Tangled, whose push address doesn't name the repository: approve the push
-when Fab asks. To disable the rule, remove its block, not the file: a
-missing file restores defaults at startup.
+Tangled, where a push goes to the server that has the repository, such as
+`https://knot1.tangled.sh/<handle>/<name>`: approve the push when Fab asks.
+To disable the rule, remove its block, not the file: a missing file restores
+defaults at startup.
 
 Before approving a delayed remote or force push, check that the PR is still
 open on the intended branches. Deny the push if it has closed, merged or

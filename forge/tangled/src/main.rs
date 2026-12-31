@@ -220,9 +220,11 @@ impl Host {
 
     /// Where Git writes to it. The same URL on tangled.org redirects there,
     /// which a push doesn't follow; and the credential is for the knot alone.
+    /// It has the name, not the DID, since the owner approves a push by it.
     async fn remote(&self, name: &str) -> Result<String> {
         let repo = self.repo(name).await?;
-        Ok(format!("{}/{}", self.knot_url(&repo), repo.did))
+        let name = self.name(&repo).await?;
+        Ok(name.replacen("tangled.org", &self.knot_url(&repo), 1))
     }
 
     /// The owner's fork of a repository, or that itself if it is theirs and
