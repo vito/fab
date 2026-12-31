@@ -150,7 +150,7 @@ type Forge {
   """
   abilities(repo: String!): Abilities! {
     let host = at(repo)
-    Abilities(name: host.name, drafts: host.drafts != null, stacks: host.stacks != null, attachments: host.attachments != null, footers: host.footers)
+    Abilities(name: host.name, drafts: host.drafts != null, stacks: host.stacks != null, attachments: host.attachments != null, footers: host.footers, pushCheck: host.pushCheck)
   }
 
   # The rest reads and writes pull requests for delivery/, which decides

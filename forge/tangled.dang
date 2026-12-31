@@ -6,13 +6,23 @@
 # Reads are anonymous. Only what writes is given the password, which goes to
 # the owner's account server alone: a knot gets a token for one call.
 type Tangled implements Host {
-  let handle: String
+  # "" if there is none.
+  let handle: String!
   let password: Secret
   # "<repository> <DID>" of the one repository fab has the DID of. Its owner's
   # handle can change, and then it is still that one.
   let known: String!
   # A container for the checks, with a Tangled of their own. Null uses ours.
   let client: Container
+
+  # The handle can be typed as people write it: " @Alice.example".
+  new(handle: String, password: Secret, known: String!, client: Container) {
+    self.handle = (handle ?? "").trimSpace.trimPrefix("@").trimSpace.toLower
+    self.password = password
+    self.known = known
+    self.client = client
+    self
+  }
 
   name: String! { "Tangled" }
 
@@ -51,24 +61,22 @@ type Tangled implements Host {
 
   # Asks whose fork, so it can't do without the handle.
   headRepo(repo: String!): String! {
-    if (blank(handle)) { raise unset }
+    if (handle == "") { raise unset }
     said(reader("fork", repo))
   }
 
-  let unset: String! {
-    `Tangled credentials required: set the factory's tangledHandle and tangledPassword. A session that is already open doesn't see new settings. Before you end it, save commits that aren't pushed: see "Renew Tangled's password" in docs/operations.md.`
-  }
+  let unset: String! { "Connect your Tangled account in Settings, then Retry." }
 
   let reader(op: String!, repo: String!, number: Int = null): Container! {
     let c = (client ?? tools).withFile("/usr/local/bin/fab-tangled", tangledHelper)
       .withEnvVariable("OP", op).withEnvVariable("REPO", repo).withEnvVariable("TANGLED_ID", known)
-      .withEnvVariable("TANGLED_HANDLE", handle ?? "").withEnvVariable("INVOCATION", Random.string)
+      .withEnvVariable("TANGLED_HANDLE", handle).withEnvVariable("INVOCATION", Random.string)
     if (number == null) { c } else { c.withEnvVariable("NUM", toString(number)) }
   }
 
   let writer(op: String!, repo: String!, number: Int = null): Container! {
     let secret = password
-    if (blank(handle) or secret == null) { raise unset }
+    if (handle == "" or secret == null) { raise unset }
     reader(op, repo, number).withSecretVariable("TANGLED_PASSWORD", secret)
   }
 
@@ -79,7 +87,7 @@ type Tangled implements Host {
   # What to do about a password the engine couldn't get, which it says so.
   let locked(why: String!): String! {
     if (why.contains(`secret env "TANGLED_PASSWORD"`)) {
-      `can't read ${handle!}'s app password. Unlock or correct what the factory's tangledPassword setting points to, then Retry. ` + why
+      `can't read ${handle}'s app password. Connect again in Settings, then Retry. ` + why
     } else { why }
   }
 
@@ -140,6 +148,7 @@ type Tangled implements Host {
   stacks: Stacks { null }
   attachments: Attachments { null }
   footers: Boolean! { false }
+  pushCheck: Boolean! { true }
 
   # A builder has the repository, and Tangled's pages need no login.
   agentTools(base: Dagger.LLM!): Dagger.LLM! { base }
@@ -147,8 +156,6 @@ type Tangled implements Host {
   agentProblem: AgentProblem { null }
   readBody: String! { "its page on tangled.org" }
 }
-
-let blank(text: String): Boolean! { (text ?? "").trimSpace == "" }
 
 # Compiled when Tangled is first asked something, in minutes, and then cached.
 # Its dependencies are a step of their own. A file of a synced directory is

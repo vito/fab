@@ -138,5 +138,6 @@ type ForgeTest implements Host {
   agentProblem: AgentProblem { null }
   readBody: String! { "forge-test show" }
   footers: Boolean! { true }
+  pushCheck: Boolean! { false }
   repoId(repo: String!): String! { "" }
 }

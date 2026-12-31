@@ -199,24 +199,24 @@ type Probe {
     let before = ask("state")
     let expired = f.actor(repo) rescue { err: Error! => err.message }
     [expired, open(f, "FIVE")].each { said =>
-      assert(message: said) { said.contains("refused alice.test's app password") and said.contains("tangledPassword") and said.contains(`"Renew Tangled's password" in docs/operations.md`) and !said.contains(password) }
+      assert(message: said) { said.contains("Tangled refused alice.test's app password. Connect again in Settings, then Retry.") and !said.contains(password) }
     }
     assert { ask("state") == before }
-    # Without a handle it says which settings to make, and asks nothing.
+    # Without a handle it says where to connect, and asks nothing.
     let asked = ask("log")
-    [null, "", "  "].each { name =>
+    [null, "", "  ", "@"].each { name =>
       let nobody = Forge(tangledHandle: name, tangledPassword: setSecret("tangled-probe", password), gh: client)
       let places = nobody.headRepo(repo) rescue { err: Error! => err.message }
       let logins = nobody.actor(repo) rescue { err: Error! => err.message }
       [places, logins].each { said =>
-        assert(message: said) { said.contains("Tangled credentials required: set the factory's tangledHandle and tangledPassword") and said.contains("A session that is already open doesn't see new settings") and said.contains(`save commits that aren't pushed: see "Renew Tangled's password" in docs/operations.md`) }
+        assert(message: said) { said.contains("Connect your Tangled account in Settings, then Retry.") }
       }
     }
     assert { ask("log") == asked }
     # Without a password it can still be read.
     let reading = Forge(tangledHandle: "alice.test", gh: client)
     let unset = reading.actor(repo) rescue { err: Error! => err.message }
-    assert(message: unset) { unset.contains("tangledHandle and tangledPassword") and reading.headRepo(repo) == fork and JSON.encode(JSON.decode(reading.pullAt(repo, 2)) :: Decoded!).contains(`"OPEN"`) }
+    assert(message: unset) { unset.contains("Connect your Tangled account in Settings") and reading.headRepo(repo) == fork and JSON.encode(JSON.decode(reading.pullAt(repo, 2)) :: Decoded!).contains(`"OPEN"`) }
     server.stop
     null
   }

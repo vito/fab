@@ -462,10 +462,11 @@ type Lifecycle {
   }
 
   """
-  The owner checks the settings for Tangled before any work relies on them.
+  What the factory asks before a builder starts on Tangled: that the login
+  works, and that there is one place to push.
   """
-  login: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
-    let password = "login-tangled-password"
+  setup: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let password = "setup-tangled-password"
     let site = container.from("python:3.13-alpine").withFile("/tangled.py", currentModule.source.file("tangled.py"))
       .withEnvVariable("INSTANCE", Random.string).withExposedPort(8001).withExposedPort(8002).withExposedPort(8003)
       .asService(args: ["python", "/tangled.py"]).start
@@ -474,27 +475,46 @@ type Lifecycle {
     let ask(path: String!): String! {
       client.withEnvVariable("READ", Random.string).withExec(["wget", "-qO-", "http://tangled:8001/" + path]).stdout
     }
-    # What the factory asks of its settings.
-    let login(handle: String): String! {
-      Dagger.forge(tangledHandle: handle, tangledPassword: setSecret("login-tangled", password), gh: client)
-        .actor("https://tangled.org/team.test/core") rescue { err: Error! => "refused: " + err.message }
+    let said(name: String!, handle: String! = "alice.test", headRepo: String! = "", has: Boolean! = true): String! {
+      let secret = if (has) { setSecret("setup-tangled", password) } else { null }
+      Dagger.delivery(workstream: "atlas/deep", repo: "tangled.org/" + name, headRepo: headRepo, base: "main", gh: client, tangledHandle: handle, tangledPassword: secret)
+        .checkPush rescue { err: Error! => "refused: " + err.message }
     }
-    let settings(repo: String!): String! { Dagger.factory(ws: none).login(repo: repo) rescue { err: Error! => err.message } }
-    let missing = settings("https://tangled.org/team.test/core")
-    assert(message: missing) { missing.contains("Tangled credentials required") }
-    let github = settings("vito/fab")
-    assert(message: github) { github.contains("GitHub credentials required") }
-    let said = login("alice.test")
-    assert(message: said) { said == "alice.test" }
-    ask("set?login=no")
-    let wrong = login("alice.test")
-    assert(message: wrong) { wrong.contains("refused alice.test's app password") and !wrong.contains(password) }
-    let unset = login(null)
-    assert(message: unset) { unset.contains("set the factory's tangledHandle and tangledPassword") }
-    # It logged in, and out again when it could, and that is all.
+    let fork = said("team.test/core")
+    assert(message: fork) { fork == "tangled.org/alice.test/core-fork" }
+    # It logged in, and out again, and that is all.
     let log: [{{server: String!, method: String!}}!]! = JSON.decode(ask("log"))
     let sent = log.filter { r => r.server != "api" }.map { r => r.server + " " + r.method.trimPrefix("com.atproto.server.") }
-    assert(message: JSON.encode(log)) { sent == ["pds createSession", "pds getSession", "pds deleteSession", "pds createSession"] }
+    assert(message: JSON.encode(log)) { sent == ["pds createSession", "pds getSession", "pds deleteSession"] }
+    let own = said("alice.test/own")
+    assert(message: own) { own == "tangled.org/alice.test/own" }
+    # However the handle is typed, to a name that push then takes.
+    ["@alice.test", " alice.test \n", "Alice.Test", " @ALICE.test "].each { handle =>
+      let to = said("team.test/core", handle: handle)
+      assert(message: handle + ": " + to) { to == fork and Dagger.forge.repo("https://" + to) == to }
+    }
+    # An adopted PR's fork is taken as it is.
+    let adopted = said("team.test/twice", headRepo: "tangled.org/alice.test/twice-2")
+    assert(message: adopted) { adopted == "tangled.org/alice.test/twice-2" }
+
+    let none = said("team.test/bare")
+    assert(message: none) { none.contains("no fork of tangled.org/team.test/bare: make one at https://tangled.org/team.test/bare/fork, then Retry") }
+    let two = said("team.test/twice")
+    assert(message: two) { two.contains("more than one fork") and two.contains("keep one, then Retry") }
+    ["", " ", "@", " @ "].each { handle =>
+      let missing = said("team.test/core", handle: handle)
+      assert(message: missing) { missing.contains("Connect your Tangled account in Settings, then Retry.") }
+    }
+    let unset = said("alice.test/own", has: false)
+    assert(message: unset) { unset.contains("Connect your Tangled account in Settings, then Retry.") }
+    # Even where there would be a place to push.
+    ask("set?login=no")
+    ["team.test/core", "alice.test/own"].each { name =>
+      let wrong = said(name)
+      assert(message: wrong) { wrong.contains("refused alice.test's app password. Connect again in Settings, then Retry.") and !wrong.contains(password) }
+    }
+    # GitHub is not asked for this.
+    assert { !Dagger.forge.abilities("vito/fab").pushCheck and Dagger.forge.abilities("tangled.org/team.test/core").pushCheck }
     site.stop
     null
   }
@@ -556,7 +576,7 @@ type Lifecycle {
       ]
       taking.each { call => assert(message: said.join("\n")) { !during(site[0]! + "-" + call).isEmpty } }
       # It got as far as writing.
-      assert(message: said[3]!) { said[3]!.contains(if (site[0] == "github") { "Unresolved create" } else { "Tangled credentials required" }) }
+      assert(message: said[3]!) { said[3]!.contains(if (site[0] == "github") { "Unresolved create" } else { "Connect your Tangled account" }) }
     }
     let log = seen
     ours.each { secret => assert(message: log.join("\n")) { !log.any { l => l.contains(secret) } } }
