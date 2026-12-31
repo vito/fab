@@ -228,6 +228,10 @@ func serve(ctx context.Context, args []string) error {
 		r.Prompts = fab.DemoPrompts{}
 		// Its pull requests and branches, as if pushed and opened.
 		r.Forges = []fab.Forge{&fab.DemoGitHub{Store: st}}
+		// Beside a real serve's account on this $FAB_HOME, never in its place.
+		if r.Tangled, err = fab.DemoAccount(filepath.Join(home, "tangled-demo")); err != nil {
+			return err
+		}
 	} else {
 		dir, err := filepath.Abs(*workspace)
 		if err != nil {
@@ -253,7 +257,8 @@ func serve(ctx context.Context, args []string) error {
 		}
 		sessions := &fab.ControlSessions{Control: control, Sessions: holder}
 		r.Sessions = sessions
-		ef := &fab.EngineFactory{Sessions: sessions, Module: *module}
+		r.Tangled = &fab.TangledAccount{Dir: filepath.Join(home, "tangled")}
+		ef := &fab.EngineFactory{Sessions: sessions, Module: *module, Tangled: r.Tangled}
 		// Builders reach fab's notes API through a Host.service tunnel.
 		if host, port, err := net.SplitHostPort(*listen); err == nil && *notesTunnel {
 			ef.FabPort, _ = strconv.Atoi(port)

@@ -257,7 +257,7 @@ impl Host {
             [fork] => Ok(fork.clone()),
             [] if repo.owner == me.as_str() => Ok(name.to_owned()),
             [] => bail!("{handle} has no fork of {name}: make one at https://{name}/fork, then Retry"),
-            forks => bail!("{handle} has more than one fork of {name} ({}), and fab can't tell which to use: keep one", forks.join(", ")),
+            forks => bail!("{handle} has more than one fork of {name} ({}), and fab can't tell which to use: keep one, then Retry", forks.join(", ")),
         }
     }
 
@@ -451,7 +451,12 @@ impl Host {
     pub async fn login(&self) -> Result<Tangled> {
         let handle = var("TANGLED_HANDLE")?;
         let password = var("TANGLED_PASSWORD")?;
-        let did = self.client.resolver().resolve_user_fresh(&handle).await?;
+        let did = self
+            .client
+            .resolver()
+            .resolve_user_fresh(&handle)
+            .await
+            .with_context(|| format!("looking up {handle}, the account connected in Settings"))?;
         let pds = match fixture("TANGLED_PDS") {
             Some(pds) => pds,
             None => {
@@ -470,7 +475,7 @@ impl Host {
             .map_err(|error| match error.status().map(|status| status.as_u16()) {
                 // scriptOutput keeps 300 characters: what to do comes first.
                 Some(400 | 401) => anyhow!(
-                    "Tangled refused {handle}'s app password, which the factory's tangledPassword setting reads. A session can remember an old one. Before you end it, save commits that aren't pushed: see \"Renew Tangled's password\" in docs/operations.md. ({error})"
+                    "Tangled refused {handle}'s app password. Connect again in Settings, then Retry. ({error})"
                 ),
                 _ => anyhow!(error).context(format!("logging in to Tangled as {handle}")),
             })

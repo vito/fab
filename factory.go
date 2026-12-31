@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -422,6 +423,8 @@ type EngineFactory struct {
 	FabPort int
 	// FabHost is the host fab listens on, default localhost.
 	FabHost string
+	// Tangled, if set, is the account given to the factory for work there.
+	Tangled *TangledAccount
 
 	mu       sync.Mutex
 	machines map[string]cachedMachine
@@ -456,6 +459,61 @@ func (f *EngineFactory) fab(ctx context.Context, c *Client) (string, error) {
 	f.fabIDs[c.sessionKey()] = d.Host.Service.ID
 	f.mu.Unlock()
 	return d.Host.Service.ID, nil
+}
+
+// factoryArgs are arguments of the factory's constructor, in GraphQL.
+type factoryArgs struct {
+	args, decl []string
+	vars       map[string]any
+}
+
+func (a *factoryArgs) set(name, kind string, value any) {
+	a.args = append(a.args, name+": $"+name)
+	a.decl = append(a.decl, "$"+name+": "+kind)
+	if a.vars == nil {
+		a.vars = map[string]any{}
+	}
+	a.vars[name] = value
+}
+
+func (a *factoryArgs) String() string {
+	if len(a.args) == 0 {
+		return ""
+	}
+	return "(" + strings.Join(a.args, ", ") + ")"
+}
+
+// secret is the ID of a secret in c's session. The query says only where the
+// engine reads it, which it does again for each use.
+func (c *Client) secret(ctx context.Context, address string) (string, error) {
+	var d struct{ Secret struct{ ID string } }
+	err := c.Query(ctx, `query($uri: String!) { secret(uri: $uri) { id } }`, map[string]any{"uri": address}, &d)
+	return d.Secret.ID, err
+}
+
+// account adds the owner's account on the forge state's repository is on.
+// It is passed on every step, so an open session sees one connected later.
+// Only Tangled's needs it, and only its work is given it: a session held
+// from before the factory took these arguments would refuse the step.
+func (f *EngineFactory) account(ctx context.Context, c *Client, state State, to *factoryArgs) error {
+	var s struct{ Workstream struct{ Repo string } }
+	if err := json.Unmarshal(state, &s); err != nil {
+		return fmt.Errorf("state: %w", err)
+	}
+	if _, ok := forgeOf(s.Workstream.Repo).(tangledRefs); !ok {
+		return nil
+	}
+	handle, address, err := f.Tangled.connection()
+	if handle == "" || err != nil {
+		return err
+	}
+	password, err := c.secret(ctx, address)
+	if err != nil {
+		return fmt.Errorf("Tangled's app password: %w", err)
+	}
+	to.set("tangledHandle", "String", handle)
+	to.set("tangledPassword", "ID", password)
+	return nil
 }
 
 func (f *EngineFactory) field() string {
@@ -553,9 +611,15 @@ func (f *EngineFactory) Preflight(ctx context.Context, ws string, state State) (
 	if err != nil {
 		return nil, err
 	}
+	var ctor factoryArgs
+	if err := f.account(ctx, c, state, &ctor); err != nil {
+		return nil, err
+	}
+	vars := map[string]any{"state": string(state)}
+	maps.Copy(vars, ctor.vars)
 	var data map[string]map[string]string
-	q := fmt.Sprintf(`query($state: String!) { %s { preflight(state: $state) } }`, f.field())
-	if err := c.Query(ctx, q, map[string]any{"state": string(state)}, &data); err != nil {
+	q := fmt.Sprintf(`query(%s) { %s%s { preflight(state: $state) } }`, strings.Join(append(ctor.decl, "$state: String!"), ", "), f.field(), &ctor)
+	if err := c.Query(ctx, q, vars, &data); err != nil {
 		return nil, err
 	}
 	return json.RawMessage(data[f.field()]["preflight"]), nil
@@ -566,23 +630,26 @@ func (f *EngineFactory) Step(ctx context.Context, ws string, state State, event 
 	if err != nil {
 		return nil, err
 	}
-	vars := map[string]any{"state": string(state), "event": string(event)}
-	ctor, ctorVars := "", ""
+	var ctor factoryArgs
 	if f.FabPort != 0 {
 		id, err := f.fab(ctx, c)
 		if err != nil {
 			return nil, err
 		}
-		vars["fab"] = id
-		ctor, ctorVars = "(fab: $fab)", ", $fab: ID!"
+		ctor.set("fab", "ID!", id)
 	}
+	if err := f.account(ctx, c, state, &ctor); err != nil {
+		return nil, err
+	}
+	vars := map[string]any{"state": string(state), "event": string(event)}
+	maps.Copy(vars, ctor.vars)
 	query := func(withProvenance bool) string {
-		args, decl := "state: $state, event: $event", "$state: String!, $event: String!"+ctorVars
+		args, decl := "state: $state, event: $event", append([]string{"$state: String!", "$event: String!"}, ctor.decl...)
 		if withProvenance {
 			args += ", provenance: $provenance"
-			decl += ", $provenance: String"
+			decl = append(decl, "$provenance: String")
 		}
-		return fmt.Sprintf(`query(%s) { %s%s { step(%s) } }`, decl, f.field(), ctor, args)
+		return fmt.Sprintf(`query(%s) { %s%s { step(%s) } }`, strings.Join(decl, ", "), f.field(), &ctor, args)
 	}
 	prov, hasProv := provenanceOf(ctx)
 	withProv := hasProv && f.takesProvenance(c)

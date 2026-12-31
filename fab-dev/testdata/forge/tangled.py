@@ -1,10 +1,14 @@
 """A Tangled of its own: its API, a knot with others' repositories, the owner's
 and his forks, and his account server, each on the port it is known by. /log
 has every request with what it was sent, /state?repo=<DID> what a repository
-has, team.test/core unless told, and /set?<key>=<value> changes how it behaves: login=no refuses a login, patch=no a version, patch=lost takes one
-and doesn't answer."""
+has, team.test/core unless told, and /set?<key>=<value> changes how it behaves:
+login=no refuses a login, password=<p> all but that one, patch=no a version,
+patch=lost takes one and doesn't answer, and topic=<commit> is that branch's.
+Where there is a /repos/repo.git, that is the Git repository of them all."""
 
 import json
+import os
+import subprocess
 import threading
 import time
 from collections import defaultdict
@@ -79,6 +83,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_any(self):
         url = urlsplit(self.path)
+        if url.path.endswith(("/info/refs", "/git-receive-pack", "/git-upload-pack")):
+            return self.git(url)
         query = dict(parse_qsl(url.query, keep_blank_values=True))
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
         with lock:
@@ -108,6 +114,40 @@ class Handler(BaseHTTPRequestHandler):
 
     do_GET = do_POST = handle_any
 
+    def git(self, url):
+        """Anyone reads. A push takes some login."""
+        auth = self.headers.get("Authorization") or ""
+        with lock:
+            log.append({"server": PORTS[self.server.server_port], "method": url.path.split("/", 2)[2], "auth": auth, "sent": url.query})
+        body = b""
+        if self.headers.get("Transfer-Encoding") == "chunked":
+            while size := int(self.rfile.readline().split(b";")[0], 16):
+                body += self.rfile.read(size)
+                self.rfile.readline()
+            self.rfile.readline()
+        else:
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if "receive-pack" in self.path and not auth:
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="knot"')
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
+        env = {
+            "PATH": os.environ["PATH"], "GIT_PROJECT_ROOT": "/repos", "GIT_HTTP_EXPORT_ALL": "1", "REMOTE_USER": people[ME],
+            "PATH_INFO": "/repo.git/" + url.path.split("/", 2)[2], "QUERY_STRING": url.query, "REQUEST_METHOD": self.command,
+            "CONTENT_TYPE": self.headers.get("Content-Type", ""), "CONTENT_LENGTH": str(len(body)),
+            "HTTP_CONTENT_ENCODING": self.headers.get("Content-Encoding", ""), "GIT_PROTOCOL": self.headers.get("Git-Protocol", ""),
+        }
+        out = subprocess.run(["git", "http-backend"], input=body, env=env, capture_output=True, check=True).stdout
+        head, _, rest = out.partition(b"\r\n\r\n")
+        headers = dict(line.split(": ", 1) for line in head.decode().split("\r\n"))
+        self.send_response(int(headers.pop("Status", "200").split()[0]))
+        for name, value in headers.items():
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(rest)))
+        self.end_headers()
+        self.wfile.write(rest)
+
     def api(self, method, q, _):
         if method == "blue.microcosm.identity.resolveMiniDoc":
             for did, handle in people.items():
@@ -124,6 +164,8 @@ class Handler(BaseHTTPRequestHandler):
         if method == "org.tangled.temp.git.getRef":
             by = {"name": "a", "email": "a@example.org", "when": "2026-01-01T00:00:00Z"}
             return {"name": q["ref"], "oid": "c" * 40, "message": "base", "author": by, "totalCommits": 1}
+        if method == "org.tangled.temp.git.listBranches":
+            return {"branches": [{"name": "topic", "oid": behaviour.get("topic", "")}]}
         if method == "org.tangled.temp.git.getMergeBase":
             return {"commit": q["base"]}
         if method == "org.tangled.track.getTicketView":
@@ -177,8 +219,10 @@ class Handler(BaseHTTPRequestHandler):
             return {"uri": uri, "cid": new}
 
     def pds(self, method, q, sent):
+        if method == "/" + ME:  # his public record, as plc.directory has it
+            return {"id": ME, "alsoKnownAs": ["at://" + people[ME]], "service": [{"id": "#atproto_pds", "serviceEndpoint": "https://pds.test"}]}
         if method == "com.atproto.server.createSession":
-            if behaviour.get("login") == "no":
+            if behaviour.get("login") == "no" or behaviour.get("password", sent["password"]) != sent["password"]:
                 return 401, {"error": "AuthenticationRequired", "message": "Invalid identifier or password"}
             return {"did": ME, "handle": people[ME], "accessJwt": jwt(), "refreshJwt": jwt(), "active": True}
         if method == "com.atproto.server.getSession":

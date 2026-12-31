@@ -1032,6 +1032,13 @@ pre.code {
 
 .field { display: flex; flex-direction: column; gap: 4px; }
 .field-label { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 600; color: var(--fg-muted); }
+.accounts { max-width: 560px; margin-bottom: 22px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.account { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 12px 14px; font-size: 13px; overflow-wrap: anywhere; }
+.account + .account { border-top: 1px solid var(--border-soft); }
+.account [role=alert]:empty { display: none; }
+.account-name { min-width: 64px; font-weight: 600; }
+.account-form { display: grid; gap: 12px; }
+.account-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
 .default-models { display: grid; gap: 12px; max-width: 560px; }
 .default-models, .workstream-model { grid-template-columns: minmax(0, 1fr); }
 .model-rows { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }

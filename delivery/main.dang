@@ -43,7 +43,7 @@ type Delivery {
   let repository: String! = ""
   let headRepo: String! = ""
   let origin: GitRepository = null
-  let plumbing = ["workstream", "agent", "reportTools", "observe", "linkStack", "confirmation", "recover", "refreshFooter", "markReady", "publish"]
+  let plumbing = ["workstream", "agent", "reportTools", "observe", "linkStack", "confirmation", "recover", "refreshFooter", "markReady", "publish", "checkPush"]
 
   new(
     workstream: String!,
@@ -323,6 +323,13 @@ type Delivery {
   # A fork given by name is an assigned PR's. Else the forge says where new
   # branches go.
   let pushRepo: String! { if (headRepo == "" or headRepo.toLower == repository.toLower) { site.headRepo } else { headRepo } }
+
+  # Where a new branch would go, once its forge has taken the credential for
+  # it: what push needs before it can write. Raises what stands in the way.
+  checkPush: String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let actor = site.actor
+    pushRepo
+  }
 
   # Project a journal entry. Only incomplete operations need a remote read.
   recover(receipt: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {

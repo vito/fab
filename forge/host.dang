@@ -57,6 +57,10 @@ interface Host {
   # was done and reviewed.
   footers: Boolean!
 
+  # Whether to make sure a push could work before a builder starts. It takes
+  # what only the owner can set up there, like a fork, and is asked for once.
+  pushCheck: Boolean!
+
   # Give an agent tools to read with, which can't write.
   agentTools(base: Dagger.LLM!): Dagger.LLM!
   # Who those tools act as, asked through them.
@@ -142,6 +146,7 @@ type Abilities {
   stacks: Boolean!
   attachments: Boolean!
   footers: Boolean!
+  pushCheck: Boolean!
 }
 
 type AgentProblem {

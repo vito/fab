@@ -62,15 +62,10 @@ type Factory {
     """
     githubToken: Secret = null,
     """
-    Your account on Tangled, to work on public repositories there, your own
-    or through a fork: its handle, and an app password of it.
-
-        dagger settings --global factory tangledHandle alice.example
-        dagger settings --global factory tangledPassword 'op://vault/item/password?cacheKey=tangled'
-
-    With ?cacheKey= the password is read only when something is written to
-    Tangled. Without, it is read on every step, GitHub work included. Only
-    your account server is sent it.
+    The owner's account on Tangled, to work on public repositories there, his
+    own or through a fork: its handle, and an app password of it. The runner
+    passes what Settings has on each step of such work, the password as the
+    address of a file that is read again for each use.
     """
     tangledHandle: String = null, tangledPassword: Secret = null,
     """
@@ -261,10 +256,12 @@ type Factory {
        "again": false}                              # true: persist, then step {"kind": "tick"} at once
 
   Behaviour:
-  - created (intake): spawns a builder agent in a copy of the repository at
-    base, with editor, committer and read-only GitHub tools, and fab's
-    Delivery tools; its task carries what is decided in the workstream's
-    scope and above it (fab's decisions fold, when fab is tunneled in).
+  - created (intake): on a forge that asks for it (abilities.pushCheck),
+    makes sure that a push could work, and fails if not. Then spawns a
+    builder agent in a copy of the repository at base, with editor,
+    committer and read-only GitHub tools, and fab's Delivery tools; its task
+    carries what is decided in the workstream's scope and above it (fab's
+    decisions fold, when fab is tunneled in).
     -> build. Push and open drafts with scoped tools. No deferred publication.
     On a forge without drafts, openPullRequest records the draft here.
     For an agreed result without a PR, it cites saved RESULT revisions and
@@ -494,14 +491,6 @@ type Factory {
       builderGithub: builderGithubLogin(s, baseAt),
     }})
   }
-
-  """
-  Log in to a repository's forge with these settings and say who as, to check
-  them before any work relies on them. Writes nothing there.
-
-      dagger api call factory login --repo https://tangled.org/alice.example/project
-  """
-  login(repo: String!): String! @cache(policy: FunctionCachePolicy.NEVER) { forge.actor(repo) }
 
   """
   How much a builder at work has changed so far, committed or not, since its
@@ -821,6 +810,8 @@ type Factory {
   }
 
   let spawnBuilder(s: State!, guidance: String!, kickback: Boolean! = false): String! {
+    # Better to learn that nothing can be pushed before the work than after.
+    if (builderOf(s) == null and abilitiesOf(s).pushCheck) { let to = github(s).checkPush }
     let checkoutSlug = builderHeadRepo(s)
     let tip = tipPull(s)
     let head = if (tip != null) { tip.head } else { "" }

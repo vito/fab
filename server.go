@@ -74,6 +74,8 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /v1/workstreams/{ws}/reviews", s.needRunner(s.reviews))
 	mux.HandleFunc("GET /v1/settings", s.getSettings)
 	mux.HandleFunc("POST /v1/settings/models", s.setDefaultModels)
+	mux.HandleFunc("POST /v1/settings/tangled", s.needRunner(s.connectTangled))
+	mux.HandleFunc("DELETE /v1/settings/tangled", s.needRunner(s.removeTangled))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/model", s.needRunner(s.changeModels))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/stages", s.needRunner(s.changeStages))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/steer", s.needRunner(s.steer))

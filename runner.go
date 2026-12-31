@@ -81,6 +81,8 @@ type Runner struct {
 	// And they read (and, with the owner's opt-in, close and delete) a
 	// deleted workstream's pull requests and branches.
 	Forges []Forge
+	// Tangled is the account Settings connects; nil keeps none.
+	Tangled *TangledAccount
 	// Cloud says where links to Dagger Cloud go (see CloudConfig).
 	Cloud *CloudConfig
 	// ControlTrace is the trace of fab's own (control) session: what fab

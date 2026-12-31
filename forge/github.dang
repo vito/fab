@@ -138,6 +138,7 @@ type GitHub implements Host & Drafts & Stacks & Attachments {
   }
 
   footers: Boolean! { true }
+  pushCheck: Boolean! { false }
 
   # contributor's read-only role, with this token. Composed directly rather
   # than found in the agents' tools workspace: that one is synthetic, with no
