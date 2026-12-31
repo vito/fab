@@ -8,8 +8,7 @@ import { activity } from '../usage.mjs';
 const summary = '**/v1/token-usage/summary?**';
 const nav = (page, name) => page.locator('.topbar .nav').getByRole('link', { name, exact: true });
 const columns = page => page.locator('.usage-column');
-const usage = page => page.locator('.usage .page-title');
-const windows = page => page.locator('.usage-title-row, .page-title-row').locator('.usage-period');
+const windows = page => page.locator('.page-title-row .usage-period');
 
 // Opens the page at `at`, noting what must outlast every move within the app: the
 // document, and the header and what is in it.
@@ -335,7 +334,7 @@ test('the header by keyboard, in both versions', async ({ open }) => {
   await expect(nav(page, 'Findings')).toBeFocused();
 });
 
-for (const width of [320, 360, 740]) test(`the header fits ${width} pixels, in both versions`, async ({ open, screens }) => {
+for (const width of [320, 360, 740, 1201]) test(`the header fits ${width} pixels, in both versions`, async ({ open, screens }) => {
   const page = await open({ viewport: { width, height: 740 }, hasTouch: true });
   await snapshots(page);
   for (const [name, url] of [['Findings', elm], ['Usage', '/usage'], ['Findings', dang], ['Usage', dang + '?page=usage']]) {
@@ -349,6 +348,8 @@ for (const width of [320, 360, 740]) test(`the header fits ${width} pixels, in b
     assert.equal(spots.length, 8);
     for (const { left, right, width: w, hit } of spots) assert.ok(left >= 0 && right <= width && w > 19 && hit, `${url}: ${JSON.stringify(spots)}`);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), url);
+    // Its labels are whole, or not there.
+    assert.ok(await page.locator('.topbar .nav').evaluate(el => el.scrollWidth <= el.clientWidth && el.clientHeight < 40), url);
   }
   await nav(page, 'Findings').tap();
   await expect(page.locator('.findings')).toBeVisible();
