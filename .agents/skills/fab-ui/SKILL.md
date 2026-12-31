@@ -7,8 +7,8 @@ description: fab's web UI — pages, the live SSE feed, the workstream controls 
 
 One Elm application in `web/`, written so it can be translated to Dang's
 frontend architecture later. `server.go` serves its `index.html` for every
-page and its assets at `/static/`, from `web/dist`, embedded. One page also
-has a [version in Dang](#findings-in-dang).
+page and its assets at `/static/`, from `web/dist`, embedded. Findings
+and Usage also have a [version in Dang](#the-app-in-dang).
 
 ## Building
 
@@ -46,26 +46,44 @@ has a [version in Dang](#findings-in-dang).
   the top of `style.css`). The default follows the system: Rosé Pine, or
   Rosé Pine Dawn in light mode; the picker offers every scheme.
 
-## Findings in Dang
+## The app in Dang
 
-`web/dang/findings` is `/findings` at `/static/dang/findings/`: the same query,
-and the same follow-ups, by the same `GET` and `POST /v1/findings`. Elm's page
-stays the default and links to it. A change to the text `Page/Findings.elm`
-shows (its warning, search form, coverage, findings and follow-ups) needs the
-same change in `main.dang`, `followup.dang` and `model.dang`, or
-`dang-findings.spec.mjs` or `dang-findings-followup.spec.mjs` fails. Links and
-layout that differ on purpose are not compared.
+`web/dang/app` is `/findings` and `/usage` again, at `/static/dang/findings/`:
+one document, one header, the same endpoints. `?page=usage` is Usage, with the
+same query as `/usage` after it; anything else is Findings. Elm's pages stay the
+default and link to it. A change to what `Page/Findings.elm` or `Page/Usage.elm`
+shows needs the same change in `web/dang/findings` or `web/dang/usage`, and one to
+`Main.elm`'s header in `web/dang/app/header.dang`, or the `dang-*` specs fail.
+Links and layout that differ on purpose are not compared.
 
-- `fab-dev/web.dang` builds the compiler, its browser client and its HTTP
-  library from one pinned commit, beside the colour schemes' pin. The web
-  target is experimental: move the pin on purpose, and run the
-  `dang-findings*` specs.
-- It is a document of its own, never mounted in Elm's: searches and links are
-  full navigations, so the browser owns the address, history and scroll.
+- The address alone says which page is shown (`Route` in `app/main.dang`), and the
+  header, title and content each follow from it. Keep no second record of it.
+- Each page is a component with its own messages and commands, which go on while
+  the other is shown. The app wraps both (`OfUsage`), and tells a page of a new
+  address with its `Visit`. For another page: its module, then a line or so each in
+  `Route`, `routeOf`, `titleOf`, `Msg`, `update`, `arriving`, `view` and the header.
+- `update` asks each page for its `holding` before anything else: what the reader
+  typed or opened is only in the document, and the next view may take it away.
+- Links and the search form are plain ones, with real addresses. `fab-following`
+  (`app/page.mjs`) hears those to this document and leaves the browser every other,
+  a new tab's too. Back and Forward keep what a page has; a link to Usage from
+  Findings is a new visit to it.
+- Views are remade whole for every message, and `embedView` makes the plans the
+  compiler has for them of no use. That shows from several hundred rows or columns
+  on. Measure on such data before adding to what a view does.
+- Usage's counts are Floats, checked by `exact`: a number JS can't hold is an error
+  on the page, never a rounded one. An `Int` that large can't be rescued.
+- `usage-pointing` (`usage/page.mjs`) hears the pointer over the chart, as Dang has
+  no handler for it, and says only what changes something.
+- `fab-dev/web.dang` builds the compiler, its browser client and its HTTP and
+  history libraries from one pinned commit, beside the colour schemes' pin. The
+  web target is experimental: move the pin on purpose, and run the `dang-*` specs.
+
+In Findings:
+
 - Any render sets fields and folds to what the view says. The view therefore
   says what the document has (`typed`, `unfolded` and `drafted` in `page.dang`),
-  and typing sends no message, so it doesn't render the list. `update` takes the
-  draft from the document before anything else.
+  and typing sends no message, so it doesn't render the list.
 - Give whatever an answer can move or remove a `key:` of what it is (a
   finding's `ref`, a TASK's id, a button's part), never its place: without one,
   the keyboard focus passes to another finding, and Enter opens the wrong one,
@@ -88,7 +106,7 @@ layout that differ on purpose are not compared.
   read again. The page keeps each save (`saves`), whatever is followed up next,
   until a read begun after it says what the finding is linked to.
 - A finding that settles is another card, and a folded one. With a draft in it,
-  open it (`opening`) and give the focus back (`refocus`), whichever read says so.
+  open it (`folds`) and give the focus back (`refocus`), whichever read says so.
   It keeps its place in the list until the draft is done (`rank`), and `steady`
   undoes what a read, or its failure, moved the draft by in the window. Neither is
   for a reader who has gone on, which **Try again** isn't. `toBeVisible` passes
@@ -97,8 +115,8 @@ layout that differ on purpose are not compared.
   that no button sends any more by the time they come.
 - The draft's fields have no `name`, and its form is `method="dialog"`: nothing
   typed in it may reach an address.
-- To take the page out, remove `web/dang`, the link in `Page/Findings.elm`,
-  the build stage and the specs. Nothing is stored for it.
+- To take the app out, remove `web/dang`, the links in `Page/Findings.elm` and
+  `Page/Usage.elm`, the build stage and the specs. Nothing is stored for it.
 
 ## Pages
 

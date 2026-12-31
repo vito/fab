@@ -197,8 +197,7 @@ test('no answer, a refusal or half an answer is said, and Refresh recovers', asy
   await page.goto(dang('by=agents'));
   for (const [fail, why] of failures) {
     answer = fail;
-    if (await columns(page).count()) await refresh.click();
-    else if (fail !== failures[0][0]) await refresh.click();
+    if (fail !== failures[0][0]) await refresh.click();
     await expect(banner(page)).toHaveText(why);
     await expect(columns(page)).toHaveCount(0);
     answer = good;
@@ -249,9 +248,9 @@ test('open folds and the reader’s place stay through a preview, a pin and a ra
   await stream.locator('summary').click();
   await page.locator('.usage-sources summary').click();
   const id = await stream.locator('.usage-id strong').innerText();
-  const open_ = () => page.locator('details[open]').evaluateAll(all => all.map(el => el.dataset.fold).toSorted());
+  const unfolded = () => page.locator('details[open]').evaluateAll(all => all.map(el => el.dataset.fold).toSorted());
   const folds = [`stream ${id}`, 'sources'].toSorted();
-  assert.deepEqual(await open_(), folds);
+  assert.deepEqual(await unfolded(), folds);
   const scroller = page.locator('.usage-scroll');
   await scroller.evaluate(el => { el.scrollLeft = -1500; });
   await columns(page).nth(120).scrollIntoViewIfNeeded();
@@ -268,7 +267,7 @@ test('open folds and the reader’s place stay through a preview, a pin and a ra
   await expect(readout(page)).toContainText('Total');
   await page.locator('.usage-head').getByRole('button', { name: 'Output' }).click();
   await expect(page.locator('.usage-list')).toContainText('Ranked by output');
-  assert.deepEqual(await open_(), folds);
+  assert.deepEqual(await unfolded(), folds);
   assert.equal(await scroller.evaluate(el => el.scrollLeft), at[2]);
 });
 
