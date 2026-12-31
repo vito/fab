@@ -30,6 +30,8 @@ let withPulls(s: State!, pulls: [Pull!]!): State! {
       p.lastReviewedHead = old.lastReviewedHead
       p.lastSyncedRound = p.lastSyncedRound ?? old.lastSyncedRound
       if (p.lastSyncedHead == "") { p.lastSyncedHead = old.lastSyncedHead }
+      if (p.written == "") { p.written = old.written }
+      p.ownerEdited = old.ownerEdited
     } else if (p.held) {
       # A builder can close its draft and record another. The owner's words
       # were about the work.

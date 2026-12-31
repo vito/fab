@@ -747,7 +747,10 @@ let checkFactoryOpening(f: Dagger.Factory!): String! {
   let words = stepOf(f, nextState(o), answerEv(q.id, "Open pull request"), none)
   assert(message: words) { parsed(words).questions.map { x => x.kind } == ["opening"] and draftOf(nextState(words)).openAt == "" }
 
-  let form = JSON.encode({{kind: "answered", question: q.id, answer: "Open pull request", opening: {{note: "Hello!", title: " A better title ", body: "What it does."}}}})
+  let submitted(title: String!, body: String!): String! {
+    JSON.encode({{kind: "answered", question: q.id, answer: "Open pull request", opening: {{note: "Hello!", title, body}}}})
+  }
+  let form = submitted(" A better title ", "What it does.")
   let opened = stepOf(f, nextState(o), form, none)
   let draft = draftOf(nextState(opened))
   assert(message: opened) {
@@ -758,6 +761,38 @@ let checkFactoryOpening(f: Dagger.Factory!): String! {
   # Back in Build, his word to open it is spent and his note isn't.
   let steered = draftOf(nextState(stepOf(f, nextState(opened), steerEv("Also the footer."), none)))
   assert(message: JSON.encode(steered)) { steered.openAt == "" and steered.ownerNote == "Hello!" and steered.body == "What it does." }
+
+  # A builder at work hears that he changed its text, and gets his.
+  let told(out: String!): String! { parsed(out).sends[0]!.message }
+  let edits = "The owner edited the title or description of "
+  let his(text: String!): Boolean! { text.contains(edits) and text.contains(`Title: "A better title"`) and text.contains("> What it does.") }
+  let corrected = told(stepOf(f, nextState(opened), steerEv("Also the footer."), none))
+  assert(message: corrected) { his(corrected) }
+  let fresh = f.replacementTask(nextState(opened), kickback: false, resuming: true)
+  assert(message: fresh) { his(fresh) }
+  # The draft moved, so what he agreed to goes back to Gate, and from there to Build.
+  let regated = nextState(stepOf(f, nextState(opened), ev("tick"), waiting(nextState(opened)).replace(`"head":"h1"`, `"head":"h2"`)))
+  assert(message: regated) { phaseOf(regated) == "gate" }
+  let returned = told(stepOf(f, regated, ev("tick"), gateSaid("h2", blockReport)))
+  assert(message: returned) { his(returned) }
+  # Only if he did: a note or an untouched form is no edit.
+  let mine = draftOf(nextState(o))
+  let noted = stepOf(f, nextState(o), submitted(mine.title, mine.body), none)
+  let untouched = told(stepOf(f, nextState(noted), steerEv("Also the footer."), none))
+  assert(message: untouched) { untouched.contains("> Hello!") and !untouched.contains(edits) }
+
+  # fab stopped before it knew what became of his submit. It opens nothing on
+  # that: after Retry it asks again, and the form has his text.
+  let lost = stepOf(f, nextState(o), JSON.encode({{kind: "dispatch-lost", original: form, error: "unknown"}}), none)
+  let halted = parsed(lost)
+  assert(message: lost) { halted.questions.map { x => x.kind } == ["dispatch-lost"] and !halted.again and draftOf(nextState(lost)).openAt == "" }
+  let retried = nextState(stepOf(f, nextState(lost), answerEv(halted.questions[0]!.id, "Retry"), none))
+  let reasked = stepOf(f, retried, ev("tick"), waiting(retried))
+  let kept = draftOf(nextState(reasked))
+  assert(message: reasked) {
+    parsed(reasked).questions.map { x => x.kind } == ["opening"] and kept.openAt == ""
+      and kept.ownerNote == "Hello!" and kept.title == "A better title" and kept.body == "What it does."
+  }
 
   # A BLOCK he opens anyway asks too, and says so.
   let capped = gate.replace(`"kickbacks":0`, `"kickbacks":9`)

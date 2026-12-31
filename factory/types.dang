@@ -207,6 +207,16 @@ type Pull {
   """
   ownerNote: String! = ""
   """
+  A digest of the description delivery/ last wrote on a pull request fab kept
+  as a draft first. It tells an edit on the site from fab's own.
+  """
+  written: String! = ""
+  """
+  The owner changed the title or description himself, in the form that opens
+  this. Builders are told, and get the current text.
+  """
+  ownerEdited: Boolean! = false
+  """
   The commit the owner said to open this draft with, on someone else's
   project. It ends with the visit to Deliver he said it in.
   """

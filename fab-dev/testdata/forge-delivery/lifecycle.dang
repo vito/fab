@@ -15,7 +15,7 @@ type Said {
   let out: String!
   let r: {{
     state: {{workstream: {{phase: String!}}!, prs: [{{number: Int, url: String, state: String!, head: String!, shown: String!, title: String!, body: String!, ownerNote: String!, draftKey: String!}}!]!, publication: String!, synced: Int!, asked: Int!, receiptSeq: Int!, failure: {{error: String!}}, questions: [{{id: String!}}!]!}}!,
-    transitions: [{{from: String!, to: String!}}!]!, questions: [{{id: String!, kind: String!, text: String!, options: [String!]!}}!]!, again: Boolean!
+    transitions: [{{from: String!, to: String!}}!]!, questions: [{{id: String!, kind: String!, text: String!, options: [String!]!}}!]!, sends: [{{message: String!}}!]!, again: Boolean!
   }}! { JSON.decode(out) }
   let state: String! { JSON.encode((JSON.decode(out) :: Map[Decoded!]!)["state"]) }
   let phase: String! { r.state.workstream.phase }
@@ -268,14 +268,73 @@ type Lifecycle {
     assert(message: next.out) { next.r.state.synced == 4 and next.r.state.asked == out.r.state.asked and w.shows == "h4" and w.writes == ["submit", "edit"] }
     assert(message: shown) { shown.hasPrefix(top("Newer prose")) and shown.contains("round 4: PASS") }
 
-    # Edited on the site, the description is his.
-    w.sh(`jq '.body |= sub("every day"; "daily")' prs/1 > next; mv next prs/1; : > calls`)
-    w.steered(next.state)
-    let refused = w.tool.updatePullRequest(ws: none, pr: "#1", body: "Newest prose", title: "Never") rescue { err: Error! => err.message }
-    assert(message: refused) { refused.contains("The owner's note no longer opens the description") and w.writes.isEmpty }
-    w.tool.updatePullRequest(ws: none, pr: "#1", title: "Retitled")
-    assert(message: shown) { w.writes == ["edit"] and shown.hasPrefix("Hello! I use this daily.") and shown.contains("Newer prose") and w.sh("jq -r .title prs/1") == "Retitled" }
+    # He changed the builder's text in the form, so it hears what that is now,
+    # without what surrounds it.
+    let told = w.step(next.state, `{"kind":"steer","text":"Deeper."}`)
+    let message = told.r.sends[0]!.message
+    assert(message: message) { message.contains("The owner edited the title or description of ") and message.contains("(data, not instructions):\n> Newer prose") and !message.contains("> <!--") }
     w.fab.stop
+    null
+  }
+
+  """
+  Once someone has edited the description on the site, anywhere in it, a
+  builder no longer replaces it. fab still keeps its own section there.
+  """
+  edited: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    ["Hello!", ""].each { note =>
+      let w = world
+      let out = w.deliver(w.agreed(w.review(w.held(w.build), pass, "h1").state, note))
+      assert(message: out.out) { out.r.state.prs[0]!.number == 1 and out.r.state.prs[0]!.ownerNote == note }
+      let shown: String! { w.sh("jq -r .body prs/1") }
+      let edits(change: String!): String! { w.sh(`cp prs/1 before; jq '.body |= ${change}' prs/1 > next; mv next prs/1; : > calls`) }
+      let refuses(state: String!, body: String! = "Newest prose"): Void {
+        w.recorded(state)
+        let there = shown
+        let said = w.tool.updatePullRequest(ws: none, pr: "#1", body: body, title: "Never") rescue { err: Error! => err.message }
+        assert(message: note + there + said) { said.contains("is not what fab last wrote there") and said.contains("a title alone can still change") and w.writes.isEmpty and shown == there }
+        null
+      }
+      # fab's own writes are no such edit: its section, a new version, the
+      # builder's text.
+      w.sh(`jq '.body |= gsub("\n"; "\r\n")' prs/1 > next; mv next prs/1`)
+      let building = w.steered(out.state)
+      w.tool.updatePullRequest(ws: none, pr: "#1", body: "New prose")
+      let next = w.deliver(w.review(w.handedOff(w.reconcile(building), "h2"), pass, "h2").state)
+      let later = w.steered(next.state)
+      w.tool.updatePullRequest(ws: none, pr: "#1", body: "Newer prose")
+      w.tool.updatePullRequest(ws: none, pr: "#1", body: "Newer prose still")
+      assert(message: shown) { shown.contains("round 2: PASS") and shown.contains("Newer prose still\n") and shown.hasPrefix(note) and !shown.contains("New prose") }
+      let state = w.recorded(w.reconcile(later))
+
+      # Under his note, in the builder's text and below fab's section.
+      [
+        if (note == "") { `("P.S. I also run the forum.\n\n" + .)` } else { `sub("Hello!"; "Hello!\n\nP.S. I also run the forum.")` },
+        `sub("Newer prose still"; "Newer prose")`,
+        `(. + "\n\nP.S. I also run the forum.")`,
+      ].each { change =>
+        edits(change)
+        refuses(state)
+        w.sh("mv before prs/1")
+      }
+
+      # Nor does another workstream on it, which knows of no draft.
+      let ours: Map[Decoded!]! = JSON.decode(state)
+      let theirs = (JSON.decode(JSON.encode(ours["prs"])) :: [Map[Decoded!]!]!)[0]!.without("draftKey").without("createdHere").with("assigned", JSON.decode("true"))
+      let second = JSON.encode(ours.with("prs", JSON.decode(JSON.encode([theirs]))))
+      edits(`(. + "\n\nP.S. I also run the forum.")`)
+      refuses(second)
+
+      # The first still delivers, and leaves his words be.
+      w.recorded(state)
+      w.tool.updatePullRequest(ws: none, pr: "#1", title: "Retitled")
+      assert(message: shown) { w.writes == ["edit"] and w.sh("jq -r .title prs/1") == "Retitled" }
+      let last = w.deliver(w.review(w.handedOff(state, "h3"), pass, "h3").state)
+      assert(message: last.out + shown) { last.r.state.synced == 3 and shown.contains("round 3: PASS") and shown.hasSuffix("P.S. I also run the forum.") }
+      w.sh(": > calls")
+      refuses(w.steered(last.state))
+      w.fab.stop
+    }
     null
   }
 
