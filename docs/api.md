@@ -122,7 +122,10 @@ curl -fsS "$api/brief?scope=fab&fold=decisions"
   can answer it, with `POST /questions/{id}/open`: `{"instance":…,
   "revision":"…","note":"…","title":"…","body":"…"}`. A 409 means the draft has
   changed or the question was answered, and nothing was opened. Anyone else
-  gets a 403, as does `/answer`.
+  gets a 403, as does `/answer`. `"automatic":true` also lets later ones on
+  that repository open without asking. `GET /settings` lists those in
+  `automaticOpening`, and `DELETE /settings/automatic-opening` with
+  `{"repo":"…"}` asks again. That too is only for the owner's UI.
 - `GET /agents/{handle}` reads one agent. POST to its `/pause`, `/resume`
   or `/stop` route, or `/send` with `{"text":"…","resume":true}`. Without
   `resume`, a paused agent stays paused. `delivery` can be `QUEUED`,

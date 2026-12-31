@@ -1284,8 +1284,10 @@ type Fab {
   Two are UI only, even when he asks you: Abandon (direct him to the
   workstream's Abandon preview to review and confirm) and opening a pull
   request on someone else's project (kind opening: he opens it in Needs you,
-  where he can add a note of his own. Don't write that note). For other
-  choices use the offered option verbatim as the first line.
+  where he can add a note of his own. Don't write that note. Whether fab may
+  open later ones there unasked is his choice too, in that form and in
+  Settings). For other choices use the
+  offered option verbatim as the first line.
   Only a gate-cap kick-back or failed build retry takes builder guidance on
   subsequent lines. Relay supplied guidance verbatim. Only if explicitly
   asked to compose it, give the builder the precise correction, what it

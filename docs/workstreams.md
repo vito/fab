@@ -160,6 +160,12 @@ anywhere in it and with or without a note, Fab leaves it to you: builders can
 then change only the title, also from another workstream you start on the PR.
 Fab still updates its own section at the end, if the forge has one.
 
+To skip the question on a project from now on, such as one where you're a
+collaborator, tick **Next time, open pull requests on … without asking**. Later
+PRs to that repository then open after review. Fab never turns this on itself,
+and a different repository created under the same name asks again. Turn it off
+with **Ask again** in **Settings**.
+
 This applies wherever Fab holds a draft from a fork. Fab can't contribute from a
 fork on GitHub yet. A new PR stacked on an assigned PR from a fork there still
 opens as a draft during Build.

@@ -115,6 +115,10 @@ is Dagger's default. A workstream keeps what it started with; changing a
 default only affects new ones. Edit a workstream's models from its header. A
 change needs that stage's agents idle, so Gate can change while the builder works.
 
+**Settings** also lists the repositories where you let Fab [open PRs on someone
+else's project](workstreams.md#open-a-pr-on-someone-elses-project) without
+asking. **Ask again** removes one. You add them from the form that opens a PR.
+
 A chief without an explicit model uses Dagger's current default on each new
 turn, not these settings.
 
