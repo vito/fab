@@ -95,7 +95,8 @@ type Remote {
   # The owner's own words, above the builder's in the description.
   ownerNote: String! = ""
   # What fab last wrote as the description of a PR it kept as a draft first:
-  # see `prose`. "" for any other PR, whose description fab doesn't guard.
+  # see `prose`. The factory keeps it only on someone else's project. "" for
+  # any other PR, whose description fab doesn't guard.
   written: String! = ""
 
   # Whether someone else changed the description on the site since.

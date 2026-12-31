@@ -1140,6 +1140,8 @@ let migrateState(s: State!): State! {
     p.pid = if (p.number == null) { "draft:" + p.draftKey } else { `pr:${p.repo}#${p.number!}` }
     if (p.pinnedHead == "") { p.pinnedHead = p.head }
     if (p.priorBase == "") { p.priorBase = p.base }
+    # On his own repositories, builders may replace what was edited on the site.
+    if (!othersProject(p)) { p.written = "" }
     p.ownerAsked = p.ownerAsked ?? p.held
     p
   }

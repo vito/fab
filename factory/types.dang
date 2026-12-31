@@ -208,7 +208,8 @@ type Pull {
   ownerNote: String! = ""
   """
   A digest of the description delivery/ last wrote on a pull request fab kept
-  as a draft first. It tells an edit on the site from fab's own.
+  as a draft first. It tells an edit on the site from fab's own. Kept only on
+  someone else's project (othersProject): elsewhere builders may replace it.
   """
   written: String! = ""
   """

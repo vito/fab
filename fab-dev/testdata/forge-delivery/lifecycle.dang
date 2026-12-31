@@ -441,6 +441,47 @@ type Lifecycle {
   }
 
   """
+  Someone edits the description of a pull request that fab opened unasked. On
+  someone else's project it is then the owner's. On his own, a builder can
+  still replace it.
+  """
+  replaced: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    [fork, "forge.test/~team/deep/mine"].each { from =>
+      let w = world
+      w.sh(`mkdir -p 'refs/~team/fab/atlas/deep'; printf h1 > 'refs/~team/${topic}'`)
+      let passed = w.reconcile(w.review(w.held(w.build), pass, "h1").state)
+      let out = w.deliverOnce(w.recorded(passed.replace(fork, from)), automatic: JSON.encode([{{repo, id: ""}}]))
+      assert(message: out.out) { out.r.state.prs[0]!.number == 1 and out.r.questions.isEmpty and w.writes == ["open"] }
+      let state = w.reconcile(out.state)
+      let shown: String! { w.sh("jq -r .body prs/1") }
+      let edits(from: String!): Void {
+        w.sh(`jq '.body |= sub("${from}"; "Better prose")' prs/1 > next; mv next prs/1; : > calls`)
+        null
+      }
+      let replace: String! { w.tool.updatePullRequest(ws: none, pr: "#1", body: "New prose") rescue { err: Error! => err.message } }
+      edits("Prose")
+      let there = shown
+      w.steered(state)
+      let said = replace
+      if (from == fork) {
+        assert(message: said + shown) { said.contains("is not what fab last wrote there") and w.writes.isEmpty and shown == there }
+      } else {
+        let new = there.replace("Better prose", "New prose")
+        assert(message: said + shown) { there.contains("Better prose") and w.writes == ["edit"] and shown == new }
+        # The same for one an earlier fab opened, which kept a digest here too.
+        let old = state.replace(`"written":""`, `"written":"xxh3:1"`)
+        assert(message: state) { old != state }
+        edits("New prose")
+        w.steered(old)
+        let later = replace
+        assert(message: later + shown) { w.writes == ["edit"] and shown == new }
+      }
+      w.fab.stop
+    }
+    null
+  }
+
+  """
   A final BLOCK opens nothing, unless the owner goes ahead anyway.
   """
   blocked: Void @check @cache(policy: FunctionCachePolicy.NEVER) {

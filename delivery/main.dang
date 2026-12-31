@@ -197,8 +197,8 @@ type Delivery {
   Edits GitHub immediately. Push commits directly with push. Keep existing
   screenshot URLs when revising a body. Omit generated footer markers, and
   any note of the owner's (ownerNote): it stays above the body you give.
-  Where the owner opened the PR, a body is refused once someone has edited
-  the description on the site.
+  On someone else's project, a body is refused once someone has edited the
+  description on the site.
   """
   updatePullRequest(
     """
