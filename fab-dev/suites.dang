@@ -585,8 +585,13 @@ let runHolderSpawnsBuilder(source: Workspace!, engineRef: String, run: String = 
     .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
     .withWorkdir("/fab")
     .withExec(["sh", "-c", "printf '\\n[modules.factory.settings]\\ngithubToken = \"cmd://printf %s\"\\n' \"''\" >> dagger.toml"])
+    # As if 1Password were locked. GitHub work must not even ask it.
+    .withExec(["sh", "-c", `printf '%s\n' 'tangledHandle = "alice.test"' 'tangledPassword = "cmd://touch /tmp/tangled-read; exit 1?cacheKey=tangled"' >> dagger.toml`])
     .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
-    .withExec(["fab", "probe", "--spawn"], disableDaggerInDagger: true)
+    .withExec(["sh", "-ec", '''
+      fab probe --spawn
+      if [ -e /tmp/tangled-read ]; then echo "Tangled's password was read for GitHub work" >&2; exit 1; fi
+    '''], disableDaggerInDagger: true)
     .stdout
 }
 
