@@ -114,15 +114,19 @@ type World {
   }
   let shows: String! { sh("jq -r .head prs/1") }
 
+  # What the next step asks about an opening it can't settle.
+  let unsettled(state: String!): Said! {
+    let raw = factory.recoverWith(state, callback.request(fab: fab, path: "/pending").contents, gh)
+    let result: {{problem: String!}}! = JSON.decode(raw)
+    let asked = tick(Said(out: raw).state, JSON.encode({{error: result.problem}}))
+    assert(message: asked.out) { asked.phase == "failed" and asked.r.questions[0]!.options.length == 3 and asked.r.questions[0]!.options[2]!.hasPrefix("I verified no change (") }
+    asked
+  }
   # An opening that Retry can't settle, and the owner's word that nothing
   # opened: the state in which fab is to publish again.
   let attested(state: String!): String! {
-    let retried = answer(deliver(state), "Retry").state
-    let raw = factory.recoverWith(retried, callback.request(fab: fab, path: "/pending").contents, gh)
-    let result: {{problem: String!}}! = JSON.decode(raw)
-    let asked = tick(Said(out: raw).state, JSON.encode({{error: result.problem}}))
+    let asked = unsettled(answer(deliver(state), "Retry").state)
     let q = asked.r.questions[0]!
-    assert(message: asked.out) { q.options.length == 3 and q.options[2]!.hasPrefix("I verified no change (") }
     assert(message: q.text) { q.text.contains("confirm that no pull request opened: fab then looks once more, and opens it if it finds none") and !q.text.contains("without replay") }
     let word = JSON.encode({{kind: "answered", question: q.id, answer: q.options[2]!}})
     let cleared = factory.recoverWith(asked.state, callback.request(fab: fab, path: "/pending").contents, gh, event: word)
@@ -285,6 +289,16 @@ type Lifecycle {
     let opened = x.deliver(right)
     assert(message: opened.out) { opened.r.state.prs[0]!.number == 1 and opened.r.state.synced == 1 and x.writes == ["open", "open"] and x.sh("ls prs") == "1" and x.shows == "h1" }
     x.fab.stop
+
+    # Steered back to Build first: the question doesn't promise an opening now.
+    let y = world
+    y.sh("touch deny-open")
+    let stopped = y.deliver(y.review(y.held(y.build), pass, "h1").state)
+    let steered = y.step(stopped.state, `{"kind":"steer","text":"Deeper."}`)
+    assert(message: steered.out) { steered.phase == "build" }
+    let q = y.unsettled(steered.state).r.questions[0]!
+    assert(message: q.text) { q.text.hasPrefix("Build failed: ") and q.text.contains("the builder then continues, and fab looks for the pull request again after the next PASS") and !q.text.contains("looks once more") and !q.text.contains("without replay") }
+    y.fab.stop
     null
   }
 

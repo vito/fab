@@ -218,7 +218,9 @@ establishes the change did not happen, choose **I verified no change** on
 the failed-build question for that receipt. This releases only that receipt,
 without a repeat write; the builder can then correct the problem.
 Opening a PR on a forge without drafts is the exception: Fab looks for it once
-more, takes it if it is there by then, and otherwise opens it.
+more, takes it if it is there by then, and otherwise opens it. If you steered
+the work back to Build meanwhile, the builder continues first, and Fab does
+this after the next PASS.
 If still unsure, don't confirm. Keep the workstream parked for inspection.
 
 A **partial** write is different: for example, GitHub may have changed

@@ -180,10 +180,11 @@ type Step {
     let d = stop(where, error)
     if ((where == "build" or where == "deliver") and state.uncertain != "") {
       # Only Deliver opens a draft fab keeps, and it does so again if told
-      # that nothing opened.
+      # that nothing opened. After a steer, another build and review come first.
       let opening = state.prs.any { p => p.held and state.unresolvedOpens.contains(p.branch) }
       let choices = if (opening) {
-        `Retry looks again without opening anything. Only after inspecting ${forgeName(state)}, confirm that no pull request opened: fab then looks once more, and opens it if it finds none.`
+        `Retry looks again without opening anything. Only after inspecting ${forgeName(state)}, confirm that no pull request opened: ` +
+          (if (where == "deliver") { "fab then looks once more, and opens it if it finds none." } else { "the builder then continues, and fab looks for the pull request again after the next PASS, before opening one." })
       } else {
         `Retry checks again without replaying the write. Only after inspecting ${forgeName(state)}, confirm non-application to release this receipt without replay.`
       }
