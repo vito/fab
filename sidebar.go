@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 )
 
 // What the list of conversations says happened in each while the owner was
@@ -31,9 +30,6 @@ CREATE TABLE IF NOT EXISTS conversation_updates (
 	state        TEXT NOT NULL,             -- idle, failed or interrupted
 	ended        TEXT NOT NULL,             -- as conversation_turns.completed_at
 	items        TEXT NOT NULL,             -- why fab started it ([]updateItem)
-	text         TEXT NOT NULL DEFAULT '',  -- from the chief's own public reply
-	next         TEXT NOT NULL DEFAULT '',
-	joined       INTEGER NOT NULL DEFAULT 0, -- the owner wrote during it
 	PRIMARY KEY (conversation, turn)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS conversation_dismissals (
@@ -49,27 +45,27 @@ CREATE INDEX IF NOT EXISTS dismissals_of ON conversation_dismissals(conversation
 CREATE INDEX IF NOT EXISTS feed_ws_transitions ON feed(ws, seq DESC) WHERE type='transition';
 `
 
+// updateItem is one thing a turn was told of a workstream.
 type updateItem struct {
-	WS    string `json:"workstream,omitempty"`
-	Phase string `json:"phase,omitempty"`
-	Label string `json:"label,omitempty"`
-	Same  string `json:"same,omitempty"` // equal for the same wait, told again
+	WS   string `json:"workstream,omitempty"`
+	Then string `json:"then"`           // what had happened, in the list's words
+	At   string `json:"at,omitempty"`   // when, if known
+	Same string `json:"same,omitempty"` // equal for the same wait, told again
 }
 
 type turnUpdate struct {
 	Turn         int
 	State, Ended string
 	Items        []updateItem
-	Text, Next   string
-	Joined       bool
 }
 
 // sidebar is what a conversation's row says beyond its title and state. It
 // is the owner's: a chief isn't sent it.
 type sidebar struct {
 	Need      *sidebarNeed      `json:"need,omitempty"`
-	Updates   *sidebarUpdates   `json:"updates,omitempty"`
-	Work      []sidebarWork     `json:"work"`
+	Updates   []sidebarUpdate   `json:"updates,omitempty"` // each a turn, oldest first: all that dismissing counts
+	Since     *sidebarSince     `json:"since,omitempty"`   // with updates
+	Work      []sidebarWork     `json:"work"`              // under way, or got somewhere no update tells of
 	Proposals []sidebarProposal `json:"proposals"`         // the newest; the conversation's pending counts all
 	Through   *throughUpdate    `json:"through,omitempty"` // what dismissing it clears
 }
@@ -80,31 +76,23 @@ type sidebarNeed struct {
 	More int    `json:"more,omitempty"`
 }
 
-type sidebarUpdates struct {
-	Count  int    `json:"count"`
-	First  int    `json:"first"`
-	Text   string `json:"text,omitempty"`
-	Next   string `json:"next,omitempty"`
-	Again  int    `json:"again,omitempty"` // later ones that only repeat a wait
-	Told   bool   `json:"told,omitempty"`  // the need says all of it
-	Latest struct {
-		updateItem
-		State string `json:"state"`
-		More  int    `json:"more,omitempty"`
-	} `json:"latest"`
-	Actions map[string]int  `json:"actions"` // the chief's own decisions, by verb
-	Recent  []sidebarRecent `json:"recent"`  // newest first
-	Since   struct {
-		Why string `json:"why"` // wrote or dismissed
-		At  string `json:"at,omitempty"`
-	} `json:"since"`
+type sidebarUpdate struct {
+	Turn  int            `json:"turn"`
+	At    string         `json:"at"` // when it ended
+	State string         `json:"state"`
+	Items []*sidebarTold `json:"items"`
 }
 
-type sidebarRecent struct {
-	Turn  int    `json:"turn"`
-	At    string `json:"at"`
-	State string `json:"state"`
-	Text  string `json:"text,omitempty"`
+type sidebarTold struct {
+	WS      string `json:"workstream,omitempty"`
+	Outcome string `json:"outcome"`
+	At      string `json:"at,omitempty"`
+	Deleted bool   `json:"deleted,omitempty"`
+}
+
+type sidebarSince struct {
+	Why string `json:"why"` // wrote or dismissed
+	At  string `json:"at,omitempty"`
 }
 
 type sidebarWork struct {
@@ -127,6 +115,61 @@ type throughUpdate struct {
 
 // WHAT A TURN LEAVES
 
+// What a wait for the merge is called once it is history. Whether it still
+// stands is only known as the list is read.
+const (
+	reviewPassed = "review passed"
+	awaitedMerge = "awaited merge" // unreviewed, or whatever the review said
+)
+
+const stepStuck = "step stuck"
+
+var passedReview = regexp.MustCompile(`^Gate round \d+: PASS\.$`) // of the final change (reviewStatus)
+
+// then is what had happened, in a word or three. It stays true, and claims
+// neither a merge nor a review the event doesn't have.
+func (item wakeItem) then() string {
+	if o := item.Outcome; o != nil {
+		switch {
+		case o.Reached == "handoff" && passedReview.MatchString(o.Review):
+			return reviewPassed
+		case o.Reached == "handoff":
+			return awaitedMerge
+		case o.Reached == "stopped":
+			return "abandoned"
+		case len(o.PRs) > 0 && !slices.ContainsFunc(o.PRs, func(p outcomePull) bool { return !strings.EqualFold(p.State, "MERGED") }):
+			return "merged"
+		}
+		return "done"
+	}
+	switch item.Kind {
+	case "on":
+		return "switched on"
+	case "error":
+		return stepStuck
+	case "note", "question":
+	default:
+		return "update"
+	}
+	switch item.Ask {
+	case "gate-cap":
+		return "repair limit"
+	case "gate-incomplete":
+		return "no verdict"
+	case "failed":
+		return "failed"
+	case "changed":
+		return "PR changed"
+	case "pr-closed":
+		return "PR closed"
+	case "unlinked":
+		return "stack unlinked"
+	case "dispatch-lost":
+		return "action lost"
+	}
+	return "question"
+}
+
 func (item wakeItem) update() updateItem {
 	same := item.Text
 	switch {
@@ -142,14 +185,13 @@ func (item wakeItem) update() updateItem {
 	} else {
 		same = strings.Join([]string{item.Kind, item.WS, item.Phase, item.Ask, item.ID, same}, "\n")
 	}
-	return updateItem{item.WS, item.Phase, item.Label, same}
+	return updateItem{item.WS, item.then(), item.At, same}
 }
 
 // recordUpdate keeps what the list says of a turn fab started, as it ends.
-func recordUpdate(ctx context.Context, tx *sql.Tx, id string, number int, state, ended string, output []AgentMessage) error {
+func recordUpdate(ctx context.Context, tx *sql.Tx, id string, number int, state, ended string) error {
 	var event string
-	var joined bool
-	if err := tx.QueryRowContext(ctx, `SELECT event,json_array_length(followups)>0 FROM conversation_turns WHERE id=? AND turn=?`, id, number).Scan(&event, &joined); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT event FROM conversation_turns WHERE id=? AND turn=?`, id, number).Scan(&event); err != nil {
 		return err
 	}
 	e, err := readEvent(event)
@@ -160,78 +202,45 @@ func recordUpdate(ctx context.Context, tx *sql.Tx, id string, number int, state,
 	for _, item := range e.Items {
 		items = append(items, item.update())
 	}
-	var text, next string
-	// What a turn that stopped halfway last said is no conclusion.
-	if state == "idle" {
-		text, next = gist(lastReply(output))
-	}
 	raw, _ := json.Marshal(items)
-	_, err = tx.ExecContext(ctx, `INSERT OR REPLACE INTO conversation_updates(conversation,turn,state,ended,items,text,next,joined) VALUES(?,?,?,?,?,?,?,?)`,
-		id, number, state, ended, string(raw), text, next, joined)
+	_, err = tx.ExecContext(ctx, `INSERT INTO conversation_updates(conversation,turn,state,ended,items) VALUES(?,?,?,?,?)
+		ON CONFLICT DO UPDATE SET state=excluded.state,ended=excluded.ended,items=excluded.items`, id, number, state, ended, string(raw))
 	return err
 }
 
 // migrateUpdates records the updates of turns that ended before fab kept
-// them. Only those the list can still show.
+// them, or kept what had happened in each. Only those the list can still
+// show, and as of when they ended, which dismissals go by.
 func migrateUpdates(ctx context.Context, db *sql.DB) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT t.id,t.turn FROM conversation_turns t WHERE t.event!=''
-		AND t.turn>(SELECT coalesce(max(o.turn),0) FROM conversation_turns o WHERE o.id=t.id AND o.event='')
-		AND NOT EXISTS(SELECT 1 FROM conversation_updates u WHERE u.conversation=t.id AND u.turn=t.turn)
-		AND t.state IN ('idle','failed','interrupted')`)
-	if err != nil {
-		return err
+	type old struct {
+		id           string
+		turn         int
+		state, ended string
 	}
-	var missing []turn
-	for rows.Next() {
-		var x turn
-		if err := rows.Scan(&x.ID, &x.Number); err != nil {
-			rows.Close()
-			return err
-		}
+	var missing []old
+	if err := each(ctx, tx, func(rows *sql.Rows) error {
+		var x old
+		err := rows.Scan(&x.id, &x.turn, &x.state, &x.ended)
 		missing = append(missing, x)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil || len(missing) == 0 {
+		return err
+	}, `SELECT t.id,t.turn,t.state,coalesce(u.ended,t.completed_at,t.updated_at)
+		FROM conversation_turns t LEFT JOIN conversation_updates u ON u.conversation=t.id AND u.turn=t.turn
+		WHERE t.event!='' AND t.turn>(SELECT coalesce(max(o.turn),0) FROM conversation_turns o WHERE o.id=t.id AND o.event='')
+			AND (u.turn IS NULL OR u.items!='[]' AND u.items->>'$[0].then' IS NULL)
+			AND t.state IN ('idle','failed','interrupted')`); err != nil || len(missing) == 0 {
 		return err
 	}
 	for _, x := range missing {
-		var raw, ended string
-		if err := tx.QueryRowContext(ctx, `SELECT output,state,coalesce(completed_at,updated_at) FROM conversation_turns WHERE id=? AND turn=?`, x.ID, x.Number).Scan(&raw, &x.State, &ended); err != nil {
-			return err
-		}
-		if err := json.Unmarshal([]byte(raw), &x.Output); err != nil {
-			return err
-		}
-		if err := recordUpdate(ctx, tx, x.ID, x.Number, x.State, ended, x.Output); err != nil {
+		if err := recordUpdate(ctx, tx, x.id, x.turn, x.state, x.ended); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
-}
-
-// lastReply is the text of the last thing the chief said, without its
-// reasoning or its calls.
-func lastReply(output []AgentMessage) string {
-	for _, m := range slices.Backward(output) {
-		if m.Role != "ASSISTANT" {
-			continue
-		}
-		var text []string
-		for _, b := range m.Blocks {
-			if b.Kind == "TEXT" {
-				text = append(text, b.Text)
-			}
-		}
-		if s := strings.TrimSpace(strings.Join(text, "\n\n")); s != "" {
-			return s
-		}
-	}
-	return ""
 }
 
 var (
@@ -239,70 +248,10 @@ var (
 	paragraphs = regexp.MustCompile(`\n[ \t]*\n`)
 	notPlain   = regexp.MustCompile(`^(#{1,6} |\||!\[|>|[-*+] |\d+[.)] |<)`)
 	interrupts = regexp.MustCompile(`\n[ \t]*(#{1,6} |\||>|[-*+] |1[.)] )`) // a paragraph, without a blank line
-	listItem   = regexp.MustCompile(`^([-*+]|\d+[.)])[ \t]+(\[[ xX]\][ \t]+)?`)
-	nextItem   = regexp.MustCompile(`\n[ \t]*([-*+]|\d+[.)])[ \t]`)
 	nextStep   = regexp.MustCompile(`(?i)^(\*\*)?(next( steps?)?|recommended|recommendation)(\*\*)?\s*:(\*\*)?\s*`)
 	mdLink     = regexp.MustCompile(`\[([^\]]+)\]\([^)]*\)`)
 	mdEmphasis = regexp.MustCompile(`(^|\W)_([^_]+)_(\W|$)`)
 )
-
-const (
-	maxGist   = 230
-	maxNext   = 180
-	maxRecent = 110
-)
-
-// gist is what a reply says first, in a sentence or two, and the next step if
-// it labels one, the first of a list. Nothing here is written for the chief:
-// no plain paragraph, no gist.
-func gist(reply string) (text, next string) {
-	labelled := false
-	ps := paragraphs.Split(fenced.ReplaceAllString(reply, "\n\n"), -1)
-	for i, p := range ps {
-		p = strings.TrimSpace(p)
-		label := nextStep.FindString(p)
-		if label != "" {
-			labelled = true
-			p = p[len(label):]
-		}
-		if p == "" { // a label can stand over its list
-			continue
-		}
-		switch {
-		case labelled:
-			if next == "" {
-				next = sentences(plainText(firstStep(p)), maxNext)
-				if first, size := utf8.DecodeRuneInString(next); size > 0 {
-					next = string(unicode.ToUpper(first)) + next[size:]
-				}
-			}
-			labelled = false
-		case text == "" && !notPlain.MatchString(p):
-			said := lead(p)
-			list := p[len(said):]
-			if list == "" && i+1 < len(ps) {
-				list = ps[i+1]
-			}
-			text = sentences(introduced(plainText(said), strings.TrimSpace(list)), maxGist)
-		}
-	}
-	return text, next
-}
-
-// introduced is what a paragraph says, given what follows it. Words that only
-// introduce a list take its first item with them, or go.
-func introduced(said, list string) string {
-	if !strings.HasSuffix(said, ":") {
-		return said
-	}
-	if listItem.MatchString(list) {
-		step := firstStep(list)
-		if item := plainText(step); item != "" && !notPlain.MatchString(step) && !strings.HasSuffix(item, ":") {
-			return said + " " + item
-		}
-	}
-	return said[:max(strings.LastIndex(said, ". "), strings.LastIndex(said, "! "), strings.LastIndex(said, "? "))+1]
-}
 
 // lead is a paragraph up to a list or the like right under it.
 func lead(p string) string {
@@ -310,21 +259,6 @@ func lead(p string) string {
 		return p[:at[0]]
 	}
 	return p
-}
-
-// firstStep is what follows a label: a sentence, or the first item of a list.
-func firstStep(p string) string {
-	if marker := listItem.FindString(p); marker != "" {
-		p = p[len(marker):]
-		if at := nextItem.FindStringIndex(p); at != nil {
-			p = p[:at[0]]
-		}
-		return p
-	}
-	if notPlain.MatchString(p) {
-		return ""
-	}
-	return lead(p)
 }
 
 func plainText(md string) string {
@@ -444,7 +378,6 @@ func ownersView(r *http.Request) bool {
 const (
 	maxListedProposals = 4
 	maxNeedText        = 200
-	manyWork           = 3 // from here an entry has a timeline and a longer summary (Sidebar.elm)
 )
 
 // each scans every row of a query.
@@ -465,7 +398,6 @@ func each(ctx context.Context, q rowQueryer, scan func(*sql.Rows) error, query s
 type threadAction struct {
 	turn     int
 	verb, ws string
-	own      bool
 }
 
 // threadRecord is what is known of one conversation before it is summed up.
@@ -536,10 +468,10 @@ func (s *Store) sidebars(ctx context.Context, list []threadSummary) (map[string]
 			t.clearedStarted = max(t.clearedStarted, started)
 			return err
 		}},
-		{`SELECT conversation,turn,state,ended,items,text,next,joined FROM conversation_updates x WHERE turn>` + sinceOwner + ` ORDER BY conversation,turn`, func(rows *sql.Rows) error {
+		{`SELECT conversation,turn,state,ended,items FROM conversation_updates x WHERE turn>` + sinceOwner + ` ORDER BY conversation,turn`, func(rows *sql.Rows) error {
 			var id, items string
 			var u turnUpdate
-			if err := rows.Scan(&id, &u.Turn, &u.State, &u.Ended, &items, &u.Text, &u.Next, &u.Joined); err != nil {
+			if err := rows.Scan(&id, &u.Turn, &u.State, &u.Ended, &items); err != nil {
 				return err
 			}
 			t := of(id)
@@ -547,10 +479,10 @@ func (s *Store) sidebars(ctx context.Context, list []threadSummary) (map[string]
 			t.updates = append(t.updates, u)
 			return err
 		}},
-		{`SELECT conversation,turn,verb,ws,grant_id!=0 FROM conversation_actions x WHERE turn>=` + sinceOwner + ` ORDER BY id`, func(rows *sql.Rows) error {
+		{`SELECT conversation,turn,verb,ws FROM conversation_actions x WHERE turn>=` + sinceOwner + ` ORDER BY id`, func(rows *sql.Rows) error {
 			var id string
 			var a threadAction
-			err := rows.Scan(&id, &a.turn, &a.verb, &a.ws, &a.own)
+			err := rows.Scan(&id, &a.turn, &a.verb, &a.ws)
 			a.ws = paths.current(a.ws)
 			t := of(id)
 			t.actions = append(t.actions, a)
@@ -720,45 +652,107 @@ func (t *threadRecord) affected(paths formerPaths) []string {
 	return out
 }
 
-// repeats is whether u only told the chief again of waits it had dealt with,
-// and it did nothing about them. A turn that stopped halfway dealt with none.
-func (t *threadRecord) repeats(u turnUpdate) bool {
-	if u.Joined || u.State != "idle" || len(u.Items) == 0 || slices.ContainsFunc(t.actions, func(a threadAction) bool { return a.turn == u.Turn }) {
-		return false
-	}
-	return !slices.ContainsFunc(u.Items, func(item updateItem) bool {
-		return item.Same == "" || !slices.ContainsFunc(t.updates, func(b turnUpdate) bool {
-			return b.Turn < u.Turn && b.State == "idle" && slices.ContainsFunc(b.Items, func(x updateItem) bool { return x.Same == item.Same })
-		})
-	})
+// told is what the owner's updates say of one workstream.
+type told struct {
+	last, wait toldLast // of anything, and of a wait for the merge
+	same       string   // last's
+	all        []updateItem
 }
 
-// tells is whether need says all that u is about: that a turn stopped, or
-// questions in asked. A turn in which the chief did something, or the owner
-// wrote, is about more.
-func (t *threadRecord) tells(u turnUpdate, need *sidebarNeed, asked map[string][]string, paths formerPaths) bool {
-	if need == nil {
+// toldLast is the line that says something last, but for "no change", and
+// since when it was so by the last turn told.
+type toldLast struct {
+	line *sidebarTold
+	at   string
+}
+
+// tell puts each of fresh in the words of its time, and says what they told
+// of each workstream. Only the last wait for a merge can still stand, and
+// only if it is the one there is now, whatever else was told since. A turn
+// that stopped halfway told nothing.
+func tell(fresh []turnUpdate, paths formerPaths, work map[string]workNow) ([]sidebarUpdate, map[string]*told) {
+	var out []sidebarUpdate
+	last := map[string]*told{}
+	for _, u := range fresh {
+		x := sidebarUpdate{u.Turn, u.Ended, u.State, []*sidebarTold{}}
+		for _, item := range u.Items {
+			ws := paths.current(item.WS)
+			line := &sidebarTold{ws, item.Then, item.At, ws != "" && work[ws].state == ""}
+			t := last[ws]
+			// A step is only told of when it gets stuck, so the same error is
+			// a new one.
+			again := t != nil && item.Same != "" && item.Same == t.same && item.Then != stepStuck
+			if again {
+				line.Outcome = "no change"
+			}
+			at := slices.IndexFunc(x.Items, func(o *sidebarTold) bool { return o.WS == line.WS && o.Outcome == line.Outcome })
+			if at < 0 {
+				x.Items = append(x.Items, line)
+			} else {
+				line = x.Items[at]
+			}
+			if u.State == "idle" {
+				if t == nil {
+					t = &told{}
+					last[ws] = t
+				}
+				t.all = append(t.all, item)
+				if again {
+					line = t.last.line
+				}
+				t.last, t.same = toldLast{line, item.At}, item.Same
+				if item.Then == reviewPassed || item.Then == awaitedMerge {
+					t.wait = t.last
+				}
+			}
+		}
+		out = append(out, x)
+	}
+	for ws, t := range last {
+		if now := work[ws]; now.state == "merge" && t.wait.line != nil && now.at == t.wait.at {
+			t.wait.line.Outcome = "to merge"
+		}
+	}
+	return out, last
+}
+
+// says is whether the updates tell where the workstream is now. One that
+// goes on is still going on, whatever they say.
+func (t *told) says(now workNow) bool {
+	if t == nil {
 		return false
 	}
-	if need.Kind == "failed" || need.Kind == "interrupted" {
-		return u.State != "idle"
-	}
-	if u.Joined || len(u.Items) == 0 || slices.ContainsFunc(t.actions, func(a threadAction) bool { return a.turn == u.Turn }) {
-		return false
-	}
-	return !slices.ContainsFunc(u.Items, func(item updateItem) bool {
-		return !slices.ContainsFunc(asked[paths.current(item.WS)], func(text string) bool {
-			return strings.HasSuffix(item.Same, "\n"+truncate(text, 2000)) // as told (stops)
+	switch now.state {
+	case "": // deleted: what they say is all there is
+		return true
+	case "merged", "done":
+		return t.last.line.Outcome == "merged" || t.last.line.Outcome == "done"
+	case "stopped":
+		return t.last.line.Outcome == "abandoned"
+	case "merge":
+		return t.wait.line != nil && t.wait.at == now.at
+	case "failed":
+		return t.last.at == now.at || t.last.line.Outcome == "failed"
+	case "question":
+		return slices.ContainsFunc(t.all, func(item updateItem) bool {
+			return slices.ContainsFunc(now.questions, func(q workQuestion) bool {
+				return strings.HasSuffix(item.Same, "\n"+truncate(q.text, 2000)) // as told (stops)
+			})
 		})
-	})
+	}
+	return false
 }
 
 func (t *threadRecord) sidebar(paths formerPaths, work map[string]workNow, trying map[string]bool) *sidebar {
-	out := &sidebar{Work: []sidebarWork{}, Proposals: newest(t.proposals)}
-	for _, ws := range t.affected(paths) {
-		out.Work = append(out.Work, sidebarWork{ws, cmp.Or(work[ws].state, "deleted"), work[ws].at})
-	}
+	out := &sidebar{Need: t.need(work, trying), Work: []sidebarWork{}, Proposals: newest(t.proposals)}
 	fresh := t.fresh()
+	var last map[string]*told
+	out.Updates, last = tell(fresh, paths, work)
+	for _, ws := range t.affected(paths) {
+		if now := work[ws]; !last[ws].says(now) {
+			out.Work = append(out.Work, sidebarWork{ws, cmp.Or(now.state, "deleted"), now.at})
+		}
+	}
 	if starts := t.newStarts(); len(fresh)+len(starts) > 0 {
 		through := throughUpdate{Turn: t.cleared.turn, Ended: t.cleared.ended, Started: t.clearedStarted}
 		if len(fresh) > 0 {
@@ -770,93 +764,36 @@ func (t *threadRecord) sidebar(paths formerPaths, work map[string]workNow, tryin
 		}
 		out.Through = &through
 	}
-	var asked map[string][]string
-	out.Need, asked = t.need(work, trying)
-	news := fresh
-	if len(out.Work) < manyWork {
-		// A short entry has no room to say it twice, nor to leave out the rest.
-		news = slices.DeleteFunc(slices.Clone(fresh), func(u turnUpdate) bool { return t.tells(u, out.Need, asked, paths) })
-	}
-	out.Updates = t.summary(fresh, news)
-	return out
-}
-
-// summary is what came of fresh. Its words are from news, those that tell
-// more than the need does, if any do.
-func (t *threadRecord) summary(fresh, news []turnUpdate) *sidebarUpdates {
-	if len(fresh) == 0 {
-		return nil
-	}
-	last := fresh[len(fresh)-1]
-	out := &sidebarUpdates{Count: len(fresh), First: fresh[0].Turn, Told: len(news) == 0, Actions: map[string]int{}, Recent: []sidebarRecent{}}
-	if out.Told {
-		news = fresh
-	}
-	out.Since.Why, out.Since.At = "wrote", t.owner.at
-	if t.dismissed() {
-		out.Since.Why, out.Since.At = "dismissed", t.cleared.at
-	}
-	// The latest reply about something new, else the first at all. One that
-	// can't be summed up still outdates those before it: then the list says
-	// what the turn was about.
-	from := -1
-	wordless := func(u turnUpdate) bool { return u.Text == "" && u.Next == "" }
-	for i, u := range news {
-		if u.State == "idle" && (from < 0 || !t.repeats(u) || wordless(news[from]) && !wordless(u)) {
-			from = i
+	if len(fresh) > 0 {
+		out.Since = &sidebarSince{"wrote", t.owner.at}
+		if t.dismissed() {
+			out.Since = &sidebarSince{"dismissed", t.cleared.at}
 		}
-	}
-	about := news[len(news)-1]
-	if from >= 0 {
-		about = last
-		out.Text, out.Next = news[from].Text, news[from].Next
-		if wordless(news[from]) {
-			about = news[from]
-		}
-		for _, u := range news[from+1:] {
-			if t.repeats(u) {
-				out.Again++
-			}
-		}
-	}
-	out.Latest.State, out.Latest.More = about.State, max(0, len(about.Items)-1)
-	if len(about.Items) > 0 {
-		out.Latest.updateItem = about.Items[0]
-		out.Latest.Same = "" // for telling repeats, here
-	}
-	for _, a := range t.actions {
-		if a.own && a.turn >= fresh[0].Turn && a.turn <= last.Turn {
-			out.Actions[a.verb]++
-		}
-	}
-	for _, u := range slices.Backward(fresh[max(0, len(fresh)-4):]) {
-		out.Recent = append(out.Recent, sidebarRecent{u.Turn, u.Ended, u.State, sentences(u.Text, maxRecent)})
 	}
 	return out
 }
 
 // need is what only the owner can settle now. It comes from the work this
 // conversation watches or has acted on, not from its updates: neither
-// dismissing them nor writing here answers anything. With it are the
-// questions it counts, by workstream. A chief at work is trying to answer
-// those of the workstreams in trying.
-func (t *threadRecord) need(work map[string]workNow, trying map[string]bool) (*sidebarNeed, map[string][]string) {
+// dismissing them nor writing here answers anything. A chief at work is
+// trying to answer those of the workstreams in trying.
+func (t *threadRecord) need(work map[string]workNow, trying map[string]bool) *sidebarNeed {
 	switch t.State {
 	case "failed":
 		text := "The chief’s last turn failed."
 		if why := strings.TrimSpace(firstLine(t.failure)); why != "" {
 			text += " " + sentences(why, maxNeedText)
 		}
-		return &sidebarNeed{Kind: "failed", Text: text}, nil
+		return &sidebarNeed{Kind: "failed", Text: text}
 	case "interrupted":
-		return &sidebarNeed{Kind: "interrupted", Text: "The chief was interrupted. What it was doing may have taken effect."}, nil
+		return &sidebarNeed{Kind: "interrupted", Text: "The chief was interrupted. What it was doing may have taken effect."}
 	case "waiting":
 		if t.prompt != "" && t.prompt != "approval" {
-			return &sidebarNeed{Kind: "answer"}, nil
+			return &sidebarNeed{Kind: "answer"}
 		}
-		return &sidebarNeed{Kind: "permission"}, nil
+		return &sidebarNeed{Kind: "permission"}
 	}
-	asked, of := slices.Clone(t.questions), map[string][]string{}
+	asked := slices.Clone(t.questions)
 	seen := map[string]bool{}
 	for _, ws := range slices.Concat(t.watches, t.acted) {
 		if seen[ws] {
@@ -865,7 +802,7 @@ func (t *threadRecord) need(work map[string]workNow, trying map[string]bool) (*s
 		seen[ws] = true
 		for _, q := range work[ws].questions {
 			if !trying[ws] || q.owners {
-				asked, of[ws] = append(asked, q.sidebarQuestion), append(of[ws], q.text)
+				asked = append(asked, q.sidebarQuestion)
 			}
 		}
 	}
@@ -873,9 +810,9 @@ func (t *threadRecord) need(work map[string]workNow, trying map[string]bool) (*s
 		return cmp.Or(cmp.Compare(a.at, b.at), cmp.Compare(a.text, b.text))
 	}), func(a, b sidebarQuestion) bool { return a == b })
 	if len(asked) == 0 {
-		return nil, nil
+		return nil
 	}
-	return &sidebarNeed{Kind: "answer", Text: sentences(asks(asked[0].text), maxNeedText), More: len(asked) - 1}, of
+	return &sidebarNeed{Kind: "answer", Text: sentences(asks(asked[0].text), maxNeedText), More: len(asked) - 1}
 }
 
 // asks is a question's first plain paragraph, without its choices.

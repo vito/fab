@@ -548,7 +548,7 @@ func (s *Store) checkpoint(ctx context.Context, x turn) error {
 		return errBusy
 	}
 	if completed != nil {
-		if err := recordUpdate(ctx, tx, x.ID, x.Number, x.State, at, x.Output); err != nil {
+		if err := recordUpdate(ctx, tx, x.ID, x.Number, x.State, at); err != nil {
 			return err
 		}
 	}

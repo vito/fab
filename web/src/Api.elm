@@ -54,8 +54,10 @@ module Api exposing
     , cancelWatch
     , Links
     , Entry
+    , noEntry
     , Stop
-    , Updates
+    , Update
+    , Told
     , WorkLine
     , ProposalLine
     , Through
@@ -1229,9 +1231,18 @@ only the owner can settle, what happened while he was away, and the proposals
 he hasn't decided. sidebar.go sums it up.
 -}
 type alias Entry =
-    { need : Maybe Stop, updates : Maybe Updates, work : List WorkLine, proposals : List ProposalLine
+    { need : Maybe Stop
+    , updates : List Update -- each turn Fab started, oldest first
+    , since : { dismissed : Bool, at : Int } -- when he dismissed what came before, or wrote
+    , work : List WorkLine -- under way, or got somewhere no update tells of
+    , proposals : List ProposalLine
     , through : Maybe Through -- what dismissing it clears
     }
+
+
+noEntry : Entry
+noEntry =
+    Entry Nothing [] { dismissed = False, at = 0 } [] [] Nothing
 
 
 -- kind: answer, permission, failed or interrupted.
@@ -1239,16 +1250,15 @@ type alias Stop =
     { kind : String, text : String, more : Int }
 
 
-type alias Updates =
-    { count : Int, first : Int, text : String, next : String
-    , again : Int -- later ones that only repeat a wait
-    , latest : { workstream : String, phase : String, label : String, more : Int, state : String }
-    , actions : Dict String Int
-    , recent : List { turn : Int, at : Int, state : String, text : String }
-    , dismissed : Bool -- since he dismissed what came before, not since he wrote
-    , since : Int
-    , told : Bool -- what he is needed for says all of it
-    }
+-- at: when the turn ended. state: idle, failed or interrupted.
+type alias Update =
+    { turn : Int, at : Int, state : String, items : List Told }
+
+
+-- What had happened to a workstream by then, in a word or three. "to merge"
+-- only while it still waits for that.
+type alias Told =
+    { workstream : String, outcome : String, at : Int, deleted : Bool }
 
 
 -- state: running, review, merge, merged, done, question, failed, stopped or
@@ -1268,27 +1278,19 @@ type alias Through =
 
 sidebar : Decoder Entry
 sidebar =
-    D.map5 Entry
+    D.map6 Entry
         (opt "need" (D.map Just (D.map3 Stop (str "kind") (str "text") (int "more"))) Nothing)
-        (opt "updates" (D.map Just updates) Nothing)
+        (opt "updates" (D.list updated) [])
+        (opt "since" (D.map2 (\why at -> { dismissed = why == "dismissed", at = at }) (str "why") (time "at")) noEntry.since)
         (opt "work" (D.list (D.map3 WorkLine (str "workstream") (str "state") (time "at"))) [])
         (opt "proposals" (D.list (D.map3 ProposalLine (int "slot") (str "path") (time "at"))) [])
         (opt "through" (D.map Just (D.map3 Through (int "turn") (str "ended") (str "started"))) Nothing)
 
 
-updates : Decoder Updates
-updates =
-    D.map8 Updates (int "count") (int "first") (str "text") (str "next") (int "again")
-        (D.field "latest"
-            (D.map5 (\path phase label more state -> { workstream = path, phase = phase, label = label, more = more, state = state })
-                (str "workstream") (str "phase") (str "label") (int "more") (str "state")
-            )
-        )
-        (opt "actions" (D.dict D.int) Dict.empty)
-        (opt "recent" (D.list (D.map4 (\turn at state said -> { turn = turn, at = at, state = state, text = said }) (int "turn") (time "at") (str "state") (str "text"))) [])
-        |> andMap (D.at [ "since", "why" ] (D.map ((==) "dismissed") D.string))
-        |> andMap (D.field "since" (time "at"))
-        |> andMap (bool "told")
+updated : Decoder Update
+updated =
+    D.map4 Update (int "turn") (time "at") (str "state") <|
+        opt "items" (D.list (D.map4 Told (str "workstream") (str "outcome") (time "at") (bool "deleted"))) []
 
 
 -- What woke a conversation, instead of a message from the owner.
@@ -1696,7 +1698,7 @@ conversationRequest path payload decoder toMsg =
 
 getConversations : (Result Error (List ( Conversation, Entry )) -> msg) -> Cmd msg
 getConversations =
-    conversationRequest "" Nothing (D.field "conversations" (D.list (D.map2 Tuple.pair conversation (opt "sidebar" sidebar (Entry Nothing Nothing [] [] Nothing)))))
+    conversationRequest "" Nothing (D.field "conversations" (D.list (D.map2 Tuple.pair conversation (opt "sidebar" sidebar noEntry))))
 
 
 {-| key is the page's own, for undoing this dismissal and no other. The same

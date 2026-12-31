@@ -66,7 +66,7 @@ async function open(browser, fab, screens) {
   // A conversation in the list: the title that opens it, and all of its entry.
   const link = id => page.locator(`.r-title[href="/conversations/${id}"]`);
   const entry = id => page.locator(`.r[data-thread="${id}"]`);
-  // Pin, Unpin, Archive, Restore or Dismiss updates, from its menu.
+  // Pin, Unpin, Archive, Restore or Dismiss its updates, from its menu.
   const organize = async (id, action) => {
     await entry(id).hover();
     await entry(id).locator('.r-more').click();

@@ -3,12 +3,13 @@ module Sidebar exposing (Config, Filter(..), Model, Msg(..), archive, filters, h
 {-| A conversation in the list, and what happened in it while the owner was
 away. It grows where it stands, until he writes in it or dismisses it.
 
-Nothing moves under the pointer: what he dismisses dims in its place, with
-Undo where Dismiss was, and shrinks when he goes to another conversation.
-What still waits on him stays bright: his proposals, and what it needs.
+One dot on its line is one update, which Dismiss counts and clears. Nothing
+moves under the pointer: what he dismisses dims in its place, with Undo where
+Dismiss was, and shrinks when he goes to another conversation. What still
+waits on him stays bright: his proposals, and what it needs.
 -}
 
-import Api exposing (Conversation, Entry, ProposalLine, Updates, WorkLine)
+import Api exposing (Conversation, Entry, ProposalLine, Told, Update, WorkLine)
 import Dict exposing (Dict)
 import Html exposing (Html, a, button, div, li, span, strong, text)
 import Html.Attributes exposing (attribute, class, classList, href, id, title, type_)
@@ -17,7 +18,6 @@ import Icon exposing (Icon)
 import Json.Decode as D
 import Set exposing (Set)
 import Ui
-import Watching
 import When exposing (Clock)
 
 
@@ -25,7 +25,6 @@ type alias Model =
     { entries : Dict String Entry
     , only : Maybe Filter
     , menu : String -- the row whose menu is open
-    , expanded : Set String
     , cleared : Dict String Cleared
     , failed : Dict String Failure
     , serial : Int
@@ -60,7 +59,6 @@ type Msg
     = Only Filter
     | Menu String
     | Shut String
-    | Expand String
     | Dismiss String
     | Dismissed String String (Result Api.Error ())
     | Undo String
@@ -69,13 +67,7 @@ type Msg
 
 init : Model
 init =
-    Model Dict.empty Nothing "" Set.empty Dict.empty Dict.empty 0
-
-
-blank : Entry
-blank =
-    Entry Nothing Nothing [] [] Nothing
-
+    Model Dict.empty Nothing "" Dict.empty Dict.empty 0
 
 
 -- WHAT IS THERE
@@ -87,7 +79,7 @@ now : Model -> String -> ( Entry, Bool )
 now m name =
     let
         live =
-            Dict.get name m.entries |> Maybe.withDefault blank
+            Dict.get name m.entries |> Maybe.withDefault Api.noEntry
     in
     case Dict.get name m.cleared of
         Just x ->
@@ -110,7 +102,12 @@ over live was =
 
 without : Entry -> Entry
 without e =
-    { e | updates = Nothing, work = [], through = Nothing }
+    { e | updates = [], work = [], through = Nothing }
+
+
+fresh : Entry -> Bool
+fresh e =
+    not (List.isEmpty e.updates)
 
 
 later : Entry -> Entry -> Bool
@@ -134,7 +131,7 @@ receive list m =
         fold ( c, live ) acc =
             case ( Dict.get c.id m.cleared, Dict.get c.id m.entries ) of
                 ( Just x, _ ) ->
-                    if later x.entry live || (live.through /= Nothing && (x.state == Saved || x.state == Elsewhere)) || (not c.automatic && live.updates == Nothing && x.entry.updates /= Nothing) then
+                    if later x.entry live || (live.through /= Nothing && (x.state == Saved || x.state == Elsewhere)) || (not c.automatic && not (fresh live) && fresh x.entry) then
                         { acc | cleared = Dict.remove c.id acc.cleared }
 
                     else
@@ -142,7 +139,7 @@ receive list m =
 
                 ( Nothing, Just was ) ->
                     -- Not because he wrote, or resumed the last turn.
-                    if was.updates /= Nothing && live.updates == Nothing && c.automatic && c.state /= "running" then
+                    if fresh was && not (fresh live) && c.automatic && c.state /= "running" then
                         { acc | cleared = Dict.insert c.id (Cleared was "" Elsewhere True) acc.cleared }
 
                     else
@@ -179,7 +176,7 @@ matches m filter c =
         ( e, _ ) =
             now m c.id
     in
-    not c.settings.archived && (if filter == NeedYou then e.need /= Nothing else e.updates /= Nothing)
+    not c.settings.archived && (if filter == NeedYou then e.need /= Nothing else fresh e)
 
 
 {-| A filter that matches nothing any more clears itself.
@@ -220,9 +217,6 @@ update document msg m =
         Shut name ->
             ( if m.menu == name then { m | menu = "" } else m, Cmd.none, False )
 
-        Expand name ->
-            ( { m | expanded = (if Set.member name m.expanded then Set.remove else Set.insert) name m.expanded }, Cmd.none, False )
-
         Dismiss name ->
             case ( Dict.get name m.cleared, Dict.get name m.entries |> Maybe.andThen (\e -> Maybe.map (Tuple.pair e) e.through) ) of
                 ( Nothing, Just ( e, through ) ) ->
@@ -230,12 +224,12 @@ update document msg m =
                         key =
                             case Dict.get name m.failed of
                                 Just last ->
-                                    if last.through == Just through then last.key else fresh
+                                    if last.through == Just through then last.key else new
 
                                 Nothing ->
-                                    fresh
+                                    new
 
-                        fresh =
+                        new =
                             document ++ "-" ++ String.fromInt (m.serial + 1)
                     in
                     ( { m
@@ -380,7 +374,7 @@ archive m open toggle threads =
             List.filter (.settings >> .archived) threads
 
         new =
-            List.length (List.filter (\c -> (Tuple.first (now m c.id)).updates /= Nothing) filed)
+            List.length (List.filter (\c -> fresh (Tuple.first (now m c.id))) filed)
     in
     button [ type_ "button", class "chat-archive", onClick toggle, attribute "aria-pressed" (flag open) ] <|
         if open then
@@ -401,15 +395,8 @@ row config m c =
         icons =
             states config c e.need
 
-        many =
-            List.length e.work >= 3
-
         lines =
-            if e.updates == Nothing || many || not (List.isEmpty e.proposals) then
-                timeline config c e
-
-            else
-                []
+            timeline config c e
 
         current =
             config.current == c.id
@@ -417,12 +404,20 @@ row config m c =
     div
         [ class "r", attribute "data-thread" c.id
         , classList
-            [ ( "new", e.updates /= Nothing ), ( "current", current ), ( "cleared", dim ), ( "many", many )
-            , ( "menu-open", m.menu == c.id ), ( "stated", not (List.isEmpty icons) ), ( "railed", not (List.isEmpty lines) )
+            [ ( "new", fresh e ), ( "current", current ), ( "cleared", dim )
+            , ( "menu-open", m.menu == c.id ), ( "railed", not (List.isEmpty lines) )
             ]
         ]
         [ div [ class "r-upper" ]
-            [ span [ class "lane", id ("state-" ++ c.id) ] (List.map Tuple.second icons)
+            [ span [ class "lane", id ("state-" ++ c.id) ]
+                [ span [ class "stack" ]
+                    (if List.isEmpty icons then
+                        [ span [ class "plain" ] [ Ui.icon Icon.messageCircle ] ]
+
+                     else
+                        List.map Tuple.second icons
+                    )
+                ]
             , div [ class "r-body" ]
                 [ div [ class "r-top" ]
                     [ a
@@ -432,24 +427,13 @@ row config m c =
                         [ text c.title ]
                     , end config m c.id c
                     ]
-                , Maybe.map (needs (e.updates /= Nothing)) e.need |> Maybe.withDefault Ui.none
-                , case e.updates of
-                    Just u ->
-                        Ui.when (e.need == Nothing || not u.told) (said u)
-
-                    Nothing ->
-                        Ui.none
+                , Maybe.map (needs (fresh e)) e.need |> Maybe.withDefault Ui.none
                 , Ui.when (config.problem c.id /= "") (div [ class "r-problem" ] [ text (config.problem c.id) ])
                 ]
             ]
-        , Ui.when (not (List.isEmpty lines)) (Html.ol [ class "wlog" ] lines)
-        , Ui.when (e.updates /= Nothing || dim) (foot config m c e dim)
-        , case ( e.updates, Set.member c.id m.expanded ) of
-            ( Just u, True ) ->
-                inside config.clock c.id u
-
-            _ ->
-                Ui.none
+        , Ui.when (not (List.isEmpty lines))
+            (Html.ol [ class "wlog", classList [ ( "undated", not (dated e) ) ] ] lines)
+        , Ui.when (fresh e || dim) (foot config m c e dim)
         , case Dict.get c.id m.failed of
             Just failure ->
                 div [ class "chat-warning", attribute "role" "alert" ] [ text failure.message ]
@@ -502,7 +486,7 @@ end config m key c =
         , Ui.when open
             (Html.node "row-menu"
                 [ class "menu", attribute "role" "menu", attribute "aria-label" c.title, Html.Events.on "dismiss" (D.succeed (config.send (Shut key))) ]
-                [ Ui.when (e.through /= Nothing && not dim) (item Icon.check "Dismiss updates" (config.send (Dismiss c.id)))
+                [ Ui.when (e.through /= Nothing && not dim) (item Icon.check (dismissing e) (config.send (Dismiss c.id)))
                 , item Icon.pin (if c.settings.pinned then "Unpin" else "Pin") (config.organize c.id (Api.Pin (not c.settings.pinned)))
                 , if c.settings.archived then
                     item Icon.archiveRestore "Restore" (config.organize c.id (Api.Archive False))
@@ -515,6 +499,7 @@ end config m key c =
 
 
 {-| Down the left edge, the owner's first. Two fit beside two lines of title.
+With none it is only a conversation.
 -}
 states : Config msg -> Conversation -> Maybe Api.Stop -> List ( String, Html msg )
 states config c need =
@@ -554,113 +539,48 @@ needs full n =
             [ text (needLabel n) ]
 
 
-said : Updates -> Html msg
-said u =
-    div [ class "r-said" ]
-        [ if u.text /= "" then
-            Html.p [ class "r-lead" ] [ text u.text ]
-
-          else if u.next == "" then
-            Html.p [ class "r-lead" ]
-                (Ui.when (u.latest.workstream /= "") (span [ class "mono", title ("/" ++ u.latest.workstream) ] [ text (tail u.latest.workstream) ])
-                    :: [ text
-                            (List.filter ((/=) "")
-                                [ if u.latest.workstream == "" then "" else " "
-                                , Watching.stopped u.latest.phase u.latest.label
-                                , if u.latest.more > 0 then "+" ++ String.fromInt u.latest.more ++ " more" else ""
-                                ]
-                                |> String.join " · "
-                            )
-                       , text ". "
-                       , span [ class "muted" ] [ text "No summary." ]
-                       ]
-                )
-
-          else
-            Ui.none
-        , Ui.when (u.next /= "") (Html.p [] [ strong [] [ text "Next: " ], text u.next ])
-        , Ui.when (u.again > 0) (Html.p [ class "muted" ] [ text "Then the same wait again." ])
-        ]
-
-
+{-| One button, as wide as the longer of its two labels, so neither its place
+nor the focus changes.
+-}
 foot : Config msg -> Model -> Conversation -> Entry -> Bool -> Html msg
 foot config m c e dim =
     div [ class "r-foot" ]
-        [ case e.updates of
-            Just u ->
-                button [ type_ "button", class "r-count", onClick (config.send (Expand c.id)), attribute "aria-expanded" (flag (Set.member c.id m.expanded)) ]
-                    [ text (Ui.plural u.count "update"), Ui.icon Icon.chevronDown ]
-
-            Nothing ->
-                Ui.none
-        , span [ class "grow" ] []
+        [ dismissal m c e <|
+            \{ name, msg, busy } ->
+                button [ type_ "button", class "act", onClick (config.send msg), attribute "aria-label" name, attribute "aria-disabled" (flag busy) ]
+                    [ span [ class "do", attribute "aria-hidden" (flag dim) ] [ Ui.icon Icon.check, text (dismissing e) ]
+                    , span [ class "undo", attribute "aria-hidden" (flag (not dim)) ] [ Ui.icon Icon.undo2, text "Undo" ]
+                    ]
         , span [ class "r-gone", attribute "role" "status" ] [ text (if dim then "Dismissed" else "") ]
-        , dismissal config m c [ Ui.icon Icon.check, text "Dismiss" ] "ghost"
         ]
 
 
-{-| One button, so neither its place nor the focus changes.
+dismissing : Entry -> String
+dismissing e =
+    if fresh e then "Dismiss " ++ Ui.plural (List.length e.updates) "update" else "Dismiss started work"
+
+
+{-| What there is to press, here as over the thread: nothing, if another tab
+dismissed them.
 -}
-dismissal : Config msg -> Model -> Conversation -> List (Html msg) -> String -> Html msg
-dismissal config m c label kind =
+dismissal : Model -> Conversation -> Entry -> ({ name : String, msg : Msg, busy : Bool, undo : Bool } -> Html msg) -> Html msg
+dismissal m c e view =
     let
-        act name message busy =
-            Ui.btn kind [ class "btn-sm act", onClick (config.send message), attribute "aria-label" (name ++ ": " ++ c.title), attribute "aria-disabled" (flag busy) ]
+        dismiss busy =
+            view { name = dismissing e ++ ": " ++ c.title, msg = Dismiss c.id, busy = busy, undo = False }
     in
     case Dict.get c.id m.cleared |> Maybe.map .state of
         Just Elsewhere ->
             Ui.none
 
         Just Undoing ->
-            act "Dismiss updates" (Dismiss c.id) True label
+            dismiss True
 
         Just _ ->
-            act "Undo dismissing" (Undo c.id) False [ text "Undo" ]
+            view { name = "Undo dismissing: " ++ c.title, msg = Undo c.id, busy = False, undo = True }
 
         Nothing ->
-            act "Dismiss updates" (Dismiss c.id) False label
-
-
-inside : Clock -> String -> Updates -> Html msg
-inside clock name u =
-    let
-        verb key say =
-            Dict.get key u.actions |> Maybe.map say
-
-        known =
-            [ verb "startWorkstream" (\n -> "started " ++ Ui.plural n "workstream")
-            , verb "steer" (\n -> "steered " ++ String.fromInt n)
-            , verb "notify" (\n -> "notified " ++ String.fromInt n)
-            , verb "answerQuestion" (\n -> "answered " ++ Ui.plural n "question")
-            , verb "answerNote" (\n -> "made " ++ Ui.plural n "decision")
-            , verb "writeNote" (\n -> "wrote " ++ Ui.plural n "note")
-            ]
-                |> List.filterMap identity
-
-        unnamed =
-            Dict.foldl (\key n sum -> if List.member key [ "startWorkstream", "steer", "notify", "answerQuestion", "answerNote", "writeNote" ] then sum else sum + n) 0 u.actions
-
-        did =
-            known ++ (if unnamed > 0 then [ "did " ++ Ui.plural unnamed "other thing" ] else []) |> String.join ", "
-    in
-    div [ class "r-inside" ]
-        [ Ui.when (did /= "") (div [] [ strong [] [ text "What the chief did. " ], text (String.toUpper (String.left 1 did) ++ String.dropLeft 1 did ++ ".") ])
-        , Html.ol []
-            (List.map
-                (\t ->
-                    li []
-                        [ a [ href (turn name t.turn), title ("Turn " ++ String.fromInt t.turn) ] [ text (stamp clock t.at) ]
-                        , if t.text /= "" then
-                            span [] [ text t.text ]
-
-                          else
-                            span [ class "muted" ] [ text (if t.state == "idle" then "No summary." else "The chief’s turn " ++ (if t.state == "failed" then "failed." else "was interrupted.")) ]
-                        ]
-                )
-                u.recent
-            )
-        , Ui.when (u.count > List.length u.recent) (a [ href (turn name u.first) ] [ text ("All " ++ String.fromInt u.count ++ " in the conversation") ])
-        ]
+            dismiss False
 
 
 
@@ -668,50 +588,134 @@ inside clock name u =
 
 
 type alias Line msg =
-    { at : Int, view : Html msg }
+    { at : Int, view : List (Html msg) }
 
 
-{-| Newest first, what still runs before that. One from before its time was
-kept comes last.
+{-| Oldest first, whatever it is: updates, proposals, and work that no update
+tells of. One from before its time was kept comes before them, and what goes on
+after them, even those the page's clock has yet to reach.
 -}
 timeline : Config msg -> Conversation -> Entry -> List (Html msg)
 timeline config c e =
     let
         name =
-            shorten (List.map .workstream e.work ++ List.map .path e.proposals)
-
-        proposals =
-            List.map (proposal config c.id name) e.proposals
+            names config.clock e
 
         more =
             c.pending - List.length e.proposals
 
-        rest =
-            if more > 0 && not (List.isEmpty e.proposals) then
-                [ Line (List.map .at e.proposals |> List.minimum |> Maybe.withDefault 0) (others config c more) ]
+        ( going, past ) =
+            List.partition goesOn e.work
+    in
+    ((List.map (proposal config c.id name) (List.sortBy .slot e.proposals)
+        ++ List.map (told config.clock c.id name) e.updates
+        ++ List.map (work config.clock name) past
+        |> List.sortBy .at
+     )
+        ++ List.map (work config.clock name) going
+        |> List.concatMap .view
+    )
+        ++ (if more > 0 && not (List.isEmpty e.proposals) then [ others config c more ] else [])
+
+
+{-| Without a single time there is no column for them.
+-}
+dated : Entry -> Bool
+dated e =
+    fresh e || not (List.isEmpty e.work) || List.any (\p -> p.at > 0) e.proposals
+
+
+{-| A turn and what it told the chief: one dot, however much that was.
+-}
+told : Clock -> String -> Name msg -> Update -> Line msg
+told clock thread name u =
+    let
+        line i { kind, what, ends, says } =
+            li [ class ("upd " ++ kind), classList [ ( "also", i > 0 ) ] ]
+                [ Ui.when (i == 0) (span [ class "mark" ] [])
+                , if i == 0 then time clock u.at else Html.time [] []
+                , what
+                , a
+                    [ class "go end", href (turn thread u.turn), title ("Open this update, " ++ When.local clock.zone u.at)
+                    , attribute "aria-label" (says ++ (if i == 0 then ": open this update" else ": open the same update"))
+                    ]
+                    [ text ends ]
+                ]
+
+        said about =
+            span [ class "name said" ] [ text about ]
+
+        cause item =
+            let
+                about =
+                    if item.outcome == "switched on" then "Keep going" else "Fab"
+
+                ends =
+                    outcome clock u item
+            in
+            if item.workstream == "" then
+                { kind = "", what = said about, ends = ends, says = about ++ ", " ++ ends }
 
             else
-                []
+                { kind = tone item.outcome, what = name (not item.deleted) item.workstream, ends = ends, says = "/" ++ item.workstream ++ ", " ++ ends }
 
-        wrote =
-            case e.updates of
-                Just u ->
-                    [ li [ class "wrote" ]
-                        [ time config.clock u.since, span [] [ text (if u.dismissed then "You dismissed" else "You wrote") ] ]
-                    ]
-
-                Nothing ->
-                    []
+        theirs =
+            List.map .workstream u.items |> List.filter ((/=) "") |> List.map ((++) "/") |> String.join ", "
     in
-    (List.sortBy (.at >> negate) (proposals ++ rest ++ List.map (work config.clock name) e.work) |> List.map .view) ++ wrote
+    { at = u.at
+    , view =
+        if u.state /= "idle" then
+            [ line 0
+                { kind = "is-stopped", what = said "The chief", ends = "stopped"
+                , says =
+                    ("The chief stopped: its turn " ++ (if u.state == "failed" then "failed" else "was interrupted"))
+                        ++ (if theirs == "" then "" else ", on " ++ theirs)
+                }
+            ]
+
+        else if List.isEmpty u.items then
+            [ line 0 (cause (Told "" "update" 0 False)) ]
+
+        else
+            -- What there is a workstream to open for comes first.
+            List.partition (\item -> item.workstream /= "") u.items |> (\( some, rest ) -> some ++ rest) |> List.map cause |> List.indexedMap line
+    }
 
 
-work : Clock -> (String -> String) -> WorkLine -> Line msg
+{-| What had happened, and when, if that was well before Fab told of it.
+-}
+outcome : Clock -> Update -> Told -> String
+outcome clock u item =
+    if item.at > 0 && u.at - item.at >= 600000 && item.outcome /= "no change" && short clock item.at /= short clock u.at then
+        item.outcome ++ " " ++ short clock item.at
+
+    else
+        item.outcome
+
+
+{-| How work ends, and what is up to the owner, stands out from steps on the
+way.
+-}
+tone : String -> String
+tone what =
+    if what == "to merge" then
+        "is-loud still"
+
+    else if List.member what [ "merged", "done", "abandoned", "PR changed", "PR closed" ] then
+        "is-loud"
+
+    else
+        ""
+
+
+goesOn : WorkLine -> Bool
+goesOn w =
+    List.member w.state [ "running", "review" ]
+
+
+work : Clock -> Name msg -> WorkLine -> Line msg
 work clock name w =
     let
-        running =
-            List.member w.state [ "running", "review" ]
-
         ends =
             case w.state of
                 "review" ->
@@ -720,52 +724,69 @@ work clock name w =
                 "merge" ->
                     "to merge"
 
-                "question" ->
-                    "has a question"
+                "failed" ->
+                    "step stuck"
+
+                "stopped" ->
+                    "abandoned"
 
                 other ->
                     other
-
-        label =
-            if w.state == "deleted" then
-                span [ class "w", title ("/" ++ w.workstream) ] [ text (name w.workstream) ]
-
-            else
-                a [ class "w", href (Api.wsHref w.workstream), title ("Workstream /" ++ w.workstream) ] [ text (name w.workstream) ]
     in
-    { at = if running then clock.now + 1 else w.at
+    { at = w.at
     , view =
-        li [ class ("work is-" ++ w.state), classList [ ( "is-running", running ) ] ]
-            [ if running then Html.time [] [ text "now" ] else time clock w.at, label, span [ class "end" ] [ text ends ] ]
+        [ li [ class ("work " ++ tone ends), classList [ ( "is-running", goesOn w ) ] ]
+            [ span [ class "mark" ] []
+            , if goesOn w then Html.time [] [ text "now" ] else time clock w.at
+            , name False w.workstream
+            , if w.state == "deleted" then
+                span [ class "end" ] [ text ends ]
+
+              else
+                a [ class "go end", href (Api.wsHref w.workstream), title ("Workstream /" ++ w.workstream), attribute "aria-label" ("/" ++ w.workstream ++ ", " ++ ends ++ ": open the workstream") ] [ text ends ]
+            ]
+        ]
     }
 
 
-proposal : Config msg -> String -> (String -> String) -> ProposalLine -> Line msg
+proposal : Config msg -> String -> Name msg -> ProposalLine -> Line msg
 proposal config thread name p =
     { at = p.at
     , view =
-        li [ class "prop" ]
-            [ span [ class "node" ] [ Ui.icon Icon.listChecks ]
+        [ li [ class "prop" ]
+            [ span [ class "mark" ] [ Ui.icon Icon.listChecks ]
             , time config.clock p.at
-            , button [ type_ "button", class "prop-open w", onClick (config.review thread p.slot), title ("Review the proposal /" ++ p.path), attribute "aria-label" ("Review the proposal /" ++ p.path) ] [ text (name p.path) ]
-            , span [ class "end", attribute "aria-hidden" "true" ] [ text "to review" ]
+            , name False p.path
+            , button [ type_ "button", class "go end prop-open", onClick (config.review thread p.slot), title ("Review the proposal /" ++ p.path), attribute "aria-label" ("Review the proposal /" ++ p.path) ] [ text "to review" ]
             ]
+        ]
     }
 
 
 others : Config msg -> Conversation -> Int -> Html msg
 others config c more =
     li [ class "prop rest" ]
-        [ span [ class "node" ] [ Ui.icon Icon.listChecks ]
-        , button [ type_ "button", class "prop-open", onClick (config.review c.id -1), title ("Review all " ++ String.fromInt c.pending ++ " proposals") ]
-            [ text (String.fromInt more ++ " more to review") ]
+        [ span [ class "mark" ] [ Ui.icon Icon.listChecks ]
+        , button [ type_ "button", class "go prop-open", onClick (config.review c.id -1), title ("Review all " ++ String.fromInt c.pending ++ " proposals") ]
+            [ text (String.fromInt more ++ " more to review"), Ui.icon Icon.chevronRight ]
         ]
 
 
 time : Clock -> Int -> Html msg
 time clock at =
-    Html.time (if at == 0 then [] else [ title (When.local clock.zone at) ])
-        [ text (if at > 0 && clock.now - at >= 86400000 then When.agoShort clock.now at else if at == 0 then "" else When.hour clock.zone at) ]
+    Html.time (if at == 0 then [] else [ title (When.local clock.zone at) ]) [ text (short clock at) ]
+
+
+short : Clock -> Int -> String
+short clock at =
+    if at == 0 then
+        ""
+
+    else if clock.now - at >= 86400000 then
+        When.agoShort clock.now at
+
+    else
+        When.hour clock.zone at
 
 
 stamp : Clock -> Int -> String
@@ -773,41 +794,79 @@ stamp clock at =
     if clock.now - at < 86400000 then When.hour clock.zone at else When.local clock.zone at
 
 
-tail : String -> String
-tail path =
-    let
-        parts =
-            String.split "/" path
-    in
-    List.drop (List.length parts - 2) parts |> String.join "/"
-
-
-{-| Paths as short as they can be and still tell these ones apart.
+{-| A workstream's name, and whether it opens the workstream.
 -}
-shorten : List String -> String -> String
-shorten paths =
+type alias Name msg =
+    Bool -> String -> Html msg
+
+
+{-| Each with its folder if every line of the entry has room for it beside a
+time and an outcome, by the widths of a 303px card, else without. A narrower
+list hides those that aren't short. One that would read as another's says as
+much of its path as tells them apart.
+-}
+names : Clock -> Entry -> Name msg
+names clock e =
     let
-        distinct =
-            Set.toList (Set.fromList paths)
+        all =
+            List.concatMap (\u -> if u.state == "idle" then List.map (\item -> ( item.workstream, outcome clock u item )) u.items else []) e.updates
+                ++ List.map (\w -> ( w.workstream, "in review" )) e.work
+                ++ List.map (\p -> ( p.path, "to review" )) e.proposals
+                |> List.filter (Tuple.first >> (/=) "")
 
-        common lists =
-            case List.map List.head lists |> List.foldl (\x seen -> if List.member x seen then seen else x :: seen) [] of
-                [ Just _ ] ->
-                    if List.any (\l -> List.length l < 2) lists then 0 else 1 + common (List.map (List.drop 1) lists)
+        paths =
+            Set.toList (Set.fromList (List.map Tuple.first all))
 
-                _ ->
-                    0
+        tail n path =
+            let
+                parts =
+                    String.split "/" path
+            in
+            List.drop (List.length parts - n) parts |> String.join "/"
 
-        shared =
-            if List.length distinct < 2 then 0 else common (List.map (String.split "/") distinct)
+        alone n path =
+            List.length (List.filter (\p -> tail n p == tail n path) paths) == 1
 
-        short path =
-            String.split "/" path |> List.drop shared |> String.join "/" |> tail
+        room ( path, ends ) =
+            toFloat (String.length (tail 2 path)) * 6.95 + toFloat (String.length ends) * 6.8 + (if dated e then 7 else -36)
 
-        taken =
-            List.foldl (\p -> Dict.update (short p) (Maybe.withDefault 0 >> (+) 1 >> Just)) Dict.empty distinct
+        widest =
+            List.map room all |> List.maximum |> Maybe.withDefault 0
+
+        least =
+            if widest <= 215 then 2 else 1
+
+        segments n path =
+            if alone n path || n >= List.length (String.split "/" path) then n else segments (n + 1) path
     in
-    \path -> if Dict.get (short path) taken == Just 1 then short path else path
+    \opens path ->
+        let
+            leaf =
+                tail 1 path
+
+            dir =
+                case tail (segments least path) path |> String.split "/" |> List.reverse |> List.drop 1 |> List.reverse of
+                    first :: _ :: _ ->
+                        first ++ "/…/"
+
+                    [ one ] ->
+                        one ++ "/"
+
+                    [] ->
+                        ""
+
+            label =
+                [ span [ class "leaf" ]
+                    [ Ui.when (dir /= "") (span [ class "dir", classList [ ( "apart", not (alone 1 path) ), ( "short", widest <= 178 ) ] ] [ text dir ])
+                    , text leaf
+                    ]
+                ]
+        in
+        if opens then
+            a [ class "name", href (Api.wsHref path), title ("Workstream /" ++ path), attribute "aria-label" ("Workstream /" ++ path) ] label
+
+        else
+            span [ class "name", title ("/" ++ path) ] label
 
 
 
@@ -823,23 +882,27 @@ since config m c =
             now m c.id
     in
     case e.updates of
-        Just u ->
+        first :: _ ->
             div [ class "since", classList [ ( "cleared", dim ) ] ]
                 [ if dim then
-                    span [ class "since-text" ] [ text "Caught up", Maybe.map (\last -> text (" through " ++ stamp config.clock last.at)) (List.head u.recent) |> Maybe.withDefault Ui.none ]
+                    span [ class "since-text" ] [ text ("Caught up through " ++ stamp config.clock (List.map .at e.updates |> List.maximum |> Maybe.withDefault first.at)) ]
 
                   else
                     span [ class "since-text" ]
-                        [ strong [] [ text (Ui.plural u.count "update") ]
-                        , text (if u.dismissed then " since you dismissed" else " since you wrote")
-                        , Ui.when (u.since > 0) (span [ class "when" ] [ text (", " ++ stamp config.clock u.since) ])
+                        [ strong [] [ text (Ui.plural (List.length e.updates) "update") ]
+                        , text (if e.since.dismissed then " since you dismissed" else " since you wrote")
+                        , Ui.when (e.since.at > 0) (span [ class "when" ] [ text (", " ++ stamp config.clock e.since.at) ])
                         ]
-                , Ui.when (not dim) (a [ href (turn c.id u.first) ] [ text "Go to first" ])
+                , Ui.when (not dim) (a [ href (turn c.id first.turn) ] [ text "Go to first" ])
                 , span [ class "grow" ] []
-                , dismissal config m c [ text "Dismiss updates" ] (if dim then "ghost" else "")
+                , dismissal m c e <|
+                    \{ name, msg, busy, undo } ->
+                        Ui.btn (if undo then "ghost" else "")
+                            [ class "btn-sm act", onClick (config.send msg), attribute "aria-label" name, attribute "aria-disabled" (flag busy) ]
+                            [ text (if undo then "Undo" else dismissing e) ]
                 ]
 
-        Nothing ->
+        [] ->
             Ui.none
 
 

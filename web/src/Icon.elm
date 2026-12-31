@@ -78,6 +78,7 @@ module Icon exposing
     , terminal
     , trash2
     , triangleAlert
+    , undo2
     , user
     , wandSparkles
     , wrench
@@ -487,6 +488,11 @@ trash2 =
 triangleAlert : Icon
 triangleAlert =
     L.triangleAlertIcon
+
+
+undo2 : Icon
+undo2 =
+    L.undo2Icon
 
 
 user : Icon
