@@ -1,0 +1,258 @@
+import HTML
+import Kit
+import Web
+
+# What the page says of a chart: web/src/Page/Usage.elm has the words.
+
+let choice(label: String!, on: Boolean!, to: Selection!): View[Msg!]! {
+  a(label, href: to.href, class: if (on) { "on" } else { null })
+}
+
+let pathOf(s: Selection!): View[Msg!]! {
+  let calls: [View[Msg!]!]! = if (s.agent == "") { [] } else { [span {[Kit.icon(Kit.chevronRight), text(" API calls")]}] }
+  div(class: "row usage-path") {
+    [
+      a("All workstreams", href: s.with(ws: "", agent: "").href),
+      Kit.icon(Kit.chevronRight),
+      if (s.agent == "") { strong(s.ws, class: "mono") } else { a(s.ws, class: "mono", href: s.with(agent: "").href) },
+    ] + calls
+  }
+}
+
+let routeFilter(route: String!, r: Summary!): View[Msg!]! {
+  let choices: Map[String!]! = r.streams.values.reduce([:]) { m, t => m.with(t.routeKey, t.routeLabel) }
+  if (route != "" and !choices.has(route)) { choices = choices.with(route, "${route} (unavailable)") }
+  label("Configured model", class: "usage-filter") {[
+    select(onChange: Filter) {
+      [option("All models", value: "", selected: route == "")]
+        + choices.keys.sort.map { key => option(choices[key]!, value: key, selected: route == key) }
+    },
+  ]}
+}
+
+let controls(s: Selection!, c: Chart!): View[Msg!]! {
+  let agent = c.agent
+  let title = if (agent != null) {
+    "${Kit.plural(toString(agent.series.length), "API call")} · ${agent.name}"
+  } else if (s.byStream) {
+    Kit.plural(toString(c.streams.length), "workstream")
+  } else {
+    Kit.plural(digits(c.total.agents), "agent")
+  }
+  let by: [View[Msg!]!]! = if (s.ws != "") { [] } else {
+    [div(class: "usage-period") {[
+      choice("Workstreams", on: s.streams, to: s.with(streams: true)),
+      choice("Agents", on: !s.streams, to: s.with(streams: false)),
+    ]}]
+  }
+  div(class: "row usage-controls") {
+    [h2(title, class: "grow")] + by + [
+      div(class: "usage-period") {[
+        choice("Tokens", on: !s.share, to: s.with(share: false)),
+        choice("100%", on: s.share, to: s.with(share: true)),
+      ]},
+    ]
+  }
+}
+
+let colour(m: Metric!): String! {
+  case (m) {
+    INPUT => "var(--usage-input)"
+    READS => "var(--usage-reads)"
+    WRITES => "var(--usage-writes)"
+    OUTPUT => "var(--usage-output)"
+  }
+}
+
+let readout(c: Chart!, at: Int, pinned: Boolean!): View[Msg!]! {
+  let index = at ?? -1
+  let point = if (index < 0) { null } else { c.items[index] }
+  let g = point.group ?? c.total
+  let last = c.items.length - 1
+  let step(to: Int!, name: String!): View[Msg!]! {
+    button(type: ButtonType.BUTTON, disabled: to < 0 or to > last, onClick: Step(to), aria: ["label": "${name} column"]) {[Kit.icon(Kit.chevronRight)]}
+  }
+  let key(name: String!, color: String!, count: String!): View[Msg!]! {
+    div {[span(class: "usage-swatch", style: "background: ${color}"), text(name), strong(count)]}
+  }
+  let target = point.target
+  let what = if (target == null) { "" } else if (target.agent == "") { "agents" } else { "calls" }
+  let hint: View[Msg!]! = if (pinned and target != null) {
+    a("View ${what}", href: target.href) {[Kit.icon(Kit.arrowRight)]}
+  } else {
+    let words = if (target != null) { "Click for ${what}" } else if (pinned) { "Pinned" } else if (last < 0) { "" } else if (index < 0) { "Tap to pin" } else { "Click to pin" }
+    span(words, class: "muted")
+  }
+  let of: [View[Msg!]!]! = if (g.agents > 0) { [div(g.coverage, class: "muted")] } else { [] }
+  div(class: "usage-readout") {[
+    div(class: "usage-inspector") {[
+      div(class: if (pinned) { "usage-context pinned" } else { "usage-context" }) {
+        [
+          strong(if (point == null) { "Total" } else { pointName(index, point) }),
+          text(" "),
+          span("Configured: ${point.configured ?? c.configured}"),
+        ] + of
+      },
+      div(class: "usage-actions") {[
+        step(if (index < 0) { last } else { index - 1 }, "Previous"),
+        step(index + 1, "Next"),
+        button("Total", type: ButtonType.BUTTON, onClick: Clear, disabled: index < 0),
+        hint,
+      ]},
+    ]},
+    div(class: "usage-metrics") {
+      metrics.map { m => key(labelOf(m), colour(m), g.tokens(m)) } + [key("Uncached / warm call", "transparent", g.warmText)]
+    },
+  ]}
+}
+
+let columnId(i: Int!): String! { "usage-column-${i}" }
+let pointName(i: Int!, p: Point!): String! { "#${i + 1} · ${p.name}" }
+
+let plotOf(s: Selection!, key: String!, items: [Point!]!, pin: Int, hover: Int): View[Msg!]! {
+  let scale = ceilingFor(items.reduce(0.0) { n, p => most(n, p.group.stack) })
+  let warmScale = ceilingFor(items.reduce(0.0) { n, p => most(n, p.group.warmMean) })
+  let ticks(top: Float!, share: Boolean!, steps: Int!): [View[Msg!]!]! {
+    Int.range(0, steps + 1).reverse.map { i => span(if (share) { "${i * 100 / steps}%" } else { abbreviate(top * i / steps) }) }
+  }
+  let words = if (s.agent != "") {
+    ["Recorded call order", "Click or tap to pin"]
+  } else if (s.byStream) {
+    ["First agent in window", "Click to view agents · Tap to pin"]
+  } else {
+    ["First recorded", "Click to view calls · Tap to pin"]
+  }
+  div(class: "usage-plot") {[
+    pointing(hover, drills: items[0].target != null),
+    div(class: "usage-axis") { ticks(scale, s.share, 4) },
+    div(class: "usage-axis usage-lower") { ticks(warmScale, false, 2) },
+    div(class: "usage-warm-title") {[strong("Uncached input per warm call"), span("Mean · tokens", class: "small muted")]},
+    div(class: "usage-scroll", id: "usage-scroll") {[
+      # Another chart's columns are others: the focus doesn't go from one to the next.
+      Element(
+        "div",
+        key: key,
+        attrs: [Attr("class", "usage-columns")],
+        on: [
+          Handler("keydown", key: "ArrowLeft") { e => Step(e.value.toInt - 1) },
+          Handler("keydown", key: "ArrowRight") { e => Step(e.value.toInt + 1) },
+          Handler("keydown", key: "Escape") { e => Clear },
+        ],
+        children: items.map { p, i => column(s.share, scale, warmScale, items.length, pin, i, p) },
+      ),
+    ]},
+    div("${words[0]} · Oldest → Newest", class: "usage-order small muted") {[span("Hover to preview · ${words[1]}")]},
+  ]}
+}
+
+let column(share: Boolean!, scale: Float!, warmScale: Float!, count: Int!, pin: Int, i: Int!, p: Point!): View[Msg!]! {
+  let g = p.group
+  let of = if (g.agents == 0) { "" } else { " · " + g.coverage }
+  let amounts = metrics.map { m => "${labelOf(m)} ${g.tokens(m)}" }.join(" · ")
+  let height(n: Float!, top: Float!): String! { "height: ${digits(100 * n / most(1.0, top))}%" }
+  let missing: View[Msg!]! = span("—", class: "usage-gap")
+  let position = i + 1
+  let tick = count <= 12 or position % (if (count >= 100) { 10 } else { 5 }) == 0
+  let name: [View[Msg!]!]! = if (p.tick == "") { [] } else { [span(p.tick, class: "usage-name ellipsis")] }
+  button(
+    type: ButtonType.BUTTON,
+    class: if (p.compaction) { "usage-column compaction" } else { "usage-column" },
+    id: columnId(i),
+    value: toString(i),
+    tabindex: if (i == (pin ?? count - 1)) { 0 } else { -1 },
+    aria: [
+      "label": "${pointName(i, p)} · ${amounts} · Uncached per warm call ${g.warmText} · Configured: ${p.configured}${of}",
+      "pressed": toString(i == pin),
+    ],
+  ) {
+    [
+      span(class: "usage-stack") {
+        if (g.calls == 0) { [missing] } else {
+          metrics.map { m => span(style: "background: ${colour(m)}; ${height(g.amount(m), if (share) { g.stack } else { scale })}") }
+        }
+      },
+      span(class: "usage-stack usage-warm") {[
+        if (g.warm == 0) { missing } else { span(style: height(g.warmMean, warmScale)) },
+      ]},
+      span(if (tick) { toString(position) } else { "" }, class: "usage-tick"),
+    ] + name
+  }
+}
+
+let sources(scope: String!, c: Chart!, open: Boolean!): View[Msg!]! {
+  let r = c.snapshot
+  details(class: "usage-sources", dataset: ["fold": "sources"], open: open) {[
+    summary("Coverage · ${c.total.coverage} · snapshots may be partial or stale"),
+    div("Models are workstream settings, not observed per call. Defaults and automatic providers may vary."),
+    strong(if (scope == "") { "Full factory snapshot before filtering" } else { "Full workstream snapshot" }),
+    div("Archives: ${number(r.archives)} usable, ${number(r.invalid)} invalid, ${number(r.total.agents - r.archives - r.invalid)} absent. Held sessions: ${number(r.live)} snapshots used instead of archives, ${number(r.unavailable)} unavailable or shorter."),
+    div("Only retained factory agents. Excludes chiefs, untracked children and other roles (${number(r.omitted)} rows skipped). Only measured calls contribute. Token counts and shares are not quota usage."),
+  ]}
+}
+
+let rankings(s: Selection!, sort: Metric!, streams: Map[Stream!]!, &open(id: String!): Boolean!): View[Msg!]! {
+  if (streams.isEmpty) { return text("") }
+  let ranked = streams.keys.sortBy { id =>
+    let g = streams[id]!.total
+    {{none: g.calls == 0, amount: -g.amount(sort), id: id}}
+  }
+  let count: [View[Msg!]!]! = if (s.ws == "") {
+    [strong(Kit.plural(toString(ranked.length), "workstream")), div("Ranked by ${labelOf(sort).toLower}", class: "small muted")]
+  } else {
+    [strong("Workstream totals")]
+  }
+  let headings = metrics.map { m => heading(m, on: m == sort) }
+  div(class: "card usage-list") {[
+    div(class: "usage-grid usage-head") { [div { count }] + headings },
+    div { ranked.map { id => streamRow(s, sort, id, streams[id]!, open: open(id)) } },
+  ]}
+}
+
+let heading(m: Metric!, on: Boolean!): View[Msg!]! {
+  let mark: [View[Msg!]!]! = if (on) { [Kit.icon(Kit.chevronDown)] } else { [] }
+  button(
+    type: ButtonType.BUTTON,
+    class: if (on) { "on" } else { null },
+    onClick: Rank(m),
+    aria: ["pressed": toString(on)],
+    title: "Rank by ${labelOf(m).toLower}",
+  ) {[span(labelOf(m)) { mark }]}
+}
+
+let streamRow(s: Selection!, sort: Metric!, id: String!, t: Stream!, open: Boolean!): View[Msg!]! {
+  let amounts = metrics.map { m => span(class: if (m == sort) { "usage-value on" } else { "usage-value" }) {[amountOf(m, t.total)]} }
+  let allTime: [View[Msg!]!]! = if (s.window == "all") { [] } else {
+    [a("All-time usage", href: s.with(window: "all", ws: id, agent: "").href)]
+  }
+  details(key: id, class: "usage-stream", dataset: ["fold": "stream " + id], open: open) {[
+    summary(class: "usage-grid") {
+      [
+        span(class: "usage-id") {[
+          Kit.icon(Kit.chevronRight),
+          span {[
+            strong(id, class: "mono"),
+            span("Configured: ${t.routeLabel}", class: "small"),
+            span(t.total.coverage, class: "small muted"),
+          ]},
+        ]},
+      ] + amounts
+    },
+    div {
+      t.parts.keys.sortBy { key => partOrder(key) }.map { key =>
+        let g = t.parts[key]!
+        div(class: "usage-grid usage-part") {
+          [div(partLabel(key)) {[div(g.coverage, class: "small muted")]}] + metrics.map { m => amountOf(m, g) }
+        }
+      }
+    },
+    div(class: "page-sub") {
+      [a("Open workstream", href: Kit.wsHref(id)) {[Kit.icon(Kit.arrowRight)]}] + allTime + [
+        text("Build combines builder snapshots, including repairs."),
+      ]
+    },
+  ]}
+}
+
+let amountOf(m: Metric!, g: Group!): View[Msg!]! {
+  span(class: "usage-number") {[span(labelOf(m), class: "usage-label small muted"), text(g.tokens(m))]}
+}

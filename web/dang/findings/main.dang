@@ -1,21 +1,29 @@
 import HTML
+import Kit
 import Web
 
 # Review findings: web/src/Page/Findings.elm's page in Dang. A search is the
-# form's own GET, and every link a document of its own, so the browser owns the
-# address, the history and where the reader was. What is written is in
-# followup.dang.
+# form's own GET, and every link a link: ../app has those of its pages within the
+# document, and says what the address asks for with a Visit. This page goes on while
+# the reader is on another, for what is typed in it and what becomes of what was
+# sent. What is written is in followup.dang.
 
-type Start {}
+# returning is whether the browser puts the reader back where they were.
+type Visit { filters: Filters!; returning: Boolean! }
 type Retry {}
+# The browser shows this same document again, kept from before the reader left it.
 type Kept {}
 # What came of a read of the list, by the number of the read.
 type Loaded { read: Int!; found: Findings! }
 type Failed { read: Int!; why: String! }
-union Msg = Start | Retry | Kept | Loaded | Failed | Edit | Cancel | Reviewed | Submit | CheckAgain | Resume | Saved | Refused | Unsure | Checked | Unchecked
+union Msg = Visit | Retry | Kept | Loaded | Failed | Edit | Cancel | Reviewed | Submit | CheckAgain | Resume | Saved | Refused | Unsure | Checked | Unchecked
 
 type Page implements Component[Msg!] {
   applied: Filters! = Filters
+  returning: Boolean! = false
+  # What the search form holds, and the folds that are open: see holding.
+  fields: Filters! = Filters
+  folds: [String!]! = []
   # How many reads were begun, of the list or of one finding, and which of them
   # is the list's: two ask for the same thing, so only the number tells them apart.
   clock: Int! = 0
@@ -34,28 +42,42 @@ type Page implements Component[Msg!] {
   saves: [Save!]! = []
   # How many were submitted.
   turn: Int! = 0
-  # The fold this one view opens, whatever the reader has open.
-  opening: String! = ""
 
-  update(msg: Msg!): Page! {
-    opening = ""
+  update(msg: Msg!): Page! { holding.taking(msg) }
+
+  """
+  With what the reader typed and which folds they have open, which the document has
+  while it shows the page. Rendering sets each to what the view says, or takes it
+  away with the page: ask for this before either, whatever the message is for.
+  """
+  holding: Page! {
+    fields = typed ?? fields
+    folds = unfolded ?? folds
     let w = followUp
     let d = drafted
-    if (w != null and d != null) {
-      w = w.holding(d)
-      followUp = w
-    }
+    if (w != null and d != null) { followUp = w.holding(d) }
+    self
+  }
+
+  let taking(msg: Msg!): Page! emits Cmd[Msg!]! {
+    let w = followUp
+    let d = drafted
     case (msg) {
-      s: Start! => {
-        applied = filtersOf(locationSearch)
-        emit kept(applied).map { again => Kept }
+      v: Visit! => {
+        returning = v.returning
+        # The same search again leaves alone what isn't searched for yet.
+        if (v.filters != applied or fields.trimmed == applied) { fields = v.filters }
+        if (v.filters != applied) {
+          applied = v.filters
+          found = null
+          problem = ""
+          rows = rows.filter { f => followed(f.ref) }
+        }
         emit requiring
-        return look
-      }
-      k: Kept! => {
-        emit kept(applied).map { again => Kept }
+        if (!v.returning) { emit Kit.toTop }
         return refresh
       }
+      k: Kept! => return refresh
       r: Retry! => {
         if (!loading) { return look }
       }
@@ -194,6 +216,9 @@ type Page implements Component[Msg!] {
     self
   }
 
+  # Whether the draft or a save is of a finding.
+  let followed(ref: String!): Boolean! { followUp.finding.ref == ref or saves.any { s => s.ref == ref } }
+
   # What was saved for a finding, while the page can't say what it is linked to.
   let saving(ref: String!): Save { saves.find { s => s.ref == ref and !s.known } }
 
@@ -224,7 +249,7 @@ type Page implements Component[Msg!] {
       if (now.settled != before) {
         # It is another card now, folded if settled. The draft and what is said of
         # it stay in sight, and what had the focus in it has it there.
-        if (now.settled) { opening = "finding ${f.ref}" }
+        if (now.settled) { folds += ["finding ${f.ref}"] }
         let at = drafted.at
         if (at != null) { emit refocus(at) }
       }
@@ -254,7 +279,7 @@ type Page implements Component[Msg!] {
     loading = true
     again = false
     let n = clock
-    emit fetching(applied).map { res => Loaded(n, foundIn(res)) }.rescuing { e => Failed(n, why(e)) }
+    emit fetching(applied).map { res => Loaded(n, foundIn(res)) }.rescuing { e => Failed(n, Kit.why(e)) }
     self
   }
 
@@ -273,7 +298,7 @@ type Page implements Component[Msg!] {
       w.unread = ""
       followUp = w
     }
-    emit checkingOn(ref).map { res => Checked(n, foundIn(res).findings[0]) }.rescuing { e => Unchecked(n, why(e)) }
+    emit checkingOn(ref).map { res => Checked(n, foundIn(res).findings[0]) }.rescuing { e => Unchecked(n, Kit.why(e)) }
     self
   }
 
@@ -318,7 +343,7 @@ type Page implements Component[Msg!] {
       followUp = w
     }
     # Each kept is after what it was after.
-    let kept = before.filter { f => !refs.contains(f.ref) and (f.ref == ref or saves.any { s => s.ref == f.ref }) }
+    let kept = before.filter { f => !refs.contains(f.ref) and followed(f.ref) }
     rows = kept.reduce(now) { all, f =>
       let above = before.takeWhile { b => b.ref != f.ref }.reverse
       let there = all.map { a => a.ref }
@@ -333,7 +358,6 @@ type Page implements Component[Msg!] {
   }
 
   view: View[Msg!]! {
-    let filled = typed ?? applied
     div(class: "page findings") {[
       div(class: "page-head") {[
         h1("Review findings", class: "page-title"),
@@ -349,7 +373,7 @@ type Page implements Component[Msg!] {
       # Else a new document of an earlier search may get the fields of the next.
       form(class: "filters", autocomplete: OnOff.OFF) {[
         label("Scope") {[
-          input(name: "scope", class: "input mono", placeholder: "All scopes", value: filled.scope),
+          input(name: "scope", class: "input mono", placeholder: "All scopes", value: fields.scope),
         ]},
         label("Search evidence", class: "grow") {[
           input(
@@ -357,14 +381,14 @@ type Page implements Component[Msg!] {
             type: InputType.SEARCH,
             class: "input",
             placeholder: "Claim, reproduction, path or commit",
-            value: filled.words,
+            value: fields.words,
           ),
         ]},
         label {[
-          input(name: "all", value: "1", type: InputType.CHECKBOX, checked: filled.all),
+          input(name: "all", value: "1", type: InputType.CHECKBOX, checked: fields.all),
           text(" Include settled"),
         ]},
-        # It would leave before the page hears what came of a submission.
+        # Nor does the list go while what is sent from it is on its way.
         button("Search", type: ButtonType.SUBMIT, class: "btn btn-primary", disabled: followUp.sending ?? false),
       ]},
       review,
@@ -375,14 +399,15 @@ type Page implements Component[Msg!] {
   let review: View[Msg!]! {
     let shown = found
     let notice: View[Msg!]! = div(class: "finding-notice") { notices }
+    let list: View[Msg!]! = div(key: "list", class: "finding-list") { rows.map { f => row(f) } }
     if (shown == null) {
       # As tall as any list, for the browser to put the reader back where they
       # were before the list is there. It stays if the read fails, which leaving
       # the page makes it do: WebKit notes the position after that.
       let room = if (returning) { "min-height: 10000000px" } else { null }
-      div(class: "review-history", style: room, aria: ["busy": toString(loading)]) {[notice]}
+      # A draft from another search stays in sight.
+      div(class: "review-history", style: room, aria: ["busy": toString(loading)]) { [notice] + (if (rows.isEmpty) { [] } else { [list] }) }
     } else {
-      let folds = unfolded
       let count = if (shown.findings.isEmpty) { "No matching structured findings" } else { "${shown.findings.length} matching" }
       # In the same place throughout: a line of its own would move the list.
       let asOf = if (problem != "") { " when last read" } else if (loading) { " · Checking for changes…" } else { "" }
@@ -390,7 +415,7 @@ type Page implements Component[Msg!] {
         notice,
         div { coverage(shown.gaps, folds) },
         div(count + asOf, class: "finding-count", role: "status", tabindex: -1),
-        div(class: "finding-list") { rows.map { f => row(f, folds) } },
+        list,
       ]}
     }
   }
@@ -399,7 +424,7 @@ type Page implements Component[Msg!] {
     if (problem != "") {
       [
         div(class: "banner banner-error", role: "alert") {[
-          raw(alertIcon),
+          Kit.icon(Kit.circleAlert),
           div(problem, class: "prose grow"),
           # Kept while it tries, not to take the focus away.
           button(
@@ -420,13 +445,13 @@ type Page implements Component[Msg!] {
 
   # What the reader can be on has a key: what it is, never where. An answer moves
   # and removes rows, and what is in them, and the focus goes to no other.
-  let row(f: Finding!, folds: [String!]!): View[Msg!]! {
+  let row(f: Finding!): View[Msg!]! {
     let status: [View[Msg!]!]! = if (f.statusShown) { [strong(f.status)] } else { [] }
     let outcome: [View[Msg!]!]! = if (f.outcome == "") { [] } else { [span(f.outcome, class: "muted")] }
     let head: [View[Msg!]!]! = [span(f.severity, class: "pill ${f.tone}")] + status + outcome + [
       span(class: "grow"),
       span("First found · Round ${whole(f.first)}", class: "muted"),
-      a("${f.ws} · ${f.phase}", key: "workstream", class: "mono", href: wsHref(f.ws)),
+      a("${f.ws} · ${f.phase}", key: "workstream", class: "mono", href: Kit.wsHref(f.ws)),
     ]
     let summing: [View[Msg!]!]! = [
       span(class: "scope-actions small") { head },
@@ -438,8 +463,7 @@ type Page implements Component[Msg!] {
       following(f),
     ]
     if (f.settled) {
-      let key = "finding ${f.ref}"
-      fold(key, if (key == opening) { [key] } else { folds }, "finding card settled", summing, body)
+      fold("finding ${f.ref}", folds, "finding card settled", summing, body)
     } else {
       div(key: f.ref, class: "finding card") { summing + body }
     }
@@ -493,7 +517,7 @@ type Page implements Component[Msg!] {
 
 let coverage(gaps: [String!]!, folds: [String!]!): [View[Msg!]!]! {
   if (gaps.isEmpty) { return [] }
-  let title = "Limited coverage · ${plural(gaps.length, "incomplete or text-only round")}"
+  let title = "Limited coverage · ${Kit.plural(toString(gaps.length), "incomplete or text-only round")}"
   [fold("coverage", folds, "small muted compact", [text(title)], [div(gaps.join("\n"), class: "prose")])]
 }
 
@@ -507,9 +531,6 @@ let fold(
   details(key: key, class: class, dataset: ["fold": key], open: folds.contains(key)) { [summary { title }] + body }
 }
 
-# The icons Ui.errorBanner and NoteRef.mark draw. Lucide and Phosphor Icons, whose
-# notices are in web/static/style.css and Lucide's package.
-let alertIcon = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>'
+# The icon NoteRef.mark draws. Phosphor Icons, whose notice is in
+# web/static/style.css.
 let taskMark = '<svg class="note-mark" viewBox="0 0 256 256" fill="currentColor" role="img" aria-label="TASK"><path d="M232,104a8,8,0,0,0,8-8V64a16,16,0,0,0-16-16H32A16,16,0,0,0,16,64V96a8,8,0,0,0,8,8,24,24,0,0,1,0,48,8,8,0,0,0-8,8v32a16,16,0,0,0,16,16H224a16,16,0,0,0,16-16V160a8,8,0,0,0-8-8,24,24,0,0,1,0-48ZM32,167.2a40,40,0,0,0,0-78.4V64H88V192H32Z"/></svg>'
-
-let app = start(Page, init: Start)

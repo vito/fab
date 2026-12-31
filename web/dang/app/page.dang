@@ -1,0 +1,33 @@
+# What the app asks of its document, and hears of it.
+import HTML
+import JS
+import Web
+
+"""
+Whether the document was loaded by Back, Forward or a reload, and the browser has a
+scroll position for it.
+"""
+@js(module: "./page.mjs")
+reloaded: Boolean! { false }
+
+let titled[m](title: String!): Cmd[m]! { hostNotify("./page.mjs", "titled", {{title}}) }
+
+"""
+The command loading an address as a document, as following a link to it does without
+the app.
+"""
+let load[m](to: String!): Cmd[m]! { hostNotify("./page.mjs", "load", {{to}}, rendered: false) }
+
+"""
+The command having the document know following's element.
+"""
+let begin[m]: Cmd[m]! { hostNotify("./page.mjs", "begin", {{}}, rendered: false) }
+
+"""
+What hears the reader follow a link to another address of this document, or send a form
+to one, and that the browser shows the document again. The links and forms are plain
+ones: what else is done with them, a new tab say, is the browser's.
+"""
+let following: View[Msg!]! {
+  Element("fab-following", on: [Handler("change") { e => if (e.value == "") { Shown } else { Follow(e.value) } }])
+}

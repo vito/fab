@@ -1,0 +1,48 @@
+# What the page asks of its document, and hears of it.
+import HTML
+import JS
+import Web
+
+# The folds there are, by their data-fold, and which are open. offset is how far the
+# chart is scrolled, or null without one.
+type Standing { folds: [String!]!; unfolded: [String!]!; offset: Float = null }
+
+"""
+What the reader did to the page that no message says, or null while the document
+shows another: the browser has it, and nothing is rendered for it.
+"""
+@js(module: "./page.mjs")
+standing: Standing { null }
+
+scrollChart[m](offset: Float!): Cmd[m]! { hostNotify("./page.mjs", "scrollChart", {{offset}}) }
+
+"""
+The command having the document know pointing's element.
+"""
+let begin[m]: Cmd[m]! { hostNotify("./page.mjs", "begin", {{}}, rendered: false) }
+
+# What the pointer or the focus did to a column: see page.mjs.
+type Pointed { on: String!; index: Int! = 0; by: String! = "" }
+
+"""
+What hears the pointer over the chart beside it, and which column has the focus. Web
+has no handler for these events. It says only what changes something: hovering is the
+column being previewed, and drills is whether a mouse goes where a column leads.
+"""
+let pointing(hovering: Int, drills: Boolean!): View[Msg!]! {
+  Element(
+    "usage-pointing",
+    attrs: [Attr("hidden"), Attr("hovering", if (hovering == null) { "" } else { toString(hovering) }), Attr("drills", toString(drills))],
+    on: [
+      Handler("change") { e =>
+        let p: Pointed! = JSON.decode(e.value)
+        case (p.on) {
+          "hover" => Hover(p.index)
+          "press" => Press(p.index, p.by)
+          "focus" => Pin(p.index)
+          else => Leave
+        }
+      },
+    ],
+  )
+}

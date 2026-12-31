@@ -4,3 +4,6 @@ dang = "2.5"
 # the commit it builds the compiler of.
 [imports.HTTP]
 path = "../http"
+
+[imports.Kit]
+path = "../kit"

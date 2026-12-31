@@ -8,16 +8,17 @@
 let webSchemesRepo: String! = "https://github.com/tinted-theming/schemes"
 let webSchemesCommit: String! = "6f92e2d42f1ecff784a7a7b2e1dc9da00a97b8b6"
 
-# The Dang compiler that builds web/dang, with the browser client and the HTTP
-# library (demos/http) of the same commit. Its web target is experimental, so
-# move this on purpose, and run the dang-findings browser specs when you do.
+# The Dang compiler that builds web/dang, with the browser client and the libraries
+# (demos/http and demos/history) of the same commit. Its web target is experimental,
+# so move this on purpose, and run the dang-* browser specs when you do.
 let webDangRepo: String! = "https://github.com/vito/dang"
 let webDangCommit: String! = "f1e00852164acbd306e887196098ef14d3ae5b0a"
 
-# The pages written in Dang, each a document of its own under web/dist/dang: its
-# index.html, the app compiled to JS and the client that runs it. The site's own
-# index.html and style.css are left out: the page has fab's.
-let webDangPages(source: Workspace!): Directory! {
+# The app written in Dang (web/dang/app), one document under web/dist/dang for all of
+# its pages, where the first of them was: its index.html, the app compiled to JS and
+# the client that runs it. The site's own index.html and style.css are left out: the
+# app has fab's.
+let webDangApp(source: Workspace!): Directory! {
   let src = git(webDangRepo).commit(webDangCommit).tree
   let site = container.from("golang:1.25-alpine")
     .withMountedCache("/go/pkg/mod", cacheVolume("fab-dev-go-mod"))
@@ -28,16 +29,17 @@ let webDangPages(source: Workspace!): Directory! {
     .withExec(["go", "build", "-trimpath", "-o", "/usr/local/bin/dang", "./cmd/dang"])
     .withDirectory("/app", source.directory("web/dang"))
     .withDirectory("/app/http", src.directory("demos/http"))
+    .withDirectory("/app/history", src.directory("demos/history"))
     .withWorkdir("/app")
     .withExec(["dang", "tests"])
-    .withExec(["dang", "build", "--target", "web", "findings", "-o", "/site"])
+    .withExec(["dang", "build", "--target", "web", "app", "-o", "/site"])
     # One pattern on a list's element type anywhere has the compiler plan no view,
     # without a word: the page is right, and slower.
     .withExec(["grep", "-qF", "new $View(", "/site/app.js"])
     .directory("/site")
   directory
     .withDirectory("findings", site, include: ["app.js", "commands.js", "client.js"])
-    .withFile("findings/index.html", source.file("web/dang/findings/index.html"))
+    .withFile("findings/index.html", source.file("web/dang/app/index.html"))
 }
 
 # A container with web/ at /web, its npm dependencies installed and the
@@ -73,5 +75,5 @@ let webAssetsOf(source: Workspace!): Directory! {
   webBuilder(source)
     .withExec(["sh", "-c", webBuildScript])
     .directory("/web/dist")
-    .withDirectory("dang", webDangPages(source))
+    .withDirectory("dang", webDangApp(source))
 }

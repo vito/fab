@@ -1,0 +1,387 @@
+import HTTP
+import Kit
+import Web
+
+# What the address asks for. window and ws are what fab is asked, the rest is what
+# of its answer is shown, and how.
+type Selection {
+  window: String!
+  ws: String!
+  agent: String!
+  streams: Boolean!
+  share: Boolean!
+  route: String!
+
+  with(
+    window: String! = self.window,
+    ws: String! = self.ws,
+    agent: String! = self.agent,
+    streams: Boolean! = self.streams,
+    share: Boolean! = self.share,
+    route: String! = self.route,
+  ): Selection! { Selection(window, ws, agent, streams, share, route) }
+
+  let over(u: URL!): String! {
+    u = u.withAddedQueryParam("window", window)
+    if (ws != "") { u = u.withAddedQueryParam("ws", ws) }
+    if (agent != "") { u = u.withAddedQueryParam("agent", agent) }
+    u = u.withAddedQueryParam("by", if (streams) { "streams" } else { "agents" })
+    u = u.withAddedQueryParam("scale", if (share) { "share" } else { "tokens" })
+    if (route != "") { u = u.withAddedQueryParam("route", route) }
+    u.string
+  }
+
+  href: String! { over(URL("?page=usage")) }
+  # The same of the current UI's page.
+  elm: String! { "/usage" + over(URL("")) }
+
+  # Every column is of one workstream, or else of one agent.
+  byStream: Boolean! { streams and ws == "" }
+}
+
+let windows: [String!]! = ["24h", "7d", "30d", "all"]
+
+selectionOf(search: String!): Selection! {
+  let q(name: String!): String! { Kit.param(search, name) }
+  # Links always had window before there was a choice of agents or tokens.
+  let landing = ["window", "ws", "agent", "by", "scale"].all { name => q(name) == "" }
+  Selection(
+    window: if (windows.contains(q("window"))) { q("window") } else if (q("ws") == "") { "24h" } else { "all" },
+    ws: q("ws"),
+    agent: q("agent"),
+    streams: landing or q("by") == "streams",
+    share: q("scale") == "share",
+    route: q("route"),
+  )
+}
+
+# GET /v1/token-usage/summary, as Api.elm reads it. Every count is a Float: no
+# rescue catches an Int that JS can't hold, so each is checked by exact.
+type Group {
+  uncached: Float! = 0.0
+  reads: Float! = 0.0
+  writes: Float! = 0.0
+  output: Float! = 0.0
+  calls: Float! = 0.0
+  missing: Float! = 0.0
+  agents: Float! = 0.0
+  covered: Float! = 0.0
+  warm: Float! = 0.0
+  warmInput: Float! = 0.0
+  compactions: Float! = 0.0
+
+  let counts: [Float!]! { [uncached, reads, writes, output, calls, missing, agents, covered, warm, warmInput, compactions] }
+
+  checked: Group! {
+    counts.each { n => exact(n) }
+    self
+  }
+
+  plus(b: Group!): Group! {
+    Group(
+      uncached: uncached + b.uncached,
+      reads: reads + b.reads,
+      writes: writes + b.writes,
+      output: output + b.output,
+      calls: calls + b.calls,
+      missing: missing + b.missing,
+      agents: agents + b.agents,
+      covered: covered + b.covered,
+      warm: warm + b.warm,
+      warmInput: warmInput + b.warmInput,
+      compactions: compactions + b.compactions,
+    )
+  }
+
+  stack: Float! { uncached + reads + writes + output }
+  warmMean: Float! { warmInput / (if (warm > 1) { warm } else { 1.0 }) }
+
+  amount(m: Metric!): Float! {
+    case (m) {
+      INPUT => uncached
+      READS => reads
+      WRITES => writes
+      OUTPUT => output
+    }
+  }
+
+  # Nothing measured isn't zero.
+  tokens(m: Metric!): String! { if (calls == 0) { "—" } else { number(amount(m)) } }
+  warmText: String! { if (warm == 0) { "—" } else { number(round(warmMean)) } }
+
+  coverage: String! {
+    let of(n: Float!, what: String!): String! { if (n == 0) { "" } else { " · " + Kit.plural(digits(n), what) } }
+    "${number(covered)}/${Kit.plural(digits(agents), "agent")} with counters · ${Kit.plural(digits(calls), "measured call")}"
+      + (if (missing == 0) { "" } else { " · ${Kit.plural(digits(missing), "message")} without counters" })
+      + of(compactions, "compaction")
+  }
+}
+
+enum Metric {
+  INPUT
+  READS
+  WRITES
+  OUTPUT
+}
+
+let metrics: [Metric!]! = [Metric.INPUT, Metric.READS, Metric.WRITES, Metric.OUTPUT]
+
+let labelOf(m: Metric!): String! {
+  case (m) {
+    INPUT => "Uncached input"
+    READS => "Cached reads"
+    WRITES => "Cache writes"
+    OUTPUT => "Output"
+  }
+}
+
+type Config { provider: String! = ""; model: String! = "" }
+
+let configLabel(c: Config): String! {
+  if (c == null) { return "Unknown" }
+  if (c.model == "") { "Engine default (unknown)" } else if (c.provider == "") { "${c.model} (auto provider)" } else { "${c.provider} / ${c.model}" }
+}
+
+type Stream {
+  total: Group!
+  parts: Map[Group!]!
+  configured: Config = null
+  mixed: Boolean! = false
+
+  routeKey: String! {
+    let c = configured
+    if (c != null) { "${c.provider}/${c.model}" } else if (mixed) { "mixed" } else { "unknown" }
+  }
+  routeLabel: String! { if (mixed) { "Different models by stage" } else { configLabel(configured) } }
+}
+
+type Agent {
+  key: String! = ""
+  ws: String! = ""
+  created: String! = ""
+  role: String! = ""
+  round: String! = ""
+  total: Group!
+  # Each call's uncached, reads, writes and output, or null without counters.
+  series: [[Float!]]!
+  configured: Config = null
+  # The calls that wrote a summary, from 0.
+  compactions: [Float!]! = []
+
+  name: String! {
+    (if (round == "") { partLabel(role) } else { "${partLabel(round)} · ${role}" }) + " · ${stamp(created)} UTC"
+  }
+}
+
+type Summary {
+  since: String!
+  until: String!
+  total: Group!
+  streams: Map[Stream!]!
+  agents: [Agent!]!
+  archives: Float!
+  invalid: Float!
+  omitted: Float!
+  live: Float!
+  unavailable: Float!
+}
+
+# What fab was asked.
+type Asked { window: String!; ws: String! }
+
+let asking(a: Asked!): Cmd[Response!]! {
+  let query: Map[[String!]!]! = ["window": [a.window]]
+  HTTP.get("/v1/token-usage/summary", query: if (a.ws == "") { query } else { query.with("ws", [a.ws]) })
+}
+
+let summaryIn(res: Response!): Summary! {
+  let r: Summary! = JSON.decode(Kit.bodyOf(res))
+  r.total.checked
+  r.streams.each { id, s =>
+    s.total.checked
+    s.parts.each { key, g => g.checked }
+  }
+  r.agents.each { a =>
+    a.total.checked
+    a.compactions.each { n => exact(n) }
+    a.series.each { call =>
+      if (call != null) {
+        if (call.length < 4) { raise "fab’s answer has a call without all of its counters" }
+        call.each { n => exact(n) }
+      }
+    }
+  }
+  [r.archives, r.invalid, r.omitted, r.live, r.unavailable].each { n => exact(n) }
+  r
+}
+
+# Past this, JS and JSON's readers round a whole number to one they can hold.
+let limit: Float! = 9007199254740991.0
+
+let exact(n: Float!): Float! {
+  if (n % 1 != 0 or n > limit or n < -limit) { raise "Token counts are out of range: ${digits(n)} can’t be shown exactly" }
+  n
+}
+
+# A column.
+type Point {
+  name: String!
+  tick: String!
+  configured: String!
+  group: Group!
+  target: Selection
+  compaction: Boolean! = false
+}
+
+type Chart {
+  snapshot: Summary!
+  streams: Map[Stream!]!
+  agent: Agent
+  total: Group!
+  configured: String!
+  items: [Point!]!
+}
+
+# Whole workstreams are filtered, before any series or total is made of them: what a
+# stream is configured to use is known of agents without a usable archive too. It is
+# an error if a sum is out of range.
+let chartOf(s: Selection!, r: Summary!): Chart! {
+  let ids = r.streams.keys.filter { id => (s.ws == "" or id == s.ws) and (s.route == "" or r.streams[id]!.routeKey == s.route) }
+  let streams: Map[Stream!]! = ids.reduce([:]) { m, id => m.with(id, r.streams[id]!) }
+  let all = streams.values
+  let routes = all.map { t => t.routeKey }.uniq
+  let agents = r.agents.filter { a => streams.has(a.ws) }
+  let agent = if (s.agent == "") { null } else { agents.find { a => a.key == s.agent and a.ws == s.ws } }
+  let total = if (s.agent != "") { agent.total ?? Group } else { all.reduce(Group) { sum, t => sum.plus(t.total).checked } }
+  let points: [Point!]! = if (s.agent != "") {
+    if (agent == null) { [] } else { callPoints(agent) }
+  } else if (s.byStream) {
+    # By the first agent in the window, not by the ranking or path.
+    let order = agents.groupBy { a => a.ws }.keys
+    ids.sortBy { id => order.indexOf(id) ?? 0 }.map { id =>
+      let t = streams[id]!
+      Point(id, id, t.routeLabel, t.total, s.with(ws: id))
+    }
+  } else {
+    agents.map { a =>
+      let short = if (a.round == "") { partLabel(a.role) } else { "${a.round} ${a.role}" }
+      let names = if (s.ws == "") { ["${a.ws} · ${a.name}", a.ws] } else { [a.name, short] }
+      Point(names[0]!, names[1]!, configLabel(a.configured), a.total, s.with(ws: a.ws, agent: a.key))
+    }
+  }
+  points.each { p => exact(p.group.stack) }
+  Chart(
+    r,
+    streams,
+    agent,
+    total,
+    configured: if (all.isEmpty) { "Unknown" } else if (routes.length == 1) { all[0]!.routeLabel } else { "Mixed settings" },
+    items: points,
+  )
+}
+
+let callPoints(a: Agent!): [Point!]! {
+  let compacted(i: Int!): Boolean! { a.compactions.any { n => n == i } }
+  # What the nearest reply on that side sent. A summary's own request has only the
+  # messages it replaces.
+  let context(step: Int!, i: Int!): String {
+    let at = i
+    loop { if (compacted(at)) { at += step } else { break } }
+    let call = if (at < 0) { null } else { a.series[at] }
+    if (call == null) { null } else { tokenSize(exact(call[0]! + call[1]! + call[2]!)) }
+  }
+  let configured = configLabel(a.configured)
+  a.series.map { call, i =>
+    let p = callPoint(configured, call)
+    if (compacted(i)) {
+      let before = context(-1, i)
+      let after = context(1, i)
+      p.name = "Compacted"
+        + (if (before == null) { "" } else { " " + before })
+        + (if (after == null) { "" } else { " → " + after })
+        + (if (call == null) { "" } else { " · ${tokenSize(call[3]!)} summary" })
+      p.compaction = true
+    }
+    p
+  }
+}
+
+let callPoint(configured: String!, call: [Float!]): Point! {
+  if (call == null) { return Point("Counters unavailable", "", configured, Group(missing: 1.0), null) }
+  let warm = call[1]! > 0
+  Point(
+    if (warm) { "Warm call" } else { "No cache reads" },
+    "",
+    configured,
+    Group(
+      uncached: call[0]!,
+      reads: call[1]!,
+      writes: call[2]!,
+      output: call[3]!,
+      calls: 1.0,
+      warm: if (warm) { 1.0 } else { 0.0 },
+      warmInput: if (warm) { call[0]! } else { 0.0 },
+    ),
+    null,
+  )
+}
+
+let partLabel(key: String!): String! {
+  case (key) {
+    "builder" => "Build"
+    "report" => "Report"
+    "r?" => "Gate · unknown round"
+    else => "Gate round ${key.slice(1)}"
+  }
+}
+
+let partOrder(key: String!): [Int!]! {
+  case (key) {
+    "builder" => [0, 0]
+    "report" => [3, 0]
+    "r?" => [2, 0]
+    else => [1, key.slice(1).toInt rescue 0]
+  }
+}
+
+let stamp(iso: String!): String! { iso.truncate(19).replace("T", " ") }
+
+# Numbers, as Elm writes them.
+
+let digits(n: Float!): String! { toString(n).trimSuffix(".0") }
+
+let number(n: Float!): String! {
+  let d = digits(n)
+  let head = (d.length - 1) % 3 + 1
+  ([d.slice(0, head)] + Int.range(0, (d.length - head) / 3).map { i => d.slice(head + 3 * i, head + 3 * i + 3) }).join(",")
+}
+
+# Half up, of what isn't negative.
+let round(n: Float!): Float! {
+  let part = n % 1
+  n - part + (if (part >= 0.5) { 1.0 } else { 0.0 })
+}
+
+let most(a: Float!, b: Float!): Float! { if (a > b) { a } else { b } }
+
+# Up in decimal steps, keeping both plots on a zero baseline.
+let ceilingFor(peak: Float!): Float! {
+  let unit = 1.0
+  loop { if (unit * 10 < peak) { unit *= 10 } else { break } }
+  unit = unit / 2
+  let steps = most(1.0, peak) / unit
+  let part = steps % 1
+  (if (part == 0) { steps } else { steps - part + 1 }) * unit
+}
+
+let abbreviate(n: Float!): String! {
+  let short(divisor: Float!, suffix: String!): String! { digits(round(n * 100 / divisor) / 100) + suffix }
+  if (n >= 1000000000) { short(1000000000.0, "B") } else if (n >= 1000000) { short(1000000.0, "M") } else if (n >= 1000) { short(1000.0, "k") } else { short(1.0, "") }
+}
+
+# To read at a glance: 640, 2.8k, 402k, 1.2M.
+let tokenSize(n: Float!): String! {
+  let k = n / 1000
+  let tenths(x: Float!): String! { digits(round(x * 10) / 10) }
+  if (n >= 999500) { tenths(k / 1000) + "M" } else if (n >= 10000) { digits(round(k)) + "k" } else if (n >= 1000) { tenths(k) + "k" } else { digits(n) }
+}
