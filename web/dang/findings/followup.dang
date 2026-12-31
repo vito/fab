@@ -1,5 +1,5 @@
 import HTML
-import Http
+import HTTP
 import Web
 
 # Following a finding up, one at a time: a link to a TASK there is, or a new one.
@@ -126,9 +126,9 @@ type FollowUp {
 }
 
 let posting(s: Submission!): Cmd[Response!]! {
-  Http.post(
+  HTTP.post(
     "/v1/findings",
-    bodyJSON: JSON.encode({{
+    bodyJson: JSON.encode({{
       rejected: s.rejected,
       ref: s.ref,
       action: if (s.creating) { "create" } else { "link" },
@@ -139,7 +139,7 @@ let posting(s: Submission!): Cmd[Response!]! {
 }
 
 let checkingOn(ref: String!): Cmd[Response!]! {
-  Http.get("/v1/findings", query: ["ref": [ref]])
+  HTTP.get("/v1/findings", query: ["ref": [ref]])
 }
 
 # A 5xx may come of what was saved, and a proxy's 4xx isn't fab's word.

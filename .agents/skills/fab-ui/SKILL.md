@@ -75,7 +75,7 @@ layout that differ on purpose are not compared.
   again**, to the count (`keepFocus`). For the same reason, a control that can't
   be used while it has the focus is `aria-disabled`, not `disabled`, and
   `update` is what refuses it.
-- One read of the list at a time: Http refuses a page more than three reads.
+- One read of the list at a time: HTTP refuses a page more than three reads.
   Coming back during one (`Kept`), or a save, reads again after it, and only that
   last answer counts, and only whole: a finding that can't be read is an error,
   not a shorter list.

@@ -1,5 +1,5 @@
 import Findings
-import Http
+import HTTP
 import Web
 
 # The Findings page played without a browser, for what its buttons no longer ask by
