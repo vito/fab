@@ -1,63 +1,19 @@
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
 import { test } from '../fixtures.mjs';
-
-// Keep the same mix of new material and occasional full reads of fresh
-// context, but remove a recurring warm-call input cost halfway through.
-function activity(sparse = false) {
-  const since = '2026-12-17T18:00:00Z', until = '2026-12-18T18:00:00Z';
-  const group = () => ({ uncached: 0, reads: 0, writes: 0, output: 0, agents: 0, covered: 0, calls: 0, missing: 0, warm: 0, warmInput: 0 });
-  const total = group(), agents = [], streams = {};
-  const paths = ['atlas/search', 'orbit/sync', 'atlas/exports', 'kite/logs', 'kite/onboarding', 'orbit/compiler',
-    'orbit/retry', 'atlas/import', 'kite/metrics', 'atlas/filters', 'orbit/runner', 'kite/history'];
-  const routes = [
-    { provider: '', model: 'gpt-5' }, { provider: 'openai-codex', model: 'gpt-5' },
-    { provider: '', model: '' }, null, { provider: 'openrouter', model: 'vendor/large+beta' },
-    { provider: 'anthropic', model: 'claude-sonnet-4-5' },
-  ];
-  if (sparse) paths.push('cedar/paging', 'kite/editor', 'atlas/icons', 'orbit/links', 'cedar/jobs', 'atlas/mobile',
-    'kite/queries', 'cedar/transfers', 'atlas/archive', 'orbit/reader', 'atlas/export/shipping-labels', 'cedar/cloud');
-  const size = sparse ? 10 : 5;
-  for (let i = 0; i < paths.length * size; i++) {
-    const id = Math.floor(i / size), ws = paths[id];
-    const configured = routes[id % routes.length];
-    const role = ['builder', 'finder', 'finder', 'editor', 'report'][i % 5];
-    const round = ['editor', 'finder'].includes(role) ? 'r1' : '';
-    const created = new Date(Date.parse(since) + i * (sparse ? 350000 : 1300000)).toISOString();
-    const stream = streams[ws] ??= { total: group(), parts: {}, configured };
-    const part = stream.parts[round || role] ??= group();
-    const agent = { ws, key: 'agent' + i, role, round, created, configured, series: [], total: group() };
-    agents.push(agent);
-    const length = 10 + (i * 17 + i * i) % 27 + (i % 5 === 0 ? 16 : 0) + (i >= 30 ? 6 : 0);
-    const missing = sparse && (id === 20 || i % 7 < 4);
-    let context = (i === 124 ? 500000 : 21000) + i * 1021 % 14000;
-    for (let j = 0; j < length; j++) {
-      if (missing) { agent.series.push(null); break; }
-      const cold = !j || (j === 23 && i % 5 === 0);
-      const fresh = 180 + (j * 907 + i * 1031) % 1120 + (j % 11 === 7 ? 4600 : 0);
-      const writeCache = sparse ? id % 6 === 5 : i % 13 === 3;
-      const writes = writeCache ? (cold ? context : fresh) : 0;
-      const input = cold ? context - writes : fresh - writes + (id < paths.length / 2 ? 6000 : 0);
-      const output = 100 + (j * 121 + i * 317) % 870;
-      agent.series.push(i === 44 && j === 4 ? null : [input, cold ? 0 : context, writes, output]);
-      context += fresh + output;
-    }
-    for (const g of [total, stream.total, part, agent.total]) {
-      g.agents++; if (!missing) g.covered++;
-      for (const call of agent.series) {
-        if (!call) { g.missing++; continue; }
-        const [input, reads, writes, output] = call;
-        g.calls++; g.uncached += input; g.reads += reads; g.writes += writes; g.output += output;
-        if (reads) { g.warm++; g.warmInput += input; }
-      }
-    }
-  }
-  return { since, until, total, agents, streams, archives: agents.length, omitted: 0, invalid: 0, live: 0, unavailable: 0 };
-}
+import { activity } from '../usage.mjs';
 
 test.use({ demo: { settle: '200ms' } });
 
-test('compactions in Usage and the transcript', async ({ browser, fab, screens }) => {
+// The Usage page and the one in Dang (web/dang/usage): the same to a reader, but for
+// where they are.
+const versions = {
+  'usage': query => '/usage' + (query && '?' + query),
+  'usage-dang': query => '/static/dang/findings/?page=usage' + (query && '&' + query),
+};
+
+for (const [version, at] of Object.entries(versions)) {
+test(`compactions in ${version}`, async ({ browser, fab, screens }) => {
   const page = await browser.newPage({ baseURL: fab, viewport: { width: 1100, height: 1000 } });
   page.setDefaultTimeout(7000);
   const report = activity();
@@ -71,7 +27,7 @@ test('compactions in Usage and the transcript', async ({ browser, fab, screens }
   for (const g of [long.total, stream.total, stream.parts.builder]) g.compactions = 2;
   await page.route('**/v1/token-usage/summary?**', route => route.fulfill({ json: report }));
 
-  await page.goto('/usage?window=all&ws=' + encodeURIComponent(long.ws));
+  await page.goto(at('window=all&ws=' + encodeURIComponent(long.ws)));
   const columns = page.locator('.usage-column');
   const readout = page.locator('.usage-context');
   await readout.filter({ hasText: '· 2 compactions' }).waitFor();
@@ -88,43 +44,20 @@ test('compactions in Usage and the transcript', async ({ browser, fab, screens }
   await readout.filter({ hasText: '#15 · Compacted 402k → 29k · 2.8k summary' }).waitFor();
   await expect(page.locator('.usage-metrics strong')).toHaveText(['309,000', '0', '0', '2,812', '—']);
   await page.waitForTimeout(300);
-  await page.screenshot({ path: screens + '/usage-light.png' });
+  await page.screenshot({ path: `${screens}/${version}-light.png` });
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.waitForTimeout(300);
-  await page.screenshot({ path: screens + '/usage-dark.png' });
+  await page.screenshot({ path: `${screens}/${version}-dark.png` });
   // Neither neighbour can say: one has no counters, the other isn't there.
   await marked.last().hover();
   await readout.filter({ hasText: '#26 · Compacted · 3.4k summary' }).waitFor();
-  await page.goto(`/usage?window=all&ws=${encodeURIComponent(short.ws)}&agent=${short.key}`);
+  await page.goto(at(`window=all&ws=${encodeURIComponent(short.ws)}&agent=${short.key}`));
   await columns.first().waitFor();
   await expect(marked).toHaveCount(0);
   await expect(page.locator('.usage-chart')).not.toHaveText(/ompact/, { useInnerText: true });
-
-  // The transcript keeps both sides of a compaction, and folds its summary.
-  const res = await page.request.post('/v1/workstreams', { data: { path: 'atlas/compact', title: 'Compact', repo: 'sample/atlas' } });
-  assert.ok(res.ok(), await res.text());
-  const text = (role, text, output = 0) => ({ role, text, blocks: [{ kind: 'TEXT', text }], tokenUsage: { inputTokens: 0, outputTokens: output, cachedTokenReads: 0, totalTokens: output } });
-  await page.route('**/v1/agents/*', async route => {
-    const detail = await (await route.fetch()).json();
-    await route.fulfill({ json: { ...detail, messages: [text('USER', 'Export orders as CSV.'), text('ASSISTANT', 'Reading the exporter.', 40),
-      text('SUMMARY', 'Goal: export orders as CSV.\nDone: the writer. Next: quote commas.', 2812), text('ASSISTANT', 'Quoting commas next.', 30)] } });
-  });
-  await page.goto('/ws/atlas/compact');
-  await page.locator('[data-transcript]').first().click();
-  const summary = page.locator('.messages > :nth-child(3)');
-  await summary.getByText('Compacted · 2.8k token summary').waitFor();
-  await expect(page.locator('.messages .msg')).toHaveCount(3);
-  assert.equal(await page.getByText('Next: quote commas').isVisible(), false);
-  await summary.locator('summary').click();
-  await page.getByText('Next: quote commas').waitFor();
-  await page.locator('.messages').scrollIntoViewIfNeeded();
-  await page.screenshot({ path: screens + '/transcript-dark.png' });
-  await page.emulateMedia({ colorScheme: 'light' });
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: screens + '/transcript-light.png' });
 });
 
-test('token rankings and individual gate rounds', async ({ browser, fab }) => {
+test(`token rankings and individual gate rounds in ${version}`, async ({ browser, fab }) => {
   // Exercise both inputs on the same chart, independent of viewport size.
   const page = await browser.newPage({ baseURL: fab, hasTouch: true });
   page.setDefaultTimeout(7000);
@@ -151,6 +84,7 @@ test('token rankings and individual gate rounds', async ({ browser, fab }) => {
   await page.goto('/ws/' + ws);
   await page.getByRole('button', { name: 'more', exact: true }).click();
   await page.getByRole('link', { name: 'Token usage' }).click();
+  if (version !== 'usage') await page.getByRole('link', { name: 'Try the Dang version' }).click();
   const rows = page.locator('.usage-stream');
   const parts = page.locator('.usage-part');
   const columns = page.locator('.usage-column');
@@ -277,7 +211,7 @@ test('token rankings and individual gate rounds', async ({ browser, fab }) => {
   // Many more agents than counters. A filter includes missing agents and
   // distinguishes the same model ID with and without an explicit provider.
   report = activity(true);
-  await page.goto('/usage');
+  await page.goto(at(''));
   await columns.last().waitFor();
   await expect(columns).toHaveCount(24);
   // The large context in cedar/paging should stand out on landing, but
@@ -338,7 +272,7 @@ test('token rankings and individual gate rounds', async ({ browser, fab }) => {
 
   // A fresh link can have a route no longer in the window. Clearing it
   // must work on the first selection, before any other option changes.
-  await page.goto('/usage?window=24h&by=streams&scale=share&route=unavailable');
+  await page.goto(at('window=24h&by=streams&scale=share&route=unavailable'));
   await page.locator('.usage-empty').waitFor();
   await expect(columns).toHaveCount(0);
   await filter.selectOption({ label: 'All models' });
@@ -348,7 +282,7 @@ test('token rankings and individual gate rounds', async ({ browser, fab }) => {
 
   // Scroll the chart under a stationary mouse, then reverse direction.
   await page.setViewportSize({ width: 740, height: 950 });
-  await page.goto('/usage?by=agents&scale=share');
+  await page.goto(at('by=agents&scale=share'));
   const wrapping = columns.nth(221);
   await wrapping.hover();
   await inspector.filter({ hasText: '#222 · atlas/export/shipping-labels' }).waitFor();
@@ -379,7 +313,7 @@ test('token rankings and individual gate rounds', async ({ browser, fab }) => {
   // missing column. Step through neighbours without losing the cursor.
   const phone = await browser.newPage({ viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true });
   await phone.route('**/v1/token-usage/summary?**', route => route.fulfill({ json: report }));
-  await phone.goto(`${fab}/usage?window=24h`);
+  await phone.goto(fab + at('window=24h'));
   const bars = phone.locator('.usage-column');
   await bars.first().waitFor();
   await expect(bars).toHaveCount(240);
@@ -407,4 +341,32 @@ test('token rankings and individual gate rounds', async ({ browser, fab }) => {
   assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await phone.close();
   console.log('Gate rerun, ordered calls, normalized stacks, drill-down, sparse coverage, model filters and touch passed.');
+});
+}
+
+test('compactions in the transcript', async ({ browser, fab, screens }) => {
+  const page = await browser.newPage({ baseURL: fab, viewport: { width: 1100, height: 1000 }, colorScheme: 'dark' });
+  page.setDefaultTimeout(7000);
+  // The transcript keeps both sides of a compaction, and folds its summary.
+  const res = await page.request.post('/v1/workstreams', { data: { path: 'atlas/compact', title: 'Compact', repo: 'sample/atlas' } });
+  assert.ok(res.ok(), await res.text());
+  const text = (role, text, output = 0) => ({ role, text, blocks: [{ kind: 'TEXT', text }], tokenUsage: { inputTokens: 0, outputTokens: output, cachedTokenReads: 0, totalTokens: output } });
+  await page.route('**/v1/agents/*', async route => {
+    const detail = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...detail, messages: [text('USER', 'Export orders as CSV.'), text('ASSISTANT', 'Reading the exporter.', 40),
+      text('SUMMARY', 'Goal: export orders as CSV.\nDone: the writer. Next: quote commas.', 2812), text('ASSISTANT', 'Quoting commas next.', 30)] } });
+  });
+  await page.goto('/ws/atlas/compact');
+  await page.locator('[data-transcript]').first().click();
+  const summary = page.locator('.messages > :nth-child(3)');
+  await summary.getByText('Compacted · 2.8k token summary').waitFor();
+  await expect(page.locator('.messages .msg')).toHaveCount(3);
+  assert.equal(await page.getByText('Next: quote commas').isVisible(), false);
+  await summary.locator('summary').click();
+  await page.getByText('Next: quote commas').waitFor();
+  await page.locator('.messages').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: screens + '/transcript-dark.png' });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: screens + '/transcript-light.png' });
 });
