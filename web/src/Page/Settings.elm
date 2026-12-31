@@ -41,7 +41,7 @@ type Msg
 init : ( Model, Cmd Msg )
 init =
     ( { saved = Nothing, choice = Api.engineModels, catalog = [], search = Models.closed, status = Editing }
-    , Cmd.batch [ Api.getDefaultModels GotDefaults, Api.getModels GotModels ]
+    , Cmd.batch [ Api.getDefaults (Result.map .models >> GotDefaults), Api.getModels GotModels ]
     )
 
 

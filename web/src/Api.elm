@@ -13,7 +13,8 @@ module Api exposing
     , modelChoice
     , models
     , engineModels
-    , getDefaultModels
+    , Defaults
+    , getDefaults
     , saveDefaultModels
     , Choice
     , ChoiceOption
@@ -170,6 +171,8 @@ module Api exposing
     , changeModels
     , changeStages
     , upgradeSession
+    , SessionEngine
+    , openEngine
     , wsHref
     , scopeHref
     , isKnowledge
@@ -478,6 +481,9 @@ type alias Workstream =
     , modelUncertain : Bool
     , waitingOn : List String
     , stages : List String
+
+    -- The version pinned for its Dagger Cloud engine, "" on the default one.
+    , enginePin : String
     }
 
 
@@ -497,6 +503,7 @@ workstream =
         |> andMap (bool "modelUncertain")
         |> andMap (strs "waitingOn")
         |> andMap (strs "stages")
+        |> andMap (str "enginePin")
 
 
 type alias Agent =
@@ -655,7 +662,7 @@ getWorkstreamsIn inScope =
 
 
 createWorkstream :
-    { title : String, repo : String, base : String, path : String, brief : String, unique : Bool, stages : List String, prs : List String, models : List ( String, ModelChoice ) }
+    { title : String, repo : String, base : String, path : String, brief : String, unique : Bool, stages : List String, prs : List String, models : List ( String, ModelChoice ), cloud : Bool }
     -> (Result Error Workstream -> msg)
     -> Cmd msg
 createWorkstream w =
@@ -669,6 +676,7 @@ createWorkstream w =
             , ( "unique", E.bool w.unique )
             , ( "stages", E.list E.string w.stages )
             , ( "prs", E.list E.string w.prs )
+            , ( "engine", E.string (if w.cloud then "cloud" else "default") )
 
             -- Only the overrides: fab fills in its defaults.
             , ( "models", E.object (List.map (Tuple.mapSecond (modelFields >> E.object)) w.models) )
@@ -715,9 +723,20 @@ encodeModels m =
     E.object (List.map (Tuple.mapSecond (modelFields >> E.object)) [ ( "build", m.build ), ( "gate", m.gate ), ( "report", m.report ) ])
 
 
-getDefaultModels : (Result Error Models -> msg) -> Cmd msg
-getDefaultModels =
-    get "/v1/settings" (D.field "models" models)
+{-| Defaults are what a new workstream starts with. cloudEngine is the version
+Dagger Cloud engines are pinned to, or why none can be asked for.
+-}
+type alias Defaults =
+    { models : Models, cloudEngine : Result String String }
+
+
+getDefaults : (Result Error Defaults -> msg) -> Cmd msg
+getDefaults =
+    get "/v1/settings"
+        (D.map2 Defaults
+            (D.field "models" models)
+            (opt "cloudEngine" (D.oneOf [ D.map Ok (D.field "version" D.string), D.map Err (D.field "error" D.string) ]) (Err ""))
+        )
 
 
 saveDefaultModels : Models -> (Result Error Models -> msg) -> Cmd msg
@@ -774,18 +793,32 @@ cloud =
     D.nullable (D.map2 Cloud (str "org") (str "url"))
 
 
+{-| SessionEngine is a Dagger Cloud engine: the version asked for, and what it
+said it was.
+-}
+type alias SessionEngine =
+    { pin : String, version : String, name : String }
+
+
 type alias WsSession =
     { ws : String
     , traceId : String
     , housekeeping : Bool
     , startedAt : Int
     , endedAt : Maybe Int
+    , engine : Maybe SessionEngine
     }
 
 
 wsSession : Decoder WsSession
 wsSession =
-    D.map5 WsSession (str "ws") (str "traceId") (bool "housekeeping") (time "startedAt") (maybeTime "endedAt")
+    D.map6 WsSession
+        (str "ws")
+        (str "traceId")
+        (bool "housekeeping")
+        (time "startedAt")
+        (maybeTime "endedAt")
+        (opt "engine" (D.nullable (D.map3 SessionEngine (str "pin") (str "version") (str "name"))) Nothing)
 
 
 type alias Question =
@@ -905,6 +938,9 @@ type alias WorkstreamDetail =
     , cloud : Maybe Cloud
     , sessions : List WsSession
     , fabTrace : String
+
+    -- Why it waits for you to open another Cloud engine, or "".
+    , engineUnavailable : String
     }
 
 
@@ -929,6 +965,7 @@ workstreamDetail =
         |> andMap (opt "cloud" cloud Nothing)
         |> andMap (opt "sessions" (D.list wsSession) [])
         |> andMap (str "fabTrace")
+        |> andMap (str "engineUnavailable")
 
 
 getWorkstream : String -> (Result Error WorkstreamDetail -> msg) -> Cmd msg
@@ -1002,6 +1039,14 @@ changeStages id stages =
 previewUpgrade : String -> (Result Error String -> msg) -> Cmd msg
 previewUpgrade id =
     get ("/v1/workstreams/" ++ escape id ++ "/upgrade") (D.field "generation" D.string)
+
+
+{-| openEngine opens another Dagger Cloud engine for a workstream that lost, or
+never got, its own.
+-}
+openEngine : String -> (Result Error () -> msg) -> Cmd msg
+openEngine id =
+    post ("/v1/workstreams/" ++ escape id ++ "/engine") (E.object []) (D.succeed ())
 
 
 upgradeSession : String -> String -> (Result Error String -> msg) -> Cmd msg
