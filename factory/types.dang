@@ -221,6 +221,11 @@ type Pull {
   project. It ends with the visit to Deliver he said it in.
   """
   openAt: String! = ""
+  """
+  fab has asked the owner to open this draft, so only he does. Null on decode
+  means that the factory which recorded it couldn't say: taken as asked.
+  """
+  ownerAsked: Boolean = null
 
   let held: Boolean! { number == null and draftKey != "" }
   # Reviewed work the forge doesn't show yet, once it may.
@@ -905,8 +910,9 @@ type Machine {
   steerImages: Boolean! = true
   # The runner's stateVersion (factory.go). It refuses to step a held
   # factory which would drop newer fields. 1 added stages, 2 a
-  # model per stage, 3 drafts fab keeps, 4 the owner's word and note on one.
-  stateVersion: Int! = 4
+  # model per stage, 3 drafts fab keeps, 4 the owner's word and note on one,
+  # 5 that he was asked about it.
+  stateVersion: Int! = 5
   phases: [String!]!
   transitions: [Edge!]!
 }

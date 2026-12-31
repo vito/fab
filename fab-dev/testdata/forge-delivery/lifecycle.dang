@@ -376,6 +376,7 @@ type Lifecycle {
       {{state: known, on: saved(repo), does: "asks", why: "not known to be the same one"}},
       {{state: known, on: saved(repo, id: "did:two"), does: "asks", why: "another one under the same name"}},
       {{state: known, on: "[]", does: "asks", why: "turned off again"}},
+      {{state: passed.replace(`"ownerAsked":false`, `"ownerAsked":null`), on: saved(repo), does: "asks", why: "an older factory's draft, about which it may have asked"}},
       {{state: known, on: saved("forge.test/~Team/deep/repo", id: "did:one"), does: "opens", why: "the same one"}},
       {{state: passed, on: saved(repo), does: "opens", why: "a forge without IDs"}},
     ].each { row =>
@@ -392,6 +393,49 @@ type Lifecycle {
     w.sh("rm -rf prs; mkdir prs; : > calls")
     let still = Said(out: w.factory.step(state: w.deliverOnce(passed).state, event: `{"kind":"tick","automatic":${saved(repo)}}`))
     assert(message: still.out) { still.r.state.questions.length == 1 and !still.r.again and w.writes.isEmpty }
+    w.fab.stop
+    null
+  }
+
+  """
+  Chosen in a pull request's own form, it is for later ones. This one opens
+  only as he submits it, however often it is reviewed again.
+  """
+  later: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let w = world
+    let on = JSON.encode([{{repo, id: ""}}])
+    let asks(state: String!): Said! {
+      let out = w.deliverOnce(state, automatic: on)
+      assert(message: out.out) { out.r.questions.map { q => q.kind } == ["opening"] and !out.r.again and w.writes.isEmpty }
+      out
+    }
+    let asked = w.deliverOnce(w.review(w.held(w.build), pass, "h1").state)
+    # The branch had moved when he submitted.
+    w.sh(`printf h2 > 'refs/~tester/${topic}'`)
+    let moved = w.deliverOnce(w.opens(asked, "Hello!").state, automatic: on)
+    assert(message: moved.out) { moved.phase == "gate" and w.writes.isEmpty }
+    asks(w.review(moved.state, pass, "h2").state)
+    # Or that review blocks, and the builder changes the text as well.
+    let back = w.review(moved.state, block, "h2")
+    assert(message: back.out) { back.phase == "build" }
+    let rebuilt = w.handedOff(w.recorded(back.state), "h3")
+    w.tool.updatePullRequest(ws: none, pr: topic, body: "Deeper prose")
+    let again = asks(w.recorded(w.review(w.reconcile(rebuilt), pass, "h3").state))
+    assert(message: again.out) { again.r.state.prs[0]!.body == "Deeper prose" }
+
+    # A draft that takes its place is no later one either.
+    let steered = w.steered(again.state)
+    w.tool.closePullRequest(pr: topic, reason: "Another one")
+    w.sh(`printf h4 > 'refs/~tester/${topic}-2'`)
+    w.post("/v1/workstreams/atlas%2Fdeep/delivery/submit", `{"attempt":"1:0","receipt":{"key":"push-2","kind":"push","actor":"tester","sha":"h4","target":${w.fresh.replace(topic, topic + "-2")},"push":{"ref":"refs/heads/${topic}-2","sha":"h4"}}}`)
+    w.tool.openPullRequest(ws: none, branch: topic + "-2", base: "trunk", title: "Go deeper", body: "New prose")
+    let other = w.settle(w.reconcile(steered))
+    assert(message: other.out) { other.phase == "gate" }
+    asks(w.review(w.recorded(other.state), pass, "h4").state)
+
+    # His own submit opens it.
+    let out = w.deliverOnce(w.recorded(w.opens(again, "Hello!").state), automatic: on)
+    assert(message: out.out) { out.r.state.prs[0]!.number == 1 and w.writes == ["open"] and w.sh("jq -r .body prs/1").hasPrefix("Hello!\n\nDeeper prose\n") }
     w.fab.stop
     null
   }

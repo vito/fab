@@ -281,16 +281,19 @@ func TestStateNeeds(t *testing.T) {
 		on("vito/fab", `,"prs":[{"written":"xxh3:1"}]`):                    4,
 		on("vito/fab", `,"prs":[{"ownerEdited":true}]`):                    4,
 		on("vito/fab", `,"prs":[{"openAt":"h1"}]`):                         4,
+		on("vito/fab", `,"prs":[{"openAt":"h1","ownerAsked":false}]`):      4,
+		on("vito/fab", `,"prs":[{"openAt":"h1","ownerAsked":true}]`):       5,
+		on(testRepo, `,"prs":[{"draftKey":"K","ownerAsked":true}]`):        5,
 		on(testRepo, ""):                        4,
 		on("tangled.org/alice.test/lib", ""):    4,
 		on("https://codeberg.org/vito/fab", ""): 4,
 		on("", ""):                              4,
 		`{}`:                                    4,
 		`null`:                                  4,
-		``:                                      4,
-		`{"workstream":{"repo":"vito/fab"}`:     4,
-		`{"workstream":{"repo":["vito/fab"]}}`:  4,
-		`{"workstream":"vito/fab","prs":["K"]}`: 4,
+		``:                                      5,
+		`{"workstream":{"repo":"vito/fab"}`:     5,
+		`{"workstream":{"repo":["vito/fab"]}}`:  5,
+		`{"workstream":"vito/fab","prs":["K"]}`: 5,
 	} {
 		if got := stateNeeds(State(state)); got != want {
 			t.Errorf("%s needs %d, want %d", state, got, want)

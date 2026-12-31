@@ -39,6 +39,8 @@ let withPulls(s: State!, pulls: [Pull!]!): State! {
     }
     p.ownerNote = old.ownerNote ?? ""
     p.openAt = if (old != null and old.ident == p.ident) { old.openAt } else { "" }
+    # Likewise for a draft in the place of one he was asked about.
+    p.ownerAsked = if (old != null and old.ident == p.ident) { old.ownerAsked } else { p.held and s.prs.any { x => x.held and x.ownerAsked == true } }
     s.prs = s.prs.reject { x => x.ident == p.ident } + [p]
   }
   s = migrateState(s)
@@ -396,9 +398,10 @@ let othersProject(p: Pull!): Boolean! {
 let awaitsOwner(p: Pull!): Boolean! { p.held and othersProject(p) and p.openAt != p.head }
 
 # Unless he chose, for that very repository, not to be asked again. fab never
-# infers it from a pull request opened or merged there.
+# infers it from a pull request opened or merged there. It is for later ones: a
+# draft he was asked about waits for him, however often it is reviewed again.
 let openedUnasked(s: State!, p: Pull!, automatic: [KnownRepo!]!): Boolean! {
-  automatic.any { a => a.repo.toLower == p.repo.toLower and a.repoId == (s.repoId ?? "") }
+  p.ownerAsked != true and automatic.any { a => a.repo.toLower == p.repo.toLower and a.repoId == (s.repoId ?? "") }
 }
 
 # The owner's choices on a final BLOCK, by what is waiting for a review: a
