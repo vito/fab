@@ -593,6 +593,36 @@ func TestSidebarBatchedTurn(t *testing.T) {
 	f.lists(id, "dismissed")
 }
 
+// A draft left in fab never waits for a merge: not when the owner is told of
+// it, nor where the work stands now, until a forge shows its pull request.
+func TestSidebarLeftInFab(t *testing.T) {
+	f := newWatchFixture(t, func(p *playedTurn) string {
+		if p.n == 1 {
+			p.watch("a/x", "see it through")
+			p.post("/v1/workstreams", map[string]any{"path": "a/y", "title": "Y", "repo": "sample/atlas", "brief": "b"}, "")
+		}
+		return "ok"
+	})
+	f.start("a/x")
+	id := f.say("", "see it through")
+	f.ended(id, 1)
+	f.settled("a/y")
+	held := mergeWait(1, "gate", "deliver")
+	held.Set["publication"] = "Leave as draft"
+	held.Set["prs"] = []any{map[string]any{"draftKey": "D", "inHouse": true, "branch": "b1", "state": "OPEN", "draft": true, "ownership": "owned"}}
+	f.do("a/y", held)
+	f.do("a/x", held)
+	f.ended(id, 2)
+	s := f.lists(id, "left in fab", "2 a/x left in fab")
+	if states := workStates(s); len(states) != 1 || states["a/y"] != "draft" || s.Need != nil {
+		t.Fatalf("%+v %+v", s.Work, s.Need)
+	}
+	f.do("a/x", played{To: []string{"build"}})
+	f.do("a/x", mergeWait(2, "gate", "deliver"))
+	f.ended(id, 3)
+	f.lists(id, "opened after all", "2 a/x left in fab", "3 a/x to merge")
+}
+
 // What an event says had happened is no more than it knows.
 func TestWakeOutcomes(t *testing.T) {
 	handoff := func(review string) wakeItem {
@@ -613,6 +643,7 @@ func TestWakeOutcomes(t *testing.T) {
 		{handoff("Gate round 1: PASS. Work submitted after that verdict hasn't been reviewed."), "awaited merge"},
 		{handoff("Gate round 3: BLOCK."), "awaited merge"},
 		{handoff(""), "awaited merge"},
+		{wakeItem{Kind: "watch", Outcome: &watchOutcome{Reached: "handoff", Review: "Gate round 3: BLOCK.", Held: true}}, "left in fab"},
 		{ended(), "done"},
 		{ended("MERGED", "MERGED"), "merged"},
 		{ended("MERGED", "OPEN"), "done"},

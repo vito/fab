@@ -1371,8 +1371,8 @@ type alias Told =
     { workstream : String, outcome : String, at : Int, deleted : Bool }
 
 
--- state: running, review, merge, merged, done, question, failed, stopped or
--- deleted.
+-- state: running, review, merge, draft (left in fab), merged, done, question,
+-- failed, stopped or deleted.
 type alias WorkLine =
     { workstream : String, state : String, at : Int }
 

@@ -104,6 +104,32 @@ test('a builder’s draft shows where its pull request would be, with its diff',
   await expect(diff.locator('.draft-patch:visible')).toContainText('months = 13');
 });
 
+test('a conversation says its work’s draft is in fab, beside one to merge', async ({ browser, fab, screens }) => {
+  const page = await browser.newPage({ baseURL: fab, viewport: { width: 1320, height: 800 } });
+  const at = minute => new Date(Date.now() - minute * 60000).toISOString();
+  const told = (turn, workstream, outcome, minute) => ({ turn, at: at(minute), state: 'idle', items: [{ workstream, outcome, at: at(minute) }] });
+  const conversation = {
+    id: 'a-1', title: 'Export orders from both repositories', state: 'idle', model: 'gpt-5', updatedAt: at(3),
+    sidebar: {
+      updates: [told(2, 'atlas/months', 'left in fab', 50), told(3, 'atlas/totals', 'to merge', 40)],
+      since: { why: 'wrote', at: at(90) }, through: { turn: 3, ended: at(40), started: '' }, proposals: [],
+      work: [{ workstream: 'atlas/export-by-month', state: 'draft', at: at(30) }, { workstream: 'atlas/totals-by-day', state: 'merge', at: at(20) }],
+    },
+  };
+  await page.route('**/v1/conversations', route => route.fulfill({ json: { conversations: [conversation] } }));
+  await page.goto('/conversations');
+  const lines = page.locator('.r .wlog li');
+  await expect(lines.locator('.end')).toHaveText(['left in fab', 'to merge', 'draft in fab', 'to merge']);
+  await expect(lines.nth(2).locator('.go')).toHaveAccessibleName('/atlas/export-by-month, draft in fab: open the workstream');
+  for (const [name, width] of [['sidebar', 1320], ['sidebar-phone', 375]]) {
+    await page.setViewportSize({ width, height: 800 });
+    expect(await fits(page)).toBe(true);
+    // Its name stays whole beside the longest of these.
+    expect(await lines.locator('.leaf').evaluateAll(all => all.filter(el => el.scrollWidth > el.clientWidth).length)).toBe(0);
+    await shots(page, screens, name);
+  }
+});
+
 test('from held to opened, revised and left in fab', async ({ browser, fab, screens }) => {
   const page = await browser.newPage({ baseURL: fab, viewport: { width: 1320, height: 960 } });
   const d = await (await page.request.get('/v1/workstreams/charts')).json();

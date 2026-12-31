@@ -97,7 +97,7 @@ type sidebarSince struct {
 
 type sidebarWork struct {
 	WS    string `json:"workstream"`
-	State string `json:"state"` // running, review, merge, merged, done, question, failed, stopped or deleted
+	State string `json:"state"` // running, review, merge, draft (left in fab), merged, done, question, failed, stopped or deleted
 	At    string `json:"at,omitempty"`
 }
 
@@ -120,6 +120,7 @@ type throughUpdate struct {
 const (
 	reviewPassed = "review passed"
 	awaitedMerge = "awaited merge" // unreviewed, or whatever the review said
+	leftInFab    = "left in fab"   // its draft, so no merge to wait for
 )
 
 const stepStuck = "step stuck"
@@ -131,6 +132,8 @@ var passedReview = regexp.MustCompile(`^Gate round \d+: PASS\.$`) // of the fina
 func (item wakeItem) then() string {
 	if o := item.Outcome; o != nil {
 		switch {
+		case o.Reached == "handoff" && o.Held:
+			return leftInFab
 		case o.Reached == "handoff" && passedReview.MatchString(o.Review):
 			return reviewPassed
 		case o.Reached == "handoff":
@@ -701,7 +704,7 @@ func tell(fresh []turnUpdate, paths formerPaths, work map[string]workNow) ([]sid
 					line = t.last.line
 				}
 				t.last, t.same = toldLast{line, item.At}, item.Same
-				if item.Then == reviewPassed || item.Then == awaitedMerge {
+				if slices.Contains([]string{reviewPassed, awaitedMerge, leftInFab}, item.Then) {
 					t.wait = t.last
 				}
 			}
@@ -729,7 +732,7 @@ func (t *told) says(now workNow) bool {
 		return t.last.line.Outcome == "merged" || t.last.line.Outcome == "done"
 	case "stopped":
 		return t.last.line.Outcome == "abandoned"
-	case "merge":
+	case "merge", "draft":
 		return t.wait.line != nil && t.wait.at == now.at
 	case "failed":
 		return t.last.at == now.at || t.last.line.Outcome == "failed"
