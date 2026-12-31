@@ -62,6 +62,7 @@ import Html.Keyed as Keyed
 import Icon
 import NoteRef
 import NoteView
+import Opening
 import Prose
 import Related
 import Set exposing (Set)
@@ -81,6 +82,7 @@ type alias Model =
     , abandon : Abandon.Model
     , rules : Dict String RuleBox
     , ready : Dict String String
+    , openings : Opening.Store
     }
 
 
@@ -112,6 +114,7 @@ init =
     , abandon = Abandon.init
     , rules = Dict.empty
     , ready = Dict.empty
+    , openings = Dict.empty
     }
 
 
@@ -128,6 +131,9 @@ type Msg
     | Pick String String
     | NoteDraft String String
     | AnswerQuestion Question String
+    | EditOpening Question Opening.Store Opening.Change
+    | OpenPull Question Opening.Store
+    | OpenedPull Question (Result Api.Error ())
     | OpenAbandon String (Maybe ( Question, String ))
     | DialogMsg Abandon.Msg
     | AnswerContext Bool Note String
@@ -387,6 +393,59 @@ update msg model =
             else
                 ( sending key answer model, Api.answerQuestion q answer (Answered key answer), [] )
 
+        EditOpening q kept what ->
+            case q.opening of
+                Just draft_ ->
+                    let
+                        edits =
+                            Opening.change draft_ what (Opening.entry q.ws kept model.openings)
+                    in
+                    ( { model | openings = Dict.insert q.ws edits model.openings }, Opening.keep q.ws edits, [] )
+
+                Nothing ->
+                    ( model, Cmd.none, [] )
+
+        OpenPull q kept ->
+            case q.opening of
+                Just draft_ ->
+                    let
+                        key =
+                            questionKey q
+
+                        ( said, edits ) =
+                            Opening.submission draft_ (Opening.entry q.ws kept model.openings)
+
+                        next =
+                            sending key "Fab is opening the pull request." model
+                    in
+                    if String.trim said.title == "" || Dict.member key model.sent then
+                        ( model, Cmd.none, [] )
+
+                    else
+                        ( { next | openings = Dict.insert q.ws edits model.openings }
+                        , Cmd.batch [ Opening.keep q.ws edits, Api.openPull q draft_ said (OpenedPull q) ]
+                        , []
+                        )
+
+                Nothing ->
+                    ( model, Cmd.none, [] )
+
+        -- The draft has his text now, and the next one asks afresh.
+        OpenedPull q (Ok ()) ->
+            let
+                ( next, _, outs ) =
+                    update (Answered (questionKey q) "" (Ok ())) model
+            in
+            ( { next | openings = Dict.insert q.ws Dict.empty next.openings }, Opening.keep q.ws Dict.empty, outs )
+
+        -- The draft may have changed: show what it is now.
+        OpenedPull q (Err e) ->
+            let
+                ( next, cmd, _ ) =
+                    update (Answered (questionKey q) "" (Err e)) model
+            in
+            ( next, cmd, [ Reload ] )
+
         OpenAbandon ws reply ->
             let
                 ( abandon, cmd ) =
@@ -564,8 +623,8 @@ update msg model =
 
 {-| Both sections share answer state so changing urgency isn't a new card.
 -}
-view : Clock -> { showWs : Bool, stale : Bool } -> List Need -> Model -> Html Msg
-view clock { showWs, stale } needs model =
+view : Clock -> { showWs : Bool, stale : Bool, openings : Opening.Store } -> List Need -> Model -> Html Msg
+view clock { showWs, stale, openings } needs model =
     let
         answeredKeys =
             Set.fromList (List.map (.note >> noteKey) model.answered)
@@ -587,7 +646,7 @@ view clock { showWs, stale } needs model =
 
         cards entries =
             Keyed.node "div" [ class "needs" ]
-                (List.map (\nd -> ( cardKey nd, viewNeed clock showWs model nd )) entries)
+                (List.map (\nd -> ( cardKey nd, viewNeed clock showWs openings model nd )) entries)
     in
     div [ class "question-sections" ]
         [ Ui.when (not (List.isEmpty model.answered)) (receipts model)
@@ -605,11 +664,11 @@ view clock { showWs, stale } needs model =
         ]
 
 
-viewNeed : Clock -> Bool -> Model -> Need -> Html Msg
-viewNeed clock showWs model nd =
+viewNeed : Clock -> Bool -> Opening.Store -> Model -> Need -> Html Msg
+viewNeed clock showWs openings model nd =
     case nd.item of
         NeedQuestion q ->
-            questionCard clock showWs model nd q
+            questionCard clock showWs openings model nd q
 
         NeedNote n ->
             noteCard clock model (Just nd) n
@@ -795,8 +854,44 @@ changeStages q =
         (a [ class "link-btn change-stages", href (Api.wsHref q.ws ++ "?stages=edit") ] [ text "Change stages…" ])
 
 
-questionCard : Clock -> Bool -> Model -> Need -> Question -> Html Msg
-questionCard clock showWs model nd q =
+{-| Opening a pull request takes a form, and only the owner's.
+-}
+openingControls : Opening.Store -> Model -> Question -> Html Msg
+openingControls kept model q =
+    let
+        key =
+            questionKey q
+
+        busy =
+            Set.member key model.sending
+    in
+    case ( q.opening, Dict.get key model.sent ) of
+        ( _, Just what ) ->
+            if busy then
+                form kept model q True
+
+            else
+                sentView what
+
+        ( Nothing, _ ) ->
+            p [ class "hint" ] [ text "Fab has no draft to open here any more. Steer the workstream to go on." ]
+
+        _ ->
+            Ui.when (not (Abandon.finished q.ws model.abandon)) (form kept model q False)
+
+
+form : Opening.Store -> Model -> Question -> Bool -> Html Msg
+form kept model q busy =
+    case q.opening of
+        Just draft_ ->
+            Opening.form { change = EditOpening q kept, open = OpenPull q kept, busy = busy } q.ws draft_ (Opening.entry q.ws kept model.openings)
+
+        Nothing ->
+            Ui.none
+
+
+questionCard : Clock -> Bool -> Opening.Store -> Model -> Need -> Question -> Html Msg
+questionCard clock showWs openings model nd q =
         let
             key =
                 questionKey q
@@ -807,23 +902,27 @@ questionCard clock showWs model nd q =
         div [ class "need", classList [ ( "need-design", q.design ) ], attribute "data-q" q.id, Html.Attributes.id ("answer-" ++ q.id), Html.Attributes.tabindex -1 ]
             [ head clock
                 (kindLabel Icon.circleQuestionMark "Question" Orange)
-                [ wsLink showWs q.ws, Ui.when q.design (Ui.pill Purple [] [ text "design" ]) ]
+                [ wsLink showWs q.ws, Ui.when (q.design && q.kind /= "opening") (Ui.pill Purple [] [ text "design" ]) ]
                 q.askedAt
-            , p [ class "need-text" ] [ text q.text ]
+            , if q.kind == "opening" then Opening.heading q.text else p [ class "need-text" ] [ text q.text ]
             , holds nd
-            , questionControls model q
-                (div [ class "need-actions" ]
-                    -- These options authorize something. Words can't.
-                    (if List.member q.kind [ "dispatch-lost", "changed" ] then
-                        [ optionButtons key q.options "" (AnswerQuestion q) busy ]
+            , if q.kind == "opening" then
+                openingControls openings model q
 
-                     else
-                        [ optionButtons key q.options q.recommended (\o -> AnswerQuestion q (withNote o (draft key model))) busy
-                        , freeText key "Or answer in your own words…" model (AnswerQuestion q)
-                        , changeStages q
-                        ]
+              else
+                questionControls model q
+                    (div [ class "need-actions" ]
+                        -- These options authorize something. Words can't.
+                        (if List.member q.kind [ "dispatch-lost", "changed" ] then
+                            [ optionButtons key q.options "" (AnswerQuestion q) busy ]
+
+                         else
+                            [ optionButtons key q.options q.recommended (\o -> AnswerQuestion q (withNote o (draft key model))) busy
+                            , freeText key "Or answer in your own words…" model (AnswerQuestion q)
+                            , changeStages q
+                            ]
+                        )
                     )
-                )
             , status key model
             ]
 
@@ -1049,8 +1148,8 @@ answerView surface explicit editing model n =
 
 -- Factory answers are actions, not suggestions. An unknown first line
 -- can run a default action (e.g. rerun the gate).
-inboxCard : Clock -> Html Msg -> String -> Need -> Model -> Html Msg
-inboxCard clock phaseIcon phase nd model =
+inboxCard : { shared | clock : Clock, openings : Opening.Store } -> Html Msg -> String -> Need -> Model -> Html Msg
+inboxCard { clock, openings } phaseIcon phase nd model =
     let
         key = cardKey nd
 
@@ -1071,7 +1170,7 @@ inboxCard clock phaseIcon phase nd model =
             div (class "need inbox-question" :: Html.Attributes.id ("answer-" ++ nd.id) :: Html.Attributes.tabindex -1 :: attrs)
                 ([ head clock (span [ class "inbox-tag" ] [ phaseIcon, text (if nd.ws == "" then "Question" else phase) ])
                     [ span [ class "mono", title nd.id ] [ text (orDefault nd.id nd.ws) ]
-                    , Ui.when question.design (Ui.pill Purple [] [ text "design" ])
+                    , Ui.when (question.design && question.kind /= "opening") (Ui.pill Purple [] [ text "design" ])
                     ] nd.at
                  , div [ class "need-text" ] [ body ]
                  , Ui.when (nd.waiting > 0)
@@ -1090,6 +1189,10 @@ inboxCard clock phaseIcon phase nd model =
             promptCard clock True model nd links pr
 
         NeedQuestion q ->
+            if q.kind == "opening" then
+                card [ attribute "data-q" q.id ] q (Opening.heading q.text) [ openingControls openings model q ]
+
+            else
                 card [ attribute "data-q" q.id ] q (text q.text) [ questionControls model q (div [] [ controls q, changeStages q ]) ]
 
         NeedNote n ->

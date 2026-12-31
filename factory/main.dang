@@ -26,6 +26,9 @@
 # draft, Gate reviews the branch, and Deliver opens the pull request with the
 # reviewed commit, or gives an open one its new version.
 #
+# On any forge, a draft fab holds for someone else's project is opened only by
+# the owner, who can add his own words first (awaitsOwner).
+#
 # Structure: `step` first observes (effects: spawn a builder, read the
 # builder, its receipts and the branches, run the reviewer gate, publish or read
 # the pull requests, spawn or read the reporter), then decides with pure
@@ -213,6 +216,7 @@ type Factory {
       {"kind": "created"}
       {"kind": "agent-settled", "handle": "<agent handle>", "state": "IDLE", "error": "<optional>"}
       {"kind": "answered", "question": "Q-1", "answer": "Retry"}
+      {"kind": "answered", "question": "Q-2", "answer": "...", "opening": {"note", "title", "body"}}
       {"kind": "abandon", "retired": [{"repo": "org/project", "branch": "fab/example/1-fix", "number": 7, "state": "CLOSED", "draft": true}]}
       {"kind": "steer", "text": "...", "images": [{"id": "...", "caption": "...", "type": "image/png"}]}
       {"kind": "stages", "stages": ["build"]}
@@ -302,7 +306,9 @@ type Factory {
     published. Update managed footers without changing human text. Mark
     eligible drafts ready on PASS or explicit override. On a forge without
     drafts, open the PR with the reviewed commit instead, or have an open one
-    show it; a branch that moved goes back to gate first. Wait only for owned
+    show it; a branch that moved goes back to gate first. Opening one on
+    someone else's project (othersProject) asks each time ("opening"), PASS
+    or not. Wait only for owned
     merges. A retarget because the PR below merged, or an adopted PR without
     a review -> gate. Another head or target -> failed, with a "changed"
     question. Only its first option, verbatim, accepts what it shows -> gate.
@@ -329,6 +335,9 @@ type Factory {
     without Deliver; Open anyway or Submit anyway, and Keep the last version,
     on a forge without drafts). Incomplete reviews can be retried, never promoted;
     without Deliver the owner can also finish without a verdict.
+    "opening" takes the owner's note, title and description, records them on
+    the draft and opens it at the commit he was shown. A steer instead, or a
+    branch that moved, keeps the note for the next time it asks.
   - abandon: owner-confirmed retirement in deliver, parked build, failed
     or gate-cap. The runner verifies recorded PRs before committing it.
     Abandoned is terminal: even steers have no effect.
@@ -1156,6 +1165,8 @@ type Factory {
       let eligible = open.filter { p => publicationTarget(p) }
       let upTo(p: Pull!): String! { JSON.encode(open.takeWhile { x => x.ident != p.ident } + [p]) }
       let approved = gate.verdict == "PASS" or goAhead.contains(s.publication)
+      let unopened = eligible.find { p => awaitsOwner(p) }
+      if (unopened != null and approved) { return Observed(pulls: live, opening: unopened) }
       let behind = eligible.find { p => p.behind }
       if (behind != null and approved) {
         # Opened with this round's footer, so that isn't written again.

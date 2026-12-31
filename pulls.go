@@ -38,6 +38,15 @@ type trackedPull struct {
 	InHouse           bool   `json:"inHouse,omitempty"`  // on a forge without drafts
 	DraftKey          string `json:"draftKey,omitempty"` // names a draft fab keeps, and the PR it becomes
 	Shown             string `json:"shown,omitempty"`    // the commit an in-house PR shows
+	pullGuard
+}
+
+// pullGuard keeps the owner's words in a description safe from builders: see
+// Pull in factory/types.dang.
+type pullGuard struct {
+	OwnerNote   string `json:"ownerNote,omitempty"`   // above Body in the description
+	Written     string `json:"written,omitempty"`     // digest of the description as fab last wrote it
+	OwnerEdited bool   `json:"ownerEdited,omitempty"` // he changed the title or Body in the form
 }
 
 // held reports whether this is a draft fab keeps: its forge has no pull

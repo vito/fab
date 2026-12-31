@@ -92,10 +92,28 @@ type Remote {
   draftKey: String! = ""
   # The commit the forge shows of an in-house PR; "" while there is none.
   shown: String! = ""
+  # The owner's own words, above the builder's in the description.
+  ownerNote: String! = ""
+  # What fab last wrote as the description of a PR it kept as a draft first:
+  # see `prose`. "" for any other PR, whose description fab doesn't guard.
+  written: String! = ""
+
+  # Whether someone else changed the description on the site since.
+  let rewritten: Boolean! { written != "" and written != prose(body) }
 
   let held: Boolean! { number == null and draftKey != "" }
   let ident: String! { if (draftKey == "") { `#${toString(number ?? 0)}` } else { draftKey } }
+
+  # Whether a description still opens with the note, if there is one.
+  let notedAt(text: String!): Boolean! { ownerNote == "" or text == ownerNote or text.hasPrefix(ownerNote + "\n\n") }
+  # A builder's text, should it have copied the note from the live one.
+  let withoutNote(text: String!): String! {
+    if (ownerNote != "" and notedAt(text)) { text.trimPrefix(ownerNote).trimPrefix("\n\n") } else { text }
+  }
 }
+
+# A description from its parts, with nothing where one is empty.
+let described(parts: [String!]!): String! { parts.filter { p => p != "" }.join("\n\n") }
 
 let draftMarker(key: String!): String! { "<!-- draft:" + key + " -->" }
 
@@ -186,6 +204,8 @@ let readMetadata(site: Site!, expected: Remote!, requireOpen: Boolean!): Remote!
   actual.createdBranch = expected.createdBranch
   actual.retired = expected.retired
   actual.draftKey = expected.draftKey
+  actual.ownerNote = expected.ownerNote
+  actual.written = expected.written
   if (!site.drafts) {
     actual.inHouse = true
     actual.shown = actual.head
@@ -232,6 +252,16 @@ let withFooter(p: Remote!, footer: String!): String! {
     raise `Ambiguous footer markers on ${on}: leave one fab:footer:start and fab:footer:end pair, or none, then Retry.`
   }
   start[0]! + marked + end[1]!
+}
+
+# A description by its digest, all of it but fab's own section, which changes
+# by itself. What a person adds below that section counts.
+let prose(body: String!): String! {
+  let start = body.split(startMarker)
+  let end = body.split(endMarker)
+  let one = start.length == 2 and end.length == 2 and start[1]!.contains(endMarker)
+  let text = if (one) { start[0]! + end[1]! } else { body }
+  fieldDigest("body", text.replace("\r\n", "\n").trimSpace)
 }
 
 # The PR identifies the branches. Only their refs identify the commits.
@@ -350,6 +380,8 @@ let metadataDigests(r: Receipt!, base: String!, title: String!, body: String!, s
 
 let checkMetadata(site: Site!, r: Receipt!, live: Remote!): Remote! {
   let actual = metadataDigests(r, live.base, live.title, live.body)
+  let at = r.fields.indexOf("body")
+  if (live.written != "" and at != null and r.digests[at!] == actual[at!]) { live.written = prose(live.body) }
   if (r.digests == actual) { return live }
   let before = r.target
   let missing: [String!]! = []

@@ -130,7 +130,8 @@ type Wait struct {
 
 // QuestionSpec is a question a step asks. ID is the module's ("Q-1"),
 // unique within the workstream; kind says what answering it does
-// ("failed", "changed", "gate-cap", "gate-incomplete", "unlinked").
+// ("failed", "changed", "gate-cap", "gate-incomplete", "unlinked",
+// "opening").
 type QuestionSpec struct {
 	ID          string   `json:"id"`
 	Kind        string   `json:"kind,omitempty"`
@@ -236,18 +237,23 @@ type Machine struct {
 }
 
 // stateVersion is the state this runner stores. 1 added stages, 2 a model per
-// stage, 3 drafts fab keeps for a forge without any.
+// stage, 3 drafts fab keeps for a forge without any, 4 the owner's note on one
+// and his word to open it.
 //
 // A session held from before the newest may still step a state that has
 // nothing its factory would drop: see stateNeeds.
-const stateVersion = 3
+const stateVersion = 4
 
 // stateNeeds is the lowest version of a factory that keeps all of s. Whoever
 // adds a version decides here which states need it. Anything not listed, or
 // that can't be read, needs the newest.
 //
 // 3 added a pull request's inHouse, draftKey and shown, a reviewed layer's
-// draftKey, and the state's repoId. None is set on GitHub, where 2 will do.
+// draftKey, and the state's repoId. 4 added a pull request's ownerNote,
+// written, ownerEdited and openAt. None is set on GitHub while fab opens its
+// drafts there in Build, so 2 will do for a state without them. Elsewhere a
+// factory from before 4 would also open a pull request on someone else's
+// project unasked.
 func stateNeeds(s State) int {
 	var f struct {
 		Workstream struct{ Repo string }
@@ -257,7 +263,7 @@ func stateNeeds(s State) int {
 		return stateVersion
 	}
 	onGitHub := f.Workstream.Repo != "" && forgeOf(f.Workstream.Repo) == githubRefs{}
-	if !onGitHub || sets(all, "inHouse", "draftKey", "shown", "repoId") {
+	if !onGitHub || sets(all, "inHouse", "draftKey", "shown", "repoId", "ownerNote", "written", "ownerEdited", "openAt") {
 		return stateVersion
 	}
 	return 2

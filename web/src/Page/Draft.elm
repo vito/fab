@@ -105,6 +105,9 @@ view at diff model pr draft =
             if pr.number > 0 then
                 "#" ++ String.fromInt pr.number ++ " still shows " ++ short draft.shown ++ "." ++ (if waits then " It gets this version" ++ after else "")
 
+            else if waits && draft.fork /= "" && draft.fork /= pr.repo then
+                "No pull request yet. fab opens it" ++ String.dropRight 1 after ++ ", or asks you first if the project isn't yours."
+
             else if waits then
                 "No pull request yet. fab opens it" ++ after
 

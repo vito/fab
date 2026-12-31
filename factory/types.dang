@@ -201,6 +201,26 @@ type Pull {
   none. `head` is its branch, which is what Gate reviews.
   """
   shown: String! = ""
+  """
+  The owner's own words, which go above `body` in the description. Kept apart
+  from it, and never an agent's to change.
+  """
+  ownerNote: String! = ""
+  """
+  A digest of the description delivery/ last wrote on a pull request fab kept
+  as a draft first. It tells an edit on the site from fab's own.
+  """
+  written: String! = ""
+  """
+  The owner changed the title or description himself, in the form that opens
+  this. Builders are told, and get the current text.
+  """
+  ownerEdited: Boolean! = false
+  """
+  The commit the owner said to open this draft with, on someone else's
+  project. It ends with the visit to Deliver he said it in.
+  """
+  openAt: String! = ""
 
   let held: Boolean! { number == null and draftKey != "" }
   # Reviewed work the forge doesn't show yet, once it may.
@@ -229,8 +249,9 @@ type Question {
   qid: String! @JSON.field(name: "id")
   """
   "failed", "dispatch-lost", "changed", "gate-cap", "gate-incomplete",
-  "pr-closed", "unlinked": what answering it does. "dispatch-lost" and
-  "changed" take only their options, verbatim.
+  "pr-closed", "unlinked", "opening": what answering it does.
+  "dispatch-lost" and "changed" take only their options, verbatim. "opening"
+  has none: the owner's form answers it, with the text to open with.
   """
   kind: String!
   text: String!
@@ -577,7 +598,8 @@ type State {
 
 """
 What happened. kind is "created", "agent-settled" (handle), "answered"
-(question, answer), "steer" (text and optional private images), "tick",
+(question, answer; for "opening" also the pull request's text), "steer"
+(text and optional private images), "tick",
 "adopt" (pr), "stages" (the owner's choice of stages), or "abandon"
 (retired: verified delivery PR outcomes, plus question and answer when
 initiated on a question card). Abandoned ignores every event.
@@ -599,6 +621,7 @@ type Event {
   handle: String = null
   question: String = null
   answer: String = null
+  opening: Opening = null
   text: String = null
   # "chief" for what a conversation's chief decided itself, else "".
   by: String! = ""
@@ -610,6 +633,13 @@ type Event {
   # With "stages" during a review: its journal so far, from the runner.
   # Private, not part of the stored event.
   journal: ReviewJournal = null
+}
+
+# What the owner had in front of him when he opened a pull request.
+type Opening {
+  note: String! = ""
+  title: String! = ""
+  body: String! = ""
 }
 
 # What a stopped review recorded, before screening or triage.
@@ -792,6 +822,8 @@ type Observed {
   # A PR in `pulls` isn't what Gate was handed, so nothing ran.
   changed: Boolean! = false
   more: Boolean! = false
+  # The draft which only waits for the owner to open it.
+  opening: Pull = null
   """
   The builder's answers to gate findings from the runner's snapshot.
   """
@@ -864,8 +896,8 @@ type Machine {
   steerImages: Boolean! = true
   # The runner's stateVersion (factory.go). It refuses to step a held
   # factory which would drop newer fields. 1 added stages, 2 a
-  # model per stage, 3 drafts fab keeps.
-  stateVersion: Int! = 3
+  # model per stage, 3 drafts fab keeps, 4 the owner's word and note on one.
+  stateVersion: Int! = 4
   phases: [String!]!
   transitions: [Edge!]!
 }

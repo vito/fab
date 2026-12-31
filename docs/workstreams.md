@@ -67,8 +67,9 @@ Fab without asking you first. The switch doesn't change when the chief comes
 back, only what it may do then. Give the goal and any limits in chat, such as
 “stop if either blocks”. Merging, permission prompts, secrets, abandoning work, accepting a
 final BLOCK (**Mark ready anyway**, **Open anyway**, **Submit anyway** or
-**Finish with findings**) and confirming that a write didn't happen (**I
-verified no change**) stay yours.
+**Finish with findings**), confirming that a write didn't happen (**I
+verified no change**) and [opening a PR on someone else's
+project](#open-a-pr-on-someone-elses-project) stay yours.
 What it decides is recorded as the chief's, with its reason, under the
 header's **decisions** count and in the workstream's Activity. Switching off
 stops further decisions at once. Watches and work already started carry on.
@@ -120,7 +121,8 @@ asks you to **Reopen and steer** if the work is done by the time you send it.
   repository itself if you own it and have no fork of it. Fab keeps the
   draft: the workstream shows **Draft in fab** with its description,
   branch and diff, and no PR link. The branch is public, but nobody is asked
-  to look at it. Fab opens the PR itself after PASS, with the reviewed commit.
+  to look at it. Fab opens the PR itself after PASS, with the reviewed commit,
+  unless [the project isn't yours](#open-a-pr-on-someone-elses-project).
   Later commits stay in Fab until they pass too, so the PR can show an older
   version than the branch. Edits to an open PR's title or description show
   at once. The builder can't change an open PR's target, which would show
@@ -132,6 +134,35 @@ asks you to **Reopen and steer** if the work is done by the time you send it.
   evidence. An unblocked build then goes straight to Done, without review or
   a PR. Saving a RESULT alone doesn't finish the TASK or unblock dependents.
   The builder must ask before switching deliverables.
+
+### Open a PR on someone else's project
+
+When a draft from your fork passes review and the target repository belongs to
+another account, Fab doesn't open the PR. It asks in **Needs you**, also after
+**Open anyway**, so that you can add a few words of your own. A project
+where you're only a collaborator counts as someone else's.
+
+Your note goes at the top of the description, exactly as you write it. You can
+also edit the title and description. **Open pull request** publishes the
+reviewed commit with the text in the preview; leave the note empty to open
+without one. Only you can do this, not a chief or a builder.
+
+Until then nothing is on the project, and you can still steer or abandon. After
+a steer, or if the branch moves, review comes first and Fab asks again, with
+your note kept. If Fab stops or fails before it could act on the form, what you
+wrote is still in it when Fab asks again. If the draft changed since you loaded
+the form, nothing opens and the form shows what changed.
+
+Later versions of the open PR go out after review without asking. The note stays
+yours: builders can change only the description under it, and are told if you
+edited that or the title in the form. If you edit the description on the site,
+anywhere in it and with or without a note, Fab leaves it to you: builders can
+then change only the title, also from another workstream you start on the PR.
+Fab still updates its own section at the end, if the forge has one.
+
+This applies wherever Fab holds a draft from a fork. Fab can't contribute from a
+fork on GitHub yet. A new PR stacked on an assigned PR from a fork there still
+opens as a draft during Build.
 
 ### Choose the stages
 

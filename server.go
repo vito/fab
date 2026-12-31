@@ -100,6 +100,7 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("GET /v1/workstreams/{ws}/attachments", s.needRunner(s.getAttachment))
 	mux.HandleFunc("GET /v1/questions", s.needRunner(s.listQuestions))
 	mux.HandleFunc("POST /v1/questions/{id}/answer", s.needRunner(s.answer))
+	mux.HandleFunc("POST /v1/questions/{id}/open", s.needRunner(s.openPull))
 	mux.HandleFunc("GET /v1/prompts", s.needRunner(s.listPrompts))
 	mux.HandleFunc("POST /v1/prompts/{ws}/{id}", s.needRunner(s.answerPrompt))
 	mux.HandleFunc("GET /v1/prompt-queues", s.needRunner(s.promptQueues))
@@ -609,6 +610,9 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	qs, err := s.st.Questions(ctx, id, false)
+	if err == nil {
+		err = s.st.attachOpenings(ctx, qs)
+	}
 	if err != nil {
 		storeError(w, err)
 		return
@@ -886,6 +890,9 @@ func (s *server) preflight(w http.ResponseWriter, r *http.Request) {
 func (s *server) listQuestions(w http.ResponseWriter, r *http.Request) {
 	open := r.URL.Query().Get("open")
 	qs, err := s.st.Questions(r.Context(), r.URL.Query().Get("ws"), open == "1" || open == "true")
+	if err == nil {
+		err = s.st.attachOpenings(r.Context(), qs)
+	}
 	if err != nil {
 		storeError(w, err)
 		return
@@ -1176,6 +1183,9 @@ func (s *server) needs(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	scope := strings.Trim(r.URL.Query().Get("scope"), "/")
 	qs, err := s.st.Questions(ctx, "", true)
+	if err == nil {
+		err = s.st.attachOpenings(ctx, qs)
+	}
 	if err != nil {
 		storeError(w, err)
 		return

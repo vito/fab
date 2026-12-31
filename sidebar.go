@@ -169,6 +169,8 @@ func (item wakeItem) then() string {
 		return "stack unlinked"
 	case "dispatch-lost":
 		return "action lost"
+	case openingKind:
+		return "ready to open"
 	}
 	return "question"
 }

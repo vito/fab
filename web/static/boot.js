@@ -814,6 +814,22 @@ document.addEventListener('keydown', e => {
     catch (e) { return []; }
   }
 
+  // What the owner has typed to open pull requests with, by workstream
+  // (Opening.elm). Outlives the tab, for the next time fab asks.
+  const OPENINGS = 'fab-openings', KEPT_OPENINGS = 30;
+  function openings() {
+    try { return JSON.parse(localStorage.getItem(OPENINGS) || '{}'); }
+    catch (e) { return {}; }
+  }
+  function saveOpening(ws, fields) {
+    const all = openings();
+    delete all[ws]; // so that the oldest come first
+    all[ws] = fields;
+    for (const old of Object.keys(all).slice(0, -KEPT_OPENINGS)) delete all[old];
+    try { localStorage.setItem(OPENINGS, JSON.stringify(all)); } catch (e) { /* for this page only */ }
+    return all;
+  }
+
   window.fab = {
     start: function () {
       // Review controls can move between the clicks of one double-click
@@ -904,6 +920,25 @@ document.addEventListener('keydown', e => {
           sessionStorage.setItem(DRAFTS, JSON.stringify(current));
         } catch (e) { app.ports.draftStorageFailed.send(null); }
       });
+      // As above: an edit can be typed and its save not have arrived.
+      let edited = null;
+      document.addEventListener('input', ({target}) => {
+        if (target.matches('[data-opening] [data-field]')) edited = target;
+      }, true);
+      window.addEventListener('pagehide', () => {
+        if (!edited) return;
+        const ws = edited.closest('[data-opening]')?.dataset.opening, {field, base} = edited.dataset;
+        if (!ws) return;
+        const fields = openings()[ws] || {}, was = fields[field];
+        const earlier = !was ? [] : was.base === base || was.text === base ? was.earlier : [was.text, ...was.earlier];
+        saveOpening(ws, { ...fields, [field]: { base, text: edited.value, earlier } });
+      });
+      app.ports.saveOpening.subscribe(([ws, fields]) => {
+        edited = null;
+        app.ports.openings.send(saveOpening(ws, fields));
+      });
+      app.ports.openings.send(openings());
+      window.addEventListener('storage', e => { if (e.key === OPENINGS) app.ports.openings.send(openings()); });
       dark.addEventListener("change", function () { app.ports.systemDark.send(dark.matches); });
 
       app.ports.setTheme.subscribe(function (slug) {

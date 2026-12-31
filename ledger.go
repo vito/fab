@@ -261,6 +261,8 @@ type Question struct {
 	AnsweredAt  *time.Time `json:"answeredAt,omitempty"`
 	AnsweredBy  string     `json:"answeredBy,omitempty"` // "chief" on its own decision, else the owner
 	ClosedAt    *time.Time `json:"closedAt,omitempty"`
+	// Opening is what an open "opening" question would open.
+	Opening *openingDraft `json:"opening,omitempty"`
 }
 
 // Open reports whether the question still wants an answer.
@@ -443,6 +445,9 @@ func (s *Store) CreateWorkstream(ctx context.Context, w Workstream) (Workstream,
 	w.Images = task.Images
 	if w.Stages, err = checkStages(w.Stages); err != nil {
 		return w, Event{}, ErrInvalidWorkstream{err.Error()}
+	}
+	if err := guardSeeds(ctx, tx, w.seedPulls); err != nil {
+		return w, Event{}, err
 	}
 	state, err := json.Marshal(InitialState(w))
 	if err != nil {
@@ -874,7 +879,8 @@ type StepRecord struct {
 const stepFailed = "step failed: "
 
 // FailStep records that ev's step failed or was refused: the event is
-// consumed and the workstream's state is unchanged.
+// consumed and the workstream's state is unchanged, but for the owner's text
+// in the form that opens a pull request.
 func (s *Store) FailStep(ctx context.Context, ev Event, raw []byte, reason string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -894,8 +900,16 @@ func (s *Store) FailStep(ctx context.Context, ev Event, raw []byte, reason strin
 	if ev.Kind == "answered" {
 		// The state still holds the question open, so the answer didn't
 		// land: reopen it to be answered again.
-		var body struct{ Question string }
+		var body struct {
+			Question string
+			Opening  *openingText
+		}
 		json.Unmarshal(ev.Body, &body)
+		if body.Opening != nil {
+			if err := keepOpening(ctx, tx, ev.WS, *body.Opening); err != nil {
+				return err
+			}
+		}
 		r, err := tx.ExecContext(ctx, `UPDATE questions SET answer = NULL, answered_at = NULL, answered_by = ''
 			WHERE ws = ? AND key = ? AND closed_at IS NULL`, ev.WS, body.Question)
 		if err != nil {
@@ -1479,6 +1493,9 @@ func answerQuestion(ctx context.Context, tx *sql.Tx, ws, key, answer string, exp
 	if expected != nil && *expected != q.Instance {
 		return q, Event{}, errQuestionChanged
 	}
+	if q.Kind == openingKind {
+		return q, Event{}, errOpeningForm
+	}
 	by, why := "", ownDecision(ctx)
 	if why != "" {
 		if err := delegable(q, answer); err != nil {
@@ -1498,8 +1515,20 @@ func answerQuestion(ctx context.Context, tx *sql.Tx, ws, key, answer string, exp
 	if err := authorize(ctx, tx, "answerQuestion", q.ID, ws); err != nil {
 		return q, Event{}, err
 	}
+	body := retirement
+	if body == nil {
+		body = map[string]any{"kind": "answered", "question": q.Key, "answer": answer}
+		if by != "" {
+			body["by"], body["answer"] = by, attributeAnswer(ctx, q, answer)
+		}
+	}
+	return recordAnswer(ctx, tx, q, answer, by, body)
+}
+
+// recordAnswer records q's answer and appends body, the event it makes.
+func recordAnswer(ctx context.Context, tx *sql.Tx, q Question, answer, by string, body map[string]any) (Question, Event, error) {
 	t := now()
-	if _, err := tx.ExecContext(ctx, `UPDATE questions SET answer = ?, answered_at = ?, answered_by = ? WHERE ws = ? AND key = ?`, answer, t, by, ws, key); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE questions SET answer = ?, answered_at = ?, answered_by = ? WHERE ws = ? AND key = ?`, answer, t, by, q.WS, q.Key); err != nil {
 		return q, Event{}, err
 	}
 	q.Answer, q.AnsweredBy = &answer, by
@@ -1511,13 +1540,6 @@ func answerQuestion(ctx context.Context, tx *sql.Tx, ws, key, answer string, exp
 	}
 	if err := addFeed(ctx, tx, q.WS, "question.answered", feed); err != nil {
 		return q, Event{}, err
-	}
-	body := retirement
-	if body == nil {
-		body = map[string]any{"kind": "answered", "question": q.Key, "answer": answer}
-		if by != "" {
-			body["by"], body["answer"] = by, attributeAnswer(ctx, q, answer)
-		}
 	}
 	ev, err := appendEvent(ctx, tx, q.WS, body)
 	if err != nil {

@@ -5,6 +5,9 @@ let dispatchLost(s: State!, original: Event!, error: String!): Step! {
   # The owner's stage choice has no effect to lose or repeat: apply it.
   if (original.kind == "stages") { return decide(s, original, Observed()) }
   if (original.kind == "steer" and s.questions.any { q => q.kind == "dispatch-lost" }) { s.failure = null }
+  # Nothing opened. When fab asks again, the form still has what he wrote.
+  let said = original.opening
+  if (said != null) { s = withOwnersText(s, said) }
   let d = Step(state: s)
   let failure = Observed(error: error)
   let r = if (original.kind == "steer" and builderOf(s) != null and (original.text ?? "").trimSpace != "") {

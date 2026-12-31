@@ -64,7 +64,8 @@ curl -fsS "$api/brief?scope=fab&fold=decisions"
   a null `number` is a draft Fab keeps. `shown` is the commit an opened one
   shows, which can be behind `head`. `draftDiff` lists the files changed;
   `GET /workstreams/{ws}/diff` adds the `patch`, empty above 512 KiB, and is
-  a 404 without a draft.
+  a 404 without a draft. `ownerNote` is the owner's, above `body` in the PR,
+  and `ownerEdited` says that he changed the title or `body` in the form.
 - `GET /workstreams/{ws}/diffstat` reads how many files and lines the builder
   at work has changed so far, pushed or not. `diffstat` is null when none is.
   It is for display only, and can be about 20 seconds old.
@@ -116,6 +117,12 @@ curl -fsS "$api/brief?scope=fab&fold=decisions"
   `{"answer":"…"}` answers a QUESTION note or factory question respectively.
   Use `GET /questions?open=1` for factory IDs. `GET /prompts` lists engine
   prompts; use the private UI for secrets.
+- A factory question of kind `opening` has the draft it would open in
+  `opening`: `note`, `title`, `body` and their `revision`. Only the owner's UI
+  can answer it, with `POST /questions/{id}/open`: `{"instance":…,
+  "revision":"…","note":"…","title":"…","body":"…"}`. A 409 means the draft has
+  changed or the question was answered, and nothing was opened. Anyone else
+  gets a 403, as does `/answer`.
 - `GET /agents/{handle}` reads one agent. POST to its `/pause`, `/resume`
   or `/stop` route, or `/send` with `{"text":"…","resume":true}`. Without
   `resume`, a paused agent stays paused. `delivery` can be `QUEUED`,

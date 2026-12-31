@@ -1168,6 +1168,9 @@ needText n =
             , if q.kind == "failed" then
                 "Retry or abandon"
 
+              else if q.kind == "opening" then
+                "Yours to open"
+
               else
                 "Factory question"
             )
@@ -1256,7 +1259,7 @@ reader shared model =
             case selectedItem model of
                 Just (Ask n) ->
                     div []
-                        [ Html.map NeedsMsg (Needs.inboxCard shared.clock (queueIcon (needPhase model n)) (queueName (needPhase model n)) n model.cards)
+                        [ Html.map NeedsMsg (Needs.inboxCard shared (queueIcon (needPhase model n)) (queueName (needPhase model n)) n model.cards)
                         , case n.item of
                             Api.NeedNote q ->
                                 embedded q.id (\r -> r.rev == q.rev && r.createdAtRaw == q.createdAtRaw) n.blocks n.waiting

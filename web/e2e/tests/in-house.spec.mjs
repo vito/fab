@@ -70,7 +70,7 @@ test('a builder’s draft shows where its pull request would be, with its diff',
   await post('diff', { diff: { head, files, patch } });
   await page.reload();
   await expect(card.locator('h3')).toHaveText(draft.title);
-  await expect(card).toContainText('No pull request yet. fab opens it once review passes.');
+  await expect(card).toContainText('No pull request yet. fab opens it once review passes, or asks you first if the project isn\'t yours.');
   await expect(card.locator('.kv')).toContainText('fab/typo/topic → trunk');
   await expect(card.locator('.kv')).toContainText('forge.test/~tester/atlas/repo');
   await expect(card.locator('.kv')).toContainText(head.slice(0, 8));

@@ -338,9 +338,11 @@ func attributeAnswer(ctx context.Context, q Question, answer string) string {
 	return attribute(ctx, answer)
 }
 
-// ownerOnlyQuestion kinds consent to repeat a write that may have happened
-// or to take on someone else's change.
-func ownerOnlyQuestion(kind string) bool { return kind == "dispatch-lost" || kind == "changed" }
+// ownerOnlyQuestion kinds consent to repeat a write that may have happened,
+// to take on someone else's change, or to open on someone else's project.
+func ownerOnlyQuestion(kind string) bool {
+	return kind == "dispatch-lost" || kind == "changed" || kind == openingKind
+}
 
 // delegable refuses the answers which only the owner can give: abandoning,
 // accepting a final BLOCK, attesting what they checked. A repair or leaving
@@ -387,7 +389,7 @@ func (s *Store) permitPrompt(ctx context.Context, ws string) error {
 // ownersSwitch refuses Keep going to a chief or builder, whatever it was
 // asked.
 func ownersSwitch(w http.ResponseWriter, r *http.Request) bool {
-	if r.Header.Get("X-Fab-Persistent") != "" || r.Header.Get("X-Fab-Client") != "" || r.Header.Get("X-Fab-Writer") != "" {
+	if !ownersView(r) {
 		httpError(w, http.StatusForbidden, errors.New("only the owner can switch Keep going, in fab's UI"))
 		return false
 	}
