@@ -46,7 +46,7 @@ func (tangledRefs) PullURL(repo string, number int) string {
 }
 
 // PushRemotes are none: a push goes to the server that has the repository,
-// which its name doesn't say. fab's own don't ask for approval.
+// which its name doesn't say. So no default rule covers one.
 func (tangledRefs) PushRemotes(string) []string { return nil }
 
 // Deletes is what the owner has to do himself: it needs his password, which

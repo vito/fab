@@ -166,7 +166,8 @@ func TestUnknownHostRefusedAtIntake(t *testing.T) {
 	}
 }
 
-// A push to Tangled names no repository, so no rule can approve one.
+// A push to Tangled goes to a server that the repository's name doesn't say, so
+// no default rule covers one.
 func TestDefaultRuleNamesGitHubRemotes(t *testing.T) {
 	const subjects = `subject = [
   "https://github.com/{repo} @ refs/heads/fab/{ws}/*",

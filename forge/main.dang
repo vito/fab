@@ -160,7 +160,7 @@ type Forge {
   """
   The repository as a push writes to it.
   """
-  pushTo(repo: String!): GitRepository! {
+  pushTo(repo: String!): GitRepository! @cache(policy: FunctionCachePolicy.PER_SESSION) {
     let host = at(repo)
     host.pushTo(host.repo(repo)!)
   }

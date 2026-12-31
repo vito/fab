@@ -255,10 +255,11 @@ call(provider + 'reply', dict(ws='core', tool='push', args=dict(branch='fab/core
 
 
 def pushed():
-    # No rule can approve a push to Tangled, so the owner does.
+    # No default rule covers a push to Tangled, so the owner is asked, by name.
     for p in call(api + 'prompts')['prompts']:
         print('Asked:', p.get('kind'), p.get('approval', {}).get('subject'))
         assert p['ws'] == 'core' and p['type'] == 'approval', p
+        assert p['approval']['subject'] == f'http://{address}:8002/alice.test/core-fork', p
         call(api + f"prompts/core/{p['id']}", dict(approval='once'))
     return len(call(provider)['core']) == 2
 
@@ -273,7 +274,7 @@ log = call(tangled + 'log')
 logins = [json.loads(r['sent'])['password'] for r in log if r['method'] == 'com.atproto.server.createSession']
 assert logins[-1] == third and first not in logins[logins.index(second):] and second not in logins[logins.index(third):], logins
 assert subprocess.check_output(['git', 'ls-remote', 'http://provider/any', 'refs/heads/fab/core/topic']), result
-assert any(r['method'] == 'git-receive-pack' and r['auth'] for r in log) and holder('core') == session
+assert any(r['sent'] == '/alice.test/core-fork/git-receive-pack' and r['auth'] for r in log) and holder('core') == session
 print('Replaced under a running builder: it pushes with the new one:', result[:300])
 
 

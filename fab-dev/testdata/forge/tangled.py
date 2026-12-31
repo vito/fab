@@ -115,10 +115,10 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = handle_any
 
     def git(self, url):
-        """Anyone reads. A push takes some login."""
+        """At /<handle>/<name>. Anyone reads. A push takes some login."""
         auth = self.headers.get("Authorization") or ""
         with lock:
-            log.append({"server": PORTS[self.server.server_port], "method": url.path.split("/", 2)[2], "auth": auth, "sent": url.query})
+            log.append({"server": PORTS[self.server.server_port], "method": url.path.split("/", 3)[3], "auth": auth, "sent": self.path})
         body = b""
         if self.headers.get("Transfer-Encoding") == "chunked":
             while size := int(self.rfile.readline().split(b";")[0], 16):
@@ -134,7 +134,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.end_headers()
         env = {
             "PATH": os.environ["PATH"], "GIT_PROJECT_ROOT": "/repos", "GIT_HTTP_EXPORT_ALL": "1", "REMOTE_USER": people[ME],
-            "PATH_INFO": "/repo.git/" + url.path.split("/", 2)[2], "QUERY_STRING": url.query, "REQUEST_METHOD": self.command,
+            "PATH_INFO": "/repo.git/" + url.path.split("/", 3)[3], "QUERY_STRING": url.query, "REQUEST_METHOD": self.command,
             "CONTENT_TYPE": self.headers.get("Content-Type", ""), "CONTENT_LENGTH": str(len(body)),
             "HTTP_CONTENT_ENCODING": self.headers.get("Content-Encoding", ""), "GIT_PROTOCOL": self.headers.get("Git-Protocol", ""),
         }
