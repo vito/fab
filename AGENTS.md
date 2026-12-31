@@ -96,6 +96,21 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
   change needs it.
 - gh/git failures must carry their stderr into errors (`scriptOutput`).
   "exit code: 1" alone is a bug.
+- **Forge-specific code has two homes**: `forge/` for what runs in an engine
+  session, and `forge.go`'s `Forge` (GitHub's is `github.go`) for the host's
+  own reads and cleanup. Nothing else builds or parses a forge's URLs, runs
+  `gh` for fab, or picks a credential; the UI shows links it is given. Ask a
+  repository's forge by the repository's name. A stored `owner/name` is
+  GitHub's.
+  - A credential goes only to its own forge's hosts. Take the URL and the
+    credential from the same adapter. An unknown host is an error, never a
+    GitHub URL.
+  - Adapters only read and write. Whether a write is allowed or already
+    happened (receipts, leases, authorization, reviewed heads, recovery)
+    is decided once, in `delivery/` and the runner.
+  - Drafts, stacks and image attachments are optional abilities. Refuse
+    what a forge lacks by name. `fab-dev/testdata/forge` has a second forge
+    that lacks them all: extend it with the interface.
 - Don't pass `gh pr edit --base` unless the base really changes. GitHub
   refuses any base edit on a stacked PR.
 
@@ -113,11 +128,14 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
   - provenance: `provenance.go`, `cloud.go`
   - notes: `notes.go`; scopes, the derived blocking index and leverage:
     `scopes.go`
+  - forges: `forge.go` (the interface, names and links), `github.go`
   - PR polling: `pulls.go`
   - demo: `demo*.go`
 - `factory/`: the rules (`main.dang` effects, `rules.dang` pure decisions,
   `types.dang` shapes).
 - `delivery/`: builder and reporter tools.
+- `forge/`: where repositories and PRs live. `host.dang` is the interface,
+  `github.dang` and `gh.dang` GitHub's side of it.
 - `notes/`: builders' `brief`, `readNote`, `noteFile` and `writeNote` tools.
 - `fabapi/`: the owner's chief-of-staff tools over `/v1`, installed as
   `fab` only in dagger.toml's `chief` env (`dagger agent --env chief`), so

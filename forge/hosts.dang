@@ -1,5 +1,5 @@
 # The forges fab can work with. Each gets only its own credential. This is
 # the file a check replaces to add one of its own.
-let hosts(githubToken: Secret): [Host!]! {
-  [GitHub(githubToken)]
+let hosts(githubToken: Secret, gh: Container): [Host!]! {
+  [GitHub(githubToken, gh)]
 }

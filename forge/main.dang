@@ -1,7 +1,7 @@
 # forge: the one place in fab's modules that knows where repositories and
-# pull requests live. The factory and delivery tools ask it for names, links
-# and Git access instead of building a forge's URLs or holding on to its
-# credential themselves.
+# pull requests live. The factory and delivery tools ask it for names, links,
+# Git access and every read or write of a pull request, instead of building a
+# forge's URLs, running its client or holding on to its credential themselves.
 #
 # It decides nothing about whether a write is allowed or already happened:
 # receipts, leases, authorization and recovery are its callers' (delivery/).
@@ -18,6 +18,7 @@ on by its name; give credentials here and nowhere else.
 type Forge {
   let githubToken: Secret = null
   let service: Service = null
+  let gh: Container = null
 
   new(
     """
@@ -28,20 +29,25 @@ type Forge {
     A Git fixture for the checks, serving the host its URLs name.
     """
     service: Service = null,
+    """
+    A container with gh, git and jq in it, for the checks' fake GitHub.
+    """
+    gh: Container = null,
   ) {
     self.githubToken = githubToken
     self.service = service
+    self.gh = gh
     self
   }
 
   let find(ref: String!): Host {
-    hosts(githubToken).find { h => h.repo(ref) != null }
+    hosts(githubToken, gh).find { h => h.repo(ref) != null }
   }
 
   let at(repo: String!): Host! {
     let host = find(repo)
     if (host == null) {
-      raise `${bare(repo)} is not a repository on ${hosts(null).map { h => h.name }.join(" or ")}, the only place fab can work`
+      raise `${bare(repo)} is not a repository on ${hosts(null, null).map { h => h.name }.join(" or ")}, the only place fab can work`
     }
     host
   }
@@ -58,7 +64,7 @@ type Forge {
   The pull request a web URL or <repo>#<number> names. Null if none.
   """
   pull(ref: String!): PullRef {
-    let found = hosts(null).map { h => h.pull(ref) }.filter { p => p != null }
+    let found = hosts(null, null).map { h => h.pull(ref) }.filter { p => p != null }
     found[0]
   }
 
@@ -117,5 +123,182 @@ type Forge {
       GitAuth(username: "x-access-token", token: credential)
     } else { null }
     repositoryAt(url, auth, server)
+  }
+
+  """
+  What a repository's forge is called and which optional abilities it has.
+  """
+  abilities(repo: String!): Abilities! {
+    let host = at(repo)
+    Abilities(name: host.name, drafts: host.drafts != null, stacks: host.stacks != null, attachments: host.attachments != null)
+  }
+
+  # The rest reads and writes pull requests for delivery/, which decides
+  # whether it may. Records cross as JSON. Reads are never cached. An error
+  # from a write doesn't say that nothing was written.
+
+  """
+  The repository as a push writes to it.
+  """
+  pushTo(repo: String!): GitRepository! {
+    let host = at(repo)
+    host.pushTo(host.repo(repo)!)
+  }
+
+  """
+  Have a pull request show the commit just pushed to its branch, on a forge
+  where a push alone doesn't. Safe to repeat.
+  """
+  pushed(repo: String!, number: Int!, sha: String!): Void @cache(policy: FunctionCachePolicy.NEVER) {
+    let host = at(repo)
+    host.pushed(host.repo(repo)!, number, sha)
+  }
+
+  """
+  Who fab's writes to the repository's forge are by.
+  """
+  actor(repo: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let host = at(repo)
+    host.actor
+  }
+
+  """
+  A pull request as its forge has it now (Pull, as JSON).
+  """
+  pullAt(repo: String!, number: Int!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let host = at(repo)
+    JSON.encode(host.pullAt(host.repo(repo)!, number))
+  }
+
+  """
+  The pull request from headRepo's branch whose description contains marker.
+  Null if none is listed, or not yet.
+  """
+  marked(repo: String!, headRepo: String!, branch: String!, marker: String!): Int @cache(policy: FunctionCachePolicy.NEVER) {
+    let host = at(repo)
+    host.marked(host.repo(repo)!, headRepo, branch, marker)
+  }
+
+  """
+  A branch's commit now; "" if there is no such branch.
+  """
+  branchHead(repo: String!, branch: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let host = at(repo)
+    host.branchHead(host.repo(repo)!, branch)
+  }
+
+  """
+  The same of several branches of one repository, in the order given.
+  """
+  branchHeads(repo: String!, branches: [String!]!): [String!]! @cache(policy: FunctionCachePolicy.NEVER) {
+    let host = at(repo)
+    host.branchHeads(host.repo(repo)!, branches)
+  }
+
+  """
+  Open a pull request, as a draft if the forge has them. Returns "", or what
+  the forge said if that proves it opened none.
+  """
+  open(
+    repo: String!, headRepo: String!, branch: String!, base: String!, title: String!, body: String!,
+    """
+    The images body shows, at these paths.
+    """
+    images: Directory = null, paths: [String!]! = [],
+  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let host = at(repo)
+    host.open(host.repo(repo)!, headRepo, branch, Content(base: base, title: title, body: body, images: images, paths: paths))
+  }
+
+  """
+  Change what is given of a pull request, and nothing else.
+  """
+  edit(
+    repo: String!, number: Int!, base: String = null, title: String = null, body: String = null,
+    images: Directory = null, paths: [String!]! = [],
+  ): Void @cache(policy: FunctionCachePolicy.NEVER) {
+    let host = at(repo)
+    host.edit(host.repo(repo)!, number, Content(base: base, title: title, body: body, images: images, paths: paths))
+  }
+
+  """
+  Close a pull request, saying why on it.
+  """
+  close(repo: String!, number: Int!, reason: String!): Void @cache(policy: FunctionCachePolicy.NEVER) {
+    let host = at(repo)
+    host.close(host.repo(repo)!, number, reason)
+  }
+
+  """
+  Mark a draft ready for review.
+  """
+  ready(repo: String!, number: Int!): Void @cache(policy: FunctionCachePolicy.NEVER) {
+    let host = at(repo)
+    let drafts = host.drafts
+    if (drafts == null) { raise `${host.name} has no draft pull requests` }
+    drafts.ready(host.repo(repo)!, number)
+  }
+
+  """
+  The open stacks a pull request is in ([Stack], as JSON); "" if the
+  repository can't have any.
+  """
+  stacksOf(repo: String!, number: Int!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let host = at(repo)
+    let found = host.stacks.stacksOf(host.repo(repo)!, number)
+    if (found == null) { "" } else { JSON.encode(found) }
+  }
+
+  """
+  Link pull requests, bottom first: on top of a stack, or as a new one.
+  Returns "", or what the forge said if it refused.
+  """
+  link(repo: String!, numbers: [Int!]!, stack: Int = null): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let host = at(repo)
+    let stacks = host.stacks
+    if (stacks == null) { raise `${host.name} has no stacks of pull requests` }
+    stacks.link(host.repo(repo)!, stack, numbers)
+  }
+
+  """
+  Fail unless the forge would take each of these files as an image.
+  """
+  checkImages(repo: String!, images: Directory!, paths: [String!]!): Void @cache(policy: FunctionCachePolicy.NEVER) {
+    let host = at(repo)
+    let attachments = host.attachments
+    if (attachments == null) { raise `${host.name} takes no images with a pull request` }
+    attachments.checkImages(images, paths)
+  }
+
+  """
+  Give an agent read-only tools for a repository's forge.
+  """
+  agentTools(repo: String!, base: LLM!): LLM! {
+    let host = at(repo)
+    host.agentTools(base)
+  }
+
+  """
+  Who those tools act as, asked through them in a checkout: "@<login>".
+  """
+  agentLogin(repo: String!, source: Workspace!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let host = at(repo)
+    host.agentLogin(source)
+  }
+
+  """
+  Why those tools can't work. Null if nothing is known to be wrong.
+  """
+  agentProblem(repo: String!): AgentProblem {
+    let host = at(repo)
+    host.agentProblem
+  }
+
+  """
+  How an agent reads a pull request's description with them.
+  """
+  readBody(repo: String!): String! {
+    let host = at(repo)
+    host.readBody
   }
 }

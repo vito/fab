@@ -3,3 +3,10 @@ engineVersion = "v1.0.0"
 
 [runtime]
   source = "dang"
+
+# Agents' read-only GitHub tools, constructed with fab's own token: the
+# agents' tools workspace gets no user-level settings (it has no origin
+# remote to match them by).
+[[dependencies]]
+  name = "contributor"
+  source = "github.com/vito/agents/contributor@322af2b1bd70168d4f02790e80e902518eb307fc"

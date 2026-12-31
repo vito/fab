@@ -1,0 +1,122 @@
+# What GitHub's adapter runs, all of it in a container with gh, git and jq.
+
+# Run a script against GitHub: never cached, and an error says what gh did.
+let run(c: Container!, script: String!): String! {
+  let result = c.withEnvVariable("INVOCATION", Random.string)
+    .withExec(["sh", "-c", "export GH_TOKEN=$(printf %s \"$GH_TOKEN\" | tr -d '[:space:]'); sh -ec \"$1\" || exit 1", "sh", script], expect: ReturnType.ANY)
+  if (result.exitCode != 0) { raise "GitHub: " + result.stderr.trimSpace.truncate(1200) }
+  result.stdout.trimSpace
+}
+
+# A branch as GitHub names it across repositories.
+let spec(headRepo: String!, branch: String!): String! { headRepo.split("/")[0]! + ":" + branch }
+
+# Closed and merged PRs retain historical OIDs even after their branches go.
+let readScript = '''
+  gh api "repos/$REPO/pulls/$NUM" --jq '{repo:.base.repo.full_name,headRepo:(.head.repo.full_name // ""),number,url:.html_url,branch:.head.ref,head:.head.sha,base:.base.ref,baseOid:.base.sha,onDefault:(.base.ref == .base.repo.default_branch),draft,author:(.user.login // ""),title,body:(.body // ""),state:(if .merged then "MERGED" else (.state|ascii_upcase) end)}'
+'''
+
+let markedScript = '''
+  set -o pipefail
+  gh api -X GET "repos/$REPO/pulls" -f state=all -f head="$SPEC" | jq -r '.[] | select((.body // "") | contains(env.MARKER)) | .number'
+'''
+
+let headScript = '''
+  set -o pipefail
+  gh api "repos/$HR/git/matching-refs/heads/$BR" | jq -r '.[] | select(.ref == ("refs/heads/" + env.BR)) | .object.sha'
+'''
+
+let tipsScript = '''
+  set -f
+  export GIT_TERMINAL_PROMPT=0
+  auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '[:space:]')
+  git -c "http.extraHeader=Authorization: Basic $auth" ls-remote "https://github.com/$HR.git" $REFS
+'''
+
+let attached(c: Container!, images: Directory, paths: [String!]!): Container! {
+  c = c.withWorkdir("/work").withEnvVariable("IMAGES", paths.join(" "))
+  if (images == null) { c } else { c.withDirectory("/work", images) }
+}
+
+# kind is open, update or close.
+let write(c: Container!, kind: String!, content: Content!): String! {
+  let body = content.body
+  c = attached(c, content.images, content.paths).withEnvVariable("KIND", kind)
+    .withEnvVariable("BASE", content.base ?? "").withEnvVariable("TITLE", content.title ?? "")
+  if (body != null) { c = c.withNewFile("/body", body) }
+  run(c, editScript)
+}
+
+let validateImages = '''
+  for image in $IMAGES; do
+    ext=$(printf '%s' "${image##*.}" | tr A-Z a-z)
+    header=$(od -An -tx1 -N12 "$image" | tr -d '[:space:]')
+    case "$ext:$header" in
+      png:89504e470d0a1a0a*|jpg:ffd8ff*|jpeg:ffd8ff*|gif:474946383761*|gif:474946383961*|webp:52494646????????57454250) ;;
+      *) echo "Not a matching image: $image" >&2; exit 1 ;;
+    esac
+  done
+'''
+
+let editScript = '''
+  set --
+  for image in $IMAGES; do set -- "$@" --attach "$image"; done
+  if [ "$KIND" = open ]; then
+    gh pr create --draft --repo "$REPO" --head "$SPEC" --base "$BASE" --title "$TITLE" --body-file /body "$@"
+  elif [ "$KIND" = close ]; then
+    gh pr close "$NUM" --repo "$REPO" --comment "$REASON"
+  else
+    if [ -n "$BASE" ]; then set -- "$@" --base "$BASE"; fi
+    if [ -n "$TITLE" ]; then set -- "$@" --title "$TITLE"; fi
+    if [ -f /body ]; then set -- "$@" --body-file /body; fi
+    if [ "$#" -gt 0 ]; then gh pr edit "$NUM" --repo "$REPO" "$@"; fi
+  fi
+'''
+
+# gh prints the status to stderr, and an error's JSON body to stdout.
+let stacksScript = '''
+  if gh api "repos/$REPO/stacks?pull_request=$NUM" > /tmp/stacks 2> /tmp/said; then
+    jq -ce 'map(select(.open != false) | {number, base: .base.ref, members: [.pull_requests[] | {number, branch: .head.ref, merged: (.merged_at != null)}]})' /tmp/stacks ||
+      { echo "unexpected stacks response for #$NUM" >&2; exit 1; }
+  elif grep -q 'HTTP 404' /tmp/said; then
+    echo unsupported
+  else
+    cat /tmp/said >&2
+    exit 1
+  fi
+'''
+
+# Client errors, which trying again can't help. Not timeouts or throttling.
+let refusal: Regexp! = `HTTP 4(0[0-7]|09|1[0-9]|2[0-8]|[3-9][0-9])`
+
+# Create a stack of these PRs, or add them to the top of one. Not `gh stack
+# link`: that first retargets any PR whose base it finds wrong, and one can
+# merge or move after our read. These endpoints only link. GitHub documents
+# that they reject PRs whose branches don't form a chain.
+let linkScript = '''
+  gh api "repos/$REPO/$TARGET" --method POST --input /stack.json > /dev/null
+'''
+
+# A release recent enough for `--attach` (2.101, as contributor pins).
+let ghVersion: String! = "2.101.0"
+
+let ghTools: Container! {
+  container
+    .from("alpine:3.22")
+    .withExec(["apk", "add", "--no-cache", "git", "jq"])
+    .withEnvVariable("GH_VERSION", ghVersion)
+    .withExec(["sh", "-ec", installGhScript])
+}
+
+let installGhScript = '''
+  case "$(uname -m)" in
+    x86_64) arch=amd64 ;;
+    aarch64) arch=arm64 ;;
+    *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+  esac
+  name=$(printf 'gh_%s_linux_%s' "$GH_VERSION" "$arch")
+  wget -qO /tmp/gh.tgz "https://github.com/cli/cli/releases/download/v$GH_VERSION/$name.tar.gz"
+  tar -xzf /tmp/gh.tgz -C /tmp
+  install -m 0755 "/tmp/$name/bin/gh" /usr/local/bin/gh
+  rm -rf /tmp/gh.tgz "/tmp/$name"
+'''
