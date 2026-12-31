@@ -144,6 +144,8 @@ type openingInput struct {
 	Instance int64  `json:"instance"`
 	Revision string `json:"revision"`
 	openingText
+	// Automatic: later ones on this repository open without asking.
+	Automatic bool `json:"automatic"`
 }
 
 type openingText struct {
@@ -183,8 +185,18 @@ func (s *Store) openPull(ctx context.Context, id string, in openingInput) (Quest
 	if queued {
 		return q, errOpeningQueued
 	}
-	if d := draftToOpen(q, State(state)); in.Instance != q.Instance || d == nil || d.Revision != in.Revision {
+	d := draftToOpen(q, State(state))
+	if in.Instance != q.Instance || d == nil || d.Revision != in.Revision {
 		return q, errOpeningChanged
+	}
+	if in.Automatic {
+		var known struct{ RepoID string }
+		if err := json.Unmarshal([]byte(state), &known); err != nil {
+			return q, err
+		}
+		if err := setAutomatic(ctx, tx, automaticRepo{Repo: d.Repo, ID: known.RepoID}, true); err != nil {
+			return q, err
+		}
 	}
 	text := openingText{Note: ownersNote(in.Note), Title: strings.TrimSpace(in.Title), Body: plainLines(in.Body)}
 	answer := "Open pull request"
@@ -196,6 +208,79 @@ func (s *Store) openPull(ctx context.Context, id string, in openingInput) (Quest
 		return q, err
 	}
 	return q, tx.Commit()
+}
+
+// automaticRepo is a repository of someone else's on which the owner lets fab
+// open pull requests without asking. Only his own choice puts one here. ID is
+// its forge's, if it has any: another repository can get the same name.
+type automaticRepo struct {
+	Repo string `json:"repo"`
+	ID   string `json:"id"`
+}
+
+type rowQuery interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func automaticRepos(ctx context.Context, db rowQuery) ([]automaticRepo, error) {
+	repos := []automaticRepo{}
+	var raw []byte
+	err := db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key='automaticOpening'`).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return repos, nil
+	} else if err != nil {
+		return nil, err
+	}
+	return repos, json.Unmarshal(raw, &repos)
+}
+
+func setAutomatic(ctx context.Context, tx *sql.Tx, repo automaticRepo, on bool) error {
+	repos, err := automaticRepos(ctx, tx)
+	if err != nil {
+		return err
+	}
+	repos = slices.DeleteFunc(repos, func(r automaticRepo) bool { return strings.EqualFold(r.Repo, repo.Repo) })
+	if on {
+		repos = append(repos, repo)
+	}
+	raw, err := json.Marshal(repos)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO settings(key,value) VALUES('automaticOpening',?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, string(raw))
+	return err
+}
+
+// askAgain turns automatic opening off for a repository.
+func (s *server) askAgain(w http.ResponseWriter, r *http.Request) {
+	if !ownersView(r) {
+		storeError(w, errNotAllowed{"only the owner can change where fab opens pull requests without asking, in Settings"})
+		return
+	}
+	var in struct{ Repo string }
+	if !readBody(w, r, &in) {
+		return
+	}
+	tx, err := s.st.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	defer tx.Rollback()
+	if err := setAutomatic(r.Context(), tx, automaticRepo{Repo: in.Repo}, false); err != nil {
+		storeError(w, err)
+		return
+	}
+	repos, err := automaticRepos(r.Context(), tx)
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"automaticOpening": repos})
 }
 
 func plainLines(text string) string { return strings.ReplaceAll(text, "\r\n", "\n") }

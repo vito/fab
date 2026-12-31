@@ -1,10 +1,12 @@
 package fab
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -223,6 +225,80 @@ func TestSeededPullIsGuarded(t *testing.T) {
 	}
 }
 
+// Only the form's checkbox lets later ones open unasked, for that repository,
+// until he turns it off in Settings.
+func TestAutomaticOpening(t *testing.T) {
+	f := newWatchFixture(t, func(*playedTurn) string { return "ok" })
+	f.start("a/x")
+	on := func(want ...automaticRepo) {
+		t.Helper()
+		var out struct{ AutomaticOpening []automaticRepo }
+		call(t, f.srv, "GET", "/v1/settings", nil, 200, &out)
+		if out.AutomaticOpening == nil || !slices.Equal(out.AutomaticOpening, want) {
+			t.Errorf("%+v, want %+v", out.AutomaticOpening, want)
+		}
+	}
+	// What the factory is told as it takes a step.
+	told := func(want string) {
+		t.Helper()
+		f.do("a/x", played{})
+		_, st, err := f.r.Store.Workstream(context.Background(), "a/x")
+		var s struct{ Automatic json.RawMessage }
+		if json.Unmarshal(st, &s); err != nil || string(s.Automatic) != want {
+			t.Errorf("told %s, want %s (%v)", s.Automatic, want, err)
+		}
+	}
+	open := func(qid, repo, repoID string, automatic bool) {
+		t.Helper()
+		f.do("a/x", played{Set: map[string]any{"repoId": repoID}})
+		id, q := f.readyToOpen("a/x", qid, map[string]any{"repo": repo})
+		in := asShown(q, "Hello")
+		in.Automatic, in.Revision = automatic, "stale"
+		call(t, f.srv, "POST", openPath(id), in, 409, nil)
+		in.Revision = q.Opening.Revision
+		call(t, f.srv, "POST", openPath(id), in, 200, nil)
+		f.settled("a/x")
+	}
+	f.do("a/x", played{To: []string{"gate", "deliver"}})
+	deep, other := "forge.test/~team/deep/repo", "forge.test/~team/other/repo"
+	open("Q-1", deep, "did:one", false)
+	on()
+	told("null")
+	open("Q-2", deep, "did:one", true)
+	on(automaticRepo{deep, "did:one"})
+	told(`[{"repo":"` + deep + `","id":"did:one"}]`)
+	// Another project took the name, and he chose again. One without IDs.
+	open("Q-3", deep, "did:two", true)
+	open("Q-4", other, "", true)
+	on(automaticRepo{deep, "did:two"}, automaticRepo{other, ""})
+
+	forget := func(repo, header string, want int) {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]string{"repo": repo})
+		req, _ := http.NewRequest("DELETE", f.srv.URL+"/v1/settings/automatic-opening", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		if header != "" {
+			req.Header.Set(header, "1")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("%s: %d", header, resp.StatusCode)
+		}
+	}
+	for _, h := range []string{"X-Fab-Persistent", "X-Fab-Client", "X-Fab-Writer"} {
+		forget(deep, h, 403)
+	}
+	forget(strings.ToUpper(deep), "", 200)
+	on(automaticRepo{other, ""})
+	forget(other, "", 200)
+	on()
+	told("null")
+}
+
 // Whatever a chief or builder was asked, and whether Keep going is on.
 func TestOnlyTheOwnerOpens(t *testing.T) {
 	for _, on := range []bool{false, true} {
@@ -249,19 +325,21 @@ func TestOnlyTheOwnerOpens(t *testing.T) {
 			t.Errorf("%q", lines(s))
 		}
 		answer := "/v1/questions/" + url.PathEscape(question) + "/answer"
+		always := asShown(q, "Hi")
+		always.Automatic = true
 		f.chief.play = func(p *playedTurn) string { turn = p; return "" }
 		f.say(id, "open it")
 		n++
 		eventually(t, "the turn to begin", func() bool { return turn.n == n && f.thread(id).latest().Handle != "" })
 		for _, reason := range []string{"", "it is ready"} {
-			for path, body := range map[string]any{openPath(question): asShown(q, "Hi"), answer: map[string]string{"answer": "Open pull request"}} {
+			for path, body := range map[string]any{openPath(question): always, answer: map[string]string{"answer": "Open pull request"}} {
 				if status, out := turn.post(path, body, reason); status != 403 || !strings.Contains(out, "only the owner") {
 					t.Errorf("Keep going %v, %s, %q: %d %s", on, path, reason, status, out)
 				}
 			}
 		}
 		for _, h := range []string{"X-Fab-Persistent", "X-Fab-Client", "X-Fab-Writer"} {
-			raw, _ := json.Marshal(asShown(q, "Hi"))
+			raw, _ := json.Marshal(always)
 			req, _ := http.NewRequest("POST", f.srv.URL+openPath(question), strings.NewReader(string(raw)))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set(h, "1")
@@ -276,6 +354,9 @@ func TestOnlyTheOwnerOpens(t *testing.T) {
 		}
 		if len(f.told("a/x")) != 0 {
 			t.Error("something opened:", f.told("a/x"))
+		}
+		if repos, err := automaticRepos(context.Background(), f.r.Store.db); err != nil || len(repos) > 0 {
+			t.Errorf("turned on for %v (%v)", repos, err)
 		}
 		call(t, f.srv, "POST", openPath(question), asShown(q, "Hi"), 200, nil)
 	}

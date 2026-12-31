@@ -395,6 +395,12 @@ let othersProject(p: Pull!): Boolean! {
 # new layer on an assigned PR from a fork opens there during Build.
 let awaitsOwner(p: Pull!): Boolean! { p.held and othersProject(p) and p.openAt != p.head }
 
+# Unless he chose, for that very repository, not to be asked again. fab never
+# infers it from a pull request opened or merged there.
+let openedUnasked(s: State!, p: Pull!, automatic: [KnownRepo!]!): Boolean! {
+  automatic.any { a => a.repo.toLower == p.repo.toLower and a.repoId == (s.repoId ?? "") }
+}
+
 # The owner's choices on a final BLOCK, by what is waiting for a review: a
 # draft on the forge, one fab keeps, or a new version of a pull request.
 let choicesOnBlock(s: State!): [String!]! {

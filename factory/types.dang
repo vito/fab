@@ -618,6 +618,8 @@ type Event {
   # Snapshot from the runner, not part of the stored event.
   waitingOn: [String!]! = []
   environments: Environments! = Environments()
+  # Likewise: where the owner lets fab open pull requests without asking.
+  automatic: [KnownRepo!]! = []
   handle: String = null
   question: String = null
   answer: String = null
@@ -633,6 +635,13 @@ type Event {
   # With "stages" during a review: its journal so far, from the runner.
   # Private, not part of the stored event.
   journal: ReviewJournal = null
+}
+
+# A repository by its name and, where its forge has one, the ID that another
+# created under the same name wouldn't have.
+type KnownRepo {
+  repo: String! = ""
+  repoId: String! @JSON.field(name: "id") = ""
 }
 
 # What the owner had in front of him when he opened a pull request.

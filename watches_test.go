@@ -33,12 +33,16 @@ func (playedFactory) Machine(context.Context, string) (Machine, error) { return 
 
 func (playedFactory) Step(_ context.Context, _ string, state State, event json.RawMessage) (json.RawMessage, error) {
 	var s map[string]any
-	var ev struct{ Kind, Text, By, Answer, Refuse string }
+	var ev struct {
+		Kind, Text, By, Answer, Refuse string
+		Automatic                      json.RawMessage
+	}
 	json.Unmarshal(state, &s)
 	json.Unmarshal(event, &ev)
 	if why, _ := s["refuse"].(string); ev.Kind == "answered" {
 		ev.Refuse = why
 	}
+	s["automatic"] = ev.Automatic
 	if ev.Refuse != "" {
 		return nil, GraphQLErrors{{Message: ev.Refuse}}
 	}

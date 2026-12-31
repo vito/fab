@@ -70,7 +70,7 @@ type World {
     tick(state, JSON.encode({{head, gate: report, legacyVerdict: report.split("\n")[0]!.split(" ")[0]!}}))
   }
   let settle(state: String!): Said! { Said(out: factory.settleWith(state, gh, "Done.")) }
-  let deliverOnce(state: String!): Said! { Said(out: factory.deliverWith(state, gh)) }
+  let deliverOnce(state: String!, automatic: String! = "[]"): Said! { Said(out: factory.deliverWith(state, gh, automatic: automatic)) }
   # Until there is nothing more to do at once. The owner opens it as soon as
   # he is asked, and adds nothing.
   let deliver(state: String!): Said! {
@@ -357,6 +357,41 @@ type Lifecycle {
       let did = if (out.r.questions.any { q => q.kind == "opening" } and w.writes.isEmpty) { "asks" } else if (w.writes == ["open"] and out.r.questions.isEmpty) { "opens" } else { out.out }
       assert(message: row.join(" ") + ": " + did) { did == row[2] }
     }
+    w.fab.stop
+    null
+  }
+
+  """
+  Where the owner chose it, for that very repository, PASS opens the pull
+  request without asking.
+  """
+  automatic: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let w = world
+    let passed = w.review(w.held(w.build), pass, "h1").state
+    let known = passed.replace(`"repoId":null`, `"repoId":"did:one"`)
+    assert(message: passed) { known != passed }
+    let saved(name: String!, id: String! = ""): String! { JSON.encode([{{repo: name, id}}]) }
+    [
+      {{state: passed, on: saved("forge.test/~team/other/repo"), does: "asks", why: "another repository of the same owner"}},
+      {{state: known, on: saved(repo), does: "asks", why: "not known to be the same one"}},
+      {{state: known, on: saved(repo, id: "did:two"), does: "asks", why: "another one under the same name"}},
+      {{state: known, on: "[]", does: "asks", why: "turned off again"}},
+      {{state: known, on: saved("forge.test/~Team/deep/repo", id: "did:one"), does: "opens", why: "the same one"}},
+      {{state: passed, on: saved(repo), does: "opens", why: "a forge without IDs"}},
+    ].each { row =>
+      w.sh("rm -rf prs; mkdir prs; : > calls")
+      let out = w.deliverOnce(row.state, automatic: row.on)
+      let did = if (out.r.questions.any { q => q.kind == "opening" } and w.writes.isEmpty) { "asks" } else if (w.writes == ["open"] and out.r.questions.isEmpty) { "opens" } else { out.out }
+      assert(message: `${row.why}: ${did}`) { did == row.does }
+    }
+    let there = w.sh(`jq -r '"\(.title) \(.head) \(.body)"' prs/1`)
+    assert(message: there) { there.hasPrefix("Go deep h1 Prose\n") }
+
+    # Chosen elsewhere while this one waits for him, who may be writing the
+    # note: it still does.
+    w.sh("rm -rf prs; mkdir prs; : > calls")
+    let still = Said(out: w.factory.step(state: w.deliverOnce(passed).state, event: `{"kind":"tick","automatic":${saved(repo)}}`))
+    assert(message: still.out) { still.r.state.questions.length == 1 and !still.r.again and w.writes.isEmpty }
     w.fab.stop
     null
   }

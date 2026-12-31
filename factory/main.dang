@@ -50,6 +50,8 @@ type Factory {
   # forge/'s tangledRepo, for this step's workstream.
   let tangledRepo: String! = ""
   let environments: Environments! = Environments()
+  # Where the owner lets fab open pull requests without asking, for this step.
+  let automatic: [KnownRepo!]! = []
 
   new(
     """
@@ -308,8 +310,9 @@ type Factory {
     drafts, open the PR with the reviewed commit instead, or have an open one
     show it; a branch that moved goes back to gate first. Opening one on
     someone else's project (othersProject) asks each time ("opening"), PASS
-    or not. Wait only for owned
-    merges. A retarget because the PR below merged, or an adopted PR without
+    or not, unless the owner turned that off for the repository: the runner
+    passes those as the event's "automatic", [{"repo", "id"}]. Wait only for
+    owned merges. A retarget because the PR below merged, or an adopted PR without
     a review -> gate. Another head or target -> failed, with a "changed"
     question. Only its first option, verbatim, accepts what it shows -> gate.
   - tick in intake: retries the builder's spawn (a `created` step that
@@ -389,6 +392,7 @@ type Factory {
     let busy = busyBuilder(s, e)
     if (busy != null) { return JSON.encode(decide(s, e, busy, prov)) }
     self.environments = e.environments
+    self.automatic = e.automatic
     # The owner's stages need no observation. Leave a builder's receipts
     # for its own settlement to reconcile.
     let o = if (e.kind == "stages") { Observed() } else {
@@ -623,8 +627,9 @@ type Factory {
   # Run a single publication checkpoint against a disposable gh fixture.
   # neighbors is every PR of the other workstreams, as fab records them.
   # Without it, ask fab if there is one.
-  deliverWith(state: String!, gh: Container!, provenance: String = null, neighbors: String = null): String! @cache(policy: FunctionCachePolicy.NEVER) {
+  deliverWith(state: String!, gh: Container!, provenance: String = null, neighbors: String = null, automatic: String! = "[]"): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let s = decodeState(state)
+    self.automatic = JSON.decode(automatic)
     self.neighbors = known(neighbors)
     let o = observeDeliver(s, provenanceOf(provenance), gh) rescue { err: Error! => Observed(error: plain(err.message)) }
     JSON.encode(delivering(Step(state: s), o))
@@ -1165,7 +1170,7 @@ type Factory {
       let eligible = open.filter { p => publicationTarget(p) }
       let upTo(p: Pull!): String! { JSON.encode(open.takeWhile { x => x.ident != p.ident } + [p]) }
       let approved = gate.verdict == "PASS" or goAhead.contains(s.publication)
-      let unopened = eligible.find { p => awaitsOwner(p) }
+      let unopened = eligible.find { p => awaitsOwner(p) and !openedUnasked(s, p, automatic) }
       if (unopened != null and approved) { return Observed(pulls: live, opening: unopened) }
       let behind = eligible.find { p => p.behind }
       if (behind != null and approved) {

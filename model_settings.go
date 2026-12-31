@@ -110,7 +110,12 @@ func (s *server) getSettings(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"models": m, "cloudEngine": engine, "tangled": tangled})
+	automatic, err := automaticRepos(r.Context(), s.st.db)
+	if err != nil {
+		storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"models": m, "cloudEngine": engine, "tangled": tangled, "automaticOpening": automatic})
 }
 
 // getGitHub says who gh is logged in as. It asks GitHub, so it is apart from
