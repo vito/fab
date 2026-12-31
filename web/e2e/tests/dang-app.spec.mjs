@@ -1,7 +1,7 @@
 // The app in Dang (web/dang/app): Findings and Usage in one document, under one header.
 // Whichever is shown, the other goes on: what was typed in it, and what it has asked.
 import assert from 'node:assert/strict';
-import { again, answered, card, count, dang, elm, expect, fields, hold, ledger, place, scroll, search, seeded, shown, test } from '../dang.mjs';
+import { again, answered, card, count, dang, elm, engines, expect, fields, hold, ledger, place, same, scroll, search, seeded, shown, test } from '../dang.mjs';
 import { painted, quiet } from '../fixtures.mjs';
 import { activity } from '../usage.mjs';
 
@@ -389,8 +389,8 @@ test('a draft stays through searches made while a slow one is read', async ({ op
   assert.deepEqual(posts, []);
 });
 
-test('Back is where the reader was, a link is the top, on each page and between searches', async ({ open }) => {
-  const page = await open({ viewport: { width: 1000, height: 600 } });
+for (const engine of engines) test(`Back is where the reader was, a link is the top, on each page and between searches, in ${engine}`, async ({ open }) => {
+  const page = await open({ engine, viewport: { width: 1000, height: 600 } });
   await page.route(summary, route => route.fulfill({ json: activity(true) }));
   await begin(page, dang + '?all=1');
   await expect(count(page)).toHaveText('46 matching');
@@ -417,7 +417,7 @@ test('Back is where the reader was, a link is the top, on each page and between 
   await expect(count(page)).toHaveText(/^\d matching$/);
   await page.goBack();
   await expect(count(page)).toHaveText('26 matching');
-  assert.deepEqual(await place(page), near);
+  same(await place(page), near);
   await page.goBack();
   await expect(columns(page).nth(150)).toHaveAttribute('aria-pressed', 'true');
   assert.deepEqual(await page.evaluate(() => [scrollY, document.querySelector('.usage-scroll').scrollLeft]), [150, across]);
@@ -425,7 +425,100 @@ test('Back is where the reader was, a link is the top, on each page and between 
   await expect(columns(page)).toHaveCount(24);
   await page.goBack();
   await expect(count(page)).toHaveText('46 matching');
-  assert.deepEqual(await place(page), deep);
+  same(await place(page), deep);
+});
+
+for (const engine of engines) test(`Back before the list is there: at once, and never again, in ${engine}`, async ({ open, fab }) => {
+  const page = await open({ engine, viewport: { width: 1000, height: 600 } });
+  await page.route(summary, route => route.fulfill({ json: activity() }));
+  const lists = await hold(page), all = await seeded(fab), found = await seeded(fab, '?q=cursor');
+  const y = () => page.evaluate(() => Math.round(scrollY));
+  const list = async json => {
+    await answered(page, await lists(), { json });
+    await expect(count(page)).toHaveText(`${json.findings.length} matching`);
+  };
+  const loading = page.getByText('Loading review history…');
+  await begin(page, dang + '?all=1');
+  await list(all);
+  await scroll(page, 1500);
+  // What else is kept in the entry stays there.
+  await page.evaluate(() => history.replaceState({ ...history.state, other: 'kept' }, ''));
+  const left = await place(page);
+  await page.getByLabel('Include settled').evaluate(el => { el.checked = false; });
+  await search(page).evaluate(el => { el.value = 'cursor'; el.form.requestSubmit(); });
+  await page.waitForURL(/q=cursor/);
+  assert.equal(await y(), 0);
+  await list(found);
+  await page.goBack();
+  await expect(loading).toBeInViewport();
+  assert.equal(await y(), 1500);
+  await list(all);
+  same(await place(page), left);
+  assert.equal(await page.evaluate(() => history.state.other), 'kept');
+  // A reader who goes on from there isn't put back by the answer.
+  await page.goForward();
+  await page.waitForURL(/q=cursor/);
+  await list(found);
+  await page.goBack();
+  await expect(loading).toBeInViewport();
+  await page.mouse.move(500, 300);
+  await page.mouse.wheel(0, -400);
+  await expect.poll(y).toBe(1100);
+  await list(all);
+  assert.equal(await y(), 1100);
+  // Nor by one that comes once they are elsewhere: each entry has its own place.
+  await nav(page, 'Usage').click();
+  await expect(columns(page)).toHaveCount(12);
+  await scroll(page, 60);
+  await page.goBack();
+  assert.equal(await y(), 1100);
+  await page.goForward();
+  await at(page, 'Usage', { page: 'usage' });
+  assert.equal(await y(), 60);
+  await answered(page, await lists(), { json: all });
+  await painted(page);
+  assert.equal(await y(), 60);
+  // Another document has the places too. Playwright's own reload adds an entry in Firefox.
+  const loaded = page.waitForEvent('load');
+  await page.evaluate(() => { location.reload(); });
+  await loaded;
+  await expect(columns(page)).toHaveCount(12);
+  await page.goBack();
+  await expect(loading).toBeInViewport();
+  assert.equal(await y(), 1100);
+  await list(all);
+  assert.equal(await y(), 1100);
+});
+
+for (const engine of engines) test(`Back to a chart that is read again: there once it can be, in ${engine}`, async ({ open }) => {
+  const page = await open({ engine, viewport: { width: 1000, height: 600 } });
+  const asked = [];
+  await page.route(summary, route => { asked.push(route); });
+  const chart = async n => {
+    await expect.poll(() => asked.length).toBe(n);
+    await answered(page, asked[n - 1], { json: activity() });
+    await expect(columns(page)).toHaveCount(12);
+  };
+  const y = () => page.evaluate(() => Math.round(scrollY));
+  await begin(page, dang + '?page=usage');
+  await chart(1);
+  await scroll(page, 120);
+  await windows(page).getByRole('link', { name: '7d' }).evaluate(el => el.click());
+  await chart(2);
+  assert.equal(await y(), 0);
+  await page.goBack();
+  await expect(page.getByText('Loading…')).toBeVisible();
+  await chart(3);
+  await expect.poll(y).toBe(120);
+  await page.goForward();
+  await chart(4);
+  await page.goBack();
+  await expect(page.getByText('Loading…')).toBeVisible();
+  // The reader does something first.
+  await page.keyboard.press('Home');
+  await chart(5);
+  await painted(page);
+  assert.equal(await y(), 0);
 });
 
 test('the links are links: a new tab, a copy, a reload and a direct load', async ({ open }) => {

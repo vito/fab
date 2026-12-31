@@ -73,6 +73,7 @@ type Page implements Component[Msg!] {
         selection = next
         hover = null
         emit begin
+        if (v.returning) { emit Kit.toPlace }
         # One that couldn't be read is no answer to come back to.
         let failed = v.entering and snapshot == null and reading == null
         if (fresh or !has or failed) {
@@ -93,6 +94,8 @@ type Page implements Component[Msg!] {
         reading = null
         if (l.asked != wanted) { return look }
         snapshot = l.snapshot
+        # The page is as tall as it was only now, if the reader came back to it.
+        if (standing != null) { emit Kit.toPlace }
         return drawn
       }
       f: Failed! => {

@@ -61,6 +61,7 @@ type App implements Component[Msg!] {
     case (msg) {
       s: Start! => {
         emit History.begin
+        emit Kit.keepPlaces
         emit begin
       }
       m: Moved! => return arriving(m.address, returning: address != null or reloaded)

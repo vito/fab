@@ -74,7 +74,7 @@ type Page implements Component[Msg!] {
           rows = rows.filter { f => followed(f.ref) }
         }
         emit requiring
-        if (!v.returning) { emit Kit.toTop }
+        emit if (v.returning) { Kit.toPlace } else { Kit.toTop }
         return refresh
       }
       k: Kept! => return refresh
@@ -308,7 +308,8 @@ type Page implements Component[Msg!] {
     let w = followUp
     if (w != null) {
       let ref = w.finding.ref
-      if (w.away and !saves.any { s => s.ref == ref }) {
+      # With no list yet, nothing says that this search has it.
+      if ((w.away or found == null) and !saves.any { s => s.ref == ref }) {
         rows = rows.reject { f => f.ref == ref }
       } else if (w.finding.priority != w.rank) {
         let refs = found.findings.map { f => f.ref } ?? []

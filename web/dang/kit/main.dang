@@ -59,6 +59,19 @@ The command putting the reader at the top of the page, for another one than it w
 toTop[m]: Cmd[m]! { hostNotify("./kit.mjs", "toTop", {{}}) }
 
 """
+The command putting the reader where they left the entry they went Back or Forward
+to, once the view is of it: nothing if they are there, or have done something since.
+If the view is too short for that, the next such command tries again.
+"""
+toPlace[m]: Cmd[m]! { hostNotify("./kit.mjs", "toPlace", {{}}) }
+
+"""
+The command having the document note where the reader is, for toPlace. For the app to
+begin with.
+"""
+keepPlaces[m]: Cmd[m]! { hostNotify("./kit.mjs", "keepPlaces", {{}}, rendered: false) }
+
+"""
 The command following a link to href, as a click on one does: where that goes is for
 what has the links to say.
 """

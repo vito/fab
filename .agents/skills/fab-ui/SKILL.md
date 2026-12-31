@@ -68,8 +68,15 @@ Links and layout that differ on purpose are not compared.
   (`app/page.mjs`) hears those to this document and leaves the browser every other,
   a new tab's too. Back and Forward keep what a page has; a link to Usage from
   Findings is a new visit to it. A link to where the page is adds no history.
+- Going Back or Forward ends where that entry was left (`toPlace` in `kit`), once
+  the view is of it, and a link at the top. Firefox scrolls before the view is
+  there, so the page notes each entry's place itself, under an id in
+  `history.state`. What the reader does first wins over it. Run what touches this
+  in all three of `engines` (`web/e2e/dang.mjs`).
 - Usage reads one summary at a time too, then the last one wanted. Coming back to
-  one that was read shows it again; one that failed is read again.
+  one that was read shows it again; one that failed is read again. It shares
+  HTTP's three reads with Findings: with two saves being checked and a summary on
+  its way, coming back to the list can say HTTP is busy, and **Try again** reads it.
 - Views are remade whole for every message, and `embedView` makes the plans the
   compiler has for them of no use. That shows from several hundred rows or columns
   on. Measure on such data before adding to what a view does.

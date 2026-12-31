@@ -2,7 +2,7 @@
 // browser's own scroll position, with room for it. Playwright turns the
 // back/forward cache off; dang-findings-kept.spec.mjs has it on.
 import assert from 'node:assert/strict';
-import { again, answered, count, dang, expect, hold, leave, place, scroll, seeded, test } from '../dang.mjs';
+import { again, answered, count, dang, expect, hold, leave, place, same, scroll, seeded, test } from '../dang.mjs';
 import { painted } from '../fixtures.mjs';
 
 const list = page => page.locator('.review-history');
@@ -21,10 +21,6 @@ async function deep(page, fab, y = 3000) {
   await scroll(page, y);
   return { next, give };
 }
-
-const same = (got, want) => {
-  assert(Math.abs(got.y - want.y) <= 1 && got.row === want.row && Math.abs(got.top - want.top) <= 1, `at ${JSON.stringify(got)}, left ${JSON.stringify(want)}`);
-};
 
 test('Back and reload, before the list is there', async ({ open, fab }) => {
   const page = await open();

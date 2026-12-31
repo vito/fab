@@ -3,7 +3,7 @@
 // answers held for a test to give, and what a reader sees of the page, the same of
 // Elm's.
 import assert from 'node:assert/strict';
-import { expect as playwright } from '@playwright/test';
+import { expect as playwright, firefox, webkit } from '@playwright/test';
 import { painted, test as base } from './fixtures.mjs';
 
 export const expect = playwright.configure({ timeout: 10000 });
@@ -11,6 +11,7 @@ export const expect = playwright.configure({ timeout: 10000 });
 export const dang = '/static/dang/findings/';
 export const elm = '/findings';
 export const endpoint = '**/v1/findings*';
+export const engines = ['chromium', 'firefox', 'webkit'];
 
 export const test = base.extend({
   // Gate histories, 46 findings of them, seeded by fab-dev/testdata/findings_test.go.
@@ -23,10 +24,15 @@ export const test = base.extend({
     await use(wrote.posts);
   },
   open: async ({ browser, fab, wrote }, use) => {
-    const errors = [], others = [];
-    await use(async (options = {}) => {
-      const page = await browser.newPage({ baseURL: fab, viewport: { width: 1320, height: 900 }, ...options });
+    const errors = [], others = [], launched = [];
+    // In Chromium, or in another of `engines`, for what each does its own way.
+    await use(async ({ engine = 'chromium', ...options } = {}) => {
+      const type = { firefox, webkit }[engine];
+      // The runner launches all as playwright.config.mjs has Chromium.
+      if (type) launched.push(await type.launch({ channel: undefined }));
+      const page = await (type ? launched.at(-1) : browser).newPage({ baseURL: fab, viewport: { width: 1320, height: 900 }, ...options });
       page.setDefaultTimeout(10000);
+      page.setDefaultNavigationTimeout(60000);
       page.on('pageerror', e => errors.push(e.message));
       page.on('request', r => {
         if (r.method() === 'GET') return;
@@ -35,6 +41,7 @@ export const test = base.extend({
       });
       return page;
     });
+    await Promise.all(launched.map(other => other.close()));
     assert.deepEqual(errors, []);
     assert.deepEqual(others, []);
     if (!wrote.expected) assert.deepEqual(wrote.posts, []);
@@ -147,6 +154,11 @@ export const place = page => page.evaluate(() => {
   const row = rows.find(f => f.getBoundingClientRect().bottom > 0);
   return { y: Math.round(scrollY), row: rows.indexOf(row), top: row && Math.round(row.getBoundingClientRect().top) };
 });
+
+// One place and another, to the pixel, which each is rounded to.
+export const same = (got, want) => {
+  assert(Math.abs(got.y - want.y) <= 1 && got.row === want.row && Math.abs(got.top - want.top) <= 1, `at ${JSON.stringify(got)}, left ${JSON.stringify(want)}`);
+};
 
 export async function scroll(page, y) {
   await page.evaluate(y => scrollTo(0, y), y);
