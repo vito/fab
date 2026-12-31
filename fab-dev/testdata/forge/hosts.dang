@@ -9,7 +9,8 @@ let hosts(githubToken: Secret, gh: Container): [Host!]! {
 # The forge itself, in the /remote a check mounts: refs/<owner>/<branch>, and
 # prs/<n> with the commit each shows as head. calls has every write it was
 # asked for. lose-<write> does it and fails, blind-<write> can't be read
-# afterwards either, and deny-<write> fails without doing it.
+# afterwards either, and deny-<write> fails without doing it. While unlisted
+# exists, no pull request is found by its marker.
 let remoteScript: String! = '''
   set -eu
   cd /remote
@@ -23,6 +24,7 @@ let remoteScript: String! = '''
     pull) cat "prs/$N" ;;
     ref) cat "refs/$OWNER/$BRANCH" 2>/dev/null || true ;;
     marked)
+      if [ -e unlisted ]; then exit 0; fi
       for f in prs/*; do
         [ -e "$f" ] || continue
         jq -r --rawfile marker /in/text --arg branch "$BRANCH" --arg from "$HEAD_REPO" 'select(.branch == $branch and .headRepo == $from and (.body | contains($marker))) | .number' "$f"

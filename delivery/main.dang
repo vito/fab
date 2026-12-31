@@ -439,6 +439,9 @@ type Delivery {
     let body = p.body + "\n\n" + draftMarker(p.draftKey)
     if (footer != "") { body = withFooter(Remote(repo: p.repo, branch: p.branch, body: body), footer) }
     let r = Receipt(kind: "open", key: Random.string, actor: actor, target: p)
+    # An earlier opening the owner took for failed may be listed by now.
+    let there = site.marked(p, r.marker) rescue { err: Error! => return JSON.encode({{unread: err.message}}) }
+    if (there != null) { return effect(adopt(p, r, body, attempt)) }
     let started = record(attempt, r)
     let error = ""
     let rejection = site.open(p, p.base, p.title, body, directory, []) rescue { err: Error! => {
@@ -450,11 +453,26 @@ type Delivery {
       let rejected = record(attempt, r)
       raise rejection
     }
-    # A lost response is settled by the marker, now or on the next step, and
-    # never by opening another.
+    # A lost response is settled by the marker, now or on the next step. Only
+    # the owner's word that nothing opened leads back to an opening.
     r.observed = observePR(site, r) rescue { err: Error! => raise (if (error == "") { err.message } else { error + " " + err.message }) }
     let committed = record(attempt, r)
     effect(r.tracked)
+  }
+
+  # Take the PR an earlier opening of this draft made for it, with the text it
+  # would be opened with now. If it shows an older commit, the next step
+  # submits this one. Recorded last, so a lost step finds it here again.
+  let adopt(p: Remote!, r: Receipt!, body: String!, attempt: String!): Remote! {
+    let found = observePR(site, r)
+    if (found.state == "OPEN" and (found.title != p.title or found.body != body)) {
+      let result = settle(site, found) { site.edit(found.number!, title: p.title, body: body) }
+      if (result.error != "" and (result.live.title != p.title or result.live.body != body)) { raise result.error }
+      found = result.live
+    }
+    r.observed = found
+    let committed = record(attempt, r)
+    r.tracked
   }
 
   # Give fab the diff of a commit no forge shows yet, for the owner to look
@@ -531,6 +549,9 @@ type Delivery {
       p.head = remote
     } else {
       if (opening) { raise "already tracked: use updatePullRequest" }
+      if (base != null and base != target!.base and !target!.held and !site.drafts) {
+        raise `${target!.repo}#${target!.number!} is open against ${target!.base}, and ${site.name} can't show a new target without showing it unreviewed. Leave base out. If the target really must change, ask the owner.`
+      }
       if (target!.held) { p = target! } else {
         p = readPR(site, target!)
         authorize(p, actor, kind, key, `base ${base ?? p.base}, title ${title ?? "unchanged"}, reason ${reason}, body ${body ?? "unchanged"}`)
@@ -744,7 +765,9 @@ let inHouseGuide(forge: String!): String! { """
   Once review passes, fab opens the pull request with the reviewed commit and
   the current title and description, or gives an open one its new version.
   Never open or resubmit it yourself. One pull request per workstream, no
-  stacks. On one already open, title and description edits show at once.
+  stacks. On one already open, title and description edits show at once, and
+  its base can no longer change. Never embed an image by its workspace path:
+  link to images that are already on the web, or describe what they show.
 """ }
 
 let deliveryGuide(readBody: String!): String! { """

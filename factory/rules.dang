@@ -179,7 +179,15 @@ type Step {
   let fail(where: String!, error: String!): Step! {
     let d = stop(where, error)
     if ((where == "build" or where == "deliver") and state.uncertain != "") {
-      return d.ask("failed", `${stageLabels([where])} failed: ${error} Retry checks again without replaying the write. Only after inspecting ${forgeName(state)}, confirm non-application to release this receipt without replay.`,
+      # Only Deliver opens a draft fab keeps, and it does so again if told
+      # that nothing opened.
+      let opening = state.prs.any { p => p.held and state.unresolvedOpens.contains(p.branch) }
+      let choices = if (opening) {
+        `Retry looks again without opening anything. Only after inspecting ${forgeName(state)}, confirm that no pull request opened: fab then looks once more, and opens it if it finds none.`
+      } else {
+        `Retry checks again without replaying the write. Only after inspecting ${forgeName(state)}, confirm non-application to release this receipt without replay.`
+      }
+      return d.ask("failed", `${stageLabels([where])} failed: ${error} ${choices}`,
         ["Retry", "Abandon", absenceOption(state.uncertain)], "Retry", true)
     }
     d.ask("failed", `${where} failed: ${error}`, ["Retry", "Abandon"], "Retry", false)
@@ -1508,6 +1516,7 @@ let repoSlug(repo: String!): String! {
 let abilitiesOf(s: State!): Dagger.ForgeAbilities! { Dagger.forge.abilities(s.workstream.repo) }
 let forgeName(s: State!): String! { abilitiesOf(s).name rescue "its forge" }
 let forgeDrafts(s: State!): Boolean! { abilitiesOf(s).drafts rescue true }
+let forgeImages(s: State!): Boolean! { abilitiesOf(s).attachments rescue true }
 
 let slugify(text: String!): String! {
   let s = text.toLower.replaceMatches(`[^a-z0-9]+`, with: "-").trim("-").truncate(40).trim("-")
@@ -1627,7 +1636,7 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     if (drafts) { "- Push and open a real draft with openPullRequest as soon as a coherent change is worth sharing, even if you are still testing. Keep testing and repairing on that PR. No placeholders or push per commit." } else { inHouseRule(s) },
     if (drafts) { "- PR tools act immediately. Only update or close when requested; omission preserves PRs. Only the owner merges." } else { "- Only update or close when requested; omission preserves the draft. fab never merges." },
     "- Describe the work itself in titles and bodies (what changes and why, how verified, what to look at); never quote the brief or mention fab. If revising a managed PR's body, keep published image URLs from " + Dagger.forge.readBody(w.repo) + " when temporary files are missing, and omit the footer between fab:footer:start and fab:footer:end markers.",
-    "- If you took screenshots during your dev/QA loop, include the relevant ones in the pull request: reference each in its body as a Markdown image by its path in your workspace (e.g. ![after](tmp/after.png)), and fab attaches it scoped to that PR.",
+    if (forgeImages(s)) { "- If you took screenshots during your dev/QA loop, include the relevant ones in the pull request: reference each in its body as a Markdown image by its path in your workspace (e.g. ![after](tmp/after.png)), and fab attaches it scoped to that PR." } else { `- ${forgeName(s)} takes no images with a pull request. Never embed one by its workspace path: link to images that are already on the web, or describe what your screenshots show.` },
   ] + (if (repairing) { [] } else { [submitGuide(s)] }) + [
     "Use writeNote() for lasting knowledge and work. Decisions guide you; they aren't assignments. For distinct intended work record or update a TASK in its own product/repo's home scope (not this workstream's own TASK, which fab keeps). Keep context strictly opt-in: omit by default, and use it only for non-blocking cross-scope paths whose direct decisions or results the work genuinely needs. File each QUESTION under the TASK it concerns, e.g. a relative slug here. Use blocking: true only if the task waits for it. Give each useful output its own RESULT path under the TASK; revise it for corrections.",
     "Before writing or revising a TASK, could a fresh builder follow its text literally and miss a decision? Preserve owner edits, findings, why, agreed design and exclusions, exact wording, examples and checks that matter. Label recommendations and open choices; replace stale guidance.",

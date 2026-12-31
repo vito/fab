@@ -113,6 +113,24 @@ type World {
     recorded(gate.state)
   }
   let shows: String! { sh("jq -r .head prs/1") }
+
+  # An opening that Retry can't settle, and the owner's word that nothing
+  # opened: the state in which fab is to publish again.
+  let attested(state: String!): String! {
+    let retried = answer(deliver(state), "Retry").state
+    let raw = factory.recoverWith(retried, callback.request(fab: fab, path: "/pending").contents, gh)
+    let result: {{problem: String!}}! = JSON.decode(raw)
+    let asked = tick(Said(out: raw).state, JSON.encode({{error: result.problem}}))
+    let q = asked.r.questions[0]!
+    assert(message: asked.out) { q.options.length == 3 and q.options[2]!.hasPrefix("I verified no change (") }
+    assert(message: q.text) { q.text.contains("confirm that no pull request opened: fab then looks once more, and opens it if it finds none") and !q.text.contains("without replay") }
+    let word = JSON.encode({{kind: "answered", question: q.id, answer: q.options[2]!}})
+    let cleared = factory.recoverWith(asked.state, callback.request(fab: fab, path: "/pending").contents, gh, event: word)
+    let left: {{problem: String!}}! = JSON.decode(cleared)
+    let out = step(Said(out: cleared).state, word)
+    assert(message: out.out) { left.problem == "" and out.phase == "deliver" and out.r.again and out.r.state.prs[0]!.number == null }
+    recorded(out.state)
+  }
 }
 
 type Lifecycle {
@@ -227,6 +245,95 @@ type Lifecycle {
     let found = y.deliver(y.reconcile(retried.state))
     assert(message: found.out) { found.r.state.prs[0]!.number == 1 and y.writes == ["open"] }
     y.fab.stop
+    null
+  }
+
+  """
+  The owner says that an opening fab can't settle opened nothing. fab looks
+  once more before it opens, so being wrong doesn't make a second one.
+  """
+  attested: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    # It opened, but the forge lists it only after the owner looked.
+    let w = world
+    w.sh("touch lose-open unlisted")
+    let wrong = w.attested(w.review(w.held(w.build), pass, "h1").state)
+    w.sh("rm unlisted")
+    let found = w.deliver(wrong)
+    let pr = found.r.state.prs[0]!
+    assert(message: found.out) { pr.number == 1 and pr.shown == "h1" and found.r.state.synced == 1 and found.r.state.failure == null }
+    assert(message: w.writes.join(" ")) { w.writes == ["open"] and w.sh("ls prs") == "1" }
+    # The same, had that step been lost and the draft edited since the opening:
+    # the PR gets its current text.
+    let draft = wrong.replace(`"title":"Go deep","url"`, `"title":"Go deeper","url"`).replace(`"body":"Prose"`, `"body":"Current prose"`)
+    let edited = w.deliverOnce(draft)
+    assert(message: edited.out) { edited.r.state.prs[0]!.number == 1 and edited.r.state.prs[0]!.title == "Go deeper" }
+    let text = w.sh(`jq -r '"\(.title) \(.body)"' prs/1`)
+    assert(message: text) { w.writes == ["open", "edit"] and text.hasPrefix("Go deeper Current prose\n") and text.contains("round 1: PASS") }
+    # And had another commit passed since: the PR is then given that one.
+    w.sh(`printf h2 > 'refs/~tester/${topic}'; : > calls`)
+    let taken = w.deliverOnce(draft.replace(`"h1"`, `"h2"`))
+    assert(message: taken.out) { taken.r.state.prs[0]!.number == 1 and taken.r.state.prs[0]!.shown == "h1" and w.shows == "h1" }
+    let shown = w.deliverOnce(taken.state)
+    assert(message: shown.out) { shown.r.state.prs[0]!.shown == "h2" and w.shows == "h2" and w.writes == ["edit", "submit"] and w.sh("ls prs") == "1" }
+    w.fab.stop
+
+    # It really failed.
+    let x = world
+    x.sh("touch deny-open")
+    let right = x.attested(x.review(x.held(x.build), pass, "h1").state)
+    assert { x.sh("ls prs") == "" }
+    let opened = x.deliver(right)
+    assert(message: opened.out) { opened.r.state.prs[0]!.number == 1 and opened.r.state.synced == 1 and x.writes == ["open", "open"] and x.sh("ls prs") == "1" and x.shows == "h1" }
+    x.fab.stop
+    null
+  }
+
+  """
+  A draft's target can change while only fab has it, and no longer once that
+  would show the new one unreviewed.
+  """
+  retargeted: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let w = world
+    w.sh("printf b1 > refs/~team/release")
+    let inFab = w.held(w.build)
+    let moved = w.tool.updatePullRequest(ws: none, pr: topic, base: "release")
+    assert(message: moved) { moved.contains(`"base":"release"`) and w.writes.isEmpty }
+    w.tool.updatePullRequest(ws: none, pr: topic, base: "trunk")
+    let out = w.deliver(w.review(w.reconcile(inFab), pass, "h1").state)
+    assert(message: out.out) { out.r.state.prs[0]!.number == 1 }
+    w.pushed(out.state)
+    w.sh(": > calls")
+    let refused = w.tool.updatePullRequest(ws: none, pr: "#1", base: "release", title: "Retargeted") rescue { err: Error! => err.message }
+    assert(message: refused) { refused.contains("Forge Test can't show a new target without showing it unreviewed") and refused.contains("ask the owner") }
+    assert { w.writes.isEmpty and w.sh(`jq -r '"\(.base) \(.title) \(.head)"' prs/1`) == "trunk Go deep h1" }
+    # Naming the target it has is no change.
+    let same = w.tool.updatePullRequest(ws: none, pr: "#1", base: "trunk", title: "Deeper still")
+    assert(message: same) { w.writes == ["edit"] and w.sh(`jq -r '"\(.base) \(.title) \(.head)"' prs/1`) == "trunk Deeper still h1" }
+    w.fab.stop
+    null
+  }
+
+  """
+  A builder embeds screenshots only where the forge takes them.
+  """
+  images: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let factory = Dagger.factory(ws: none)
+    let task(repo: String!): String! {
+      factory.replacementTask(`{"schema":1,"privateRepo":false,"workstream":{"id":"atlas/deep","title":"Go deep","brief":"Go deep.","repo":"${repo}","base":"trunk","phase":"build"}}`, kickback: false, resuming: false)
+    }
+    let embed = "- If you took screenshots during your dev/QA loop, include the relevant ones in the pull request: reference each in its body as a Markdown image by its path in your workspace (e.g. ![after](tmp/after.png)), and fab attaches it scoped to that PR."
+    let theirs = task(repo)
+    assert(message: theirs) { theirs.contains("Forge Test takes no images with a pull request") and theirs.contains("link to images") and !theirs.contains("tmp/after.png") }
+    let github = task("vito/fab")
+    assert(message: github) { github.contains(embed) and !github.contains("takes no images") }
+    let guide(repo: String!): String! {
+      Dagger.delivery(workstream: "atlas/deep", repo: repo, base: "trunk").agent(llm(model: "recording/W10=")).messages
+        .{{content.{{text}}}}.flatMap { m => m.content.map { c => c.text } }.join("\n")
+    }
+    let inHouse = guide(repo)
+    assert(message: inHouse) { inHouse.contains("Never embed an image by its workspace path") and inHouse.contains("its base can no longer change") }
+    let ours = guide("vito/fab")
+    assert(message: ours) { ours.contains("Finish the agreed objective") and !ours.contains("Never embed an image") }
     null
   }
 

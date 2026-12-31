@@ -121,7 +121,9 @@ asks you to **Reopen and steer** if the work is done by the time you send it.
   to look at it. Fab opens the PR itself after PASS, with the reviewed commit.
   Later commits stay in Fab until they pass too, so the PR can show an older
   version than the branch. Edits to an open PR's title or description show
-  at once. One PR per workstream, with no stacks or images.
+  at once. The builder can't change an open PR's target, which would show
+  the new one unreviewed; it asks you if the target must change. One PR per
+  workstream, with no stacks or images.
 - **Private results without a PR:** If the agreed deliverable is an
   investigation, design or supported no-change conclusion, the builder can
   explicitly finish with a private report and pinned RESULT revisions as
