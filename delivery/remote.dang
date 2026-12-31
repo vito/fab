@@ -92,10 +92,22 @@ type Remote {
   draftKey: String! = ""
   # The commit the forge shows of an in-house PR; "" while there is none.
   shown: String! = ""
+  # The owner's own words, above the builder's in the description.
+  ownerNote: String! = ""
 
   let held: Boolean! { number == null and draftKey != "" }
   let ident: String! { if (draftKey == "") { `#${toString(number ?? 0)}` } else { draftKey } }
+
+  # Whether a description still opens with the note, if there is one.
+  let notedAt(text: String!): Boolean! { ownerNote == "" or text == ownerNote or text.hasPrefix(ownerNote + "\n\n") }
+  # A builder's text, should it have copied the note from the live one.
+  let withoutNote(text: String!): String! {
+    if (ownerNote != "" and notedAt(text)) { text.trimPrefix(ownerNote).trimPrefix("\n\n") } else { text }
+  }
 }
+
+# A description from its parts, with nothing where one is empty.
+let described(parts: [String!]!): String! { parts.filter { p => p != "" }.join("\n\n") }
 
 let draftMarker(key: String!): String! { "<!-- draft:" + key + " -->" }
 
@@ -186,6 +198,7 @@ let readMetadata(site: Site!, expected: Remote!, requireOpen: Boolean!): Remote!
   actual.createdBranch = expected.createdBranch
   actual.retired = expected.retired
   actual.draftKey = expected.draftKey
+  actual.ownerNote = expected.ownerNote
   if (!site.drafts) {
     actual.inHouse = true
     actual.shown = actual.head

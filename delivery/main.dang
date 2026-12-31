@@ -195,7 +195,8 @@ type Delivery {
   untouched.
 
   Edits GitHub immediately. Push commits directly with push. Keep existing
-  screenshot URLs when revising a body. Omit generated footer markers.
+  screenshot URLs when revising a body. Omit generated footer markers, and
+  any note of the owner's (ownerNote): it stays above the body you give.
   """
   updatePullRequest(
     """
@@ -453,7 +454,7 @@ type Delivery {
     }
     let tips = branchTips(site, [p]) rescue { err: Error! => return JSON.encode({{unread: err.message}}) }
     if (tips[0] != p.head) { return effect(null) }
-    let body = p.body + "\n\n" + draftMarker(p.draftKey)
+    let body = described([p.ownerNote, p.body, draftMarker(p.draftKey)])
     if (footer != "") { body = withFooter(Remote(repo: p.repo, branch: p.branch, body: body), footer) }
     let r = Receipt(kind: "open", key: Random.string, actor: actor, target: p)
     # An earlier opening the owner took for failed may be listed by now.
@@ -571,6 +572,9 @@ type Delivery {
       }
       if (target!.held) { p = target! } else {
         p = readPR(site, target!)
+        if (body != null and !p.notedAt(p.body)) {
+          raise `The owner's note no longer opens the description of ${p.repo}#${p.number!}: he has edited it on ${site.name}, so fab leaves the description to him. Nothing was written. Leave body out; a title alone can still change. If the description really must change, ask him.`
+        }
         authorize(p, actor, kind, key, `base ${base ?? p.base}, title ${title ?? "unchanged"}, reason ${reason}, body ${body ?? "unchanged"}`)
       }
     }
@@ -599,7 +603,7 @@ type Delivery {
         p.baseOid = site.branchHead(repository, base)
       }
       p.title = title ?? p.title
-      p.body = body ?? p.body
+      if (body != null) { p.body = p.withoutNote(body) }
       r.observed = p
       let kept = record(inventory.attempt, r)
       if (opening or base != null) {
@@ -624,8 +628,9 @@ type Delivery {
       let own = if (p.draftKey == "") { "" } else { "\n\n" + draftMarker(p.draftKey) }
       let suffix = if (opening) { "\n\n" + draftMarker(key) } else { own + existingFooter(p.body) }
       let marker = if (!opening and !imgs.isEmpty) { "\n\n" + attachmentMarker(key) } else { "" }
-      expectedBody = body! + marker + suffix
-      body!.matchAll(imageRef).each { m, i => if (imgs.contains(m.captures[1]!)) { r.uploads += [i] } }
+      let text = described([p.ownerNote, p.withoutNote(body!)])
+      expectedBody = text + marker + suffix
+      text.matchAll(imageRef).each { m, i => if (imgs.contains(m.captures[1]!)) { r.uploads += [i] } }
     }
     if (kind == "update" or !imgs.isEmpty) {
       r.digests = metadataDigests(r, base ?? "", title ?? "", expectedBody, sending: true)
@@ -807,6 +812,10 @@ let deliveryGuide(readBody: String!): String! { """
   - If revising a managed PR's body, preserve published screenshot URLs from
     ${readBody} when temporary files are absent; omit fab's
     generated footer (between fab:footer:start and fab:footer:end markers).
+  - On someone else's project the owner opens the pull request, and can put a
+    note of his own above the description. It isn't yours: don't write, change
+    or repeat it. updatePullRequest writes only what is under it, and refuses
+    a body once he has edited the note on the site.
 
   On a kick-back, use answerFinding for each finding in the assigned round.
   Historical reports are context, not assignments. Finish PR work with
