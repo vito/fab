@@ -351,6 +351,7 @@ let probeNames: [String!]! = [
   "notify",
   "notify-unsupported",
   "cloud-engine",
+  "tangled-setup",
   "live-index",
 ]
 
@@ -506,6 +507,9 @@ let runProbe(source: Workspace!, name: String!, run: String!): Void {
     # A workstream on a second engine, standing in for Dagger Cloud's, beside
     # one on the first: every route to its agents and back, losses, release.
     "cloud-engine" => print(runCloudEngineProbe(source))
+    # An account on Tangled connected in Settings, wrong and right, and all
+    # that its password is sent to.
+    "tangled-setup" => print(runTangledSetup(source))
     # `fab index --once` lists this engine's archives and indexes them (not isolated).
     "live-index" => print(runLiveIndex(source))
     else => raise `no probe ${name}`
@@ -696,6 +700,47 @@ let runCloudEngineProbe(source: Workspace!): String! {
     .withEnvVariable("OPENAI_BASE_URL", "http://provider:8080/")
     .withEnvVariable("OPENAI_API_KEY", "fixture")
     .withExec(["python3", "-u", "fab-dev/cloud-engine.py"], disableDaggerInDagger: true)
+    .stdout
+}
+
+let runTangledSetup(source: Workspace!): String! {
+  let provider = container.from("python:3.13-alpine")
+    .withExec(["apk", "add", "--no-cache", "git", "git-daemon"])
+    .withExec(["sh", "-ec", """
+      git init -qb main /src; cd /src
+      git config user.name fixture; git config user.email fixture@example.org
+      echo base > base.txt; git add .; git commit -qm base
+      git checkout -qb topic
+      echo topic > topic.txt; git add .; git commit -qm topic
+      git clone -q --bare . /repos/repo.git
+      git -C /repos/repo.git symbolic-ref HEAD refs/heads/main
+    """])
+    .withFile("/git.py", source.file("fab-dev/testdata/forge/git.py"))
+    .withFile("/tangled.py", source.file("fab-dev/testdata/forge/tangled.py"))
+    .withFile("/probe.py", source.file("fab-dev/tangled-setup.py"))
+    .withEnvVariable("INSTANCE", Random.string)
+    .withExposedPort(80).withExposedPort(8001).withExposedPort(8002).withExposedPort(8003).withExposedPort(8005).withExposedPort(8080)
+    .asService(args: ["sh", "-c", "python /git.py & python /tangled.py & exec python /probe.py provider"])
+  # Which servers fab itself asks, only its Go tests can change.
+  let main = source.file("cmd/fab/main.go").contents
+  let reading = main.replace("fab.Tangled{DID", "fab.Tangled{API: \"http://provider:8001\", Knot: \"http://provider:8002\", DID")
+  let faked = reading.replace("fab.TangledAccount{Dir", "fab.TangledAccount{Login: fixtureLogin, Dir")
+  assert { reading != main and faked != reading }
+  let fab = fabBinary(source.withNewFile("cmd/fab/main.go", faked).withFile("cmd/fab/login.go", source.file("fab-dev/testdata/forge/login.go")))
+  devClient(source, provider: provider)
+    .withServiceBinding("provider", provider)
+    .withFile("/usr/local/bin/fab", fab)
+    .withExec(["apk", "add", "git", "python3"])
+    .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
+    .withWorkdir("/fab")
+    # A user's settings are kept by the checkout's remote.
+    .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot); git remote get-url origin || git remote add origin https://github.com/vito/fab.git"])
+    .withEnvVariable("FAB_HOME", "/tmp/tangled-setup")
+    .withEnvVariable("OPENAI_BASE_URL", "http://provider:8080/")
+    .withEnvVariable("OPENAI_API_KEY", "fixture")
+    .withEnvVariable("DAGGER_CLOUD_URL", "http://provider:8005")
+    .withEnvVariable("DAGGER_CLOUD_TOKEN", "fixture")
+    .withExec(["python3", "-u", "fab-dev/tangled-setup.py"], disableDaggerInDagger: true)
     .stdout
 }
 
