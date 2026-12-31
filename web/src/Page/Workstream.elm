@@ -20,6 +20,7 @@ import Icon
 import NoteRef
 import NoteView
 import Notifications
+import Page.Draft as Draft
 import Page.Findings as Findings
 import NoteReader
 import Page.Results as Results
@@ -87,6 +88,7 @@ type alias Model =
     , cards : Needs.Model
     , results : Results.Model
     , findings : Findings.Model
+    , draft : Draft.Model
     , delete : Delete.Model
     , open : Set String
     , transcripts : Dict String (Result String AgentDetail)
@@ -132,6 +134,7 @@ type Msg
     = Loaded Int Read
     | ResultMsg Results.Msg
     | Review Findings.Msg
+    | DraftMsg Draft.Msg
     | EditModel Api.Models
     | GotModels (Result Api.Error (List Api.CatalogModel))
     | SearchModels Models.Search
@@ -199,6 +202,7 @@ init _ wsId agent editing =
             , cards = Needs.init
             , results = Results.init
             , findings = Findings.inline wsId
+            , draft = Draft.init
             , delete = Delete.init
             , open = Maybe.map Set.singleton agent |> Maybe.withDefault Set.empty
             , transcripts = Dict.empty
@@ -394,6 +398,7 @@ applyRead request response model =
                     ]
                     |> Cmd.map (Loaded request)
                 )
+                    |> withCmd (Cmd.map DraftMsg (Draft.loaded model.id d.draftDiff model.draft))
 
         GotDetail (Err e) ->
             if e.status == 404 then
@@ -494,6 +499,13 @@ update shared msg model =
 
             else
                 ( model, Cmd.none )
+
+        DraftMsg sub ->
+            let
+                ( draft, cmd ) =
+                    Draft.update model.id (Maybe.andThen .draftDiff model.detail) sub model.draft
+            in
+            ( { model | draft = draft }, Cmd.map DraftMsg cmd )
 
         ResultMsg sub ->
             ( { model | results = Results.update sub model.results }, Cmd.none )
@@ -874,17 +886,6 @@ stateOf v =
         listOf k item =
             D.oneOf [ D.field k (D.nullable (D.list item)) |> D.map (Maybe.withDefault []), D.succeed [] ]
 
-        pullDec =
-            D.map8 (\repo branch base layer title_ number url ( state, draft ) -> { repo = repo, branch = branch, base = base, layer = layer, title = title_, number = number, url = url, state = state, draft = draft })
-                (str "repo")
-                (str "branch")
-                (str "base")
-                (int "layer")
-                (str "title")
-                (int "number")
-                (str "url")
-                (D.map2 Tuple.pair (str "state") (D.oneOf [ D.field "draft" D.bool, D.succeed False ]))
-
         claims =
             D.oneOf
                 [ D.at [ "review", "findings" ] (D.list (D.map2 Tuple.pair (int "number") (str "claim"))) |> D.map Dict.fromList
@@ -913,7 +914,7 @@ stateOf v =
 
         delivered =
             D.map8 State
-                (listOf "prs" pullDec |> D.map (List.filter (\pr -> pr.number > 0)))
+                (listOf "prs" Api.pull |> D.map (List.filter (\pr -> pr.number > 0 || Api.held pr)))
                 Api.rounds
                 (D.map2 (++) (listOf "gates" gate) (listOf "incomplete" gate))
                 (listOf "answers" (D.map5 FindingAnswer (int "round") (int "finding") (str "status") (str "commit") (str "note")))
@@ -998,6 +999,7 @@ page shared model d =
                 , Ui.when (d.ws.phase /= "abandoned") (steerBox finished model)
                 , Html.map NotificationsMsg
                     (Notifications.view { clock = shared.clock, agents = d.agents, refused = d.notifyRefused } d.notifications model.notifications)
+                , inFab model d st
                 , Html.map ResultMsg (Results.view model.results d st.report results)
                 , agentsSection shared model d
                 , activity shared model d
@@ -2501,9 +2503,17 @@ withSubmissions value_ st =
 
         replaced a =
             List.any (\x -> x.round == a.round && x.finding == a.finding) fresh
+
+        -- A draft becomes the pull request opened for its branch.
+        same old pr =
+            if Api.held old || Api.held pr then
+                old.branch == pr.branch
+
+            else
+                old.number == pr.number
     in
     { st
-        | prs = List.foldl (\pr prs -> List.filter (\old -> old.number /= pr.number) prs ++ [ pr ]) st.prs (stateOf value_).prs
+        | prs = List.foldl (\pr prs -> List.filter (\old -> not (same old pr)) prs ++ [ pr ]) st.prs (stateOf value_).prs
         , answers = List.filter (not << replaced) st.answers ++ fresh
         , report = if D.decodeValue (D.field "submitted" D.bool) value_ == Ok True then "submitted" else st.report
     }
@@ -2519,7 +2529,7 @@ delivery d st =
             List.partition (\pr -> List.member pr.url evidence) st.prs
 
         rows =
-            List.map pullRow (List.filter (\pr -> pr.number > 0) other)
+            List.map pullRow other
 
         unstacked =
             if d.ws.phase == "deliver" then
@@ -2535,6 +2545,26 @@ delivery d st =
             , div [ class "list" ] rows
             ]
         )
+
+
+{-| What the forge doesn't show yet, on one without drafts.
+-}
+inFab : Model -> WorkstreamDetail -> State -> Html Msg
+inFab model d st =
+    let
+        waiting pr =
+            case pr.inHouse of
+                Just draft ->
+                    if String.toUpper pr.state == "OPEN" && draft.shown /= draft.head then
+                        Just (Draft.view { stages = d.ws.stages, publication = st.publication } d.draftDiff model.draft pr draft)
+
+                    else
+                        Nothing
+
+                Nothing ->
+                    Nothing
+    in
+    List.filterMap waiting st.prs |> List.head |> Maybe.map (Html.map DraftMsg) |> Maybe.withDefault Ui.none
 
 
 unstackedNotice : Unstacked -> Html msg

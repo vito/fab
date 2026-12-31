@@ -341,7 +341,13 @@ itemKey item =
 
 openPulls : Summary -> List Api.Pull
 openPulls w =
-    List.filter (\pr -> String.toUpper pr.state == "OPEN") w.prs
+    List.filter (\pr -> String.toUpper pr.state == "OPEN" && not (Api.held pr)) w.prs
+
+
+-- A draft fab holds, on a forge without any.
+holdsDraft : Summary -> Bool
+holdsDraft w =
+    List.any (\pr -> String.toUpper pr.state == "OPEN" && Api.held pr) w.prs
 
 
 isNote : Need -> Bool
@@ -931,7 +937,7 @@ cardStates w =
                 Just (if working then Ui.pill Purple [] [ Ui.liveDot Purple True, text ("Reviewing" ++ rounds) ] else Ui.pill Muted [] [ text ("Review pending" ++ rounds) ])
 
             else if List.isEmpty pulls then
-                Just (Ui.pill Muted [] [ text (if working then "Reporting" else "Opening PRs") ])
+                Just (Ui.pill Muted [] [ text (if working then "Reporting" else if holdsDraft w && w.publication /= "" then "Draft in fab" else "Opening PRs") ])
 
             else
                 Nothing
@@ -1213,7 +1219,7 @@ letter shared model item =
                 pulls = openPulls w
                 info =
                     if List.isEmpty pulls then
-                        if not (List.isEmpty w.ws.waitingOn) then "Waiting for you" else if w.blocked then "Blocked" else w.ws.repo
+                        if not (List.isEmpty w.ws.waitingOn) then "Waiting for you" else if w.blocked then "Blocked" else if holdsDraft w then "Draft in fab" else w.ws.repo
                     else
                         String.join ", " (List.map (\pr -> "#" ++ String.fromInt pr.number) pulls)
                             ++ " · " ++ (if w.publication == "Not reviewed" then "not reviewed" else deliveryVerdict w |> Maybe.withDefault "no verdict")
@@ -1574,7 +1580,7 @@ workDetail shared w =
             List.filter (\ag -> ag.state == "RUNNING") w.agents
 
         openDelivery =
-            not (List.isEmpty (openPulls w))
+            holdsDraft w || not (List.isEmpty (openPulls w))
 
         needsYou =
             w.openQuestions + w.prompts

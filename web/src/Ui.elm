@@ -472,12 +472,19 @@ notReviewed =
 
 
 {-| prChip is a pull request from the factory's state: a link once it has
-a number, its branch until then.
+a number. A draft fab holds has neither.
 -}
 prChip : Pull -> Html msg
 prChip pr =
     if pr.number > 0 && pr.url /= "" then
         pullBadge (\attrs -> a (href pr.url :: target "_blank" :: rel "noopener" :: attrs)) pr
+
+    else if Api.held pr then
+        span
+            [ class ("chip chip-" ++ (if String.toUpper pr.state == "CLOSED" then "closed" else "draft"))
+            , title (String.join " · " (List.filter ((/=) "") [ pr.branch, "no pull request", pr.title ]))
+            ]
+            [ icon Icon.gitPullRequestDraft, text "Draft in fab" ]
 
     else
         none

@@ -96,7 +96,13 @@ module Api exposing
     , PromptAnswer(..)
     , ChiefPrompts
     , getChiefPrompts
+    , DraftDiff
+    , DraftFile
+    , InHouse
     , Pull
+    , getDraftDiff
+    , held
+    , pull
     , Question
     , Queue
     , Ready
@@ -551,7 +557,47 @@ type alias Pull =
     , url : String
     , state : String
     , draft : Bool
+    , inHouse : Maybe InHouse
     }
+
+
+{-| InHouse is what a forge without drafts leaves to fab: the commit under
+review and its description, and the commit the pull request shows ("" until
+fab opens it).
+-}
+type alias InHouse =
+    { held : Bool
+    , head : String
+    , shown : String
+    , fork : String
+    , body : String
+    }
+
+
+{-| A draft fab holds: no forge has a pull request for it.
+-}
+held : Pull -> Bool
+held pr =
+    Maybe.map .held pr.inHouse == Just True
+
+
+inHouse : Decoder (Maybe InHouse)
+inHouse =
+    bool "inHouse"
+        |> D.andThen
+            (\yes ->
+                if yes then
+                    D.map5 InHouse
+                        (D.map2 (\number key -> number == 0 && key /= "") (int "number") (str "draftKey"))
+                        (str "head")
+                        (str "shown")
+                        (str "headRepo")
+                        (str "body")
+                        |> D.map Just
+
+                else
+                    D.succeed Nothing
+            )
 
 
 pull : Decoder Pull
@@ -566,6 +612,36 @@ pull =
         |> andMap (str "url")
         |> andMap (str "state")
         |> andMap (bool "draft")
+        |> andMap inHouse
+
+
+{-| DraftDiff is what a commit no forge shows yet changes. The patch is only
+in getDraftDiff's answer.
+-}
+type alias DraftDiff =
+    { head : String
+    , files : List DraftFile
+    , hasPatch : Bool
+    , patch : String
+    }
+
+
+type alias DraftFile =
+    { path : String, kind : String, added : Int, removed : Int }
+
+
+draftDiff : Decoder DraftDiff
+draftDiff =
+    D.map4 DraftDiff
+        (str "head")
+        (opt "files" (D.list (D.map4 DraftFile (str "path") (str "kind") (int "added") (int "removed"))) [])
+        (bool "hasPatch")
+        (str "patch")
+
+
+getDraftDiff : String -> (Result Error DraftDiff -> msg) -> Cmd msg
+getDraftDiff ws =
+    get ("/v1/workstreams/" ++ escape ws ++ "/diff") draftDiff
 
 
 type alias Rounds =
@@ -930,6 +1006,7 @@ type alias WorkstreamDetail =
     , session : String
     , state : D.Value
     , delivery : D.Value
+    , draftDiff : Maybe DraftDiff
     , agents : List Agent
     , questions : List Question
     , reports : List Report
@@ -954,6 +1031,7 @@ workstreamDetail =
         |> andMap (str "session")
         |> andMap (opt "state" D.value E.null)
         |> andMap (opt "delivery" D.value E.null)
+        |> andMap (opt "draftDiff" (D.map Just draftDiff) Nothing)
         |> andMap (opt "agents" (D.list agent) [])
         |> andMap (opt "questions" (D.list question) [])
         |> andMap (opt "reports" (D.list report) [])

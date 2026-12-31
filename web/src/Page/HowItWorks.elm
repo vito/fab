@@ -765,9 +765,9 @@ stay : String -> String
 stay here =
     case here of
         "intake" -> "Runs Build, Gate and Deliver unless you choose fewer. Change the remaining stages any time before Done, even while the builder works. Steer adds to the brief."
-        "build" -> "Publish a real draft early and repair it in place. Hand off one PR or one linear stack. Blocking questions wait for answers. Saving a result alone doesn’t finish the task."
+        "build" -> "Publish a real draft early and repair it in place. On a forge without drafts, push the branch and keep the draft in fab. Hand off one PR or one linear stack. Blocking questions wait for answers. Saving a result alone doesn’t finish the task."
         "gate" -> "Review changed code and recheck open Build blockers. With neither, skip review without marking drafts ready. Third BLOCK: you decide. INCOMPLETE: rerun the gate."
-        "deliver" -> "Check the PRs are still the reviewed commits against the same target; the target itself may move. If they build on other PRs, even another workstream’s, confirm GitHub has them as one stack or ask you. Mark eligible drafts ready without waiting for CI. Already-ready PRs stay ready. Only you merge."
+        "deliver" -> "Check the PRs are still the reviewed commits against the same target; the target itself may move. If they build on other PRs, even another workstream’s, confirm GitHub has them as one stack or ask you. Mark eligible drafts ready without waiting for CI. On a forge without drafts, open the PR now, or give it the reviewed commit. Already-ready PRs stay ready. Only you merge."
         "done" -> "Without Deliver, open PRs are the intended outcome, and dependents unblock. If Gate was off, nothing was reviewed and fab says so. The reporter may still be writing."
         "abandoned" -> "TASK dropped · history stays · no Retry or Steer"
         _ -> "Awaiting Retry or Abandon · TASK still open"
@@ -931,7 +931,7 @@ activity m step =
                     , Ui.when (not fixed) (Ui.mono "42") ]
         number = (pulls m.frames).number
         cancelled = builderQuestion m
-        pr state = Ui.pullBadge span (Api.Pull m.repo (exampleBranch m) "main" 1 (taskAt m).text number "" state (step == Draft "Draft"))
+        pr state = Ui.pullBadge span (Api.Pull m.repo (exampleBranch m) "main" 1 (taskAt m).text number "" state (step == Draft "Draft") Nothing)
         building = [ head Icon.bot "Builder" (Ui.pill Blue [] [ text "Working" ]), Ui.iconLabel Icon.notebookPen ("Brief · UTC · " ++ m.answer), Ui.mono ("+ export." ++ String.toLower m.answer), auto "Open draft, test & repair" ]
         review result = head Icon.shieldCheck "Review" (Ui.verdict result)
     in
