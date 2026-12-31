@@ -898,6 +898,14 @@ func (s *Store) workNow(ctx context.Context, named map[string]bool) (map[string]
 			w.state = "failed"
 		case merge != "":
 			w.state, w.at = "merge", merge
+			// Left in fab, there is nothing to merge.
+			var pulls []trackedPull
+			if err := json.Unmarshal([]byte(prs), &pulls); err != nil {
+				return fmt.Errorf("%s: %w", ws, err)
+			}
+			if slices.ContainsFunc(pulls, func(p trackedPull) bool { return !p.Retired && p.held() }) {
+				w.state = "draft"
+			}
 		case phase == "gate":
 			w.state = "review"
 		default:
@@ -908,7 +916,7 @@ func (s *Store) workNow(ctx context.Context, named map[string]bool) (map[string]
 		}
 		out[ws] = w
 		return nil
-	}, `SELECT id,phase,iif(phase='done',coalesce(state->'$.prs','[]'),'[]'),
+	}, `SELECT id,phase,iif(phase='done' OR merge_since<>0,coalesce(state->'$.prs','[]'),'[]'),
 			coalesce((SELECT at FROM feed WHERE ws=w.id AND type='transition' ORDER BY seq DESC LIMIT 1),created_at),
 			iif(merge_since=0,'',coalesce((SELECT at FROM steps WHERE event_seq=merge_since),updated_at)),coalesce(error,'')
 		FROM workstreams w WHERE id IN (SELECT value FROM json_each(?))`, in); err != nil {

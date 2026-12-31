@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -29,7 +30,36 @@ CREATE TABLE IF NOT EXISTS submissions (
  nonce TEXT NOT NULL, slot TEXT NOT NULL, payload TEXT NOT NULL,
  UNIQUE(ws,nonce)
 );
-CREATE INDEX IF NOT EXISTS submission_slots ON submissions(ws,slot,seq);`
+CREATE INDEX IF NOT EXISTS submission_slots ON submissions(ws,slot,seq);
+CREATE TABLE IF NOT EXISTS draft_diffs (
+ ws TEXT PRIMARY KEY, head TEXT NOT NULL, files TEXT NOT NULL, patch TEXT NOT NULL
+);`
+
+// stepGrant holds the grant of a Deliver step itself, which journals the pull
+// request it opens as a builder's tools do theirs. It is good for that step.
+const stepGrant = "step"
+
+// draftDiff is what a draft fab keeps changes, for the owner to look at while
+// no forge shows it. Nothing depends on it: a missing or older one is only
+// that. Patch is empty when it is too large to keep.
+type draftDiff struct {
+	Head  string          `json:"head"`
+	Files json.RawMessage `json:"files"` // [{path, kind, added, removed}]
+	Patch string          `json:"patch,omitempty"`
+	// HasPatch says there is one to ask for. It isn't stored.
+	HasPatch bool `json:"hasPatch"`
+}
+
+func (s *Store) draftDiff(ctx context.Context, ws string) (*draftDiff, error) {
+	d := &draftDiff{}
+	var files string
+	err := s.db.QueryRowContext(ctx, `SELECT head,files,patch FROM draft_diffs WHERE ws=?`, ws).Scan(&d.Head, &files, &d.Patch)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	d.Files = json.RawMessage(files)
+	return d, err
+}
 
 // Note writes share the builder's grant, not a particular delivery attempt.
 func builderNoteScope(ctx context.Context, tx *sql.Tx, token string) (string, error) {
@@ -66,12 +96,15 @@ type writeReceipt struct {
 	Rejected bool            `json:"rejected,omitempty"`
 }
 
+// includeBranches adds every push of a branch with no pull request yet: what
+// a later openPullRequest may open. A push to a draft fab keeps is settled in
+// the state, which has newer facts.
 func readReceipts(ctx context.Context, db interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, ws string, after int64, includeBranches bool) ([]json.RawMessage, int64, error) {
 	rows, err := db.QueryContext(ctx, `SELECT seq,json_set(payload,'$.attempt',attempt,'$.sequence',seq) FROM submissions
  WHERE seq IN (SELECT max(seq) FROM submissions WHERE ws=? AND slot LIKE 'receipt:%' GROUP BY slot)
- AND (seq>? OR (? AND json_extract(payload,'$.kind')='push' AND json_extract(payload,'$.target.number') IS NULL))
+ AND (seq>? OR (? AND json_extract(payload,'$.kind')='push' AND json_extract(payload,'$.target.number') IS NULL AND coalesce(json_extract(payload,'$.target.draftKey'),'')=''))
  ORDER BY seq`, ws, after, includeBranches)
 	if err != nil {
 		return nil, after, err
@@ -169,7 +202,7 @@ func (s *Store) delivery(ctx context.Context, ws string, state State, private bo
 				return out, err
 			}
 			var pr trackedPull
-			if len(r.Observed) > 0 && json.Unmarshal(r.Observed, &pr) == nil && pr.Number != nil {
+			if len(r.Observed) > 0 && json.Unmarshal(r.Observed, &pr) == nil && (pr.Number != nil || pr.held()) {
 				out.PRs = append(out.PRs, r.Observed)
 			}
 		}
@@ -202,6 +235,12 @@ func (s *Store) deliveryEvent(ctx context.Context, ev *Event, state State, body 
 	fields["delivery"], err = json.Marshal(d)
 	if err != nil {
 		return nil, err
+	}
+	if state.Phase() == "deliver" {
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO delivery_grants(ws,handle,role,token) VALUES(?,?,'deliver',?)
+			ON CONFLICT(ws,handle) DO UPDATE SET token=excluded.token`, ev.WS, stepGrant, ev.writer); err != nil {
+			return nil, err
+		}
 	}
 	return json.Marshal(fields)
 }
@@ -245,7 +284,10 @@ type deliveryInput struct {
 	HTML        string        `json:"html"`
 	Description string        `json:"description,omitempty"`
 	Evidence    []string      `json:"evidence,omitempty"`
+	Diff        *draftDiff    `json:"diff,omitempty"`
 }
+
+const maxDraftPatch = 1 << 20
 
 var (
 	validNonce   = regexp.MustCompile(`^[a-zA-Z0-9_-]{20,128}$`)
@@ -283,7 +325,7 @@ func (in deliveryInput) value() (string, any, error) {
 	switch {
 	case in.Receipt != nil && in.Answer == nil && in.HTML == "":
 		r := in.Receipt
-		if !validNonce.MatchString(r.Key) || r.Actor == "" || len(r.Target) == 0 || (r.Kind != "push" && r.Kind != "update" && r.Kind != "open" && r.Kind != "close") {
+		if !validNonce.MatchString(r.Key) || r.Actor == "" || len(r.Target) == 0 || !slices.Contains([]string{"push", "update", "open", "close", "draft"}, r.Kind) {
 			return "", nil, bad
 		}
 		return "receipt:" + r.Key, r, nil
@@ -342,6 +384,9 @@ func (cur deliveryState) allows(h, role string, a *disposition) bool {
 	if role == "report" {
 		r := cur.Report
 		return r != nil && r.Handle == h && r.Status == "writing" && r.Round == cur.Round.Gate && (cur.Workstream.Phase == "deliver" || cur.Workstream.Phase == "done")
+	}
+	if role == "deliver" {
+		return h == stepGrant && a == nil && cur.Workstream.Phase == "deliver"
 	}
 	if cur.Workstream.Phase != "build" || len(cur.WaitingOn) > 0 {
 		return false
@@ -406,6 +451,20 @@ func (s *server) submitDelivery(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
+	if r.PathValue("op") == "diff" {
+		if d := in.Diff; d == nil || role != "builder" || !cur.allows(h, role, nil) || !json.Valid(d.Files) || len(d.Patch) > maxDraftPatch {
+			err = conflict
+		} else if _, err = tx.ExecContext(ctx, `INSERT OR REPLACE INTO draft_diffs(ws,head,files,patch) VALUES(?,?,?,?)`, ws, d.Head, string(d.Files), d.Patch); err == nil {
+			err = tx.Commit()
+		}
+		if err != nil {
+			httpError(w, 409, err)
+			return
+		}
+		s.r.publish()
+		writeJSON(w, 200, "accepted")
+		return
+	}
 	inventory := r.PathValue("op") == "inventory"
 	pin := inventory || r.PathValue("op") == "attempt"
 	var slot string
@@ -435,11 +494,12 @@ func (s *server) submitDelivery(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if busy {
+	// A step's own grant works only during it, everyone else's only between.
+	if busy && role != "deliver" {
 		httpError(w, 503, errors.New("step in progress"))
 		return
 	}
-	if h == "" || !cur.allows(h, role, in.Answer) {
+	if h == "" || !cur.allows(h, role, in.Answer) || role == "deliver" && (!busy || in.Receipt == nil || in.Receipt.Kind != "open") {
 		httpError(w, 409, conflict)
 		return
 	}

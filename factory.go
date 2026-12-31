@@ -234,8 +234,8 @@ type Machine struct {
 }
 
 // stateVersion is the state this runner stores. 1 added stages, 2 a model per
-// stage.
-const stateVersion = 2
+// stage, 3 drafts fab keeps for a forge without any.
+const stateVersion = 3
 
 // Allows reports whether from → to is in the table.
 func (m Machine) Allows(from, to string) bool {

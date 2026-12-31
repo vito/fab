@@ -35,7 +35,14 @@ type trackedPull struct {
 	LastSyncedHead    string `json:"lastSyncedHead,omitempty"`
 	LastSyncedRound   *int   `json:"lastSyncedRound,omitempty"`
 	Images            string `json:"images,omitempty"`
+	InHouse           bool   `json:"inHouse,omitempty"`  // on a forge without drafts
+	DraftKey          string `json:"draftKey,omitempty"` // names a draft fab keeps, and the PR it becomes
+	Shown             string `json:"shown,omitempty"`    // the commit an in-house PR shows
 }
+
+// held reports whether this is a draft fab keeps: its forge has no pull
+// request for it, and won't until its review passes.
+func (t trackedPull) held() bool { return t.Number == nil && t.DraftKey != "" }
 
 // isOwned reports whether fab owns this pull request. Legacy schema-1 records
 // without an explicit ownership field fall back to the fab/<ws>/<N>-<slug> prefix.
@@ -196,6 +203,10 @@ func (r *Runner) mergePollUnchanged(ctx context.Context, ws string) bool {
 	for _, p := range st.PRs {
 		if p.Retired || p.Ownership == "external" {
 			continue // poll owned PRs only
+		}
+		if p.held() {
+			polled++ // left in fab: only a steer changes it
+			continue
 		}
 		if p.Number == nil {
 			return false

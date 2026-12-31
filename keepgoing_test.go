@@ -200,6 +200,8 @@ func TestKeepGoingAuthority(t *testing.T) {
 		options, his, its []string
 	}{
 		"final BLOCK, delivering":     {[]string{"Keep fixing", "Mark ready anyway", "Leave as draft", "Abandon"}, []string{"Mark ready anyway", " mark ready anyway\nit is fine", "B"}, []string{"Leave as draft", "Keep fixing"}},
+		"final BLOCK, unopened":       {[]string{"Keep fixing", "Open anyway", "Leave as draft", "Abandon"}, []string{"Open anyway", " open anyway\nit is fine", "B"}, []string{"Leave as draft", "Keep fixing"}},
+		"final BLOCK, not shown":      {[]string{"Keep fixing", "Submit anyway", "Keep the last version", "Abandon"}, []string{"Submit anyway", " submit anyway\nit is fine", "B"}, []string{"Keep the last version", "Keep fixing"}},
 		"final BLOCK, not delivering": {[]string{"Keep fixing", "Finish with findings", "Abandon"}, []string{"Finish with findings", " finish with findings\nit is fine", "b"}, []string{"Keep fixing"}},
 	} {
 		t.Run(name, func(t *testing.T) {

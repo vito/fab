@@ -16,7 +16,7 @@ func checkFinish(ctx context.Context, tx *sql.Tx, ws string, cur deliveryState, 
 		return err
 	}
 	for _, pr := range cur.PRs {
-		planned = planned || pr.Number != nil
+		planned = planned || pr.Number != nil || pr.held()
 	}
 	if planned || cur.Round.Gate != 0 ||
 		cur.Round.RepairGate != 0 || cur.LastGate != nil || len(cur.Questions) != 0 {

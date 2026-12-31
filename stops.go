@@ -23,6 +23,9 @@ func (item wakeItem) label() string {
 		return "Keep going enabled"
 	case "watch":
 		if item.Outcome != nil && item.Outcome.Reached == "handoff" {
+			if item.Outcome.Held {
+				return "its draft stays in fab"
+			}
 			return "was waiting for your merge"
 		}
 		return "" // its phase says it
