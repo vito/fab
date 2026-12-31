@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -157,6 +158,43 @@ func TestDeliverStepGrant(t *testing.T) {
 	if err := r.Store.db.QueryRow(`SELECT count(*) FROM delivery_grants WHERE handle=?`, stepGrant).Scan(&left); err != nil || left != 0 {
 		t.Error("the grant outlived its step", left, err)
 	}
+}
+
+// A session holding a draft can be upgraded once the fork has its commit.
+func TestUpgradeWithHeldDraft(t *testing.T) {
+	withForge(t, testForgeRefs{})
+	e := newFakeGQL(t, DemoFactory{})
+	e.builderHead = "h1"
+	e.agents["builder"] = "IDLE"
+	r, ctx := newTestRunner(t, e)
+	c, err := e.Session(ctx, "atlas/deep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fork := &forkForge{head: "h1"}
+	r.Forges = []Forge{fork}
+	w := Workstream{ID: "atlas/deep", Repo: testRepo}
+	raw := []byte(`{"prs":[` + heldDraft + `],"lastBuild":{"head":"h1"}}`)
+	if err := r.checkPushed(ctx, w, raw, c, []string{"builder"}); err != nil {
+		t.Error(err)
+	}
+	fork.head = "h2"
+	if err := r.checkPushed(ctx, w, raw, c, []string{"builder"}); err == nil || !strings.Contains(err.Error(), "no longer points") {
+		t.Errorf("a draft whose branch moved: %v", err)
+	}
+}
+
+// forkForge answers only for a held draft's branch, on its fork.
+type forkForge struct {
+	testForgeHost
+	head string
+}
+
+func (f *forkForge) BranchHead(_ context.Context, repo, branch string) (string, error) {
+	if repo != "forge.test/~tester/repo" || branch != "fab/atlas/deep/topic" {
+		return "", fmt.Errorf("unexpected lookup: %s %s", repo, branch)
+	}
+	return f.head, nil
 }
 
 // quietForge has no pull request on any branch, and fails on anything else.
