@@ -39,10 +39,10 @@ fab talks to the engine with plain GraphQL over HTTP, no SDK. serve and index
 read DAGGER_SESSION_PORT and DAGGER_SESSION_TOKEN: run them inside a Dagger
 session, e.g. ` + "`dagger api with-session fab serve`" + `; that session is the
 runner's control session. Each workstream gets its own session, a
-` + "`dagger session --load-workspace-modules --prompt-queue`" + ` run in --workspace (whose
-dagger.toml must serve the factory module) by a detached ` + "`fab hold`" + `
-process that outlives serve: a restarted serve reattaches to it, and its
-agents carry on. The ledger and index live in $FAB_HOME/fab.db (default
+` + "`dagger session --silent --load-workspace-modules --prompt-queue`" + ` run in
+--workspace (whose dagger.toml must serve the factory module) by a detached
+` + "`fab hold`" + ` process that outlives serve: a restarted serve reattaches to it,
+and its agents carry on. The ledger and index live in $FAB_HOME/fab.db (default
 ~/.local/share/fab), reports in $FAB_HOME/reports, and each held session's
 port, token and pid in $FAB_HOME/sessions/<ws>.json, beside its log.
 `

@@ -82,7 +82,7 @@ type SessionEngine struct {
 // cloudSessionCommand is DefaultSessionCommand on a Cloud engine. It never
 // adds to a custom --session-cmd, whose flags fab can't know.
 func cloudSessionCommand(cli, pin string) []string {
-	return []string{cli, "--x-release=" + pin, "session", "--engine=cloud", "--load-workspace-modules", PromptQueueFlag}
+	return []string{cli, "--x-release=" + pin, "session", "--silent", "--engine=cloud", "--load-workspace-modules", PromptQueueFlag}
 }
 
 // engineSelectors choose an engine or a CLI, for the local engine. None may

@@ -135,8 +135,8 @@ How a phase reacts to an event:
 ## 3. Sessions, holders, restarts
 
 - **Holder.** `fab hold` is a detached (setsid) process per workstream that
-  runs `dagger session --load-workspace-modules --prompt-queue` in a vito/fab
-  checkout, so the workspace's `factory` module is served. It writes
+  runs `dagger session --silent --load-workspace-modules --prompt-queue` in a
+  vito/fab checkout, so the workspace's `factory` module is served. It writes
   `$FAB_HOME/sessions/<ws>.json` (port, token, pid) and `<ws>.log`, the
   path's slashes as `~` (`fab~notes~dogfood.json`), and sets the session
   title `fab: <ws>` (`fab: fab/notes/dogfood`).
