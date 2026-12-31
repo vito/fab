@@ -254,6 +254,36 @@ Only a fresh submission can finish this way. Saving a note or upgrading
 won’t close a task, reinterpret a failure or restart abandoned work. An
 existing PR plan or review repair still follows the PR path.
 
+## Renew Tangled's password
+
+A held session remembers the password it read from 1Password, even after you
+change it there. It takes a new session to use another, and ending a session
+loses whatever its builder hasn't pushed.
+
+1. Put the new app password where the setting reads it, and
+   [check it](configuration.md#connect-tangled) with `factory login`.
+2. If everything is pushed, for example when only opening the pull request
+   was refused, use **Upgrade session**, then **Retry**. Upgrade refuses in
+   Build, and if the builder has anything that isn't pushed. Then go on here.
+3. Once the build has failed or waits for an answer, **Message** the builder:
+   “Commit everything. Make a Git bundle of the commits the base branch
+   doesn't have, up to HEAD, and attach it to a RESULT note that says which
+   commit it ends at. Don't push.”
+4. Download the bundle from the note. In an up-to-date clone of the target:
+
+   ```sh
+   git bundle verify unpushed.bundle
+   git fetch unpushed.bundle HEAD
+   git log origin/main..FETCH_HEAD  # with your base branch
+   ```
+
+   **Stop here unless it lists every commit**, ending at the one in the note.
+5. End the session as [above](#finish-a-parked-investigation-or-design): stop
+   serve, send the verified holder SIGTERM, and start serve again.
+6. **Retry** the failed build, or answer its question, adding: “Fetch the
+   commits from the bundle on that RESULT note and keep them as they are.
+   Then push and submit.”
+
 ## Resume a partially merged stack
 
 A merged lower PR stays in history even if GitHub deleted its branch.
@@ -295,7 +325,8 @@ Holder logs are in `$FAB_HOME/sessions/`; `atlas/export` uses
 | No approval prompt | Check `fab probe --prompts`, Sessions and [automatic approvals](configuration.md#decide-what-needs-approval). Older CLIs can open sessions without a queue; reopening is required to enable it. |
 | Factory won't load | Check the working directory and its `dagger.toml`. Run `fab probe --factory`; inspect `baseHead` and `builderGithub` even if the command succeeded. The probe uses `vito/fab`, not your target repo. |
 | Checkout, push or delivery fails | Check the corresponding [GitHub access](configuration.md#connect-github) for the target. `GET /v1/workstreams/{ws}/preflight` checks the actual repo (encode slashes as `%2F`). Retry rechecks visibility after a repo goes private. Refresh held settings if needed. |
-| Tangled refuses or can't read the app password | Unlock 1Password and **Retry**. If you renewed the password, use **Upgrade session** first: the old one is remembered. See [Connect Tangled](configuration.md#connect-tangled). |
+| Tangled's app password can't be read | Unlock 1Password, then **Retry**. If the [setting](configuration.md#connect-tangled) itself was wrong, correct it and [change sessions](#renew-tangleds-password) as for a new password. |
+| Tangled refuses the app password | [Renew it](#renew-tangleds-password). Don't end the session before its commits are safe. |
 | A model fails after successful probes | The probes don't test inference. Verify the provider and model credentials in the service environment. |
 | A draft merged but work is still in delivery | Check all layers and the host's `gh` login. The default delivery poll interval is two minutes. |
 

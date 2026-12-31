@@ -62,7 +62,16 @@ aren't supported.
    dagger settings --global factory tangledPassword 'op://Work/tangled/password?cacheKey=tangled'
    ```
 
-4. Start a workstream with `https://tangled.org/<handle>/<name>` as the repo.
+4. Check them against any repository there:
+
+   ```sh
+   dagger api call factory login --repo https://tangled.org/<handle>/<name>
+   ```
+
+   It logs in, prints your handle and logs out. It changes nothing on Tangled
+   and doesn't show the password. The first run compiles a helper, which takes
+   several minutes.
+5. Start a workstream with `https://tangled.org/<handle>/<name>` as the repo.
    Sessions already held [need refreshing](operations.md#pick-up-new-tools)
    to use the settings.
 
@@ -70,12 +79,11 @@ Keep `?cacheKey=`: with it the password is read only for a write to Tangled.
 Without it, every step reads it, even for work on GitHub. If it can't be read,
 only Tangled work stops. Merges are still noticed, since reading needs no login.
 
-A session reads the password from 1Password once and remembers it. After you
-change it, use **Upgrade session**, then **Retry**. To have it read again now
-and then instead, which may prompt you again, end the setting with
-`?cacheKey=tangled&ttl=8h`.
+A session reads the password from 1Password once and remembers it, so
+[renewing it](operations.md#renew-tangleds-password) takes a new session. To
+have it read again now and then instead, which may prompt you again, end the
+setting with `?cacheKey=tangled&ttl=8h`.
 
-- The first use compiles a helper, which takes several minutes.
 - The reviewed draft [stays in Fab until PASS](workstreams.md#choose-a-path-and-start-work).
   Fab adds no footer to a description there.
 - Cleanup can't close a pull request or delete a branch on Tangled. It links
