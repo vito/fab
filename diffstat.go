@@ -30,8 +30,9 @@ func (f *EngineFactory) BuilderChanges(ctx context.Context, ws string, state Sta
 	if !ok {
 		return nil, nil
 	}
-	c, _, held := hs.HeldSession(ws)
-	if !held {
+	c, info, held := hs.HeldSession(ws)
+	// No builder works in a housekeeping session, which is always local.
+	if !held || info.Housekeeping {
 		return nil, nil
 	}
 	var data map[string]map[string]string

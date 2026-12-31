@@ -73,6 +73,33 @@ func TestBuilderChanges(t *testing.T) {
 	}
 }
 
+// A builder on a Dagger Cloud engine is asked about there. Once that session
+// is gone, a local one held for housekeeping can't answer for it: at best it
+// has no such agent.
+func TestCloudBuilderChanges(t *testing.T) {
+	f := newCloudFixture(t, spawns("C"))
+	f.startWS("there", "cloud")
+	builder := f.agent("there", 1)
+	read := func() *diffstat {
+		t.Helper()
+		d, err := f.r.Factory.(changesReader).BuilderChanges(t.Context(), "there", State(`{}`), builder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	if d := read(); d == nil || *d != (diffstat{6, 412, 3}) || f.cloud.callsTo("there", "builderChanges(") != 1 {
+		t.Errorf("from its own engine: %+v", d)
+	}
+	f.h.Release("there")
+	if _, err := f.h.Session(WithHousekeeping(t.Context()), "there"); err != nil {
+		t.Fatal(err)
+	}
+	if d := read(); d != nil || f.local.callsTo("there", "builderChanges(") != 0 {
+		t.Errorf("from the local engine: %+v", d)
+	}
+}
+
 // Pages that ask for the same builder's within a while share one read, even
 // if the one that started it closes. The clock is synctest's.
 func TestDiffstatShared(t *testing.T) {
