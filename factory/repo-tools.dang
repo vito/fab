@@ -15,14 +15,23 @@ let genericAgents = [
 
 # Installed names are aliases, and a different pin is still the same tool.
 let toolSource(ref: String!): String! {
-  ref.trimPrefix("https://").trimPrefix("ssh://").trimPrefix("git@").replace("github.com:", "github.com/")
+  ref
+    .trimPrefix("https://")
+    .trimPrefix("ssh://")
+    .trimPrefix("git@")
+    .replace("github.com:", "github.com/")
     .split("@")[0]!.trimSuffix("/").trimSuffix(".git")
 }
 
 # Select an overlay only when present. In particular a repo with just a
 # dev env must not lend dev-only tools to the gate. Keep the entire selected
 # workspace bound: checks, generators and user edits need the real config.
-let repoBase(base: LLM!, target: Workspace!, environment: String!, harness: Workspace!): LLM! {
+let repoBase(
+  base: LLM!,
+  target: Workspace!,
+  environment: String!,
+  harness: Workspace!,
+): LLM! {
   # GitRef workspaces don't inherit the caller's settings. The overlay can
   # itself define the requested environment, so load it before discovery.
   let configured = target.withUserConfig
@@ -46,7 +55,7 @@ let repoBase(base: LLM!, target: Workspace!, environment: String!, harness: Work
     }
   }
   let entries = agents.asExpertise.{{id, originalModule.{{source.{{moduleOriginalName}}}}}}
-    .reject { e => genericAgents.contains(e.originalModule.source.moduleOriginalName) }
-    .map { e => node(id: e.id).{{ ... on Expertise! }} }
+    .reject { e => genericAgents.contains(e.originalModule.source!.moduleOriginalName) }
+    .map { e => node(id: e.id).{{... on Expertise!}} }
   bound.compose(entries)
 }
