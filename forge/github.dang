@@ -32,16 +32,19 @@ type GitHub implements Host & Drafts & Stacks & Attachments {
 
   repoId(repo: String!): String! { "" }
 
+  # The runner passes the token gh has on its machine, if it has one.
+  let unset: String! { "GitHub isn't signed in: run gh auth login on the machine Fab runs on, then Retry." }
+
   gitAuth: GitAuth {
     let t = token
     if (t == null) { null } else {
-      GitAuth(username: "x-access-token", token: t, hint: " (is the factory's githubToken valid?)")
+      GitAuth(username: "x-access-token", token: t, hint: " (check gh auth status on the machine Fab runs on)")
     }
   }
 
   pushTo(repo: String!): Dagger.GitRepository! {
     let auth = gitAuth
-    if (auth == null) { raise "GitHub credentials required" }
+    if (auth == null) { raise unset }
     git(url(repo) + ".git", httpAuthUsername: auth.username, httpAuthToken: auth.token)
   }
 
@@ -50,7 +53,7 @@ type GitHub implements Host & Drafts & Stacks & Attachments {
   # gh on one repository.
   let cli(repo: String!, number: Int = null): Container! {
     let t = token
-    if (t == null) { raise "GitHub credentials required" }
+    if (t == null) { raise unset }
     let c = (gh ?? ghTools).withSecretVariable("GH_TOKEN", t).withEnvVariable("REPO", repo)
     if (number == null) { c } else { c.withEnvVariable("NUM", toString(number)) }
   }
@@ -157,15 +160,13 @@ type GitHub implements Host & Drafts & Stacks & Attachments {
   # builders.
   agentProblem: AgentProblem {
     if (token != null) { return null }
-    let fix = "dagger settings --global factory githubToken"
-    let value = "'cmd://gh auth token --hostname github.com'"
     AgentProblem(
-      summary: `the factory has no githubToken (${fix} ${value})`,
+      summary: "GitHub isn't signed in (run gh auth login on the machine Fab runs on)",
       prompt: """
-        Your GitHub tools have no token: fab's factory has no githubToken
-        setting, so gh calls fail. If you need GitHub, say so in your reply: the
-        owner sets it with `${fix}
-        ${value}` in fab's checkout (not contributor's setting).
+        Your GitHub tools have no token, so gh calls fail: gh isn't signed in on
+        the machine fab runs on. If you need GitHub, say so in your reply: the
+        owner runs `gh auth login` there (contributor's own setting never
+        reaches you).
       """,
     )
   }

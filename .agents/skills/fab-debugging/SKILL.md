@@ -89,7 +89,7 @@ description: Diagnose a misbehaving fab workstream — find its session trace, r
 | `failed to get service ports: service … is not running` | reading a Host.service's `ports` while it isn't running | use the named TCP endpoint as in [callback.request](../../../callback/main.dang) |
 | `owning client cannot prompt` | a session opened without `--prompt-queue`, or a CLI without the flag | release and reopen the session; check the Sessions page |
 | `gh could not edit the pull request …` + `Cannot change the base branch because the pull request is part of a stack` | a base edit on a stacked PR | send `--base` only when it changes |
-| "branch not pushed" with a token set | a bad token hidden behind a pipe (fixed: errors now say so) | check the factory's `githubToken` |
+| "branch not pushed" with a token set | a bad token hidden behind a pipe (fixed: errors now say so) | check `gh auth status` on fab's machine |
 | `engine closed session "…"` | the engine crashed or dropped the session; its `dagger session` process lives on | on a workstream, nothing: a step that meets it replaces the holder (`retireClosed`), and a tick recovers a review. Restart `fab serve` to renew its own session (`sync: … engine closed session`), and resend a steer Activity shows as refused. If it repeats, look for the tool call that crashes the engine |
 | Agents' spans inside fab serve's trace; duplicated telemetry | the session inherited `TRACEPARENT`/`OTEL_*` | the holder must strip them (`SessionEnv`) |
 | Many tiny Cloud traces titled `fab: <ws>` | a step opened a fresh session for housekeeping | housekeeping joins fab serve's trace, or uses the host's `gh` |

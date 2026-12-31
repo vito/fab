@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -133,7 +134,7 @@ func probeSpawn(ctx context.Context) error {
 		if _, _, err := store.CreateWorkstream(ctx, w); err != nil {
 			return err
 		}
-		r := fab.Runner{Store: store, Sessions: fab.NoSessions{}, Factory: &fab.EngineFactory{Sessions: single{c}, FabPort: port, FabHost: "127.0.0.1"}}
+		r := fab.Runner{Store: store, Sessions: fab.NoSessions{}, Factory: &fab.EngineFactory{Sessions: single{c}, FabPort: port, FabHost: "127.0.0.1", GitHub: &fab.GitHub{}}}
 		if err := r.Drain(ctx, spawnWS); err != nil {
 			return err
 		}
@@ -187,7 +188,7 @@ func probeSpawn(ctx context.Context) error {
 			return fmt.Errorf("builder %s: missing scoped PR refusal: %v", h, refused)
 		}
 		// One file committed, one pending, as the owner sees them while it works.
-		f := &fab.EngineFactory{Sessions: heldOne{name: spawnWS, c: c}}
+		f := &fab.EngineFactory{Sessions: heldOne{name: spawnWS, c: c}, GitHub: &fab.GitHub{}}
 		changed, err := f.BuilderChanges(ctx, spawnWS, fab.State(state), h)
 		if err != nil {
 			return fmt.Errorf("builder %s's changes: %w", h, err)
@@ -208,8 +209,8 @@ const spawnWS = "spawn-probe"
 // The model is the default of a dagger config of the session's own
 // (XDG_CONFIG_HOME): a provider's *_MODEL variable would pin its provider,
 // which a recording is not, and the user's own config stays out of it (its
-// user-level settings too: give the factory a githubToken in the
-// workspace's dagger.toml, as fab-dev's holderSpawnsBuilder does).
+// user-level settings too). gh keeps its login in the same place, so say
+// where that is: the factory's token comes from it.
 func withRecordedSession(ctx context.Context, dir, model string, f func(*fab.Client) error) error {
 	home, err := os.MkdirTemp("", "fab-probe-spawn-")
 	if err != nil {
@@ -222,7 +223,11 @@ func withRecordedSession(ctx context.Context, dir, model string, f func(*fab.Cli
 	if err := os.WriteFile(filepath.Join(home, "dagger", "config.toml"), []byte(fmt.Sprintf("[llm]\ndefault_model = %q\n", model)), 0o600); err != nil {
 		return err
 	}
-	held, argv, _, err := fab.HoldSessionQueuedEnv(ctx, "probe-spawn", fab.DefaultSessionCommand, dir, "", []string{"XDG_CONFIG_HOME=" + home})
+	env := []string{"XDG_CONFIG_HOME=" + home}
+	if config, err := os.UserHomeDir(); err == nil && os.Getenv("GH_CONFIG_DIR") == "" {
+		env = append(env, "GH_CONFIG_DIR="+filepath.Join(cmp.Or(os.Getenv("XDG_CONFIG_HOME"), filepath.Join(config, ".config")), "gh"))
+	}
+	held, argv, _, err := fab.HoldSessionQueuedEnv(ctx, "probe-spawn", fab.DefaultSessionCommand, dir, "", env)
 	if err != nil {
 		return err
 	}
@@ -305,7 +310,7 @@ func firstUserText(msgs []json.RawMessage) string {
 // fab's port (serveProbeFab's), which the builder's notes and delivery tools
 // are made with, and which the factory reads the scope's decisions through.
 func spawnBuilder(ctx context.Context, c *fab.Client, state []byte, port int) (string, error) {
-	f := &fab.EngineFactory{Sessions: single{c}, FabPort: port, FabHost: "127.0.0.1"}
+	f := &fab.EngineFactory{Sessions: single{c}, FabPort: port, FabHost: "127.0.0.1", GitHub: &fab.GitHub{}}
 	m, err := f.Machine(ctx, spawnWS)
 	if err != nil {
 		return "", err

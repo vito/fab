@@ -61,6 +61,13 @@ type Forge interface {
 	ClosePull(ctx context.Context, repo string, number int) error
 }
 
+// hostLogin is a Forge that the owner logs in to on this host. There is
+// nothing for him to enter in Settings, which only says who he is there.
+type hostLogin interface {
+	// Login is his name there, "" if he isn't logged in.
+	Login(ctx context.Context) (string, error)
+}
+
 // ForgePull is a pull request as its forge has it now.
 type ForgePull struct {
 	Number   int

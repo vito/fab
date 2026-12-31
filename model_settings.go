@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 )
 
 // modelSettings are the models a workstream's agents converse with: its
@@ -110,6 +111,24 @@ func (s *server) getSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"models": m, "cloudEngine": engine, "tangled": tangled})
+}
+
+// getGitHub says who gh is logged in as. It asks GitHub, so it is apart from
+// the settings, which don't.
+func (s *server) getGitHub(w http.ResponseWriter, r *http.Request) {
+	var out struct {
+		Login string `json:"login"` // "" if not logged in, or for want of an answer
+		Error string `json:"error,omitempty"`
+	}
+	i := slices.IndexFunc(s.r.Forges, func(f Forge) bool { _, ok := f.(hostLogin); return ok })
+	if i < 0 {
+		out.Error = "fab serve was started without gh (--gh)"
+	} else if login, err := s.r.Forges[i].(hostLogin).Login(r.Context()); err != nil {
+		out.Error = err.Error()
+	} else {
+		out.Login = login
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // setDefaultModels affects workstreams started from now on, only.

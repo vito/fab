@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"path"
 	"regexp"
@@ -423,6 +424,9 @@ type EngineFactory struct {
 	FabPort int
 	// FabHost is the host fab listens on, default localhost.
 	FabHost string
+	// GitHub, if set, is the host's gh, whose login the factory is given for
+	// work there and for chiefs.
+	GitHub *GitHub
 	// Tangled, if set, is the account given to the factory for work there.
 	Tangled *TangledAccount
 
@@ -493,16 +497,44 @@ func (c *Client) secret(ctx context.Context, address string) (string, error) {
 
 // account adds the owner's account on the forge state's repository is on.
 // It is passed on every step, so an open session sees one connected later.
-// Only Tangled's needs it, and only its work is given it: a session held
-// from before the factory took these arguments would refuse the step.
+// Work is given its own forge's alone: the other's may be broken, and a
+// session held from before the factory took Tangled's would refuse the step.
 func (f *EngineFactory) account(ctx context.Context, c *Client, state State, to *factoryArgs) error {
 	var s struct{ Workstream struct{ Repo string } }
 	if err := json.Unmarshal(state, &s); err != nil {
 		return fmt.Errorf("state: %w", err)
 	}
-	if _, ok := forgeOf(s.Workstream.Repo).(tangledRefs); !ok {
+	switch forgeOf(s.Workstream.Repo).(type) {
+	case githubRefs:
+		return f.githubToken(ctx, c, to)
+	case tangledRefs:
+		return f.tangled(ctx, c, to)
+	}
+	return nil
+}
+
+// githubToken adds what gh is logged in with, if it is. Without it the
+// factory says what to do, once it needs one: public repositories can be read.
+func (f *EngineFactory) githubToken(ctx context.Context, c *Client, to *factoryArgs) error {
+	if f.GitHub == nil {
 		return nil
 	}
+	address, err := f.GitHub.token(ctx)
+	if err != nil {
+		log.Printf("GitHub's token: %v", err)
+	}
+	if address == "" {
+		return nil
+	}
+	token, err := c.secret(ctx, address)
+	if err != nil {
+		return fmt.Errorf("GitHub's token: %w", err)
+	}
+	to.set("githubToken", "ID", token)
+	return nil
+}
+
+func (f *EngineFactory) tangled(ctx context.Context, c *Client, to *factoryArgs) error {
 	handle, address, err := f.Tangled.connection()
 	if handle == "" || err != nil {
 		return err

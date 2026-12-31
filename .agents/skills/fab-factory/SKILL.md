@@ -53,14 +53,14 @@ in the README. Explain shortcuts in context.
   failures that only happen when an agent spawned from a plain-GraphQL session
   loads its tools. Use the `holder-spawns-builder` probe (`fab probe --spawn`),
   which uses a recorded model, no real one.
-- **Settings and secrets.** `githubToken` comes from user config, and user
-  config matches a workspace by its git origin. Synthetic workspaces have none.
-  Pass the factory's own token on explicitly (`Dagger.forge(githubToken:
-  token)`). The check must configure the token the way the owner does (a
-  `cmd://` setting), not as a literal. Tangled's account comes from fab's
-  Settings: the runner passes it on each step of work there
-  (`EngineFactory.account`), its password as a `file://` address. The probe
-  `tangled-setup` checks that path.
+- **Accounts and secrets.** The runner passes the factory the account of the
+  forge the work is on, wherever it builds one (`EngineFactory.account`):
+  `gh`'s token as a `cmd://` address (chiefs get it too), Tangled's password
+  as a `file://` one. A new call to the factory that reads a repository needs
+  it as well. Pass it on explicitly (`Dagger.forge(githubToken: token)`): user
+  config matches a workspace by its git origin, and synthetic ones have none.
+  Checks that pass a literal miss how it gets there; the probe
+  `tangled-setup` checks that path for both.
 - **Host.service ports.** Use `callback.request` for calls back to fab. It
   resolves the named TCP endpoint and handles dynamic ports before
   `withServiceBinding` starts the service. The engine caches a Host.service

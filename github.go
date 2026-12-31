@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"regexp"
@@ -69,13 +70,42 @@ type GitHub struct {
 	Command []string
 }
 
+func (g GitHub) argv(args ...string) []string {
+	if len(g.Command) == 0 {
+		return append([]string{"gh"}, args...)
+	}
+	return append(slices.Clip(g.Command), args...)
+}
+
+// token is where an engine session gets the token gh has, which it asks for
+// again at each use; "" if gh isn't logged in. The token itself is dropped.
+func (g GitHub) token(ctx context.Context) (address string, err error) {
+	args := []string{"auth", "token", "--hostname", "github.com"}
+	got, err := g.gh(ctx, args...)
+	if errors.As(err, new(*exec.ExitError)) && ctx.Err() == nil || err == nil && len(bytes.TrimSpace(got)) == 0 {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return "cmd://" + strings.Join(g.argv(args...), " "), nil
+}
+
+// Login asks GitHub, so a token it no longer takes is an error.
+func (g GitHub) Login(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	if address, err := g.token(ctx); address == "" || err != nil {
+		return "", err
+	}
+	out, err := g.gh(ctx, "api", "--hostname", "github.com", "user", "--jq", ".login")
+	return strings.TrimSpace(string(out)), err
+}
+
 // gh runs the host's gh, with what gh said on stderr in its error.
 func (g GitHub) gh(ctx context.Context, args ...string) ([]byte, error) {
-	argv := g.Command
-	if len(argv) == 0 {
-		argv = []string{"gh"}
-	}
-	cmd := exec.CommandContext(ctx, argv[0], append(argv[1:len(argv):len(argv)], args...)...)
+	argv := g.argv(args...)
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	cmd.WaitDelay = 5 * time.Second
@@ -260,10 +290,19 @@ func (g GitHub) PullDetails(ctx context.Context, repo string, number int) (PullD
 type DemoGitHub struct {
 	githubRefs
 	Store *Store
+	// SignedOut is as if gh weren't logged in.
+	SignedOut bool
 
 	mu      sync.Mutex
 	closed  map[string]bool // repo#number
 	deleted map[string]bool // repo:branch
+}
+
+func (d *DemoGitHub) Login(context.Context) (string, error) {
+	if d.SignedOut {
+		return "", nil
+	}
+	return "alice", nil
 }
 
 // demoPRs are every pull request the workstreams' states name.
