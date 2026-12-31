@@ -830,9 +830,10 @@ func TestDeleteCleansUpContext(t *testing.T) {
 // fakeGitHub is GitHub with branches and pull requests, recording what is
 // done to them.
 type fakeGitHub struct {
+	unusedForge
 	mu       sync.Mutex
 	branches map[string]bool       // repo:branch
-	pulls    map[string]GitHubPull // repo#number
+	pulls    map[string]ForgePull // repo#number
 	calls    []string
 	// failPulls makes Pulls fail, as gh does on a 502 or a timeout;
 	// reads counts the reads.
@@ -854,7 +855,7 @@ func (g *fakeGitHub) Branches(_ context.Context, repo, prefix string) ([]string,
 	return out, nil
 }
 
-func (g *fakeGitHub) Pulls(_ context.Context, repo, branch string) ([]GitHubPull, error) {
+func (g *fakeGitHub) Pulls(_ context.Context, repo, branch string) ([]ForgePull, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.reads++
@@ -863,9 +864,9 @@ func (g *fakeGitHub) Pulls(_ context.Context, repo, branch string) ([]GitHubPull
 	}
 	// Match real `gh pr list --head`: "<owner>:<branch>" syntax is not supported.
 	if strings.Contains(branch, ":") {
-		return []GitHubPull{}, nil
+		return []ForgePull{}, nil
 	}
-	out := []GitHubPull{}
+	out := []ForgePull{}
 	for k, p := range g.pulls {
 		if strings.HasPrefix(k, repo+"#") && p.Branch == branch {
 			out = append(out, p)
@@ -900,14 +901,14 @@ func TestDeleteGitHub(t *testing.T) {
 	e := newFakeGQL(t, DemoFactory{})
 	r, ctx := newTestRunner(t, e)
 	newGitHub := func() *fakeGitHub {
-		g := &fakeGitHub{branches: map[string]bool{}, pulls: map[string]GitHubPull{}}
+		g := &fakeGitHub{branches: map[string]bool{}, pulls: map[string]ForgePull{}}
 		for _, b := range []string{"fab/gh/1-draft", "fab/gh/2-ready", "fab/gh/3-merged", "fab/gh/4-bare", "fab/gh/child/1-x", "fab/ghost/1-y"} {
 			g.branches["vito/fab:"+b] = true
 		}
-		g.pulls["vito/fab#1"] = GitHubPull{Number: 1, State: "OPEN", Draft: true, Branch: "fab/gh/1-draft"}
-		g.pulls["vito/fab#2"] = GitHubPull{Number: 2, State: "OPEN", Branch: "fab/gh/2-ready"}
-		g.pulls["vito/fab#3"] = GitHubPull{Number: 3, State: "MERGED", Branch: "fab/gh/3-merged"}
-		g.pulls["vito/fab#4"] = GitHubPull{Number: 4, State: "OPEN", Draft: true, Branch: "fab/gh/child/1-x"}
+		g.pulls["vito/fab#1"] = ForgePull{Number: 1, State: "OPEN", Draft: true, Branch: "fab/gh/1-draft"}
+		g.pulls["vito/fab#2"] = ForgePull{Number: 2, State: "OPEN", Branch: "fab/gh/2-ready"}
+		g.pulls["vito/fab#3"] = ForgePull{Number: 3, State: "MERGED", Branch: "fab/gh/3-merged"}
+		g.pulls["vito/fab#4"] = ForgePull{Number: 4, State: "OPEN", Draft: true, Branch: "fab/gh/child/1-x"}
 		return g
 	}
 	var previewReads int // what the preview read of GitHub
@@ -915,7 +916,7 @@ func TestDeleteGitHub(t *testing.T) {
 		t.Helper()
 		g := newGitHub()
 		g.failPulls = failPulls
-		r.GitHub = g
+		r.Forges = []Forge{g}
 		// Its branches are fab/gh/<n>-<slug>.
 		if _, err := r.Create(ctx, Workstream{ID: "gh", Title: "GH", Repo: "https://github.com/vito/fab"}); err != nil {
 			t.Fatal(err)
@@ -1014,7 +1015,7 @@ func TestDeleteGitHubOwnership(t *testing.T) {
 			"vito/fab:fab/own/2-shared":     true,
 			"vito/fab:fab/own/3-legacy":     true,
 		},
-		pulls: map[string]GitHubPull{
+		pulls: map[string]ForgePull{
 			"vito/fab#10": {Number: 10, State: "OPEN", Draft: true, Branch: "feature/owned-custom"},
 			"vito/fab#11": {Number: 11, State: "OPEN", Draft: true, Branch: "fab/own/1-external"},
 			"vito/fab#12": {Number: 12, State: "OPEN", Draft: true, Branch: "fab/own/2-shared"},
@@ -1032,7 +1033,7 @@ func TestDeleteGitHubOwnership(t *testing.T) {
 	}
 
 	// Offline preview (r.GitHub == nil) also excludes external and createdBranch:false.
-	r.GitHub = nil
+	r.Forges = nil
 	offline, err := r.PreviewDelete(ctx, "workstream", "own")
 	if err != nil {
 		t.Fatal(err)
@@ -1047,7 +1048,7 @@ func TestDeleteGitHubOwnership(t *testing.T) {
 	}
 
 	// Online preview & deletion.
-	r.GitHub = g
+	r.Forges = []Forge{g}
 	p, err := r.PreviewDelete(ctx, "workstream", "own")
 	if err != nil {
 		t.Fatal(err)
@@ -1099,7 +1100,7 @@ func TestDeleteCrossForkOwnedPR(t *testing.T) {
 			"vito/dagger:fix-inline-module-receiver":    true,
 			"other/dagger:fab/xfork/prereq":             true,
 		},
-		pulls: map[string]GitHubPull{
+		pulls: map[string]ForgePull{
 			"dagger/dagger#15600": {Number: 15600, Branch: "fab/xfork/prereq", State: "OPEN", Draft: true, Fork: true, HeadRepo: "vito/dagger"},
 			"dagger/dagger#15601": {Number: 15601, Branch: "fab/xfork/prereq", State: "OPEN", Draft: true, Fork: true, HeadRepo: "other/dagger"},
 			"dagger/dagger#15602": {Number: 15602, Branch: "fab/xfork/prereq", State: "OPEN", Draft: true, Fork: false, HeadRepo: "dagger/dagger"},
@@ -1113,7 +1114,7 @@ func TestDeleteCrossForkOwnedPR(t *testing.T) {
 	if _, err := r.Store.db.Exec(`UPDATE workstreams SET state=json_set(state,'$.prs',json(?)) WHERE id=?`, prsJSON, w.ID); err != nil {
 		t.Fatal(err)
 	}
-	r.GitHub = g
+	r.Forges = []Forge{g}
 	p, err := r.PreviewDelete(ctx, "workstream", w.ID)
 	if err != nil {
 		t.Fatal(err)

@@ -42,13 +42,13 @@ func demoDrafts(t *testing.T, repo string, stack bool) (*httptest.Server, *Runne
 func deliveredDrafts(t *testing.T, stack bool) (*httptest.Server, *Runner, *fakeGitHub) {
 	t.Helper()
 	srv, r, state := demoDrafts(t, "sample/shop", stack)
-	gh := &fakeGitHub{pulls: map[string]GitHubPull{}}
+	gh := &fakeGitHub{pulls: map[string]ForgePull{}}
 	for _, pr := range state.PRs {
 		n := int(pr["number"].(float64))
-		gh.pulls[fmt.Sprintf("sample/shop#%d", n)] = GitHubPull{Number: n, Branch: pr["branch"].(string), State: "OPEN", Draft: true}
+		gh.pulls[fmt.Sprintf("sample/shop#%d", n)] = ForgePull{Number: n, Branch: pr["branch"].(string), State: "OPEN", Draft: true}
 	}
-	gh.pulls["sample/shop#401"] = GitHubPull{Number: 401, Branch: state.PRs[0]["branch"].(string), State: "OPEN", Draft: true}
-	r.GitHub = gh
+	gh.pulls["sample/shop#401"] = ForgePull{Number: 401, Branch: state.PRs[0]["branch"].(string), State: "OPEN", Draft: true}
+	r.Forges = []Forge{gh}
 	return srv, r, gh
 }
 
@@ -71,7 +71,7 @@ func TestAbandonStack(t *testing.T) {
 	// Another owner's PR in the same repo, and a PR from a nested workstream.
 	for i, b := range []string{"someone/feature", "fab/" + ws + "/other/1-feature"} {
 		n := 500 + i
-		gh.pulls[fmt.Sprintf("sample/shop#%d", n)] = GitHubPull{Number: n, Branch: b, State: "OPEN", Draft: true}
+		gh.pulls[fmt.Sprintf("sample/shop#%d", n)] = ForgePull{Number: n, Branch: b, State: "OPEN", Draft: true}
 		if _, err := r.Store.db.Exec(`UPDATE workstreams SET state=json_insert(state,'$.prs[#]',json_object('number',?,'branch',?,'repo','sample/shop','draft',json('true'),'state','OPEN')) WHERE id=?`, n, b, ws); err != nil {
 			t.Fatal(err)
 		}
@@ -86,13 +86,13 @@ func TestAbandonStack(t *testing.T) {
 	if len(gh.calls) != 0 {
 		t.Fatal(gh.calls)
 	}
-	r.GitHub = partialGitHub{gh, p.Pulls[1].Number}
+	r.Forges = []Forge{partialGitHub{gh, p.Pulls[1].Number}}
 	var problem struct{ Error string }
 	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: true}, 409, &problem)
 	if phaseOf(t, r, ws) != "deliver" || len(gh.calls) != 1 || !strings.Contains(problem.Error, "permission denied") || !strings.Contains(problem.Error, "closed #") {
 		t.Fatal(problem, gh.calls)
 	}
-	r.GitHub = gh
+	r.Forges = []Forge{gh}
 	call(t, srv, "GET", url, nil, 200, &p)
 	if p.Pulls[0].Closable {
 		t.Fatal(p)
@@ -180,7 +180,7 @@ func TestAbandonKeepDrafts(t *testing.T) {
 // The owned draft becomes ready after POST validates the preview token.
 type lateReady struct{ *fakeGitHub }
 
-func (g lateReady) Pulls(ctx context.Context, repo, branch string) ([]GitHubPull, error) {
+func (g lateReady) Pulls(ctx context.Context, repo, branch string) ([]ForgePull, error) {
 	prs, err := g.fakeGitHub.Pulls(ctx, repo, branch)
 	for k, pr := range g.pulls {
 		pr.Draft = false
@@ -194,7 +194,7 @@ func TestAbandonKeepDraftLateReady(t *testing.T) {
 	url := wsURL(abandonWS) + "/abandon"
 	var p abandonPreview
 	call(t, srv, "GET", url, nil, 200, &p)
-	r.GitHub = lateReady{gh}
+	r.Forges = []Forge{lateReady{gh}}
 	call(t, srv, "POST", url, DeleteOptions{Token: p.Token, CloseDraftPRs: false}, 409, nil)
 	if len(gh.calls) != 0 || phaseOf(t, r, abandonWS) != "deliver" {
 		t.Fatal(gh.calls)
@@ -282,7 +282,7 @@ func TestAbandonLostReplacement(t *testing.T) {
 // The replacement only becomes visible after a different layer closes.
 type delayedReplacement struct {
 	*fakeGitHub
-	replacement GitHubPull
+	replacement ForgePull
 }
 
 func (g delayedReplacement) ClosePull(ctx context.Context, repo string, n int) error {
@@ -323,7 +323,7 @@ func TestAbandonLegacyLateMerge(t *testing.T) {
 	// other layers stay closed and a fresh preview can finish retirement
 	// once the unknown draft is resolved outside the workstream.
 	delete(gh.pulls, "sample/shop#401")
-	r.GitHub = delayedReplacement{gh, replacement}
+	r.Forges = []Forge{delayedReplacement{gh, replacement}}
 	before := gh.reads
 	call(t, srv, "GET", url, nil, 200, &p)
 	if gh.reads-before != len(p.Pulls) {
@@ -402,7 +402,7 @@ func TestAbandonDemoRepoWhitespace(t *testing.T) {
 		t.Fatal(err)
 	}
 	gh := &DemoGitHub{Store: r.Store}
-	r.GitHub = gh
+	r.Forges = []Forge{gh}
 	url := wsURL(abandonWS) + "/abandon"
 	var p abandonPreview
 	call(t, srv, "GET", url, nil, 200, &p)
@@ -489,7 +489,7 @@ func TestAbandonUnresolvedLayer(t *testing.T) {
 	// With the receipt we can retire it, even on a nested delivery slug.
 	first := p.Pulls[0]
 	first.Branch += "/refactor"
-	gh.pulls[fmt.Sprintf("sample/shop#%d", first.Number)] = GitHubPull{Number: first.Number, Branch: first.Branch, State: "OPEN", Draft: true}
+	gh.pulls[fmt.Sprintf("sample/shop#%d", first.Number)] = ForgePull{Number: first.Number, Branch: first.Branch, State: "OPEN", Draft: true}
 	if _, err := r.Store.db.Exec(`UPDATE workstreams SET state=json_set(state,'$.prs[0].number',?,'$.prs[0].branch',?) WHERE id=?`, first.Number, first.Branch, abandonWS); err != nil {
 		t.Fatal(err)
 	}
@@ -513,10 +513,10 @@ func TestAbandonExplicitOwnership(t *testing.T) {
 	// - #602: ownership=external even on a fab/<ws>/1-... branch -> EXCLUDED
 	// - #603: ownership=owned but createdBranch=false even on a fab/<ws>/2-... branch -> EXCLUDED
 	// - #604: legacy schema-1 record (no ownership/createdBranch) on fab/<ws>/3-legacy -> INCLUDED
-	gh.pulls["sample/shop#601"] = GitHubPull{Number: 601, Branch: "feature/custom-owned", State: "OPEN", Draft: true}
-	gh.pulls["sample/shop#602"] = GitHubPull{Number: 602, Branch: "fab/" + ws + "/1-ext", State: "OPEN", Draft: true}
-	gh.pulls["sample/shop#603"] = GitHubPull{Number: 603, Branch: "fab/" + ws + "/2-shared", State: "OPEN", Draft: true}
-	gh.pulls["sample/shop#604"] = GitHubPull{Number: 604, Branch: "fab/" + ws + "/3-legacy", State: "OPEN", Draft: true}
+	gh.pulls["sample/shop#601"] = ForgePull{Number: 601, Branch: "feature/custom-owned", State: "OPEN", Draft: true}
+	gh.pulls["sample/shop#602"] = ForgePull{Number: 602, Branch: "fab/" + ws + "/1-ext", State: "OPEN", Draft: true}
+	gh.pulls["sample/shop#603"] = ForgePull{Number: 603, Branch: "fab/" + ws + "/2-shared", State: "OPEN", Draft: true}
+	gh.pulls["sample/shop#604"] = ForgePull{Number: 604, Branch: "fab/" + ws + "/3-legacy", State: "OPEN", Draft: true}
 	prsJSON := fmt.Sprintf(`[
 		{"id":"pr:sample/shop#601","repo":"sample/shop","headRepo":"sample/shop","branch":"feature/custom-owned","number":601,"state":"OPEN","draft":true,"ownership":"owned","descriptionPolicy":"managed","createdBranch":true},
 		{"id":"pr:sample/shop#602","repo":"sample/shop","headRepo":"sample/shop","branch":"fab/%s/1-ext","number":602,"state":"OPEN","draft":true,"ownership":"external","descriptionPolicy":"preserve","createdBranch":false},
@@ -567,7 +567,7 @@ func TestAbandonCrossForkExternalPRNeverOfferedToClose(t *testing.T) {
 	const ws = abandonWS
 	url := wsURL(ws) + "/abandon"
 	clear(gh.pulls)
-	gh.pulls["dagger/dagger#15509"] = GitHubPull{Number: 15509, Branch: "fix-inline-module-receiver", State: "OPEN", Draft: false, Fork: true}
+	gh.pulls["dagger/dagger#15509"] = ForgePull{Number: 15509, Branch: "fix-inline-module-receiver", State: "OPEN", Draft: false, Fork: true}
 	prsJSON := `[{"id":"pr:dagger/dagger#15509","repo":"dagger/dagger","headRepo":"vito/dagger","branch":"fix-inline-module-receiver","base":"main","number":15509,"url":"https://github.com/dagger/dagger/pull/15509","state":"OPEN","draft":false,"head":"aaa1111","pinnedHead":"aaa1111","ownership":"external","descriptionPolicy":"preserve","createdBranch":false}]`
 	if _, err := r.Store.db.Exec(`UPDATE workstreams SET repo='dagger/dagger', state=json_set(state,'$.workstream.repo','dagger/dagger','$.prs',json(?)) WHERE id=?`, prsJSON, ws); err != nil {
 		t.Fatal(err)
@@ -591,8 +591,8 @@ func TestAbandonCrossForkOwnedPR(t *testing.T) {
 	const ws = abandonWS
 	url := wsURL(ws) + "/abandon"
 	clear(gh.pulls)
-	gh.pulls["dagger/dagger#15600"] = GitHubPull{Number: 15600, Branch: "fab/" + ws + "/prereq", State: "OPEN", Draft: true, Fork: true, HeadRepo: "vito/dagger"}
-	gh.pulls["dagger/dagger#15509"] = GitHubPull{Number: 15509, Branch: "fix-inline-module-receiver", State: "OPEN", Draft: false, Fork: true, HeadRepo: "vito/dagger"}
+	gh.pulls["dagger/dagger#15600"] = ForgePull{Number: 15600, Branch: "fab/" + ws + "/prereq", State: "OPEN", Draft: true, Fork: true, HeadRepo: "vito/dagger"}
+	gh.pulls["dagger/dagger#15509"] = ForgePull{Number: 15509, Branch: "fix-inline-module-receiver", State: "OPEN", Draft: false, Fork: true, HeadRepo: "vito/dagger"}
 	prsJSON := fmt.Sprintf(`[
 		{"id":"pr:dagger/dagger#15600","repo":"dagger/dagger","headRepo":"vito/dagger","branch":"fab/%s/prereq","base":"main","number":15600,"url":"https://github.com/dagger/dagger/pull/15600","state":"OPEN","draft":true,"ownership":"owned","descriptionPolicy":"managed","createdBranch":true},
 		{"id":"pr:dagger/dagger#15509","repo":"dagger/dagger","headRepo":"vito/dagger","branch":"fix-inline-module-receiver","base":"fab/%s/prereq","number":15509,"url":"https://github.com/dagger/dagger/pull/15509","state":"OPEN","draft":false,"ownership":"external","descriptionPolicy":"preserve","createdBranch":false}
@@ -622,7 +622,7 @@ func TestAbandonUnresolvedCrossForkDraftRefused(t *testing.T) {
 	// An unresolved fork open whose placeholder was dropped after a steer:
 	// Abandon must check fork headRepo too and refuse when an unaccounted-for
 	// open PR exists on that branch in the fork.
-	gh.pulls["dagger/dagger#15605"] = GitHubPull{Number: 15605, Branch: "fab/" + ws + "/lost-open", State: "OPEN", Draft: true, Fork: true, HeadRepo: "vito/dagger"}
+	gh.pulls["dagger/dagger#15605"] = ForgePull{Number: 15605, Branch: "fab/" + ws + "/lost-open", State: "OPEN", Draft: true, Fork: true, HeadRepo: "vito/dagger"}
 	if _, err := r.Store.db.Exec(`UPDATE workstreams SET repo='dagger/dagger', phase='failed', state=json_set(state,
 		'$.workstream.repo','dagger/dagger',
 		'$.workstream.phase','failed',

@@ -74,13 +74,13 @@ type Runner struct {
 	// DeliverTickInterval, if positive, ticks idle workstreams in deliver
 	// that often instead: they wait on the owner merging a pull request.
 	DeliverTickInterval time.Duration
-	// Pulls, if set, reads the pull requests of a workstream waiting on a
-	// merge (its session released) before its tick: while they are all
-	// still open, the tick is skipped, so merge polls open no session.
-	Pulls PullPoller
-	// GitHub, if set, reads (and, with the owner's opt-in, closes and
-	// deletes) a deleted workstream's pull requests and branches.
-	GitHub GitHub
+	// Forges are the ones this fab can reach from its host. They resolve
+	// the pull requests a workstream starts from. They read those it waits
+	// on a merge of (its session released) before its tick: while they are
+	// all still open, the tick is skipped, so merge polls open no session.
+	// And they read (and, with the owner's opt-in, close and delete) a
+	// deleted workstream's pull requests and branches.
+	Forges []Forge
 	// Cloud says where links to Dagger Cloud go (see CloudConfig).
 	Cloud *CloudConfig
 	// ControlTrace is the trace of fab's own (control) session: what fab
@@ -1064,7 +1064,7 @@ func topoOrderPullDetails(prs []PullDetails) ([]PullDetails, []string, error) {
 	return ordered, rootBases, nil
 }
 
-// resolveSeedPRs resolves w.PRs via GitHub, verifies all PRs are open and
+// resolveSeedPRs resolves w.PRs on their forge, verifies all PRs are open and
 // belong to one base repository (forks allowed), infers w.Repo / w.Base when
 // omitted, and seeds w.seedPulls in topological order.
 func (r *Runner) resolveSeedPRs(ctx context.Context, w *Workstream) error {
@@ -1073,10 +1073,6 @@ func (r *Runner) resolveSeedPRs(ctx context.Context, w *Workstream) error {
 	}
 	if err := checkRepo(w.Repo); err != nil {
 		return err
-	}
-	resolver, ok := r.GitHub.(PullResolver)
-	if !ok {
-		return ErrInvalidWorkstream{"cannot resolve pull requests without GitHub"}
 	}
 	baseRepo := repoName(w.Repo)
 	type ref struct {
@@ -1102,10 +1098,14 @@ func (r *Runner) resolveSeedPRs(ctx context.Context, w *Workstream) error {
 		seen[key] = true
 		refs = append(refs, ref{repo: rp, num: num})
 	}
+	forge, err := r.forge(baseRepo)
+	if err != nil {
+		return ErrInvalidWorkstream{"cannot resolve pull requests: " + err.Error()}
+	}
 	resolved := make([]PullDetails, 0, len(refs))
 	for _, rf := range refs {
 		gctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		d, err := resolver.PullDetails(gctx, rf.repo, rf.num)
+		d, err := forge.PullDetails(gctx, rf.repo, rf.num)
 		cancel()
 		if err != nil {
 			return ErrInvalidWorkstream{fmt.Sprintf("could not resolve %s#%d: %v", rf.repo, rf.num, err)}
@@ -1129,7 +1129,7 @@ func (r *Runner) resolveSeedPRs(ctx context.Context, w *Workstream) error {
 			d.HeadRepo = repoName(d.HeadRepo)
 		}
 		if d.URL == "" {
-			d.URL = forgeOf(d.Repo).PullURL(d.Repo, d.Number)
+			d.URL = forge.PullURL(d.Repo, d.Number)
 		}
 		resolved = append(resolved, d)
 	}

@@ -108,6 +108,19 @@ type outcomePull struct {
 	Owned bool   `json:"owned"`
 }
 
+// MarshalJSON adds what to call it, which is up to its forge.
+func (p outcomePull) MarshalJSON() ([]byte, error) {
+	name := p.URL
+	if repo, n, ok := parsePRSelectorNumber(p.URL); ok {
+		name = fmt.Sprintf("%s#%d", repo, n)
+	}
+	type stored outcomePull
+	return json.Marshal(struct {
+		stored
+		Name string `json:"name"`
+	}{stored(p), name})
+}
+
 // wakeItem is one thing a Fab event tells the chief. Kind watch is an
 // outcome: how the workstream ended or, reached handoff, a wait for the
 // owner's merge.

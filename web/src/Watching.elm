@@ -295,14 +295,11 @@ evidence ref =
 pull : Api.OutcomePull -> Html msg
 pull p =
     let
-        name =
-            p.url |> String.replace "https://github.com/" "" |> String.replace "/pull/" "#"
-
         state =
             if p.draft && p.state == "OPEN" then "open draft" else String.toLower p.state
     in
     span []
-        [ a [ class "mono", href p.url, target "_blank", title p.title ] [ text name ]
+        [ a [ class "mono", href p.url, target "_blank", title p.title ] [ text p.name ]
         , span [ class "muted" ] [ text (" · " ++ state ++ (if p.owned then "" else " · not Fab’s")) ]
         ]
 

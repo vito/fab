@@ -227,7 +227,7 @@ func serve(ctx context.Context, args []string) error {
 		r.Sessions = fab.NoSessions{}
 		r.Prompts = fab.DemoPrompts{}
 		// Its pull requests and branches, as if pushed and opened.
-		r.GitHub = &fab.DemoGitHub{Store: st}
+		r.Forges = []fab.Forge{&fab.DemoGitHub{Store: st}}
 	} else {
 		dir, err := filepath.Abs(*workspace)
 		if err != nil {
@@ -267,10 +267,7 @@ func serve(ctx context.Context, args []string) error {
 		r.Factory = ef
 		r.Agents = &fab.EngineAgents{Sessions: sessions, Store: st}
 		if gh := strings.Fields(*ghCmd); len(gh) > 0 {
-			r.Pulls = fab.GHPulls{Command: gh}
-			// A deleted workstream's pull requests and branches: listed,
-			// and closed or deleted only when the owner opts in.
-			r.GitHub = fab.GHPulls{Command: gh}
+			r.Forges = []fab.Forge{fab.GitHub{Command: gh}}
 		}
 		// Links to Dagger Cloud: fab.toml's [cloud], else as the CLI's.
 		r.Cloud = &fab.CloudConfig{Path: *config}

@@ -78,11 +78,15 @@ func exerciseUpgrade(t *testing.T, head, lowerState, lowerHead string) {
 		if lowerState == "MERGED" {
 			failure = `{"phase":"build","error":"without pushing to lower"}`
 		}
-		r.Pulls = GHPulls{Command: []string{"sh", "-c", `test "$*" = 'pr view 11 --repo dagger/cloud --json state' && echo '{"state":"MERGED"}'`, "gh"}}
 	}
 	seedUpgradePlan(t, r, d.Factory.Idle, head, failure, lowerState, lowerHead)
 	// Use the production ref check against the sandbox's local remote.
-	r.GitHub = GHPulls{Command: []string{"sh", "-c", `test "$2" = "repos/dagger/cloud/git/ref/heads/` + branch + `" && git --git-dir=/remote rev-parse ` + branch, "gh"}}
+	r.Forges = []Forge{GitHub{Command: []string{"sh", "-c", `
+		case "$*" in
+		  'pr view 11 --repo dagger/cloud --json state') echo '{"state":"MERGED"}' ;;
+		  "api repos/dagger/cloud/git/ref/heads/` + branch + ` "*) git --git-dir=/remote rev-parse ` + branch + ` ;;
+		  *) echo "unexpected: $*" >&2; exit 1 ;;
+		esac`, "gh"}}}
 	h.Dir = "/fab"
 	_, before, _ := r.Store.Workstream(ctx, upgradeWS)
 	if _, err := r.upgradeSession(ctx, upgradeWS, generation(first)); err != nil {

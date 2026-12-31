@@ -143,14 +143,15 @@ type deliveryLookup func(headRepo, branch string) ([]DeletePull, error)
 func (r *Runner) deliveryLookup(ctx context.Context, w Workstream) deliveryLookup {
 	seen := make(map[string][]DeletePull)
 	return func(headRepo, branch string) ([]DeletePull, error) {
-		if r.GitHub == nil {
-			return nil, errors.New("cannot verify delivery PRs without GitHub")
+		forge, err := r.forge(deliveryRepo(w.Repo))
+		if err != nil {
+			return nil, fmt.Errorf("cannot verify delivery PRs: %w", err)
 		}
 		key := repoName(headRepo) + ":" + branch
 		if prs, ok := seen[key]; ok {
 			return prs, nil
 		}
-		prs, err := r.previewPulls(ctx, w.ID, deliveryRepo(w.Repo), headRepo, branch)
+		prs, err := previewPulls(ctx, forge, w.ID, deliveryRepo(w.Repo), headRepo, branch)
 		if err == nil {
 			seen[key] = prs
 		}

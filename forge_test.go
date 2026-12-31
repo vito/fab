@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 )
@@ -14,6 +15,8 @@ import (
 type testForgeRefs struct{}
 
 func (testForgeRefs) Name() string { return "Test forge" }
+
+func (testForgeRefs) Needs() string { return "test" }
 
 func (testForgeRefs) Repo(ref string) (string, bool) {
 	repo := trimRepo(ref)
@@ -90,11 +93,45 @@ func TestForgeNames(t *testing.T) {
 	}
 }
 
+// The UI builds no link of its own: whichever forge has it says where a
+// pull request is.
+func TestForgeLinks(t *testing.T) {
+	withForge(t, testForgeRefs{})
+	urls := evidenceURLs([]string{"vito/fab#7", testRepo + "#8", "https://github.com/vito/fab/pull/9", "tangled.org/core#1", "#10", "note:3@1", "go test #11"})
+	if want := map[string]string{"vito/fab#7": "https://github.com/vito/fab/pull/7", testRepo + "#8": "https://" + testRepo + "/changes/8"}; !maps.Equal(urls, want) {
+		t.Errorf("evidence links to %v, want %v", urls, want)
+	}
+	for url, want := range map[string]string{
+		"https://github.com/vito/fab/pull/7":    "vito/fab#7",
+		"https://" + testRepo + "/changes/8":    testRepo + "#8",
+		"https://elsewhere.test/a/b/requests/9": "https://elsewhere.test/a/b/requests/9",
+	} {
+		// As one from before outcomes were named is stored.
+		var p outcomePull
+		if err := json.Unmarshal([]byte(`{"url":"`+url+`","state":"OPEN","draft":true,"owned":true}`), &p); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(watchOutcome{PRs: []outcomePull{p}})
+		var got struct {
+			PRs []struct {
+				URL, Name string
+				Draft     bool
+			}
+		}
+		if err == nil {
+			err = json.Unmarshal(raw, &got)
+		}
+		if err != nil || len(got.PRs) != 1 || got.PRs[0].Name != want || got.PRs[0].URL != url || !got.PRs[0].Draft {
+			t.Errorf("%s: %s, %v", url, raw, err)
+		}
+	}
+}
+
 // A host fab has no adapter for is refused before anything is recorded: it
 // must never become a GitHub repository of the same name.
 func TestUnknownHostRefusedAtIntake(t *testing.T) {
 	srv, r := apiServer(t)
-	r.GitHub = &fakeResolverGitHub{}
+	r.Forges = []Forge{&fakeResolverGitHub{}}
 	for _, body := range []map[string]any{
 		{"repo": "https://tangled.org/tangled.org/core"},
 		{"repo": "tangled.org/core"},
@@ -138,7 +175,7 @@ module = "committer"`
 func TestCreateOnAnotherForge(t *testing.T) {
 	withForge(t, testForgeRefs{})
 	_, r := apiServer(t)
-	r.GitHub = testForgeHost{}
+	r.Forges = []Forge{testForgeHost{}}
 	w, err := r.Create(context.WithoutCancel(t.Context()), Workstream{ID: "atlas/deep", Title: "Deep", PRs: []string{"https://" + testRepo + "/changes/7"}})
 	if err != nil {
 		t.Fatal(err)
@@ -160,8 +197,35 @@ func TestCreateOnAnotherForge(t *testing.T) {
 	}
 }
 
-type testForgeHost struct{ GitHub }
+type testForgeHost struct {
+	testForgeRefs
+	unused
+}
 
 func (testForgeHost) PullDetails(_ context.Context, repo string, number int) (PullDetails, error) {
 	return PullDetails{Repo: repo, Number: number, Branch: "topic", Base: "trunk", Head: "h1", State: "OPEN"}, nil
+}
+
+// unusedForge is a GitHub that nothing should ask anything of, for fakes
+// that answer only some of a Forge's questions.
+type unusedForge struct {
+	githubRefs
+	unused
+}
+
+type unused struct{}
+
+var errUnused = errors.New("unexpected call to the forge")
+
+func (unused) Branches(context.Context, string, string) ([]string, error) { return nil, errUnused }
+func (unused) BranchHead(context.Context, string, string) (string, error) { return "", errUnused }
+func (unused) DeleteBranch(context.Context, string, string) error         { return errUnused }
+func (unused) Pulls(context.Context, string, string) ([]ForgePull, error) { return nil, errUnused }
+func (unused) PullState(context.Context, string, int) (string, error)     { return "", errUnused }
+func (unused) ClosePull(context.Context, string, int) error               { return errUnused }
+func (unused) PullDetails(context.Context, string, int) (PullDetails, error) {
+	return PullDetails{}, errUnused
+}
+func (unused) MergedHead(context.Context, string, int, string) (string, error) {
+	return "", errUnused
 }

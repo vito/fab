@@ -213,7 +213,8 @@ func (r *Runner) checkPushed(ctx context.Context, w Workstream, raw []byte, c *C
 	// A lower PR can merge before Build (empty head) or after it
 	// (saved SHA). Refresh only a contiguous prefix, never the tip.
 	// This is local proof for Upgrade; the factory refreshes on Retry.
-	if r.Pulls != nil {
+	forge, unreadable := r.forge(repoName(w.Repo))
+	if unreadable == nil {
 		for i := state.Plan.mergedPrefix(state.PRs); i < len(layers)-1; i++ {
 			latest := latestPull(state.PRs, layers[i].Branch)
 			if latest != nil && latest.State == "MERGED" {
@@ -222,7 +223,7 @@ func (r *Runner) checkPushed(ctx context.Context, w Workstream, raw []byte, c *C
 			if latest == nil || (latest.State != "OPEN" && latest.State != "CLOSED") {
 				break
 			}
-			status, err := r.Pulls.PullState(ctx, repoName(w.Repo), *latest.Number)
+			status, err := forge.PullState(ctx, repoName(w.Repo), *latest.Number)
 			if err != nil {
 				return fmt.Errorf("cannot verify PR #%d: %w", *latest.Number, err)
 			}
@@ -237,25 +238,21 @@ func (r *Runner) checkPushed(ctx context.Context, w Workstream, raw []byte, c *C
 		if !planBranch.MatchString(layer.Branch) || layer.Head == "" {
 			return fmt.Errorf("no pushed head for %s", layer.Branch)
 		}
-		gh, ok := r.GitHub.(BranchHeadReader)
-		if !ok {
-			return errors.New("cannot verify pushed heads without gh")
+		if unreadable != nil {
+			return fmt.Errorf("cannot verify pushed heads: %w", unreadable)
 		}
 		repo := repoName(w.Repo)
 		if p := latestPull(state.PRs, layer.Branch); p != nil && p.HeadRepo != "" {
 			repo = repoName(p.HeadRepo)
 		}
-		head, err := gh.BranchHead(ctx, repo, layer.Branch)
+		head, err := forge.BranchHead(ctx, repo, layer.Branch)
 		// After the final merge, the deleted tip still needs proof of
 		// the exact push. Never substitute a cached PR head or relax the
 		// workspace check below. A moved ref still fails as before.
 		if (err != nil || head == "") && len(active) == 1 && len(layers) > 1 {
 			pr := latestPull(state.PRs, layer.Branch)
-			reader, ok := r.Pulls.(interface {
-				MergedHead(context.Context, string, int, string) (string, error)
-			})
-			if ok && pr != nil && (pr.State == "OPEN" || pr.State == "CLOSED" || pr.State == "MERGED") {
-				merged, lookupErr := reader.MergedHead(ctx, repoName(w.Repo), *pr.Number, layer.Branch)
+			if pr != nil && (pr.State == "OPEN" || pr.State == "CLOSED" || pr.State == "MERGED") {
+				merged, lookupErr := forge.MergedHead(ctx, repoName(w.Repo), *pr.Number, layer.Branch)
 				if lookupErr != nil {
 					return fmt.Errorf("cannot verify PR #%d: %w", *pr.Number, lookupErr)
 				}

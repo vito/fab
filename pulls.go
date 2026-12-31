@@ -1,52 +1,15 @@
 package fab
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log"
-	"os/exec"
 	"slices"
 	"strings"
 	"time"
 )
-
-// PullPoller reads a pull request's state on GitHub without an engine
-// session: "OPEN", "MERGED" or "CLOSED".
-type PullPoller interface {
-	PullState(ctx context.Context, repo string, number int) (string, error)
-}
-
-// GHPulls reads pull requests with the host's `gh` (logged in, as the
-// README asks), so a merge poll of a workstream whose session was released
-// opens no session: housekeeping stays out of the engine.
-type GHPulls struct {
-	// Command is gh's argv prefix, default ["gh"].
-	Command []string
-}
-
-func (g GHPulls) PullState(ctx context.Context, repo string, number int) (string, error) {
-	argv := g.Command
-	if len(argv) == 0 {
-		argv = []string{"gh"}
-	}
-	args := append(argv[1:len(argv):len(argv)], "pr", "view", fmt.Sprint(number), "--repo", repo, "--json", "state")
-	cmd := exec.CommandContext(ctx, argv[0], args...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	cmd.WaitDelay = 5 * time.Second // don't wait on a child that kept its pipes
-	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("gh pr view %d --repo %s: %w: %s", number, repo, err, strings.TrimSpace(stderr.String()))
-	}
-	var pr struct{ State string }
-	if err := json.Unmarshal(out, &pr); err != nil || pr.State == "" {
-		return "", fmt.Errorf("gh pr view %d --repo %s: unexpected output %q", number, repo, truncate(string(out), 200))
-	}
-	return strings.ToUpper(pr.State), nil
-}
 
 // trackedPull is a pull request in the factory's state.prs.
 type trackedPull struct {
@@ -97,7 +60,7 @@ func (t trackedPull) isCreatedBranch(ws string) bool {
 
 // neighbor is a pull request another workstream records, as the factory's
 // Neighbor: enough to recognise the PR a branch belongs to and who may edit
-// it. GitHub has the rest.
+// it. Its forge has the rest.
 type neighbor struct {
 	WS     string          `json:"ws"`
 	Phase  string          `json:"phase"`
@@ -199,19 +162,18 @@ func (s *Store) neighbors(ctx context.Context, ws, branch string) ([]neighbor, e
 		}
 	}
 	return out, nil
-}// mergePollUnchanged reports whether a merge-poll tick of ws (in deliver,
+}
+
+// mergePollUnchanged reports whether a merge-poll tick of ws (in deliver,
 // needing no session) would only find what the state already says: every
-// pull request it tracks still open on GitHub, as read by r.Pulls. Then the
-// tick is skipped, and no session opens for it. Anything else (a merge, a
-// close, a pull request not opened yet, gh failing) ticks as before: the
-// factory decides what follows.
+// pull request it tracks still open on its forge. Then the tick is skipped,
+// and no session opens for it. Anything else (a merge, a close, a pull
+// request not opened yet, a failed read) ticks as before: the factory
+// decides what follows.
 //
 // Whether the session is still held doesn't matter: its worker may be
 // releasing it right now, and a tick queued meanwhile would open another.
 func (r *Runner) mergePollUnchanged(ctx context.Context, ws string) bool {
-	if r.Pulls == nil {
-		return false
-	}
 	if _, ok := r.Sessions.(heldSessions); !ok {
 		return false
 	}
@@ -242,13 +204,14 @@ func (r *Runner) mergePollUnchanged(ctx context.Context, ws string) bool {
 			continue // merged earlier: settled
 		}
 		polled++
-		repo := p.Repo
-		if repo == "" {
-			repo = st.Workstream.Repo
+		repo := repoName(cmp.Or(p.Repo, st.Workstream.Repo))
+		forge, err := r.forge(repo)
+		if err != nil {
+			return false // the factory may be able to read it
 		}
 		// Bounded: the ticker waits on this, and ticks every workstream.
 		pctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		got, err := r.Pulls.PullState(pctx, repoName(repo), *p.Number)
+		got, err := forge.PullState(pctx, repo, *p.Number)
 		cancel()
 		if err != nil {
 			r.pullErr(w.ID, err)

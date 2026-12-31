@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 )
 
 // Only a whole evidence entry is a link. seq is AUTOINCREMENT: moving a
@@ -45,6 +46,7 @@ func parseCitation(ref string) (int64, noteLink) {
 func (s *Store) attachLinks(ctx context.Context, notes ...*Note) error {
 	wanted := map[int64][]*noteLink{}
 	for _, n := range notes {
+		n.EvidenceURLs = evidenceURLs(n.Evidence)
 		for _, ev := range n.Evidence {
 			if seq, link := parseCitation(ev); seq != 0 {
 				n.Links = append(n.Links, &link)
@@ -80,6 +82,24 @@ func (s *Store) attachLinks(ctx context.Context, notes ...*Note) error {
 		}
 	}
 	return rows.Err()
+}
+
+// evidenceURLs links the entries that are pull requests on a forge fab
+// knows. A URL needs none: it is its own link.
+func evidenceURLs(evidence []string) map[string]string {
+	var urls map[string]string
+	for _, ev := range evidence {
+		if name, _, ok := cutPullNumber(ev); !ok || name == "" || strings.Contains(ev, "://") {
+			continue
+		}
+		if repo, n, ok := parsePRSelectorNumber(ev); ok {
+			if urls == nil {
+				urls = map[string]string{}
+			}
+			urls[ev] = forgeOf(repo).PullURL(repo, n)
+		}
+	}
+	return urls
 }
 
 // An explicit revision is a stored snapshot, not today's blocking graph or

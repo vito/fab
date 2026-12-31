@@ -278,7 +278,7 @@ func TestAPIWorkstreamLifecycle(t *testing.T) {
 func TestAPISessionHeld(t *testing.T) {
 	e := newFakeGQL(t, DemoFactory{NoToken: true})
 	r, ctx := newTestRunner(t, e)
-	r.GitHub = &fakeGitHub{}
+	r.Forges = []Forge{&fakeGitHub{}}
 	if err := r.Start(ctx); err != nil {
 		t.Fatal(err)
 	}

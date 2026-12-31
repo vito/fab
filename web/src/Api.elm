@@ -1345,7 +1345,7 @@ type alias Outcome =
 
 
 type alias OutcomePull =
-    { url : String, title : String, state : String, draft : Bool, owned : Bool }
+    { url : String, title : String, state : String, draft : Bool, owned : Bool, name : String }
 
 
 fabEvent : Decoder FabEvent
@@ -1366,7 +1366,7 @@ fabEvent =
 outcome : Decoder Outcome
 outcome =
     D.map5 Outcome (str "reached") (str "reason") (str "review")
-        (opt "prs" (D.list (D.map5 OutcomePull (str "url") (str "title") (str "state") (bool "draft") (bool "owned"))) [])
+        (opt "prs" (D.list (D.map6 OutcomePull (str "url") (str "title") (str "state") (bool "draft") (bool "owned") (str "name"))) [])
         (strs "evidence")
 
 
@@ -2136,6 +2136,7 @@ type alias Note =
     { citation : String
     , files : List NoteFile
     , links : List NoteLink
+    , evidenceUrls : Dict String String
     , images : List Images.Image
     , answeredQuestion : String
     , id : String
@@ -2172,6 +2173,7 @@ note =
         |> andMap (str "citation")
         |> andMap (opt "files" (D.list (D.map5 NoteFile (str "name") (int "size") (str "type") (str "caption") (str "sha256"))) [])
         |> andMap (opt "links" (D.list (D.map5 NoteLink (str "ref") (str "id") (int "rev") (int "image") (str "kind"))) [])
+        |> andMap (opt "evidenceUrls" (D.dict D.string) Dict.empty)
         |> andMap (opt "images" Images.decoder [])
         |> andMap (str "answeredQuestion")
         |> andMap (str "id")
