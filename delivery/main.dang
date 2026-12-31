@@ -197,6 +197,8 @@ type Delivery {
   Edits GitHub immediately. Push commits directly with push. Keep existing
   screenshot URLs when revising a body. Omit generated footer markers, and
   any note of the owner's (ownerNote): it stays above the body you give.
+  Where the owner opened the PR, a body is refused once someone has edited
+  the description on the site.
   """
   updatePullRequest(
     """
@@ -455,6 +457,7 @@ type Delivery {
     let tips = branchTips(site, [p]) rescue { err: Error! => return JSON.encode({{unread: err.message}}) }
     if (tips[0] != p.head) { return effect(null) }
     let body = described([p.ownerNote, p.body, draftMarker(p.draftKey)])
+    p.written = prose(body)
     if (footer != "") { body = withFooter(Remote(repo: p.repo, branch: p.branch, body: body), footer) }
     let r = Receipt(kind: "open", key: Random.string, actor: actor, target: p)
     # An earlier opening the owner took for failed may be listed by now.
@@ -572,8 +575,8 @@ type Delivery {
       }
       if (target!.held) { p = target! } else {
         p = readPR(site, target!)
-        if (body != null and !p.notedAt(p.body)) {
-          raise `The owner's note no longer opens the description of ${p.repo}#${p.number!}: he has edited it on ${site.name}, so fab leaves the description to him. Nothing was written. Leave body out; a title alone can still change. If the description really must change, ask him.`
+        if (body != null and p.rewritten) {
+          raise `The description of ${p.repo}#${p.number!} is not what fab last wrote there: someone changed it on ${site.name}, or another workstream did. fab leaves it to the owner, so nothing was written. Leave body out; a title alone can still change. If the description really must change, ask him.`
         }
         authorize(p, actor, kind, key, `base ${base ?? p.base}, title ${title ?? "unchanged"}, reason ${reason}, body ${body ?? "unchanged"}`)
       }
@@ -815,7 +818,8 @@ let deliveryGuide(readBody: String!): String! { """
   - On someone else's project the owner opens the pull request, and can put a
     note of his own above the description. It isn't yours: don't write, change
     or repeat it. updatePullRequest writes only what is under it, and refuses
-    a body once he has edited the note on the site.
+    a body once anyone has edited the description on the site. If he edited
+    your title or description before opening, keep his wording.
 
   On a kick-back, use answerFinding for each finding in the assigned round.
   Historical reports are context, not assignments. Finish PR work with
