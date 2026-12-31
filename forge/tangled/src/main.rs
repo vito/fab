@@ -468,8 +468,9 @@ impl Host {
             .send()
             .await
             .map_err(|error| match error.status().map(|status| status.as_u16()) {
+                // scriptOutput keeps 300 characters: what to do comes first.
                 Some(400 | 401) => anyhow!(
-                    "Tangled refused {handle}'s app password ({error}). Make a new one and put it where the factory's tangledPassword setting reads it. This session may remember the old one: use Upgrade session, then Retry"
+                    "Tangled refused {handle}'s app password, which the factory's tangledPassword setting reads. A session can remember an old one. Before you end it, save commits that aren't pushed: see \"Renew Tangled's password\" in docs/operations.md. ({error})"
                 ),
                 _ => anyhow!(error).context(format!("logging in to Tangled as {handle}")),
             })
