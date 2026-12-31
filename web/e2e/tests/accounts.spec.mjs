@@ -53,6 +53,30 @@ test('connects, changes and removes the Tangled account', async ({ browser, fab,
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
+test('says who gh is signed in as, with nothing to enter', async ({ browser, fab }) => {
+  const page = await browser.newPage({ baseURL: fab, viewport: { width: 1100, height: 760 } });
+  page.setDefaultTimeout(8000);
+  const github = page.locator('[data-account=github]');
+  await page.goto('/settings');
+  await expect(github).toHaveText('GitHubSigned in as alice through gh');
+  await expect(github.locator('input, button')).toHaveCount(0);
+  // Changing Tangled's doesn't touch it.
+  await account(page).getByRole('button', { name: 'Remove' }).click();
+  await account(page).getByRole('group').getByRole('button', { name: 'Remove' }).click();
+  await expect(account(page).getByLabel('Handle')).toHaveValue('');
+  await expect(github).toContainText('Signed in as alice');
+
+  for (const [json, says] of [
+    [{ login: '' }, 'Not signed in. Run gh auth login on the machine Fab runs on.'],
+    [{ login: '', error: 'gh: Bad credentials (HTTP 401)' }, 'gh: Bad credentials (HTTP 401)'],
+  ]) {
+    await page.route('**/v1/settings/github', route => route.fulfill({ json }));
+    await page.reload();
+    await expect(github).toContainText(says);
+    await expect(account(page).getByLabel('Handle')).toBeVisible();
+  }
+});
+
 test('says why it can’t connect, and keeps the account it has', async ({ browser, fab, screens }) => {
   const page = await browser.newPage({ baseURL: fab, viewport: { width: 1100, height: 760 } });
   page.setDefaultTimeout(8000);
