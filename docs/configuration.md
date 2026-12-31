@@ -72,6 +72,8 @@ read, and never shows it again. It isn't in `fab.db` or its backups.
 
 - The reviewed draft [stays in Fab until PASS](workstreams.md#choose-a-path-and-start-work).
   Fab adds no footer to a description there.
+- On a repository that isn't yours, [you open the pull request](workstreams.md#open-a-pr-on-someone-elses-project),
+  with a note of your own if you like.
 - Cleanup can't close a pull request or delete a branch on Tangled. It links
   to the page where you can.
 

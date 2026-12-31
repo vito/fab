@@ -23,7 +23,9 @@ Look at the verdict for the current head, not just the number of findings.
   Neither changes BLOCK or its evidence. **Abandon** opens the cleanup preview.
   On a [forge without drafts](workstreams.md#choose-a-path-and-start-work) the choices are
   **Open anyway** or **Leave as draft**, which opens nothing; once a PR is
-  open, **Submit anyway** or **Keep the last version**.
+  open, **Submit anyway** or **Keep the last version**. After a PASS or **Open
+  anyway**, [someone else's project](workstreams.md#open-a-pr-on-someone-elses-project)
+  still waits for you to open the PR.
   If [Deliver is off](workstreams.md#choose-the-stages), there is no draft to
   decide on: **Finish with findings** ends the workstream instead.
 - **INCOMPLETE** isn't a pass. Rerun the gate. With Deliver off you can also

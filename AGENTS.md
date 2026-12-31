@@ -76,6 +76,11 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
   `pulls.go`, `held` in the factory): Deliver opens the PR, and gives an
   open one later commits, only after PASS or the owner's word, with exactly
   the reviewed commit. A push alone never changes such a PR.
+- Fab doesn't open a held draft on **someone else's project**, on any forge,
+  until the owner does it with the form in the UI, after PASS or Open anyway.
+  `othersProject` in `factory/graph.dang` is the one place that says whose
+  project it is. His note (`ownerNote`) is apart from `body`: no agent
+  writes, changes or suggests it.
 - **PR descriptions never link to fab**: it's private. They link to Dagger
   Cloud traces only. Never quote the owner's brief in a PR; the builder
   writes the body, and fab appends a deterministic footer (traces, gate
