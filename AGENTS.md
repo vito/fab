@@ -22,10 +22,10 @@ machine or tailnet, unauthenticated.
   (`web/`), and calls `factory { step }` with plain GraphQL over HTTP. There
   is no Go SDK.
 - **One engine session per workstream**, held by a detached `fab hold`
-  process running `dagger session --load-workspace-modules --prompt-queue`
-  in a vito/fab checkout. The factory and its agents live there, under one
-  Dagger Cloud trace. Holders outlive `fab serve`, so a restart is a
-  non-event. Housekeeping stays in fab serve's own trace.
+  process running `dagger session --silent --load-workspace-modules
+  --prompt-queue` in a vito/fab checkout. The factory and its agents live
+  there, under one Dagger Cloud trace. Holders outlive `fab serve`, so a
+  restart is a non-event. Housekeeping stays in fab serve's own trace.
 - **If chosen at Start, one workstream's session runs on a Dagger Cloud
   engine** (`cloud_engine.go`), opened by a pinned CLI.
   Everything else stays on the local engine. A lost session is replaced as a

@@ -46,7 +46,11 @@ type SessionParams struct {
 // (dagger.toml in the holder's directory) served at the top level, so
 // `factory { step }` is a plain query, and its prompts queued for fab to
 // answer (PromptQueueFlag).
-var DefaultSessionCommand = []string{"dagger", "session", "--load-workspace-modules", PromptQueueFlag}
+//
+// --silent, as `dagger session` otherwise keeps every span, log and metric in
+// memory for the progress it prints, for as long as the session is held: one
+// reached 20 GiB. Its exporters (Dagger Cloud, OTLP) still get them all.
+var DefaultSessionCommand = []string{"dagger", "session", "--silent", "--load-workspace-modules", PromptQueueFlag}
 
 // PromptQueueFlag opts a `dagger session` in to the engine's prompt queue
 // (see promptqueue.go). Only a session of its own may (DAGGER_SESSION_PORT
@@ -86,7 +90,8 @@ func (h *Held) Close() error {
 }
 
 // HoldSession starts argv in dir and waits for it to report its session.
-// The child's stderr (its progress output) goes to logPath, if set.
+// The child's stderr (its errors, and any progress output) goes to logPath,
+// if set.
 func HoldSession(ctx context.Context, name string, argv []string, dir, logPath string) (*Held, error) {
 	return holdSession(ctx, name, argv, dir, logPath, nil)
 }

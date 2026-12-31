@@ -251,7 +251,7 @@ func TestCloudWorkstream(t *testing.T) {
 		t.Errorf("%d queries about the Cloud workstream went to the local engine", n)
 	}
 	raw, _ := os.ReadFile(f.log)
-	want := "--x-release=v1.0.1 session --engine=cloud --load-workspace-modules --prompt-queue\n"
+	want := "--x-release=v1.0.1 session --silent --engine=cloud --load-workspace-modules --prompt-queue\n"
 	if string(raw) != want+want {
 		t.Errorf("the CLI %s was called:\n%s", exe, raw)
 	}

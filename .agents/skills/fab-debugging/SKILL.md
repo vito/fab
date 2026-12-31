@@ -14,7 +14,8 @@ description: Diagnose a misbehaving fab workstream — find its session trace, r
     is legacy only: it may be absent or describe an earlier delivery.
   - `sessions/<ws>.json`: the held session's `port`, `session_token` and
     holder pid.
-  - `sessions/<ws>.log`: the holder's and `dagger session`'s output.
+  - `sessions/<ws>.log`: the holder's messages and `dagger session`'s
+    errors, not its progress: that is in the session's trace.
   - On disk, a workstream's path has its slashes as `~`: workstream
     `fab/notes/dogfood` is `sessions/fab~notes~dogfood.json` and
     `reports/fab~notes~dogfood/`. Ids from before paths (one segment) keep

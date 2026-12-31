@@ -298,7 +298,9 @@ branch names for new work. Retry and Steer refresh tracked PRs.
 Run the [probes](../README.md#run-live) from the Fab checkout as the service
 user. Check Activity and the session trace for the first failed operation.
 Holder logs are in `$FAB_HOME/sessions/`; `atlas/export` uses
-`atlas~export.log`. Don't publish logs or the adjacent JSON token file.
+`atlas~export.log`. They have Fab's own messages and the session's errors.
+Progress is in the session's trace, as are the file and line of an error in a
+module. Don't publish logs or the adjacent JSON token file.
 
 | Symptom | What to check |
 | --- | --- |
