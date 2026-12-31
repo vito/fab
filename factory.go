@@ -384,15 +384,15 @@ type EngineFactory struct {
 
 	mu       sync.Mutex
 	machines map[string]cachedMachine
-	fabIDs   map[string]string // session URL -> fab Service ID in it
-	oldStep  map[string]bool   // session URLs whose factory's step takes no provenance
+	fabIDs   map[string]string // sessionKey -> fab Service ID in it
+	oldStep  map[string]bool   // sessionKeys whose factory's step takes no provenance
 }
 
 // fab returns the ID of a Service, in c's session, tunneling to fab. IDs
 // belong to their session, so a restarted session gets a new one.
 func (f *EngineFactory) fab(ctx context.Context, c *Client) (string, error) {
 	f.mu.Lock()
-	id, ok := f.fabIDs[c.BaseURL]
+	id, ok := f.fabIDs[c.sessionKey()]
 	f.mu.Unlock()
 	if ok {
 		return id, nil
@@ -412,7 +412,7 @@ func (f *EngineFactory) fab(ctx context.Context, c *Client) (string, error) {
 	if f.fabIDs == nil {
 		f.fabIDs = map[string]string{}
 	}
-	f.fabIDs[c.BaseURL] = d.Host.Service.ID
+	f.fabIDs[c.sessionKey()] = d.Host.Service.ID
 	f.mu.Unlock()
 	return d.Host.Service.ID, nil
 }
@@ -424,14 +424,18 @@ func (f *EngineFactory) field() string {
 	return f.Module
 }
 
-// A replacement can reuse the old port, but not its service IDs, step
-// signature or machine. Forget all three before probing it.
+// sessionKey names c's session. Its port alone doesn't: a later session, even
+// another workstream's on another engine, can get the same one.
+func (c *Client) sessionKey() string { return c.BaseURL + " " + c.Token }
+
+// A replacement has its own service IDs, step signature and machine. Forget
+// all three before probing it.
 func (f *EngineFactory) forgetSession(ws string, c *Client) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.machines, ws)
-	delete(f.fabIDs, c.BaseURL)
-	delete(f.oldStep, c.BaseURL)
+	delete(f.fabIDs, c.sessionKey())
+	delete(f.oldStep, c.sessionKey())
 }
 
 type cachedMachine struct {
@@ -448,10 +452,6 @@ func (f *EngineFactory) Machine(ctx context.Context, ws string) (Machine, error)
 	}
 	f.mu.Lock()
 	cached, ok := f.machines[ws]
-	if ok && cached.client.BaseURL == c.BaseURL && cached.client.Token != c.Token {
-		delete(f.fabIDs, c.BaseURL)
-		delete(f.oldStep, c.BaseURL)
-	}
 	f.mu.Unlock()
 	if ok && cached.client == c {
 		return cached.machine, nil
@@ -590,7 +590,7 @@ func rejectsProvenance(err error) bool {
 func (f *EngineFactory) takesProvenance(c *Client) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return !f.oldStep[c.BaseURL]
+	return !f.oldStep[c.sessionKey()]
 }
 
 func (f *EngineFactory) noProvenance(c *Client) {
@@ -599,7 +599,7 @@ func (f *EngineFactory) noProvenance(c *Client) {
 	if f.oldStep == nil {
 		f.oldStep = map[string]bool{}
 	}
-	f.oldStep[c.BaseURL] = true
+	f.oldStep[c.sessionKey()] = true
 }
 
 type provenanceKey struct{}

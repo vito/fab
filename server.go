@@ -511,8 +511,9 @@ func (s *server) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 // names the pull requests to review.
 // models overrides fab's defaults for any of build, gate and report, each a
 // whole {model, provider, effort} as Dagger's llm(model:, provider:) takes
-// them (GET /v1/models lists a catalogue); {} is the engine's default. 400: a bad path, blockedBy, context or provider; 409:
-// the path is a workstream's already, or belongs to a non-TASK note.
+// them (GET /v1/models lists a catalogue); {} is the engine's default.
+// engine is "default" or "cloud" (cloud_engine.go).
+// 400: a bad path, blockedBy, context, provider or engine; 409: the path is a workstream's already, or belongs to a non-TASK note.
 func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Title, Brief, Repo, Base, Path string
@@ -524,6 +525,7 @@ func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 		Adopt                          bool
 		Stages                         []string
 		Models                         modelSelection
+		Engine                         string
 	}
 	if !readBody(w, r, &in) {
 		return
@@ -552,7 +554,7 @@ func (s *server) createWorkstream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w0 := Workstream{ID: in.Path, Title: in.Title, Brief: in.Brief, Repo: in.Repo, Base: in.Base, BlockedBy: in.BlockedBy, Context: in.Context,
-		PRs: in.PRs, Adopt: in.Adopt, Stages: in.Stages, Models: models, acceptedVersion: in.AcceptedVersion}
+		PRs: in.PRs, Adopt: in.Adopt, Stages: in.Stages, Models: models, Engine: in.Engine, acceptedVersion: in.AcceptedVersion}
 	if len(w0.PRs) > 0 {
 		if err := s.r.resolveSeedPRs(r.Context(), &w0); err != nil {
 			var bad ErrInvalidWorkstream

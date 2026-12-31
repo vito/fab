@@ -45,6 +45,9 @@ curl -fsS "$api/brief?scope=fab&fold=decisions"
   for the engine default. Omit `effort` to inherit the engine’s setting or
   use `none` to clear it, even with the default model. This doesn’t guarantee
   reasoning is off: for Gemini, Dagger leaves thinking to the provider.
+  Optional `engine` is `"default"` or `"cloud"`, a
+  [Dagger Cloud engine](configuration.md#offer-dagger-cloud-engines) of the
+  pinned version. Without a pin, `"cloud"` is refused.
 
 ```json
 {"title":"Export CSV","repo":"sample/atlas","path":"atlas/export","brief":"Add CSV export to the CLI."}
@@ -64,7 +67,10 @@ curl -fsS "$api/brief?scope=fab&fold=decisions"
   changed stage or a stale selection returns 409, and changes nothing. If `modelUncertain` is true after an
   interrupted save, save again to confirm the settings before continuing.
 - `GET /settings` includes the default `models` for new workstreams.
-  `POST /settings/models` replaces them; send all three.
+  `POST /settings/models` replaces them; send all three. `cloudEngine` has the
+  pinned `version`, or the `error` why Dagger Cloud can't be chosen.
+- `GET /workstreams/{ws}` gives a workstream on Dagger Cloud its `enginePin`,
+  and each of its `sessions` the `engine` it got (`pin`, `version`, `name`).
 - `POST /workstreams/{ws}/stages` with e.g. `{"stages":["build"]}` changes
   the remaining stages any time before Done. Send the complete selection. A 202
   acknowledges the event: it applies after the current step, to wherever the

@@ -1016,6 +1016,8 @@ let checkChief(fabSvc: Service!): String! {
   assert(message: review) { review.contains("started fab/chief/review: Review one PR · vito/fab@main") and review.hasSuffix("stages: gate") }
   let odd = f.startWorkstream(path: "fab/chief/odd", title: "Skip review", brief: "Ship.", repo: "vito/fab", stages: ["build", "deliver"]) rescue { err: Error! => err.message }
   assert(message: odd) { odd.contains("deliver needs both build and gate") }
+  let unpinned = f.startWorkstream(path: "fab/chief/cloud", title: "Replay", brief: "Elsewhere.", repo: "vito/fab", engine: "cloud") rescue { err: Error! => err.message }
+  assert(message: unpinned) { unpinned.contains("[cloud_engine] in fab.toml") }
 
   checkChiefHistory()
   [ov, w, n, after.split("RECENT EVENTS")[0]!].join("\n\n────────\n\n")
@@ -1026,9 +1028,9 @@ let checkChief(fabSvc: Service!): String! {
 let checkChiefHistory(): Void {
   let svc = container.from("busybox:1.37")
     .withNewFile("/v1/workstreams/test", '''
-      {"workstream":{"id":"test","brief":"Original"},
+      {"workstream":{"id":"test","brief":"Original","enginePin":"v1.0.1"},
        "state":{"workstream":{"brief":"Original\n\nSteer from the owner: revised"}},
-       "cloud":{"org":"example"},"sessions":[{"traceId":"trace1"}]}
+       "cloud":{"org":"example"},"sessions":[{"traceId":"trace1","engine":{"pin":"v1.0.1","version":"v1.0.1+ac669653"}}]}
     ''')
     .withNewFile("/v1/prompts", "{}")
     .withNewFile("/v1/workstreams/rerun", JSON.encode({{state: {{
@@ -1105,6 +1107,7 @@ let checkChiefHistory(): Void {
   assert { f.gate(workstream: "missing").contains("round 3 · PASS") }
   let w = f.workstream(id: "test", events: 0)
   assert(message: w) { w.contains("Steer from the owner: revised") and w.contains("https://dagger.cloud/example/traces/trace1") }
+  assert(message: w) { w.contains(" · Dagger Cloud engine v1.0.1 · ") and w.contains("on Dagger Cloud v1.0.1+ac669653") }
   let n = f.readNote(id: "test").blocks.{{text}}[0]!.text
   assert(message: n) { n.contains("rev 2 2026-12-11") }
   null

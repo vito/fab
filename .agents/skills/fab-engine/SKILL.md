@@ -8,7 +8,7 @@ description: Dagger engine behaviour fab depends on — cross-session agent look
 Use the [released Dagger CLI and engine](../../../docs/configuration.md#install-dagger)
 for both builds and live work. Run `fab probe` for cross-session agent
 lookup and reads, and `fab probe --prompts` for the prompt queue. All
-sessions must reach the same engine.
+sessions must reach the same engine, except a workstream's on Dagger Cloud.
 
 ## Agents
 
@@ -76,6 +76,17 @@ sessions must reach the same engine.
   - A default nested exec joins the caller's session instead.
   - A sandbox can't reach the host's network; services must be bound
     explicitly.
+- **Another engine** (`cloud_engine.go`; `fab-dev/probes`' `cloud-engine`
+  case, with a second local engine for Dagger Cloud's):
+  - The agent index, archives, prompt queue and Service IDs are the engine's.
+    Reach an agent there only through its own session's loopback port; its
+    `Host.service` still reaches this machine, through that session.
+  - `--engine=cloud` asks for the image of the CLI's own version.
+    `--x-release=<version|sha>` re-execs that CLI, downloading it if needed.
+    Without `DAGGER_LEAVE_OLD_ENGINE=1` that can remove the local engine of
+    another version.
+  - Cut off, the engine closes the session and the `dagger session` process
+    lives on, answering `engine closed session "…"` within seconds.
 - **Telemetry archives:** `GET /v1/telemetry/archives` (basic auth: the
   session token as username, empty password) lists the session archives on
   the engine, paged (up to 100 a page; follow `next` with `?after=`). Active ones appear with `state: active`, except the caller's

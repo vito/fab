@@ -10,7 +10,8 @@
 //   });
 //
 // demo options: settle (--demo-settle, default 8s), seed (a ledger from
-// /fixtures, e.g. 'conversations'), manual (no automatic ticks) and held: the
+// /fixtures, e.g. 'conversations'), config (its fab.toml), manual (no automatic
+// ticks) and held: the
 // demo's agents and chief run until the spec settles them, so a spec that needs
 // one at work, or to see it finish, never races a timer:
 //
@@ -19,7 +20,7 @@
 import { test as base } from '@playwright/test';
 import { spawn } from 'node:child_process';
 import { subscribe } from 'node:diagnostics_channel';
-import { copyFile, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -74,6 +75,7 @@ export const test = base.extend({
   fab: async ({ demo, browser }, use, testInfo) => {
     const home = await mkdtemp(join(tmpdir(), 'fab-'));
     if (demo.seed) await copyFile(`/fixtures/${demo.seed}.db`, join(home, 'fab.db'));
+    if (demo.config) await writeFile(join(home, 'fab-demo.toml'), demo.config);
     const port = 7071 + testInfo.parallelIndex;
     const url = `http://127.0.0.1:${port}`;
     // The owner merges a delivered PR 20s after it opens, seen within 5s.

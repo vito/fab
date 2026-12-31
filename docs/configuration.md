@@ -22,7 +22,8 @@ The release includes cross-session agent lookup and the prompt queue for
 approvals and questions. Keep all live sessions on **one engine**, including
 across server restarts. Don't replace an engine holding active sessions;
 [restarting the server](operations.md#restart-without-interrupting-work)
-leaves them running.
+leaves them running. The one exception is a workstream you start on
+[Dagger Cloud](#offer-dagger-cloud-engines).
 
 ## Connect GitHub
 
@@ -73,6 +74,39 @@ named environment. A named environment can add or override tools. Dagger's
 per-remote user config also applies. Only use trusted repos: modules can
 supply prompts and run code. Independent tools with credentials can write
 even when the agent's `gh` tools are read-only.
+
+## Offer Dagger Cloud engines
+
+A workstream can run on an engine of its own in Dagger Cloud, away from this
+machine. It's off until `fab.toml` pins a version:
+
+```toml
+[cloud_engine]
+version = "v1.0.1"
+# cli = "/opt/dagger/v1.0.1/dagger"
+```
+
+- **`version`** is a stable release, or the full commit SHA of a
+  `dagger/dagger` main build whose CLI and engine image are both published.
+  Many commits have neither. A workstream keeps the version it started with.
+- **`cli`** is a `dagger` on the PATH or an absolute path, by default `dagger`.
+  One of another version downloads the pinned CLI and runs that. Your local
+  CLI and engine stay as they are, whatever version they are.
+
+The service account needs a Dagger Cloud login (`dagger login` or
+`DAGGER_CLOUD_TOKEN`) whose organization can use Cloud engines. Fab stores no
+credentials for it. `--session-cmd` doesn't apply to these sessions.
+
+**What goes there.** The workstream's whole session: its builder, reviewers
+and reporter, everything they run, the target repo, and the Fab checkout whose
+modules they use. That session has the same access as a local one: your model
+provider keys, Dagger user config, Git credentials and the factory's GitHub
+token. It reaches Fab's API through its own connection, so Fab isn't exposed.
+The ledger, chiefs, merge polls and other workstreams stay here. A model
+endpoint only this machine can reach won't work from there.
+
+A separate engine isn't a promise of a dedicated CPU. For when it ends, see
+[Dagger Cloud engines](operations.md#dagger-cloud-engines).
 
 ## Decide what needs approval
 

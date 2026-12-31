@@ -95,7 +95,16 @@ func (s *server) getSettings(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"models": m})
+	// The Cloud engine version a workstream can start on, or why it can't.
+	engine := map[string]string{}
+	if s.r == nil {
+		engine["error"] = errNoCloudEngine.Error()
+	} else if cfg, err := s.r.Rules.cloudEngine(); err != nil {
+		engine["error"] = err.Error()
+	} else {
+		engine["version"] = cfg.Version
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"models": m, "cloudEngine": engine})
 }
 
 // setDefaultModels affects workstreams started from now on, only.

@@ -892,6 +892,11 @@ type Fab {
     """
     stages: [String!]! = ["build", "gate", "deliver"],
     """
+    Where its agents run: "default", or "cloud" for a Dagger Cloud engine of
+    its own, when the owner asks for one.
+    """
+    engine: String! = "default",
+    """
     Notes in other scopes it waits on (ids). Omit to keep the adopted
     TASK's dependencies; [] clears them.
     """
@@ -969,6 +974,7 @@ type Fab {
       prs: prList,
       adopt: adopt,
       stages: stages,
+      engine: engine,
       blockedBy: if (deps != null) { deps.map { b => clean(b) } } else { null },
       context: if (ctxs != null) { ctxs.map { c => clean(c) } } else { null },
       models: {{
@@ -979,6 +985,7 @@ type Fab {
     }})
     let ws = postFor("/v1/workstreams", body, "workstream", ownDecision)
     `started ${str(ws, "id")}: ${str(ws, "title")} · ${str(ws, "repo")}@${str(ws, "base")} · ${str(ws, "phase")} · stages: ${strs(ws, "stages").join(" → ")}`
+      + engineText(ws)
       + (if (ownDecision == null) { "" } else { "\nNot watched: call watch if this conversation needs to follow it." })
   }
 

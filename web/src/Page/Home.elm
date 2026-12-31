@@ -57,6 +57,7 @@ type alias Composer =
     , repos : List String
     , stages : List String
     , prs : String
+    , cloud : Bool
     , overrides : Dict.Dict String Api.ModelChoice
     , modelSearch : Models.Search
     , status : ComposerStatus
@@ -72,7 +73,7 @@ type ComposerStatus
 
 emptyComposer : Composer
 emptyComposer =
-    { open = False, title = "", repo = "", base = "", path = "", brief = "", pathEdited = False, start = "", repos = [], stages = Stages.all, prs = "", overrides = Dict.empty, modelSearch = Models.closed, status = Idle }
+    { open = False, title = "", repo = "", base = "", path = "", brief = "", pathEdited = False, start = "", repos = [], stages = Stages.all, prs = "", cloud = False, overrides = Dict.empty, modelSearch = Models.closed, status = Idle }
 
 
 {-| existing are the pull requests typed so far, separated by spaces, commas
@@ -150,7 +151,7 @@ type alias Model =
     , detail : Maybe (Result Api.Error Api.NoteHistory)
     , detailRequest : Int
     , models : List CatalogModel
-    , defaults : Api.Models
+    , defaults : Api.Defaults
     , errors : Dict.Dict String String
     , composer : Composer
     , notifying : Maybe Notifying
@@ -173,7 +174,7 @@ type Msg
     | CloseReader
     | Search (Maybe String)
     | GotModels (Result Api.Error (List CatalogModel))
-    | GotDefaults (Result Api.Error Api.Models)
+    | GotDefaults (Result Api.Error Api.Defaults)
     | Open
     | Collapse
     | SetTitle String
@@ -183,6 +184,7 @@ type Msg
     | SetBrief String
     | SetStages (List String)
     | SetPrs String
+    | SetCloud Bool
     | SetModel Models.Search String Api.ModelChoice
     | UseDefault String
     | ModelSearch Models.Search
@@ -204,7 +206,7 @@ init : Shared -> Maybe Prefill -> String -> ( Model, Cmd Msg )
 init _ prefill fragment =
     let
         model =
-            { workstreams = [], needs = [], ready = [], detail = Nothing, detailRequest = 0, models = [], defaults = Api.engineModels, errors = Dict.empty, composer = emptyComposer, notifying = Nothing, cards = Needs.init, delete = Delete.init
+            { workstreams = [], needs = [], ready = [], detail = Nothing, detailRequest = 0, models = [], defaults = { models = Api.engineModels, cloudEngine = Err "" }, errors = Dict.empty, composer = emptyComposer, notifying = Nothing, cards = Needs.init, delete = Delete.init
             , generation = 0, applied = Dict.empty, barrier = 0, jumpTarget = fragment, queue = Nothing, selection = Nothing
             , narrow = False, reading = False, search = Nothing
             }
@@ -217,7 +219,7 @@ init _ prefill fragment =
                 Nothing ->
                     ( model, Cmd.none )
     in
-    reloadWith (Cmd.batch [ Api.getModels GotModels, Api.getDefaultModels GotDefaults, Task.perform (.viewport >> .width >> round >> Resize) Dom.getViewport, cmd ]) filled
+    reloadWith (Cmd.batch [ Api.getModels GotModels, Api.getDefaults GotDefaults, Task.perform (.viewport >> .width >> round >> Resize) Dom.getViewport, cmd ]) filled
 
 
 subscriptions : Sub Msg
@@ -556,7 +558,7 @@ step shared msg model =
             ( model, Cmd.none )
 
         Open ->
-            ( { model | composer = { emptyComposer | open = True, base = "main" } }, Api.getDefaultModels GotDefaults )
+            ( { model | composer = { emptyComposer | open = True, base = "main" } }, Api.getDefaults GotDefaults )
 
         Collapse ->
             if composer.status == Starting then
@@ -584,6 +586,9 @@ step shared msg model =
 
         SetPrs s ->
             setComposer { composer | prs = s }
+
+        SetCloud on ->
+            setComposer { composer | cloud = on }
 
         ModelSearch search ->
             setComposer { composer | modelSearch = search }
@@ -619,6 +624,7 @@ step shared msg model =
                     , brief = String.trim composer.brief
                     , unique = not composer.pathEdited
                     , models = List.filterMap (\s -> Dict.get s composer.overrides |> Maybe.map (Tuple.pair s)) (modelled composer)
+                    , cloud = composer.cloud
                     }
                     Created
                 )
@@ -1454,14 +1460,14 @@ modelled c =
     List.filter (\s -> s == "report" || List.member s c.stages) Models.settings
 
 
-viewComposer : List CatalogModel -> Api.Models -> Composer -> Html Msg
+viewComposer : List CatalogModel -> Api.Defaults -> Composer -> Html Msg
 viewComposer models defaults c =
     let
         busy = c.status == Starting
         builds = List.member "build" c.stages
         modelRow setting =
             let
-                inherited = Models.get setting defaults
+                inherited = Models.get setting defaults.models
             in
             { setting = setting
             , saved = inherited
@@ -1500,6 +1506,7 @@ viewComposer models defaults c =
                 [ span [] [ text "Models" ]
                 , Models.view { busy = busy, search = c.modelSearch, toSearch = ModelSearch, choose = SetModel } models (List.map modelRow (modelled c))
                 ]
+            , engineChoice busy defaults.cloudEngine c.cloud
             , Ui.when (c.start /= "")
                 (div [ class "small" ]
                     [ text "Starting at ", Ui.mono c.start, text " adopts its TASK note. "
@@ -1520,6 +1527,43 @@ viewComposer models defaults c =
                     [ if busy then Ui.spinner else Ui.icon Icon.play, text "Start" ]
                 ]
             ]
+        ]
+
+
+{-| engineChoice is where its agents run: Fab's own engine, or one Dagger Cloud
+opens for this workstream, if fab.toml pins a version for it.
+-}
+engineChoice : Bool -> Result String String -> Bool -> Html Msg
+engineChoice busy available cloud =
+    let
+        choice label on enabled msg =
+            Html.label [ class "radio" ]
+                [ input [ Html.Attributes.type_ "radio", Html.Attributes.name "engine", Html.Attributes.checked on, disabled (busy || not enabled), onClick msg ] []
+                , text label
+                ]
+    in
+    div [ class "field engine-choice", attribute "role" "radiogroup", attribute "aria-label" "Engine" ]
+        [ span [] [ text "Engine" ]
+        , div [ class "row" ]
+            [ choice "Default" (not cloud) True (SetCloud False)
+            , choice
+                (case available of
+                    Ok version -> "Dagger Cloud · " ++ version
+                    Err _ -> "Dagger Cloud"
+                )
+                cloud
+                (Result.toMaybe available /= Nothing)
+                (SetCloud True)
+            ]
+        , case available of
+            Err why ->
+                Ui.when (why /= "") (div [ class "engine-note" ] [ text why ])
+
+            Ok _ ->
+                Ui.when cloud
+                    (div [ class "engine-note", attribute "role" "status" ]
+                        [ text "Its agents and what they run get an engine of their own in Dagger Cloud, with the same model keys and Git access as here." ]
+                    )
         ]
 
 

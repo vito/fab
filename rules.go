@@ -55,6 +55,7 @@ type fabConfig struct {
 		Rules []PromptRule `toml:"rules"`
 	} `toml:"prompts"`
 	Environments stageEnvironments `toml:"environments"`
+	CloudEngine  cloudEngineConfig `toml:"cloud_engine"`
 }
 
 // Overrides only: the factory chooses the default for each stage.
@@ -300,9 +301,12 @@ func parseFabConfig(data []byte) (fabConfig, error) {
 		return fabConfig{}, err
 	}
 	for _, k := range md.Undecoded() {
-		if len(k) > 0 && (k[0] == "prompts" || k[0] == "environments") {
+		if len(k) > 0 && slices.Contains([]string{"prompts", "environments", "cloud_engine"}, k[0]) {
 			return fabConfig{}, fmt.Errorf("unknown setting %s", k)
 		}
+	}
+	if err := cfg.CloudEngine.check(); err != nil {
+		return fabConfig{}, err
 	}
 	rules := cfg.Prompts.Rules
 	for i := range rules {
@@ -326,6 +330,13 @@ const DefaultFabTOML = `# fab's settings. fab reads this file again whenever it 
 # [cloud]
 # org = "my-org"
 # url = "https://dagger.cloud"
+
+# [cloud_engine] lets you start a workstream on a Dagger Cloud engine. Pin a
+# release, or a full dagger/dagger main commit with a published CLI and engine.
+#
+# [cloud_engine]
+# version = "v1.0.1"
+# cli = "/opt/dagger-1.0.1/dagger" # default "dagger", which downloads the pin
 
 # Which dagger.toml environment new agents use in the target repository.
 # If the repository doesn't define one, they use its default modules.

@@ -158,6 +158,10 @@ var migrations = []string{
 	`ALTER TABLE conversation_turns ADD COLUMN started_at TEXT NOT NULL DEFAULT ''`,
 	`CREATE INDEX IF NOT EXISTS owner_turns ON conversation_turns(id,turn,started_at) WHERE event=''`,
 	`CREATE INDEX IF NOT EXISTS fab_turns ON conversation_turns(id,turn) WHERE event!=''`,
+	// The pinned version of a workstream's Cloud engine, '' for the default
+	// engine, and which engine a Cloud session got (SessionEngine).
+	`ALTER TABLE workstreams ADD COLUMN engine_pin TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE ws_sessions ADD COLUMN engine TEXT NOT NULL DEFAULT ''`,
 }
 
 // Workstream is one thing asked of the factory.
@@ -189,6 +193,10 @@ type Workstream struct {
 	// Stages are those it runs, in order; given none at creation, all.
 	// Kept in the factory's state, which the owner's changes update.
 	Stages []string `json:"stages"`
+	// Engine is "cloud" for a Dagger Cloud engine, else "" (the default).
+	// Fixed at Start, with EnginePin, the version it always opens.
+	Engine    string `json:"engine,omitempty"`
+	EnginePin string `json:"enginePin,omitempty"`
 	// PRs and Adopt are creation-only inputs for seeding a workstream
 	// from existing GitHub pull requests (PR URLs or owner/repo#N).
 	PRs       []string      `json:"-"`
@@ -437,8 +445,8 @@ func (s *Store) CreateWorkstream(ctx context.Context, w Workstream) (Workstream,
 	if err != nil {
 		return w, Event{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO workstreams (id, title, brief, repo, base, phase, state, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, w.ID, w.Title, w.Brief, w.Repo, w.Base, w.Phase, string(state), t, t); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO workstreams (id, title, brief, repo, base, phase, state, created_at, updated_at, engine_pin)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, w.ID, w.Title, w.Brief, w.Repo, w.Base, w.Phase, string(state), t, t, w.EnginePin); err != nil {
 		return w, Event{}, err
 	}
 	if err := addFeed(ctx, tx, w.ID, "workstream.created", w); err != nil {
@@ -750,7 +758,7 @@ func (s *Store) strings(ctx context.Context, q string, args ...any) ([]string, e
 	return out, rows.Err()
 }
 
-const wsCols = `id, title, brief, repo, base, phase, error, created_at, updated_at, model_uncertain,
+const wsCols = `id, title, brief, repo, base, phase, error, created_at, updated_at, model_uncertain, engine_pin,
 	coalesce((SELECT old FROM former_paths WHERE id = workstreams.id AND files), ''),
 	CASE WHEN phase = 'build' THEN json_extract(state, '$.waitingOn') END, coalesce(json_extract(state,'$.workstream.images'),'null'),
 	coalesce(json_extract(state,'$.workstream.stages'),'[]'),
@@ -761,13 +769,16 @@ func scanWS(sc interface{ Scan(...any) error }, extra ...any) (Workstream, error
 	var c, u string
 	var images, stages, models string
 	var waiting sql.NullString
-	cols := []any{&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u, &w.ModelUncertain, &w.original, &waiting, &images, &stages, &models}
+	cols := []any{&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u, &w.ModelUncertain, &w.EnginePin, &w.original, &waiting, &images, &stages, &models}
 	err := sc.Scan(append(cols, extra...)...)
 	if err == nil {
 		err = errors.Join(json.Unmarshal([]byte(images), &w.Images), json.Unmarshal([]byte(stages), &w.Stages), json.Unmarshal([]byte(models), &w.Models))
 	}
 	if err == nil && waiting.Valid {
 		err = json.Unmarshal([]byte(waiting.String), &w.WaitingOn)
+	}
+	if w.EnginePin != "" {
+		w.Engine = engineCloud
 	}
 	w.CreatedAt, w.UpdatedAt = parseT(c), parseT(u)
 	return w, err
@@ -985,11 +996,11 @@ func (s *Store) applyStep(ctx context.Context, tx *sql.Tx, ev Event, raw []byte,
 	// Agents spawned by this step live in the session it ran in.
 	where := traceOf(ctx)
 	for _, a := range stepAgents(res) {
-		var known int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM agents WHERE handle = ?`, a.Handle).Scan(&known); err != nil {
+		known, err := ownAgent(ctx, tx, ev.WS, a.Handle)
+		if err != nil {
 			return err
 		}
-		if known > 0 {
+		if known {
 			// Named now, perhaps, if it wasn't before.
 			if _, err := tx.ExecContext(ctx, `UPDATE agents SET name = ? WHERE handle = ? AND name = '' AND ? <> ''`, a.Name, a.Handle, a.Name); err != nil {
 				return err
@@ -1014,6 +1025,9 @@ func (s *Store) applyStep(ctx context.Context, tx *sql.Tx, ev Event, raw []byte,
 		return err
 	}
 	for h := range waits {
+		if _, err := ownAgent(ctx, tx, ev.WS, h); err != nil {
+			return err
+		}
 		// A wait on an agent the state doesn't list still gets a row.
 		if _, err := tx.ExecContext(ctx, `INSERT INTO agents (handle, ws, waiting, trace_id, created_at, updated_at) VALUES (?, ?, 1, ?, ?, ?)
 			ON CONFLICT (handle) DO UPDATE SET waiting = 1, updated_at = excluded.updated_at`, h, ev.WS, where.TraceID, t, t); err != nil {
@@ -1090,6 +1104,24 @@ func (s *Store) applyStep(ctx context.Context, tx *sql.Tx, ev Event, raw []byte,
 		}
 	}
 	return tx.Commit()
+}
+
+// errForeignAgent refuses a step that names another workstream's agent.
+// Handles are unique per engine at best, and all that says which session an
+// agent lives in is the workstream that owns it.
+var errForeignAgent = errors.New("agent belongs to another workstream")
+
+// ownAgent reports whether handle is recorded, as ws's.
+func ownAgent(ctx context.Context, tx *sql.Tx, ws, handle string) (bool, error) {
+	var owner string
+	err := tx.QueryRowContext(ctx, `SELECT ws FROM agents WHERE handle = ?`, handle).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err == nil && owner != ws {
+		err = fmt.Errorf("agent %s: %w (%s)", handle, errForeignAgent, owner)
+	}
+	return true, err
 }
 
 // quietStep reports whether a step did nothing but return its state: no
@@ -1632,6 +1664,8 @@ type WSSession struct {
 	PID          int        `json:"pid,omitempty"`
 	StartedAt    time.Time  `json:"startedAt"`
 	EndedAt      *time.Time `json:"endedAt,omitempty"`
+	// Engine is the Cloud engine it ran on, nil for the default one.
+	Engine *SessionEngine `json:"engine,omitempty"`
 }
 
 // NoteSession records the session ws holds now, as its holder reported it
@@ -1648,10 +1682,10 @@ func (s *Store) NoteSession(ctx context.Context, ws string, info HolderInfo) err
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO ws_sessions (ws, trace_id, pid, housekeeping, started_at) VALUES (?, ?, ?, ?, ?)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO ws_sessions (ws, trace_id, pid, housekeeping, started_at, engine) VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT (ws, pid, started_at) DO UPDATE SET
 			trace_id = CASE WHEN excluded.trace_id = '' THEN ws_sessions.trace_id ELSE excluded.trace_id END`,
-		ws, info.TraceID, info.PID, info.Housekeeping, st); err != nil {
+		ws, info.TraceID, info.PID, info.Housekeeping, st, sessionEngineJSON(info.Engine)); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE ws_sessions SET ended_at = ? WHERE ws = ? AND ended_at IS NULL AND NOT (pid = ? AND started_at = ?)`,
@@ -1769,7 +1803,7 @@ func (s *Store) EndSessions(ctx context.Context, ws string) error {
 // WSSessions lists ws's sessions (of every workstream, if ws is ""),
 // oldest first.
 func (s *Store) WSSessions(ctx context.Context, ws string) ([]WSSession, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT ws, trace_id, housekeeping, pid, started_at, ended_at FROM ws_sessions
+	rows, err := s.db.QueryContext(ctx, `SELECT ws, trace_id, housekeeping, pid, started_at, ended_at, engine FROM ws_sessions
 		WHERE (?1 = '' OR ws = ?1) ORDER BY started_at, n`, ws)
 	if err != nil {
 		return nil, err
@@ -1778,10 +1812,15 @@ func (s *Store) WSSessions(ctx context.Context, ws string) ([]WSSession, error) 
 	out := []WSSession{}
 	for rows.Next() {
 		var w WSSession
-		var started string
+		var started, engine string
 		var ended sql.NullString
-		if err := rows.Scan(&w.WS, &w.TraceID, &w.Housekeeping, &w.PID, &started, &ended); err != nil {
+		if err := rows.Scan(&w.WS, &w.TraceID, &w.Housekeeping, &w.PID, &started, &ended, &engine); err != nil {
 			return nil, err
+		}
+		if engine != "" {
+			if err := json.Unmarshal([]byte(engine), &w.Engine); err != nil {
+				return nil, err
+			}
 		}
 		w.StartedAt, w.EndedAt = parseT(started), parseTime(ended)
 		out = append(out, w)

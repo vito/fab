@@ -34,6 +34,9 @@ func TestMain(m *testing.M) {
 		case "fake-session":
 			os.Exit(fakeSessionMain(os.Args[2], os.Args[3:]))
 		}
+		if strings.HasPrefix(os.Args[1], "--x-release=") {
+			os.Exit(fakeCloudCLI(os.Args[1:]))
+		}
 	}
 	// Each commit syncs the ledger to disk, which can take seconds on a busy
 	// CI machine: longer than the tests wait. None outlives a power cut.

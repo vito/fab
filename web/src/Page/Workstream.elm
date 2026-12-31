@@ -1402,6 +1402,8 @@ header shared model d st blockers =
             (List.filter ((/=) Ui.none)
                 [ Ui.when (w.repo /= "") (span [] [ Ui.icon Icon.gitBranch, text (w.repo ++ (if w.base == "" then "" else " ← " ++ w.base)) ])
                 , modelLabel w (model.modelEdit /= Nothing)
+                , Ui.when (w.enginePin /= "")
+                    (span [ class "engine-pin", title "Its agents run on a Dagger Cloud engine of their own, pinned to this version" ] [ Ui.icon Icon.cloud, text ("Dagger Cloud · " ++ w.enginePin) ])
                 , span [ title ("started " ++ When.local shared.clock.zone w.createdAt) ] [ Ui.icon Icon.clock, text ((if ended then "ran " else if List.isEmpty w.waitingOn then "running " else "elapsed ") ++ elapsed) ]
                 , case d.parents of
                     p :: _ ->
@@ -2726,6 +2728,24 @@ detailsSection shared model d =
                         "released; the next event opens one"
                     )
                 ]
+            , span [] [ text "engine" ]
+            , span [ class "engine-seen" ]
+                [ text
+                    (if d.ws.enginePin == "" then
+                        "default"
+
+                     else
+                        "Dagger Cloud, pinned to "
+                            ++ d.ws.enginePin
+                            ++ (case List.filter (\s -> s.endedAt == Nothing && d.session == "held") d.sessions |> List.filterMap .engine |> List.reverse of
+                                    e :: _ ->
+                                        "; running " ++ String.trim (e.version ++ " " ++ e.name)
+
+                                    [] ->
+                                        "; none running"
+                               )
+                    )
+                ]
             , span [] [ text "prompts" ]
             , span []
                 [ case queue of
@@ -2743,6 +2763,12 @@ detailsSection shared model d =
                     div [ class "list-item" ]
                         [ Ui.pill (if s.housekeeping then Muted else if s.endedAt == Nothing then Blue else Muted) [] [ text (if s.housekeeping then "housekeeping" else if s.endedAt == Nothing then "held" else "ended") ]
                         , Ui.timeAgo shared.clock s.startedAt
+                        , case s.engine of
+                            Just e ->
+                                span [ class "muted small", title e.name ] [ text ("Dagger Cloud " ++ e.version) ]
+
+                            Nothing ->
+                                Ui.none
                         , span [ class "grow" ] []
                         , Ui.cloudLink d.cloud s.traceId "" "the session's trace" |> Maybe.withDefault (span [ class "mono faint", title s.traceId ] [ text (String.left 8 s.traceId) ])
                         ]

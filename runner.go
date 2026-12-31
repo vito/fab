@@ -510,7 +510,9 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 			}
 		}
 	}
-	if err := r.Store.ApplyStep(ctx, ev, raw, res, nil); err != nil {
+	if err := r.Store.ApplyStep(ctx, ev, raw, res, nil); errors.Is(err, errForeignAgent) {
+		return r.refuse(ctx, ev, raw, "refused: "+err.Error())
+	} else if err != nil {
 		return err
 	}
 	r.publish()
@@ -1194,6 +1196,9 @@ func (r *Runner) Create(ctx context.Context, w Workstream) (Workstream, error) {
 	}
 	if w.Base == "" {
 		w.Base = "main"
+	}
+	if err := r.placeEngine(&w); err != nil {
+		return w, err
 	}
 	w, _, err = r.Store.CreateWorkstream(ctx, w)
 	if err != nil {

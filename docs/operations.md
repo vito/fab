@@ -50,6 +50,22 @@ Two things are left to you:
 - Look for a refused steer in Activity. One that was already being delivered
   when the engine crashed isn't repeated. Send it again if it's still needed.
 
+## Dagger Cloud engines
+
+A workstream [started on Dagger Cloud](workstreams.md#choose-the-engine) keeps
+its engine until Fab releases the session: when the work is done, abandoned or
+deleted, or waits only for your merge. Later work, such as a steer, opens
+another of the same version. Reading it or polling for a merge doesn't.
+
+The engine lives as long as its connection from this machine. A dropped
+network, a sleeping laptop or the end of its `fab hold` process ends its
+agents, and any unpushed work. Fab then opens another and replaces the
+builder, as [on the local one](#restart-without-interrupting-work).
+
+If an engine doesn't open, the workstream shows why and Fab keeps trying. Fix
+a version or login problem in `fab.toml` or with `dagger login`. The
+workstream keeps its version, so to use another, start a new one.
+
 ## Back up and restore private note files
 
 Keep `fab.db` and `blobs/` together. The ledger holds revision references

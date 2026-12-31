@@ -366,6 +366,12 @@ let modelsText(models: Map[Decoded!]!): String! {
   if (each[0]! == "engine default") { "" } else { " · model " + each[0]! }
 }
 
+# The Dagger Cloud engine asked for, if any.
+let engineText(w: Map[Decoded!]!): String! {
+  let pin = str(w, "enginePin")
+  if (pin == "") { "" } else { " · Dagger Cloud engine " + pin }
+}
+
 let workstreamText(body: String!, promptsBody: String!, events: Int!): String! {
   let top = decode(body)
   let w = obj(top, "workstream") ?? [:]
@@ -380,6 +386,7 @@ let workstreamText(body: String!, promptsBody: String!, events: Int!): String! {
       + ` · stages ${strs(w, "stages").join(" → ")}`
       + (if (str(st, "publication") == "Not reviewed") { " · NOT REVIEWED" } else { "" })
       + modelsText(obj(w, "models") ?? [:])
+      + engineText(w)
       + ` · session ${str(top, "session")}`
       + ` · round: build ${toString(num(round, "build"))}, gate ${toString(num(round, "gate"))}, kick-backs ${toString(num(round, "kickbacks"))}`,
     `created ${when(str(w, "createdAt"))} · updated ${when(str(w, "updatedAt"))}`,
@@ -441,6 +448,7 @@ let workstreamText(body: String!, promptsBody: String!, events: Int!): String! {
       let link = traceLink(cloud, str(s, "traceId"))
       `  ` + (if (flag(s, "housekeeping")) { "housekeeping session" } else { "session" })
         + ` ${when(str(s, "startedAt"))}` + (if (ended != "") { `–${when(ended)}` } else { " (open)" })
+        + (if (s["engine"] == null) { "" } else { ` · on Dagger Cloud ${str(obj(s, "engine")!, "version")}` })
         + (if (link != "") { " · " + link } else { " · trace unknown" })
     }
     + (if (str(top, "fabTrace") != "") { [`  fab serve · ${traceLink(cloud, str(top, "fabTrace"))}`] } else { [] })

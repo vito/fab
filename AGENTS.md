@@ -26,6 +26,11 @@ machine or tailnet, unauthenticated.
   in a vito/fab checkout. The factory and its agents live there, under one
   Dagger Cloud trace. Holders outlive `fab serve`, so a restart is a
   non-event. Housekeeping stays in fab serve's own trace.
+- **If chosen at Start, one workstream's session runs on a Dagger Cloud
+  engine** (`cloud_engine.go`), opened by a pinned CLI.
+  Everything else stays on the local engine. A lost session is replaced as a
+  local one is, but always on Dagger Cloud. Never fall back to the local
+  engine, or look its agents up from another session.
 - **Agents:**
   - **Builders** are bound to an engine-side checkout of the target repo
     (or fork `headRepo` when working on cross-fork PRs).
@@ -101,7 +106,7 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
   - runner, ledger and store: `runner.go`, `ledger.go`, `store.go`
   - calling `factory { step, machine }`: `factory.go`
   - API: `server.go`
-  - holders: `holder.go`
+  - holders: `holder.go`; Dagger Cloud engines: `cloud_engine.go`
   - prompts: `prompts*.go`, `promptqueue.go`, and `rules.go` (the
     `[[prompts.rules]]` matcher, not to be confused with
     `factory/rules.dang`)

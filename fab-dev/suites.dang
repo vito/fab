@@ -345,6 +345,7 @@ let probeNames: [String!]! = [
   "no-compaction",
   "notify",
   "notify-unsupported",
+  "cloud-engine",
   "live-index",
 ]
 
@@ -494,6 +495,9 @@ let runProbe(source: Workspace!, name: String!, run: String!): Void {
     "notify" => print(runNotifyProbe(source, nextEngine, true))
     # The same on an engine without passive sends: only the replacement is told.
     "notify-unsupported" => print(runNotifyProbe(source, releaseEngine, false))
+    # A workstream on a second engine, standing in for Dagger Cloud's, beside
+    # one on the first: every route to its agents and back, losses, release.
+    "cloud-engine" => print(runCloudEngineProbe(source))
     # `fab index --once` lists this engine's archives and indexes them (not isolated).
     "live-index" => print(runLiveIndex(source))
     else => raise `no probe ${name}`
@@ -621,6 +625,42 @@ let runNotifyProbe(source: Workspace!, engine: Container!, passive: Boolean!): S
     .withEnvVariable("OPENAI_BASE_URL", "http://provider:8080/")
     .withEnvVariable("OPENAI_API_KEY", "fixture")
     .withExec(["python3", "-u", "fab-dev/notify.py"], disableDaggerInDagger: true)
+    .stdout
+}
+
+let runCloudEngineProbe(source: Workspace!): String! {
+  let provider = container.from("python:3.13-alpine")
+    .withFile("/probe.py", source.file("fab-dev/cloud-engine.py"))
+    .withEnvVariable("INSTANCE", Random.string)
+    .withExposedPort(8080)
+    .asService(args: ["python", "/probe.py", "provider"])
+  let image = container.from("registry.dagger.io/engine:v1.0.1")
+  let cloud = image
+    .withServiceBinding("provider", provider)
+    .withMountedCache("/var/lib/dagger", cacheVolume("fab-dev-probe-cloud-" + Random.string))
+    .withExposedPort(1234)
+    .asService(args: ["--addr", "tcp://0.0.0.0:1234"], useEntrypoint: true, insecureRootCapabilities: true)
+  devClient(source, provider: provider)
+    .withServiceBinding("provider", provider)
+    .withServiceBinding("cloud-engine", cloud)
+    .withFile("/opt/cloud/dagger", image.file("/usr/local/bin/dagger"))
+    .withNewFile("/usr/local/bin/cloud-dagger", '''
+      #!/bin/sh
+      echo "$* leave=$DAGGER_LEAVE_OLD_ENGINE engine=$DAGGER_ENGINE release=$DAGGER_X_RELEASE" >>/tmp/launches
+      for arg; do
+        shift
+        [ "$arg" = --engine=cloud ] && arg=--engine=tcp://127.0.0.1:12340
+        set -- "$@" "$arg"
+      done
+      exec /opt/cloud/dagger "$@"''', permissions: 493)
+    .withExec(["apk", "add", "git", "python3"])
+    .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
+    .withWorkdir("/fab")
+    .withExec(["sh", "-c", "[ -d .git ] || (git init -q && git add -A && git -c user.email=fab@dev -c user.name=fab commit -qm snapshot)"])
+    .withEnvVariable("FAB_HOME", "/tmp/cloud-engine")
+    .withEnvVariable("OPENAI_BASE_URL", "http://provider:8080/")
+    .withEnvVariable("OPENAI_API_KEY", "fixture")
+    .withExec(["python3", "-u", "fab-dev/cloud-engine.py"], disableDaggerInDagger: true)
     .stdout
 }
 
