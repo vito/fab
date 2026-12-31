@@ -60,6 +60,11 @@ curl -fsS "$api/brief?scope=fab&fold=decisions"
   for up to 50 events. Omit `kind` for all; while `more` is true, pass the
   last sequence as the exclusive `since`. `GET /events?ws=atlas%2Fexport`
   streams new events (SSE); resume with `Last-Event-ID` or `since`.
+- On a forge without draft PRs, an entry of `state.prs` with a `draftKey` and
+  a null `number` is a draft Fab keeps. `shown` is the commit an opened one
+  shows, which can be behind `head`. `draftDiff` lists the files changed;
+  `GET /workstreams/{ws}/diff` adds the `patch`, empty above 512 KiB, and is
+  a 404 without a draft.
 - `POST /workstreams/{ws}/model` with `{"expected":…,"choice":…}`: the current
   and desired `models`, each with all of `build`, `gate` and `report` (omitted
   fields within one mean the engine's default). Save changes the retained builder

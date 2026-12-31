@@ -114,6 +114,13 @@ asks you to **Reopen and steer** if the work is done by the time you send it.
   drafts. Adopt to wait for your merge. A draft can become ready after
   code review, but not from a metadata-only handoff. Adoption alone doesn't
   opt into description management or branch cleanup.
+- **Forges without draft PRs:** The builder pushes to your fork, and Fab
+  keeps the draft: the workstream shows **Draft in fab** with its description,
+  branch and diff, and no PR link. The branch is public, but nobody is asked
+  to look at it. Fab opens the PR itself after PASS, with the reviewed commit.
+  Later commits stay in Fab until they pass too, so the PR can show an older
+  version than the branch. Edits to an open PR's title or description show
+  at once. One PR per workstream, with no stacks or images.
 - **Private results without a PR:** If the agreed deliverable is an
   investigation, design or supported no-change conclusion, the builder can
   explicitly finish with a private report and pinned RESULT revisions as
@@ -134,7 +141,8 @@ At least one of Build or Gate runs, and Deliver needs both.
 | Gate | Review existing PRs | The gate reaches a verdict |
 
 Without Deliver, Fab leaves the PRs exactly as the builder did: drafts stay
-drafts, with no footer, stack link or merge polling. Done completes the TASK
+drafts, with no footer, stack link or merge polling. A draft kept in Fab
+isn't opened. Done completes the TASK
 and unblocks its dependents while the PRs are open. The final report follows.
 Without Gate, the workstream and its report say **Not reviewed**. Skipping a
 stage relaxes nothing else: push leases, approvals, blocking questions and

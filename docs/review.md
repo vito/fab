@@ -21,6 +21,9 @@ Look at the verdict for the current head, not just the number of findings.
   For eligible drafts, **Mark ready anyway** explicitly accepts the risk;
   **Leave as draft** ends repairs but still waits in Deliver for your merge.
   Neither changes BLOCK or its evidence. **Abandon** opens the cleanup preview.
+  On a [forge without drafts](workstreams.md#choose-a-path-and-start-work) the choices are
+  **Open anyway** or **Leave as draft**, which opens nothing; once a PR is
+  open, **Submit anyway** or **Keep the last version**.
   If [Deliver is off](workstreams.md#choose-the-stages), there is no draft to
   decide on: **Finish with findings** ends the workstream instead.
 - **INCOMPLETE** isn't a pass. Rerun the gate. With Deliver off you can also
@@ -37,6 +40,8 @@ If the PRs change after review, Fab publishes nothing on the old verdict:
 - **The PR below merged and GitHub retargeted yours**, whichever workstream
   it was in, or you adopted a draft nobody reviewed: Fab reviews what remains
   again, unasked.
+- **The branch moved, on a forge without drafts:** nobody has been shown the
+  new commit, so Fab reviews it unasked before opening or updating the PR.
 - **Someone pushed, or chose another target:** Needs you names every PR that
   moved, from which commit to which. **Review the current change** accepts
   what it shows into the work and reviews it. Only that option does, so to

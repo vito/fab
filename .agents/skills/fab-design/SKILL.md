@@ -97,13 +97,17 @@ How a phase reacts to an event:
   blockers also need delta attribution and a verified citation in a changed
   file. IMPORTANT outside the delta is an owner advisory, not a kick-back.
   - PASS → verify the review snapshot and mark eligible drafts ready.
+    Without drafts on the forge, open the PR fab holds, or give the open one
+    the reviewed commit (`publishNext`).
   - BLOCK → two automatic repairs, then Keep fixing, Mark ready anyway,
     Leave as draft (when applicable), or Abandon through the preview.
+    `choicesOnBlock` words them for a forge without drafts.
   - Incomplete → retry; no completed finder → failed.
 - **tick in deliver** checks the entire chain once (`publicationDrift`), then
   publishes one effect a step (`state.publishing`), each checking its own PR
-  and the heads below it. Then it polls for merge. It never pushes or
-  creates a PR. The outside target's tip is recorded, never compared.
+  and the heads below it. Then it polls for merge. It never pushes, and
+  opens a PR only from a draft fab holds, journaled like a builder's write.
+  The outside target's tip is recorded, never compared.
   - Something the review can't cover: known work (a retarget because the
     parent merged, an adopted PR) goes back to gate; anyone else's change
     asks the owner to accept what it shows (`askChange`).
