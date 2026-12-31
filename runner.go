@@ -429,13 +429,22 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 		}
 		waitingOn = x.BlockingQuestions(ev.WS)
 	}
-	if len(waitingOn) > 0 || cfg.Environments != (stageEnvironments{}) {
+	var automatic []automaticRepo
+	if w.Phase == "deliver" {
+		if automatic, err = automaticRepos(ctx, r.Store.db); err != nil {
+			return err
+		}
+	}
+	if len(waitingOn) > 0 || len(automatic) > 0 || cfg.Environments != (stageEnvironments{}) {
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(body, &fields); err != nil {
 			return err
 		}
 		if len(waitingOn) > 0 {
 			fields["waitingOn"], _ = json.Marshal(waitingOn)
+		}
+		if len(automatic) > 0 {
+			fields["automatic"], _ = json.Marshal(automatic)
 		}
 		fields["environments"], _ = json.Marshal(cfg.Environments)
 		body, err = json.Marshal(fields)

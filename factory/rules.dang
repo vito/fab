@@ -986,6 +986,10 @@ let delivering(d: Step!, o: Observed!, prov: Provenance! = Provenance()): Step! 
 # The first paragraph is the form's heading. The draft itself is the record's.
 let askOpening(d: Step!, p: Pull!): Step! {
   let review = if (d.state.publication == "Open anyway") { "The review ended with a BLOCK, and you chose to open it anyway." } else { "Review passed." }
+  d.state.prs = d.state.prs.map { x =>
+    if (x.ident == p.ident) { x.ownerAsked = true }
+    x
+  }
   d.ask("opening", `Ready to open on ${repoTitle(p.repo)}` + "\n\n" + review + " This isn't your project, so you may want to add a few words of your own first.", [], "", true)
 }
 
@@ -1136,6 +1140,9 @@ let migrateState(s: State!): State! {
     p.pid = if (p.number == null) { "draft:" + p.draftKey } else { `pr:${p.repo}#${p.number!}` }
     if (p.pinnedHead == "") { p.pinnedHead = p.head }
     if (p.priorBase == "") { p.priorBase = p.base }
+    # On his own repositories, builders may replace what was edited on the site.
+    if (!othersProject(p)) { p.written = "" }
+    p.ownerAsked = p.ownerAsked ?? p.held
     p
   }
   s

@@ -83,6 +83,7 @@ type alias Model =
     , rules : Dict String RuleBox
     , ready : Dict String String
     , openings : Opening.Store
+    , automatic : Dict String Bool -- by question, what he changed the box to
     }
 
 
@@ -115,6 +116,7 @@ init =
     , rules = Dict.empty
     , ready = Dict.empty
     , openings = Dict.empty
+    , automatic = Dict.empty
     }
 
 
@@ -132,6 +134,7 @@ type Msg
     | NoteDraft String String
     | AnswerQuestion Question String
     | EditOpening Question Opening.Store Opening.Change
+    | OpenAlways Question Bool
     | OpenPull Question Opening.Store
     | OpenedPull Question (Result Api.Error ())
     | OpenAbandon String (Maybe ( Question, String ))
@@ -405,6 +408,17 @@ update msg model =
                 Nothing ->
                     ( model, Cmd.none, [] )
 
+        OpenAlways q on ->
+            let
+                set =
+                    if Maybe.map .automatic q.opening == Just on then
+                        Dict.remove (questionKey q)
+
+                    else
+                        Dict.insert (questionKey q) on
+            in
+            ( { model | automatic = set model.automatic }, Cmd.none, [] )
+
         OpenPull q kept ->
             case q.opening of
                 Just draft_ ->
@@ -423,7 +437,7 @@ update msg model =
 
                     else
                         ( { next | openings = Dict.insert q.ws edits model.openings }
-                        , Cmd.batch [ Opening.keep q.ws edits, Api.openPull q draft_ said (OpenedPull q) ]
+                        , Cmd.batch [ Opening.keep q.ws edits, Api.openPull q draft_ said (automaticNow draft_ q model) (OpenedPull q) ]
                         , []
                         )
 
@@ -436,7 +450,7 @@ update msg model =
                 ( next, _, outs ) =
                     update (Answered (questionKey q) "" (Ok ())) model
             in
-            ( { next | openings = Dict.insert q.ws Dict.empty next.openings }, Opening.keep q.ws Dict.empty, outs )
+            ( { next | openings = Dict.insert q.ws Dict.empty next.openings, automatic = Dict.remove (questionKey q) next.automatic }, Opening.keep q.ws Dict.empty, outs )
 
         -- The draft may have changed: show what it is now.
         OpenedPull q (Err e) ->
@@ -880,11 +894,19 @@ openingControls kept model q =
             Ui.when (not (Abandon.finished q.ws model.abandon)) (form kept model q False)
 
 
+{-| What the box shows, and so what a submit saves: the setting as it is now,
+unless he changed it here.
+-}
+automaticNow : Api.Opening -> Question -> Model -> Bool
+automaticNow draft_ q model =
+    Dict.get (questionKey q) model.automatic |> Maybe.withDefault draft_.automatic
+
+
 form : Opening.Store -> Model -> Question -> Bool -> Html Msg
 form kept model q busy =
     case q.opening of
         Just draft_ ->
-            Opening.form { change = EditOpening q kept, open = OpenPull q kept, busy = busy } q.ws draft_ (Opening.entry q.ws kept model.openings)
+            Opening.form { change = EditOpening q kept, open = OpenPull q kept, busy = busy, automatic = automaticNow draft_ q model, always = OpenAlways q } q.ws draft_ (Opening.entry q.ws kept model.openings)
 
         Nothing ->
             Ui.none

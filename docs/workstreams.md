@@ -158,7 +158,17 @@ yours: builders can change only the description under it, and are told if you
 edited that or the title in the form. If you edit the description on the site,
 anywhere in it and with or without a note, Fab leaves it to you: builders can
 then change only the title, also from another workstream you start on the PR.
-Fab still updates its own section at the end, if the forge has one.
+Fab still updates its own section at the end, if the forge has one. All this
+goes for PRs opened without asking too. On your own repositories, builders can
+still replace a description you edited.
+
+To skip the question on a project from now on, such as one where you're a
+collaborator, tick **Next time, open pull requests on … without asking**. Later
+PRs to that repository then open after review. One that Fab has already asked
+you about still waits for you, even if it goes back to review. The box shows the
+current setting: untick it to be asked again, or use **Ask again** in
+**Settings**. Fab never turns this on itself, and a different repository created
+under the same name asks again.
 
 This applies wherever Fab holds a draft from a fork. Fab can't contribute from a
 fork on GitHub yet. A new PR stacked on an assigned PR from a fork there still

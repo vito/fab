@@ -70,7 +70,7 @@ type World {
     tick(state, JSON.encode({{head, gate: report, legacyVerdict: report.split("\n")[0]!.split(" ")[0]!}}))
   }
   let settle(state: String!): Said! { Said(out: factory.settleWith(state, gh, "Done.")) }
-  let deliverOnce(state: String!): Said! { Said(out: factory.deliverWith(state, gh)) }
+  let deliverOnce(state: String!, automatic: String! = "[]"): Said! { Said(out: factory.deliverWith(state, gh, automatic: automatic)) }
   # Until there is nothing more to do at once. The owner opens it as soon as
   # he is asked, and adds nothing.
   let deliver(state: String!): Said! {
@@ -358,6 +358,126 @@ type Lifecycle {
       assert(message: row.join(" ") + ": " + did) { did == row[2] }
     }
     w.fab.stop
+    null
+  }
+
+  """
+  Where the owner chose it, for that very repository, PASS opens the pull
+  request without asking.
+  """
+  automatic: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let w = world
+    let passed = w.review(w.held(w.build), pass, "h1").state
+    let known = passed.replace(`"repoId":null`, `"repoId":"did:one"`)
+    assert(message: passed) { known != passed }
+    let saved(name: String!, id: String! = ""): String! { JSON.encode([{{repo: name, id}}]) }
+    [
+      {{state: passed, on: saved("forge.test/~team/other/repo"), does: "asks", why: "another repository of the same owner"}},
+      {{state: known, on: saved(repo), does: "asks", why: "not known to be the same one"}},
+      {{state: known, on: saved(repo, id: "did:two"), does: "asks", why: "another one under the same name"}},
+      {{state: known, on: "[]", does: "asks", why: "turned off again"}},
+      {{state: passed.replace(`"ownerAsked":false`, `"ownerAsked":null`), on: saved(repo), does: "asks", why: "an older factory's draft, about which it may have asked"}},
+      {{state: known, on: saved("forge.test/~Team/deep/repo", id: "did:one"), does: "opens", why: "the same one"}},
+      {{state: passed, on: saved(repo), does: "opens", why: "a forge without IDs"}},
+    ].each { row =>
+      w.sh("rm -rf prs; mkdir prs; : > calls")
+      let out = w.deliverOnce(row.state, automatic: row.on)
+      let did = if (out.r.questions.any { q => q.kind == "opening" } and w.writes.isEmpty) { "asks" } else if (w.writes == ["open"] and out.r.questions.isEmpty) { "opens" } else { out.out }
+      assert(message: `${row.why}: ${did}`) { did == row.does }
+    }
+    let there = w.sh(`jq -r '"\(.title) \(.head) \(.body)"' prs/1`)
+    assert(message: there) { there.hasPrefix("Go deep h1 Prose\n") }
+
+    # Chosen elsewhere while this one waits for him, who may be writing the
+    # note: it still does.
+    w.sh("rm -rf prs; mkdir prs; : > calls")
+    let still = Said(out: w.factory.step(state: w.deliverOnce(passed).state, event: `{"kind":"tick","automatic":${saved(repo)}}`))
+    assert(message: still.out) { still.r.state.questions.length == 1 and !still.r.again and w.writes.isEmpty }
+    w.fab.stop
+    null
+  }
+
+  """
+  Chosen in a pull request's own form, it is for later ones. This one opens
+  only as he submits it, however often it is reviewed again.
+  """
+  later: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let w = world
+    let on = JSON.encode([{{repo, id: ""}}])
+    let asks(state: String!): Said! {
+      let out = w.deliverOnce(state, automatic: on)
+      assert(message: out.out) { out.r.questions.map { q => q.kind } == ["opening"] and !out.r.again and w.writes.isEmpty }
+      out
+    }
+    let asked = w.deliverOnce(w.review(w.held(w.build), pass, "h1").state)
+    # The branch had moved when he submitted.
+    w.sh(`printf h2 > 'refs/~tester/${topic}'`)
+    let moved = w.deliverOnce(w.opens(asked, "Hello!").state, automatic: on)
+    assert(message: moved.out) { moved.phase == "gate" and w.writes.isEmpty }
+    asks(w.review(moved.state, pass, "h2").state)
+    # Or that review blocks, and the builder changes the text as well.
+    let back = w.review(moved.state, block, "h2")
+    assert(message: back.out) { back.phase == "build" }
+    let rebuilt = w.handedOff(w.recorded(back.state), "h3")
+    w.tool.updatePullRequest(ws: none, pr: topic, body: "Deeper prose")
+    let again = asks(w.recorded(w.review(w.reconcile(rebuilt), pass, "h3").state))
+    assert(message: again.out) { again.r.state.prs[0]!.body == "Deeper prose" }
+
+    # A draft that takes its place is no later one either.
+    let steered = w.steered(again.state)
+    w.tool.closePullRequest(pr: topic, reason: "Another one")
+    w.sh(`printf h4 > 'refs/~tester/${topic}-2'`)
+    w.post("/v1/workstreams/atlas%2Fdeep/delivery/submit", `{"attempt":"1:0","receipt":{"key":"push-2","kind":"push","actor":"tester","sha":"h4","target":${w.fresh.replace(topic, topic + "-2")},"push":{"ref":"refs/heads/${topic}-2","sha":"h4"}}}`)
+    w.tool.openPullRequest(ws: none, branch: topic + "-2", base: "trunk", title: "Go deeper", body: "New prose")
+    let other = w.settle(w.reconcile(steered))
+    assert(message: other.out) { other.phase == "gate" }
+    asks(w.review(w.recorded(other.state), pass, "h4").state)
+
+    # His own submit opens it.
+    let out = w.deliverOnce(w.recorded(w.opens(again, "Hello!").state), automatic: on)
+    assert(message: out.out) { out.r.state.prs[0]!.number == 1 and w.writes == ["open"] and w.sh("jq -r .body prs/1").hasPrefix("Hello!\n\nDeeper prose\n") }
+    w.fab.stop
+    null
+  }
+
+  """
+  Someone edits the description of a pull request that fab opened unasked. On
+  someone else's project it is then the owner's. On his own, a builder can
+  still replace it.
+  """
+  replaced: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    [fork, "forge.test/~team/deep/mine"].each { from =>
+      let w = world
+      w.sh(`mkdir -p 'refs/~team/fab/atlas/deep'; printf h1 > 'refs/~team/${topic}'`)
+      let passed = w.reconcile(w.review(w.held(w.build), pass, "h1").state)
+      let out = w.deliverOnce(w.recorded(passed.replace(fork, from)), automatic: JSON.encode([{{repo, id: ""}}]))
+      assert(message: out.out) { out.r.state.prs[0]!.number == 1 and out.r.questions.isEmpty and w.writes == ["open"] }
+      let state = w.reconcile(out.state)
+      let shown: String! { w.sh("jq -r .body prs/1") }
+      let edits(from: String!): Void {
+        w.sh(`jq '.body |= sub("${from}"; "Better prose")' prs/1 > next; mv next prs/1; : > calls`)
+        null
+      }
+      let replace: String! { w.tool.updatePullRequest(ws: none, pr: "#1", body: "New prose") rescue { err: Error! => err.message } }
+      edits("Prose")
+      let there = shown
+      w.steered(state)
+      let said = replace
+      if (from == fork) {
+        assert(message: said + shown) { said.contains("is not what fab last wrote there") and w.writes.isEmpty and shown == there }
+      } else {
+        let new = there.replace("Better prose", "New prose")
+        assert(message: said + shown) { there.contains("Better prose") and w.writes == ["edit"] and shown == new }
+        # The same for one an earlier fab opened, which kept a digest here too.
+        let old = state.replace(`"written":""`, `"written":"xxh3:1"`)
+        assert(message: state) { old != state }
+        edits("New prose")
+        w.steered(old)
+        let later = replace
+        assert(message: later + shown) { w.writes == ["edit"] and shown == new }
+      }
+      w.fab.stop
+    }
     null
   }
 

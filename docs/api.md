@@ -118,11 +118,15 @@ curl -fsS "$api/brief?scope=fab&fold=decisions"
   Use `GET /questions?open=1` for factory IDs. `GET /prompts` lists engine
   prompts; use the private UI for secrets.
 - A factory question of kind `opening` has the draft it would open in
-  `opening`: `note`, `title`, `body` and their `revision`. Only the owner's UI
-  can answer it, with `POST /questions/{id}/open`: `{"instance":…,
-  "revision":"…","note":"…","title":"…","body":"…"}`. A 409 means the draft has
-  changed or the question was answered, and nothing was opened. Anyone else
-  gets a 403, as does `/answer`.
+  `opening`: `note`, `title`, `body`, `automatic` and their `revision`. Only the
+  owner's UI can answer it, with `POST /questions/{id}/open`: `{"instance":…,
+  "revision":"…","note":"…","title":"…","body":"…","automatic":false}`. A 409
+  means one of them has changed or the question was answered, and nothing was
+  opened. Anyone else gets a 403, as does `/answer`. `automatic` is whether
+  later ones on that repository open without asking, and a submit saves it,
+  on or off. `GET /settings` lists where it is on in
+  `automaticOpening`, and `DELETE /settings/automatic-opening` with
+  `{"repo":"…"}` asks again. That too is only for the owner's UI.
 - `GET /agents/{handle}` reads one agent. POST to its `/pause`, `/resume`
   or `/stop` route, or `/send` with `{"text":"…","resume":true}`. Without
   `resume`, a paused agent stays paused. `delivery` can be `QUEUED`,

@@ -1,10 +1,12 @@
 package fab
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -39,7 +41,48 @@ func (f *watchFixture) asked(ws, qid string) Question {
 }
 
 func asShown(q Question, note string) openingInput {
-	return openingInput{Instance: q.Instance, Revision: q.Opening.Revision, openingText: openingText{Note: note, Title: q.Opening.Title, Body: q.Opening.Body}}
+	return openingInput{Instance: q.Instance, Revision: q.Opening.Revision, Automatic: q.Opening.Automatic,
+		openingText: openingText{Note: note, Title: q.Opening.Title, Body: q.Opening.Body}}
+}
+
+// opensUnasked checks where Settings says that fab opens without asking.
+func (f *watchFixture) opensUnasked(want ...automaticRepo) {
+	f.Helper()
+	var out struct{ AutomaticOpening []automaticRepo }
+	call(f.T, f.srv, "GET", "/v1/settings", nil, 200, &out)
+	if out.AutomaticOpening == nil || !slices.Equal(out.AutomaticOpening, want) {
+		f.Errorf("%+v, want %+v", out.AutomaticOpening, want)
+	}
+}
+
+// askAgain is Ask again in Settings, or with header someone else's try at it.
+func (f *watchFixture) askAgain(repo, header string, want int) {
+	f.Helper()
+	raw, _ := json.Marshal(map[string]string{"repo": repo})
+	req, _ := http.NewRequest("DELETE", f.srv.URL+"/v1/settings/automatic-opening", bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	if header != "" {
+		req.Header.Set(header, "1")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		f.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != want {
+		f.Errorf("%s: %d", header, resp.StatusCode)
+	}
+}
+
+// refuses submits a form whose step is then refused.
+func (f *watchFixture) refuses(ws, id string, in openingInput) {
+	f.Helper()
+	call(f.T, f.srv, "POST", openPath(id), in, 200, nil)
+	eventually(f.T, "the refusal", func() bool {
+		evs, err := f.r.Store.PendingEvents(context.Background(), ws)
+		w, _, _ := f.r.Store.Workstream(context.Background(), ws)
+		return err == nil && len(evs) == 0 && w.Error == stepFailed+"no engine"
+	})
 }
 
 func (f *watchFixture) lastAnswer(ws string) map[string]any {
@@ -135,15 +178,6 @@ func TestOpeningRefused(t *testing.T) {
 	f.start("a/x")
 	id, q := f.readyToOpen("a/x", "Q-1", nil)
 	f.do("a/x", played{Set: map[string]any{"refuse": "no engine"}})
-	submit := func(in openingInput) {
-		t.Helper()
-		call(t, f.srv, "POST", openPath(id), in, 200, nil)
-		eventually(t, "the refusal", func() bool {
-			evs, err := f.r.Store.PendingEvents(context.Background(), "a/x")
-			w, _, _ := f.r.Store.Workstream(context.Background(), "a/x")
-			return err == nil && len(evs) == 0 && w.Error == stepFailed+"no engine"
-		})
-	}
 	drafts := func() []trackedPull {
 		t.Helper()
 		_, state, err := f.r.Store.Workstream(context.Background(), "a/x")
@@ -156,14 +190,14 @@ func TestOpeningRefused(t *testing.T) {
 		}
 		return s.PRs
 	}
-	submit(asShown(q, "Hi!"))
+	f.refuses("a/x", id, asShown(q, "Hi!"))
 	q = f.asked("a/x", "Q-1")
 	if d := q.Opening; d.Note != "Hi!" || d.Title != "Go deep" || d.Body != "Prose" || drafts()[1].OwnerEdited {
 		t.Errorf("%+v", d)
 	}
 	in := asShown(q, "Hello!\n\n- \"Sam\"")
 	in.Title, in.Body = "Go my way", "My prose\nand more"
-	submit(in)
+	f.refuses("a/x", id, in)
 	same := func(d *openingDraft) {
 		t.Helper()
 		if d.Note != in.Note || d.Title != in.Title || d.Body != in.Body || !drafts()[1].OwnerEdited {
@@ -223,6 +257,123 @@ func TestSeededPullIsGuarded(t *testing.T) {
 	}
 }
 
+// Only the form's checkbox lets later ones open unasked, for that repository,
+// until he turns it off in Settings.
+func TestAutomaticOpening(t *testing.T) {
+	f := newWatchFixture(t, func(*playedTurn) string { return "ok" })
+	f.start("a/x")
+	// What the factory is told as it takes a step.
+	told := func(want string) {
+		t.Helper()
+		f.do("a/x", played{})
+		_, st, err := f.r.Store.Workstream(context.Background(), "a/x")
+		var s struct{ Automatic json.RawMessage }
+		if json.Unmarshal(st, &s); err != nil || string(s.Automatic) != want {
+			t.Errorf("told %s, want %s (%v)", s.Automatic, want, err)
+		}
+	}
+	open := func(qid, repo, repoID string, automatic bool) {
+		t.Helper()
+		f.do("a/x", played{Set: map[string]any{"repoId": repoID}})
+		id, q := f.readyToOpen("a/x", qid, map[string]any{"repo": repo})
+		if q.Opening.Automatic {
+			t.Error(qid, "shows it on, and it isn't for that repository")
+		}
+		in := asShown(q, "Hello")
+		in.Automatic, in.Revision = automatic, "stale"
+		call(t, f.srv, "POST", openPath(id), in, 409, nil)
+		in.Revision = q.Opening.Revision
+		call(t, f.srv, "POST", openPath(id), in, 200, nil)
+		f.settled("a/x")
+	}
+	f.do("a/x", played{To: []string{"gate", "deliver"}})
+	deep, other := "forge.test/~team/deep/repo", "forge.test/~team/other/repo"
+	open("Q-1", deep, "did:one", false)
+	f.opensUnasked()
+	told("null")
+	open("Q-2", deep, "did:one", true)
+	f.opensUnasked(automaticRepo{deep, "did:one"})
+	told(`[{"repo":"` + deep + `","id":"did:one"}]`)
+	// Another project took the name, and he chose again. One without IDs.
+	open("Q-3", deep, "did:two", true)
+	open("Q-4", other, "", true)
+	f.opensUnasked(automaticRepo{deep, "did:two"}, automaticRepo{other, ""})
+
+	for _, h := range []string{"X-Fab-Persistent", "X-Fab-Client", "X-Fab-Writer"} {
+		f.askAgain(deep, h, 403)
+	}
+	f.askAgain(strings.ToUpper(deep), "", 200)
+	f.opensUnasked(automaticRepo{other, ""})
+	f.askAgain(other, "", 200)
+	f.opensUnasked()
+	told("null")
+}
+
+// The form's box shows the setting as it is, and a submit saves what it showed.
+func TestAutomaticOpeningIsShown(t *testing.T) {
+	f := newWatchFixture(t, func(*playedTurn) string { return "ok" })
+	deep := automaticRepo{Repo: "forge.test/~team/deep/repo"}
+	f.start("a/x")
+	f.start("b/y")
+	ida, a := f.readyToOpen("a/x", "Q-1", nil)
+	idb, b := f.readyToOpen("b/y", "Q-1", map[string]any{"repo": "forge.test/~Team/deep/repo"})
+	if a.Opening.Automatic || b.Opening.Automatic {
+		t.Error("on before he chose it")
+	}
+	submit := func(q Question, automatic bool) {
+		t.Helper()
+		in := asShown(q, "Hi!")
+		in.Automatic = automatic
+		f.refuses("a/x", ida, in)
+	}
+	turnedAway := func(q Question, why error) {
+		t.Helper()
+		var said struct{ Error string }
+		call(t, f.srv, "POST", openPath(idb), asShown(q, "Hello"), 409, &said)
+		if said.Error != why.Error() {
+			t.Errorf("%q", said.Error)
+		}
+	}
+
+	// Ticked, but the step is refused. The form that comes back has it on.
+	f.do("a/x", played{Set: map[string]any{"refuse": "no engine"}})
+	submit(a, true)
+	f.opensUnasked(deep)
+	if a = f.asked("a/x", "Q-1"); !a.Opening.Automatic || a.Opening.Note != "Hi!" {
+		t.Errorf("%+v", a.Opening)
+	}
+	// Another one loaded before that showed it off, and doesn't turn it off.
+	turnedAway(b, errOpeningSetting)
+	f.opensUnasked(deep)
+	if b = f.asked("b/y", "Q-1"); !b.Opening.Automatic {
+		t.Error("the second form doesn't show it")
+	}
+
+	// Unticked, it is off.
+	submit(a, false)
+	f.opensUnasked()
+	if a = f.asked("a/x", "Q-1"); a.Opening.Automatic {
+		t.Error("unticked, and still shown")
+	}
+
+	// Turned off in Settings, it isn't turned on by a form from before.
+	submit(a, true)
+	b = f.asked("b/y", "Q-1")
+	f.askAgain(deep.Repo, "", 200)
+	turnedAway(b, errOpeningSetting)
+	f.opensUnasked()
+	if b = f.asked("b/y", "Q-1"); b.Opening.Automatic {
+		t.Error("the second form still shows it")
+	}
+
+	// If the draft changed, that is what he has to look at.
+	f.do("b/y", played{Set: map[string]any{"prs": []any{map[string]any{"repo": deep.Repo, "head": "h2", "title": "Go deep", "state": "OPEN", "draftKey": "KEY"}}}})
+	turnedAway(b, errOpeningChanged)
+	if len(f.told("b/y")) != 0 {
+		t.Error("something opened:", f.told("b/y"))
+	}
+}
+
 // Whatever a chief or builder was asked, and whether Keep going is on.
 func TestOnlyTheOwnerOpens(t *testing.T) {
 	for _, on := range []bool{false, true} {
@@ -249,19 +400,21 @@ func TestOnlyTheOwnerOpens(t *testing.T) {
 			t.Errorf("%q", lines(s))
 		}
 		answer := "/v1/questions/" + url.PathEscape(question) + "/answer"
+		always := asShown(q, "Hi")
+		always.Automatic = true
 		f.chief.play = func(p *playedTurn) string { turn = p; return "" }
 		f.say(id, "open it")
 		n++
 		eventually(t, "the turn to begin", func() bool { return turn.n == n && f.thread(id).latest().Handle != "" })
 		for _, reason := range []string{"", "it is ready"} {
-			for path, body := range map[string]any{openPath(question): asShown(q, "Hi"), answer: map[string]string{"answer": "Open pull request"}} {
+			for path, body := range map[string]any{openPath(question): always, answer: map[string]string{"answer": "Open pull request"}} {
 				if status, out := turn.post(path, body, reason); status != 403 || !strings.Contains(out, "only the owner") {
 					t.Errorf("Keep going %v, %s, %q: %d %s", on, path, reason, status, out)
 				}
 			}
 		}
 		for _, h := range []string{"X-Fab-Persistent", "X-Fab-Client", "X-Fab-Writer"} {
-			raw, _ := json.Marshal(asShown(q, "Hi"))
+			raw, _ := json.Marshal(always)
 			req, _ := http.NewRequest("POST", f.srv.URL+openPath(question), strings.NewReader(string(raw)))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set(h, "1")
@@ -276,6 +429,9 @@ func TestOnlyTheOwnerOpens(t *testing.T) {
 		}
 		if len(f.told("a/x")) != 0 {
 			t.Error("something opened:", f.told("a/x"))
+		}
+		if repos, err := automaticRepos(context.Background(), f.r.Store.db); err != nil || len(repos) > 0 {
+			t.Errorf("turned on for %v (%v)", repos, err)
 		}
 		call(t, f.srv, "POST", openPath(question), asShown(q, "Hi"), 200, nil)
 	}
