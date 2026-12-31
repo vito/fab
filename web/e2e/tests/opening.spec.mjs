@@ -9,7 +9,7 @@ test.use({ demo: { held: true, settle: '200ms', seed: 'delivery', manual: true }
 const ws = 'charts';
 const passed = `Ready to open on harbor/tide-tables\n\nReview passed. This isn't your project, so you may want to add a few words of your own first.`;
 const first = {
-  repo: 'forge.test/harbor/tide-tables', name: 'harbor/tide-tables', head: 'a1b2c3d4e5f6', base: 'trunk', note: '', revision: 'one',
+  repo: 'forge.test/harbor/tide-tables', name: 'harbor/tide-tables', head: 'a1b2c3d4e5f6', base: 'trunk', note: '', automatic: false, revision: 'one',
   title: 'Export tide tables by month',
   body: 'Adds a **monthly** export beside the yearly one.\n\n- `tides export --month 2031-04` writes one month.\n- The yearly file is unchanged, checked against the 2030 tables.',
 };
@@ -182,7 +182,7 @@ test('a refused submit keeps his text and shows what changed', async ({ browser,
 });
 
 test('not asking again is his choice, off until he ticks it', async ({ browser, fab }) => {
-  const { page, form, sent, reply, open, home } = await asked(browser, fab);
+  const { page, ask, form, sent, reply, open, home } = await asked(browser, fab);
   await home();
   const always = form.getByRole('checkbox', { name: 'Next time, open pull requests on harbor/tide-tables without asking' });
   await expect(always).not.toBeChecked();
@@ -197,6 +197,45 @@ test('not asking again is his choice, off until he ticks it', async ({ browser, 
   await open.click();
   await expect(page.getByText('Fab is opening the pull request.')).toBeVisible();
   expect(sent.map(s => s.automatic)).toEqual([true, true]);
+
+  // Asked again after that, the box says that it is on, and can turn it off.
+  await ask(null);
+  await expect(page.getByText('Fab is opening the pull request.')).toHaveCount(0);
+  await ask({ ...first, revision: 'two', automatic: true });
+  await home();
+  await expect(always).toBeChecked();
+  await always.uncheck();
+  await always.check();
+  await always.uncheck();
+  await open.click();
+  await expect.poll(() => sent.length).toBe(3);
+  expect(sent[2]).toMatchObject({ revision: 'two', automatic: false });
+});
+
+test('the box follows the setting, and his text stays', async ({ browser, fab }) => {
+  const { page, ask, form, field, sent, reply, open, home } = await asked(browser, fab);
+  await home();
+  const always = form.getByRole('checkbox');
+  await field.note.fill(note);
+  await always.check();
+  await always.uncheck();
+  // Another form turned it on since this one was loaded.
+  await page.route('**/v1/questions/*/open', async route => {
+    sent.push(route.request().postDataJSON());
+    await ask({ ...first, revision: 'two', automatic: true });
+    await route.fulfill({ status: 409, json: { error: 'whether fab asks changed since this form was loaded' } });
+  }, { times: 1 });
+  await open.click();
+  await expect(page.getByText('whether fab asks changed since this form was loaded')).toBeVisible();
+  await expect(always).toBeChecked();
+  await expect(field.note).toHaveValue(note);
+  // Turned off again in Settings.
+  await ask({ ...first, revision: 'three' });
+  await expect(always).not.toBeChecked();
+  reply({ json: {} });
+  await open.click();
+  await expect(page.getByText('Fab is opening the pull request.')).toBeVisible();
+  expect(sent.map(s => [s.revision, s.automatic, s.note])).toEqual([['one', false, note], ['three', false, note]]);
 });
 
 test('Settings lists where fab does not ask, and asks again', async ({ browser, fab, screens }) => {

@@ -994,21 +994,23 @@ type alias Question =
 
 
 {-| The draft an open question of kind "opening" would open, on someone
-else's project. note is the owner's from the last time fab asked; revision
-names all of it.
+else's project. note is the owner's from the last time fab asked; automatic is
+whether fab opens later ones there without asking, as set now; revision names
+all of it.
 -}
 type alias Opening =
     { name : String
     , note : String
     , title : String
     , body : String
+    , automatic : Bool
     , revision : String
     }
 
 
 opening : Decoder Opening
 opening =
-    D.map5 Opening (str "name") (str "note") (str "title") (str "body") (str "revision")
+    D.map6 Opening (str "name") (str "note") (str "title") (str "body") (bool "automatic") (str "revision")
 
 
 question : Decoder Question
@@ -2124,7 +2126,7 @@ type alias OpeningText =
 
 
 {-| Open the pull request with this text, unless the draft is no longer the
-one shown. automatic: open later ones on this repository without asking.
+one shown. automatic: whether to open later ones on this repository without asking.
 -}
 openPull : Question -> Opening -> OpeningText -> Bool -> (Result Error () -> msg) -> Cmd msg
 openPull q draft said automatic =
