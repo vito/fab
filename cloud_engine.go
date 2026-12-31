@@ -215,7 +215,7 @@ func (e errEngineHeld) Error() string {
 
 // errCloudAgentGone is final, as if its engine had answered (GraphQLErrors):
 // an agent ends with its session.
-var errCloudAgentGone = GraphQLErrors{{Message: "this agent's Dagger Cloud engine session has ended; what it said before is kept"}}
+var errCloudAgentGone = GraphQLErrors{{Message: "this agent's Dagger Cloud engine session has ended"}}
 
 const engineLost = "The Cloud engine's session ended unexpectedly"
 
@@ -284,8 +284,14 @@ func (r *Runner) engineUnavailable(ctx context.Context, w Workstream) (string, e
 		}
 	}
 	pending, err := r.Store.PendingEvents(ctx, w.ID)
-	if err != nil || len(pending) == 0 {
-		return "", err // nothing needs one
+	if err != nil {
+		return "", err
+	}
+	if len(pending) == 0 {
+		_, state, err := r.Store.Workstream(ctx, w.ID)
+		if err != nil || len(w.WaitingOn) > 0 || len(State(state).QuestionIDs()) > 0 || idlePhase(w.Phase, State(state)) {
+			return "", err // nothing needs one yet
+		}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -327,8 +333,15 @@ func (r *Runner) openAnotherEngine(ctx context.Context, ws string) error {
 	if err := r.Store.SetWorkstreamError(ctx, ws, ""); err != nil {
 		return err
 	}
-	r.Kick(ws)
-	return nil
+	if pending, err := r.Store.PendingEvents(ctx, ws); err != nil {
+		return err
+	} else if len(pending) > 0 {
+		r.Kick(ws)
+		return nil
+	}
+	// The step the engine failed is over. A tick finds what it left behind.
+	_, err = r.Tick(ctx, ws)
+	return err
 }
 
 func (s *server) openEngine(w http.ResponseWriter, r *http.Request) {

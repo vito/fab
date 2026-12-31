@@ -233,6 +233,8 @@ func TestCloudWorkstream(t *testing.T) {
 	_, info, _ := f.h.HeldSession("there")
 	syscall.Kill(-info.PID, syscall.SIGKILL)
 	eventually(t, "the loss seen", func() bool { a, _ := f.st.Agent(t.Context(), there); return a.State == "LOST" })
+	// With nothing queued, too: the ticks will replace its builder.
+	eventually(t, "the page to say so", func() bool { return f.detail("there").EngineUnavailable == engineLost })
 	var got struct {
 		Live     struct{ Error string }
 		Messages []AgentMessage
