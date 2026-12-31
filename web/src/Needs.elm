@@ -83,6 +83,7 @@ type alias Model =
     , rules : Dict String RuleBox
     , ready : Dict String String
     , openings : Opening.Store
+    , automatic : Set String -- questions where he ticked not to be asked again
     }
 
 
@@ -115,6 +116,7 @@ init =
     , rules = Dict.empty
     , ready = Dict.empty
     , openings = Dict.empty
+    , automatic = Set.empty
     }
 
 
@@ -132,6 +134,7 @@ type Msg
     | NoteDraft String String
     | AnswerQuestion Question String
     | EditOpening Question Opening.Store Opening.Change
+    | OpenAlways Question Bool
     | OpenPull Question Opening.Store
     | OpenedPull Question (Result Api.Error ())
     | OpenAbandon String (Maybe ( Question, String ))
@@ -405,6 +408,9 @@ update msg model =
                 Nothing ->
                     ( model, Cmd.none, [] )
 
+        OpenAlways q on ->
+            ( { model | automatic = (if on then Set.insert else Set.remove) (questionKey q) model.automatic }, Cmd.none, [] )
+
         OpenPull q kept ->
             case q.opening of
                 Just draft_ ->
@@ -423,7 +429,7 @@ update msg model =
 
                     else
                         ( { next | openings = Dict.insert q.ws edits model.openings }
-                        , Cmd.batch [ Opening.keep q.ws edits, Api.openPull q draft_ said (OpenedPull q) ]
+                        , Cmd.batch [ Opening.keep q.ws edits, Api.openPull q draft_ said (Set.member key model.automatic) (OpenedPull q) ]
                         , []
                         )
 
@@ -884,7 +890,7 @@ form : Opening.Store -> Model -> Question -> Bool -> Html Msg
 form kept model q busy =
     case q.opening of
         Just draft_ ->
-            Opening.form { change = EditOpening q kept, open = OpenPull q kept, busy = busy } q.ws draft_ (Opening.entry q.ws kept model.openings)
+            Opening.form { change = EditOpening q kept, open = OpenPull q kept, busy = busy, automatic = Set.member (questionKey q) model.automatic, always = OpenAlways q } q.ws draft_ (Opening.entry q.ws kept model.openings)
 
         Nothing ->
             Ui.none

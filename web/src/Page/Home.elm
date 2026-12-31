@@ -206,7 +206,7 @@ init : Shared -> Maybe Prefill -> String -> ( Model, Cmd Msg )
 init _ prefill fragment =
     let
         model =
-            { workstreams = [], needs = [], ready = [], detail = Nothing, detailRequest = 0, models = [], defaults = { models = Api.engineModels, cloudEngine = Err "", tangled = "" }, errors = Dict.empty, composer = emptyComposer, notifying = Nothing, cards = Needs.init, delete = Delete.init
+            { workstreams = [], needs = [], ready = [], detail = Nothing, detailRequest = 0, models = [], defaults = { models = Api.engineModels, cloudEngine = Err "", tangled = "", automatic = [] }, errors = Dict.empty, composer = emptyComposer, notifying = Nothing, cards = Needs.init, delete = Delete.init
             , generation = 0, applied = Dict.empty, barrier = 0, jumpTarget = fragment, queue = Nothing, selection = Nothing
             , narrow = False, reading = False, search = Nothing
             }

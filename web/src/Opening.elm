@@ -13,8 +13,8 @@ text by now, the form shows the draft's, and what he had beside it.
 import Api
 import Dict exposing (Dict)
 import Html exposing (Html, button, details, div, input, label, p, pre, span, summary, text, textarea)
-import Html.Attributes exposing (attribute, class, disabled, rows, type_, value)
-import Html.Events exposing (onClick, onInput)
+import Html.Attributes exposing (attribute, checked, class, disabled, rows, type_, value)
+import Html.Events exposing (onCheck, onClick, onInput)
 import Icon
 import Json.Decode as D
 import Json.Encode as E
@@ -176,7 +176,7 @@ heading question =
             Ui.none
 
 
-form : { change : Change -> msg, open : msg, busy : Bool } -> String -> Api.Opening -> Entry -> Html msg
+form : { change : Change -> msg, open : msg, busy : Bool, automatic : Bool, always : Bool -> msg } -> String -> Api.Opening -> Entry -> Html msg
 form act ws draft edits =
     let
         now =
@@ -215,6 +215,10 @@ form act ws draft edits =
         , details [ class "compact opening-preview", attribute "open" "" ]
             [ summary [] [ text "Preview of the whole description" ]
             , div [ class "task-prose" ] [ Prose.markdown (List.filter ((/=) "") [ note, now "body" ] |> String.join "\n\n") ]
+            ]
+        , label [ class "opening-always" ]
+            [ input [ type_ "checkbox", checked act.automatic, onCheck act.always, disabled act.busy ] []
+            , span [] [ text ("Next time, open pull requests on " ++ draft.name ++ " without asking") ]
             ]
         , div [ class "options" ]
             [ Ui.btn "primary"

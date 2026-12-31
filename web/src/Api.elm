@@ -145,6 +145,7 @@ module Api exposing
     , Opening
     , OpeningText
     , openPull
+    , askAgain
     , changedPreview
     , cloudUrl
     , conversationUrl
@@ -825,20 +826,42 @@ encodeModels m =
 
 {-| Defaults are what a new workstream starts with. cloudEngine is the version
 Dagger Cloud engines are pinned to, or why none can be asked for. tangled is
-the handle of the account connected there, "" if none is.
+the handle of the account connected there, "" if none is. automatic are the
+repositories where fab opens pull requests without asking.
 -}
 type alias Defaults =
-    { models : Models, cloudEngine : Result String String, tangled : String }
+    { models : Models, cloudEngine : Result String String, tangled : String, automatic : List String }
 
 
 getDefaults : (Result Error Defaults -> msg) -> Cmd msg
 getDefaults =
     get "/v1/settings"
-        (D.map3 Defaults
+        (D.map4 Defaults
             (D.field "models" models)
             (opt "cloudEngine" (D.oneOf [ D.map Ok (D.field "version" D.string), D.map Err (D.field "error" D.string) ]) (Err ""))
             tangledHandle
+            (opt "automaticOpening" automaticOpening [])
         )
+
+
+automaticOpening : Decoder (List String)
+automaticOpening =
+    D.list (D.field "repo" D.string)
+
+
+{-| Ask again before opening pull requests on a repository. Returns the others.
+-}
+askAgain : String -> (Result Error (List String) -> msg) -> Cmd msg
+askAgain repo toMsg =
+    Http.request
+        { method = "DELETE"
+        , headers = []
+        , url = "/v1/settings/automatic-opening"
+        , body = Http.jsonBody (E.object [ ( "repo", E.string repo ) ])
+        , expect = expect toMsg (D.field "automaticOpening" automaticOpening)
+        , timeout = Nothing
+        , tracker = Nothing
+        }
 
 
 tangledHandle : Decoder String
@@ -975,7 +998,7 @@ else's project. note is the owner's from the last time fab asked; revision
 names all of it.
 -}
 type alias Opening =
-    { repo : String
+    { name : String
     , note : String
     , title : String
     , body : String
@@ -985,7 +1008,7 @@ type alias Opening =
 
 opening : Decoder Opening
 opening =
-    D.map5 Opening (str "repo") (str "note") (str "title") (str "body") (str "revision")
+    D.map5 Opening (str "name") (str "note") (str "title") (str "body") (str "revision")
 
 
 question : Decoder Question
@@ -2101,10 +2124,10 @@ type alias OpeningText =
 
 
 {-| Open the pull request with this text, unless the draft is no longer the
-one shown.
+one shown. automatic: open later ones on this repository without asking.
 -}
-openPull : Question -> Opening -> OpeningText -> (Result Error () -> msg) -> Cmd msg
-openPull q draft said =
+openPull : Question -> Opening -> OpeningText -> Bool -> (Result Error () -> msg) -> Cmd msg
+openPull q draft said automatic =
     post ("/v1/questions/" ++ escape q.id ++ "/open")
         (E.object
             [ ( "instance", E.int q.instance )
@@ -2112,6 +2135,7 @@ openPull q draft said =
             , ( "note", E.string said.note )
             , ( "title", E.string said.title )
             , ( "body", E.string said.body )
+            , ( "automatic", E.bool automatic )
             ]
         )
         (D.succeed ())

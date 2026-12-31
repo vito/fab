@@ -1146,6 +1146,9 @@ model-options [aria-selected=true] { background: color-mix(in srgb, var(--accent
 .opening-changed > * { max-width: 100%; }
 .opening-changed p { margin: 0; }
 .opening-changed pre.code { margin: 0 0 4px; max-height: 30dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.opening-always { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; line-height: 1.5; cursor: pointer; }
+.opening-always input { margin: 3px 0 0; flex: none; accent-color: var(--accent); }
+.opening-always span { min-width: 0; overflow-wrap: anywhere; }
 .opening .opening-preview div.task-prose { padding: 12px 14px; border: 1px solid var(--border-soft); border-radius: 8px; margin: 4px 0 0; font-size: 14px; }
 .opening .opening-preview .prose { max-height: none; margin: 0; }
 @media (max-width: 700px) {

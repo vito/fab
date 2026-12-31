@@ -95,7 +95,7 @@ test('the owner opens a pull request with a note of his own', async ({ browser, 
   await field.title.fill('Export one month of tides');
   await open.click();
   await expect(page.getByText('Fab is opening the pull request.')).toBeVisible();
-  expect(sent).toEqual([{ instance: 71, revision: 'one', note, title: 'Export one month of tides', body: first.body }]);
+  expect(sent).toEqual([{ instance: 71, revision: 'one', note, title: 'Export one month of tides', body: first.body, automatic: false }]);
   await expect(form).toHaveCount(0);
   // Sent, it is no longer kept for the next pull request here.
   expect(await page.evaluate(ws => JSON.parse(localStorage.getItem('fab-openings'))[ws], ws)).toEqual({});
@@ -178,5 +178,56 @@ test('a refused submit keeps his text and shows what changed', async ({ browser,
   reply({ json: {} });
   await open.click();
   await expect(page.getByText('Fab is opening the pull request.')).toBeVisible();
-  expect(sent.at(-1)).toEqual({ instance: 71, revision: 'two', note, title: first.title, body: mine });
+  expect(sent.at(-1)).toEqual({ instance: 71, revision: 'two', note, title: first.title, body: mine, automatic: false });
+});
+
+test('not asking again is his choice, off until he ticks it', async ({ browser, fab }) => {
+  const { page, form, sent, reply, open, home } = await asked(browser, fab);
+  await home();
+  const always = form.getByRole('checkbox', { name: 'Next time, open pull requests on harbor/tide-tables without asking' });
+  await expect(always).not.toBeChecked();
+  await always.check();
+  reply({ status: 502, json: { error: 'the server is away' } });
+  await open.click();
+  await expect(page.getByText('the server is away')).toBeVisible();
+  await expect(always).toBeChecked();
+  await always.uncheck();
+  await always.check();
+  reply({ json: {} });
+  await open.click();
+  await expect(page.getByText('Fab is opening the pull request.')).toBeVisible();
+  expect(sent.map(s => s.automatic)).toEqual([true, true]);
+});
+
+test('Settings lists where fab does not ask, and asks again', async ({ browser, fab, screens }) => {
+  const page = await browser.newPage({ baseURL: fab, viewport: { width: 1320, height: 800 } });
+  const settings = await (await page.request.get('/v1/settings')).json();
+  expect(settings.automaticOpening).toEqual([]);
+  let on = ['forge.test/harbor/tide-tables', 'forge.test/lighthouse-keepers.example/lamp-and-foghorn-schedules'].map(repo => ({ repo, id: '' }));
+  await page.route('**/v1/settings', route => route.fulfill({ json: { ...settings, automaticOpening: on } }));
+  let refuse = true;
+  await page.route('**/v1/settings/automatic-opening', async route => {
+    expect(route.request().method()).toBe('DELETE');
+    if (refuse) return route.fulfill({ status: 502, json: { error: 'the server is away' } });
+    const { repo } = route.request().postDataJSON();
+    on = on.filter(r => r.repo !== repo);
+    await route.fulfill({ json: { automaticOpening: on } });
+  });
+  await page.goto('/settings');
+  const rows = page.locator('[data-automatic]');
+  await expect(rows).toHaveCount(2);
+  await shots(page, screens, 'settings');
+  await page.setViewportSize({ width: 375, height: 800 });
+  expect(await fits(page)).toBe(true);
+  await toTop(page.getByText('Pull requests on others’ projects'));
+  await shots(page, screens, 'settings-phone');
+
+  const again = page.getByRole('button', { name: 'Ask again on forge.test/harbor/tide-tables' });
+  await again.click();
+  await expect(page.getByText('the server is away')).toBeVisible();
+  await expect(rows).toHaveCount(2);
+  refuse = false;
+  await again.click();
+  await expect(rows).toHaveText([/lamp-and-foghorn-schedules/]);
+  await expect(page.getByText('the server is away')).toHaveCount(0);
 });
