@@ -14,13 +14,14 @@ let checkForges(source: Workspace!): Void {
     .withNewFile("forge/dagger-module.toml", config)
     .withDirectory("lifecycle", source.directory("fab-dev/testdata/forge-delivery"))
     .withFile("lifecycle/git.py", source.file("fab-dev/testdata/forge/git.py"))
+    .withFile("lifecycle/tangled.py", source.file("fab-dev/testdata/forge/tangled.py"))
     .withNewFile("lifecycle/dagger-module.toml", source.file("delivery/dagger-module.toml").contents
       .replace(`name = "delivery"`, `name = "lifecycle"`).replace(`name = "forge"`, `name = "delivery"`).replace("../forge", "../delivery") +
       "\n[[dependencies]]\nname = \"factory\"\nsource = \"../factory\"\n")
     .withNewFile("dagger.toml", "[modules.probe]\nsource = \"probe\"\n\n[modules.lifecycle]\nsource = \"lifecycle\"\n")
     .asWorkspace
   let ran = ["probe/**", "lifecycle/**"].flatMap { uri => probe.artifacts.filterUri(uri: uri).asChecks.{{pass, error.{{message}}}} }
-  assert(message: `${toString(ran.length)} of the checks were found`) { ran.length == 15 }
+  assert(message: `${toString(ran.length)} of the checks were found`) { ran.length == 16 }
   let failed = ran.filter { c => !c.pass }.map { c => c.error.message ?? "failed" }
   assert(message: failed.join("\n")) { failed.isEmpty }
   null

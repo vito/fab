@@ -1,12 +1,13 @@
-"""A Tangled of its own: its API, a knot with one repository and the owner's
-fork of it, and his account server, each on the port it is known by. /log has
-every request with what it was sent, and /set?<key>=<value> changes how it
-behaves: login=no refuses a login, patch=no a version, patch=lost takes one
+"""A Tangled of its own: its API, a knot with others' repositories, the owner's
+and his forks, and his account server, each on the port it is known by. /log
+has every request with what it was sent, /state?repo=<DID> what a repository
+has, team.test/core unless told, and /set?<key>=<value> changes how it behaves: login=no refuses a login, patch=no a version, patch=lost takes one
 and doesn't answer."""
 
 import json
 import threading
 import time
+from collections import defaultdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlsplit
 
@@ -16,7 +17,15 @@ TICKET, PATCH = "org.tangled.track.ticket", "org.tangled.review.patch"
 PORTS = {8001: "api", 8002: "knot", 8003: "pds"}
 people = {ME: "alice.test", TEAM: "team.test"}
 repos = {REPO: (TEAM, "core"), FORK: (ME, "core-fork")}
-tickets, patches, attested, log, behaviour = {}, [], [], [], {}
+forks = {REPO: [FORK]}
+# Whose, with the owner of each fork of it.
+for name, owner, forked in [("own", ME, []), ("tool", ME, [ME]), ("bare", TEAM, [TEAM]), ("twice", TEAM, [ME, ME])]:
+    did = "did:plc:" + name.ljust(23, "x")
+    repos[did] = (owner, name)
+    forks[did] = [did[:-1] + str(n + 2) for n in range(len(forked))]
+    repos.update({f: (who, f"{name}-{n + 1}") for n, (f, who) in enumerate(zip(forks[did], forked))})
+tickets, patches = defaultdict(dict), defaultdict(list)  # by repository
+attested, log, behaviour = [], [], {}
 lock = threading.Lock()
 serial = 0
 
@@ -46,8 +55,8 @@ def view(did):
     }
 
 
-def ticket_uri(key):
-    return f"at://{REPO}/{TICKET}/{key}"
+def ticket_uri(repo, key):
+    return f"at://{repo}/{TICKET}/{key}"
 
 
 class Refused(Exception):
@@ -76,7 +85,8 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/log":
                 return self.answer(200, log)
             if url.path == "/state":
-                return self.answer(200, {"tickets": tickets, "patches": patches, "attested": attested})
+                of = query.get("repo", REPO)
+                return self.answer(200, {"tickets": tickets[of], "patches": patches[of], "attested": attested})
             if url.path == "/set":
                 behaviour.update(query)
                 return self.answer(200, {})
@@ -110,43 +120,47 @@ class Handler(BaseHTTPRequestHandler):
                 if q["name"] == name and q["owner"] in (owner, people[owner]):
                     return view(did)
         if method == "org.tangled.repo.listForks":
-            return {"items": [view(FORK)] if q["subject"] == REPO else []}
+            return {"items": [view(fork) for fork in forks.get(q["subject"], [])]}
         if method == "org.tangled.temp.git.getRef":
             by = {"name": "a", "email": "a@example.org", "when": "2026-01-01T00:00:00Z"}
             return {"name": q["ref"], "oid": "c" * 40, "message": "base", "author": by, "totalCommits": 1}
         if method == "org.tangled.temp.git.getMergeBase":
             return {"commit": q["base"]}
         if method == "org.tangled.track.getTicketView":
-            key = q["uri"].split("/")[-1]
-            if key in tickets:
-                t = tickets[key]
+            repo, key = q["uri"].split("/")[2], q["uri"].split("/")[-1]
+            if key in tickets[repo]:
+                t = tickets[repo][key]
                 who = {"did": ME, "handle": people[ME]}
                 return {"uri": q["uri"], "cid": t["cid"], "author": who, "createdAt": t["value"]["createdAt"], **{k: t["value"][k] for k in ("title", "body", "state", "targetBranch")}}
         if method == "org.tangled.temp.review.listPatches":
-            mine = [p for p in patches if p["value"]["ticket"] == q["ticket"].split("/")[-1]]
+            repo, key = q["ticket"].split("/")[2], q["ticket"].split("/")[-1]
+            mine = [p for p in patches[repo] if p["value"]["ticket"] == key]
             if q.get("order") == "desc":
                 mine.reverse()
             return {"items": mine[: int(q.get("limit") or 100)], "total": len(mine)}
         if method == "org.tangled.search.query":
-            hits = [{"uri": ticket_uri(k), "cid": t["cid"], "value": t["value"], "author": ME} for k, t in tickets.items()]
+            hits = [{"uri": ticket_uri(q["repo"], k), "cid": t["cid"], "value": t["value"], "author": ME} for k, t in tickets[q["repo"]].items()]
             return {"hits": hits[::-1], "total": len(hits)}
 
     def knot(self, method, q, sent):
+        repo = (sent or q)["repo"]
+        held, versions = tickets[repo], patches[repo]
         if method == "com.atproto.repo.listRecords":
-            return {"records": patches if q["collection"] == PATCH else []}
+            return {"records": versions if q["collection"] == PATCH else []}
         if method == "com.atproto.repo.getRecord":
-            t = tickets.get(q["rkey"])
-            return t and {"uri": ticket_uri(q["rkey"]), **t}
+            t = held.get(q["rkey"])
+            return t and {"uri": ticket_uri(repo, q["rkey"]), **t}
         if method == "com.atproto.repo.createRecord":
-            key = str(len(tickets) + 1)
-            tickets[key] = {"cid": cid(), "value": {**sent["record"], "x-tngl-editor": ME}}
-            return {"uri": ticket_uri(key), "cid": tickets[key]["cid"]}
+            key = str(len(held) + 1)
+            held[key] = {"cid": cid(), "value": {**sent["record"], "x-tngl-editor": ME}}
+            return {"uri": ticket_uri(repo, key), "cid": held[key]["cid"]}
         if method == "com.atproto.repo.putRecord":
-            t = tickets[sent["rkey"]]
+            key = sent["rkey"]
+            t = held[key]
             if {**sent["record"], "x-tngl-editor": ME} == t["value"]:
-                return 409, {"error": "Conflict", "message": f"ticket at {ticket_uri(sent['rkey'])} is already {t['value']['state']}"}
-            tickets[sent["rkey"]] = {"cid": cid(), "value": {**sent["record"], "x-tngl-editor": ME}}
-            return {"uri": ticket_uri(sent["rkey"]), "cid": tickets[sent["rkey"]]["cid"]}
+                return 409, {"error": "Conflict", "message": f"ticket at {ticket_uri(repo, key)} is already {t['value']['state']}"}
+            held[key] = {"cid": cid(), "value": {**sent["record"], "x-tngl-editor": ME}}
+            return {"uri": ticket_uri(repo, key), "cid": held[key]["cid"]}
         if method == "com.atproto.repo.deleteRecord":
             return 403, {"error": "Forbidden", "message": "only the repository's own people may delete a ticket"}
         if method == "org.tangled.review.submitPatch":
@@ -155,9 +169,9 @@ class Handler(BaseHTTPRequestHandler):
             p = sent["patch"]
             source = {"$type": PATCH + "#source", "repo": p["sourceRepo"], "branch": p["sourceBranch"]}
             value = {"$type": PATCH, "ticket": p["ticket"], "base": p["base"], "head": p["head"], "source": source,
-                     "createdAt": f"2026-01-01T00:00:{len(patches):02}Z", "x-tngl-editor": ME}
-            uri, new = f"at://{REPO}/{PATCH}/{len(patches)}", cid()
-            patches.append({"uri": uri, "cid": new, "value": value})
+                     "createdAt": f"2026-01-01T00:00:{len(versions):02}Z", "x-tngl-editor": ME}
+            uri, new = f"at://{repo}/{PATCH}/{len(versions)}", cid()
+            versions.append({"uri": uri, "cid": new, "value": value})
             if behaviour.pop("patch", "") == "lost":
                 return "lost"
             return {"uri": uri, "cid": new}

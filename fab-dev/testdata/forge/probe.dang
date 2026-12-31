@@ -97,6 +97,7 @@ type Probe {
         git init -qb main /src; cd /src
         git -c user.name=fixture -c user.email=fixture@example.org commit -qm base --allow-empty
         git config --global url./src.insteadOf https://tangled.org/team.test/core
+        git config --global --add url./src.insteadOf https://tangled.org/alice.test/own
       '''])
       .withServiceBinding("tangled", server)
       .withEnvVariable("TANGLED_API", "http://tangled:8001").withEnvVariable("TANGLED_KNOT", "http://tangled:8002").withEnvVariable("TANGLED_PDS", "http://tangled:8003")
@@ -152,6 +153,28 @@ type Probe {
     assert(message: refused + ask("state")) { refused.contains("not on the source branch") and found("FOUR") == null and JSON.encode(state.tickets["4"]).contains(`"state":"closed"`) }
     f.close(repo, 1, "Not needed")
     assert { pull(1).state == "CLOSED" }
+
+    # Where a branch goes: a repository he owns takes it itself, unless he has
+    # a fork of it. Another's needs one fork of his.
+    let from(name: String!): String! { f.headRepo("tangled.org/" + name) rescue { err: Error! => err.message } }
+    assert { from("alice.test/own") == "tangled.org/alice.test/own" and from("alice.test/tool") == "tangled.org/alice.test/tool-1" }
+    let none = from("team.test/bare")
+    assert(message: none) { none.contains("alice.test has no fork of tangled.org/team.test/bare: make one at https://tangled.org/team.test/bare/fork") }
+    let two = from("team.test/twice")
+    assert(message: two) { two.contains("more than one fork") and two.contains("twice-1, tangled.org/alice.test/twice-2") and two.contains("keep one") }
+    # And a pull request from there, given its next version and found again.
+    ask("set?patch=yes")
+    let own = "tangled.org/alice.test/own"
+    let mark = "<!-- draft:OWN -->"
+    let mine: String! { ask("state?repo=" + f.repoId(own)) }
+    let ours: {{headRepo: String!, head: String!, state: String!}}! { JSON.decode(f.pullAt(own, 1)) }
+    let openOwn: String! { f.open(own, own, "topic", "main", "Topic", "Prose\n\n" + mark, sha: head) }
+    assert(message: mine) { openOwn == "" and openOwn == "" and f.marked(own, own, "topic", mark) == 1 and ours == {{headRepo: own, head, state: "OPEN"}} }
+    f.submit(own, 1, next)
+    let kept: {{tickets: Map[Decoded!]!, patches: [{{value: {{ticket: String!, source: {{repo: String!, branch: String!}}!}}!}}!]!}}! = JSON.decode(mine)
+    assert(message: mine) { ours.head == next and openOwn == "" and f.marked(own, own, "topic", mark) == 1 and kept.tickets["2"] == null }
+    assert(message: mine) { kept.patches.map { p => p.value } == [{{ticket: "1", source: {{repo: f.repoId(own), branch: "topic"}}}}, {{ticket: "1", source: {{repo: f.repoId(own), branch: "topic"}}}}] }
+
     # Every record is vouched for by the account, one cut short included.
     let vouched = JSON.encode(state.attested)
     ["ticket/1", "ticket/2", "ticket/3", "patch/0", "patch/1", "patch/2"].each { record =>

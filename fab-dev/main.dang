@@ -228,10 +228,11 @@ type FabDev {
   }
 
   """
-  A workstream against tangled.org, on two test repositories of the account
-  whose app password this is, from the fork's branch to a pull request with a
-  second version. The delivery tools, the factory and forge/ are real; the
-  builder and the reviewers aren't. It leaves that pull request open. E.g.
+  Two workstreams against tangled.org, on test repositories of the account
+  whose app password this is: one through a fork, one without. Each goes from
+  a branch to a pull request with a second version. The delivery tools, the
+  factory and forge/ are real; the builder and the reviewers aren't. It leaves
+  those two pull requests open. E.g.
   `dagger call fab-dev tangled-live --password op://<vault>/<item>/password`.
   """
   tangledLive(

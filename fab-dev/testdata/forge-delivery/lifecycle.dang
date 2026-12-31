@@ -419,6 +419,49 @@ type Lifecycle {
   }
 
   """
+  On Tangled, the branch for a repository the owner has no fork of goes to
+  that repository itself, and then never to its base branch.
+  """
+  own: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let mine = "tangled.org/alice.test/own"
+    let site = container.from("python:3.13-alpine").withFile("/tangled.py", currentModule.source.file("tangled.py"))
+      .withEnvVariable("INSTANCE", Random.string).withExposedPort(8001).withExposedPort(8002).withExposedPort(8003)
+      .asService(args: ["python", "/tangled.py"]).start
+    let client = container.from("alpine:3.22").withExec(["apk", "add", "--no-cache", "git"])
+      .withEnvVariable("TOPIC", topic).withEnvVariable("MINE", mine)
+      .withExec(["sh", "-ec", '''
+        git init -qb main /src; cd /src
+        git -c user.name=fixture -c user.email=fixture@example.org commit -qm base --allow-empty
+        git branch "$TOPIC"
+        git config --global url./src.insteadOf "https://$MINE"
+      '''])
+      .withServiceBinding("tangled", site)
+      .withEnvVariable("TANGLED_API", "http://tangled:8001").withEnvVariable("TANGLED_KNOT", "http://tangled:8002").withEnvVariable("TANGLED_PDS", "http://tangled:8003")
+    let commit = client.directory("/src").asGit.head
+    let sha = commit.commitSha
+    let w = world
+    let tool = Dagger.delivery(workstream: "atlas/deep", repo: mine, base: "main", fab: w.fab, writer: "test", gh: client, tangledHandle: "alice.test", tangledPassword: setSecret("lifecycle-tangled", "lifecycle-tangled-password"))
+    let push(branch: String!): String! { tool.push(branch: branch, ws: commit.asWorkspace) rescue { err: Error! => err.message } }
+    let untracked = push("main")
+    assert(message: untracked) { untracked.contains("use a fresh workstream branch") }
+    # Even if it is a pull request's own branch.
+    w.post("/recorded", `{"receiptSeq":0,"prs":[{"repo":"${mine}","headRepo":"${mine}","branch":"main","base":"release","number":1,"head":"${sha}","state":"OPEN"}]}`)
+    let tracked = push("main")
+    assert(message: tracked) { tracked.contains("cannot push to the base branch") }
+    w.post("/recorded", `{"receiptSeq":0,"prs":[]}`)
+    let journal = callback.request(fab: w.fab, path: "/journal").contents
+    assert(message: journal) { journal.contains(`"receipts": []`) }
+
+    # The draft of a branch pushed there is of that repository alone.
+    w.post("/v1/workstreams/atlas%2Fdeep/delivery/submit", `{"attempt":"1:0","receipt":{"key":"push","kind":"push","actor":"alice.test","sha":"${sha}","target":{"repo":"${mine}","headRepo":"${mine}","branch":"${topic}","createdBranch":true},"push":{"ref":"refs/heads/${topic}","sha":"${sha}"}}}`)
+    let draft = tool.openPullRequest(ws: commit.asWorkspace, branch: topic, base: "main", title: "Go deep", body: "Prose")
+    assert(message: draft) { draft.contains(`"headRepo":"${mine}"`) and draft.contains(`"number":null`) }
+    site.stop
+    w.fab.stop
+    null
+  }
+
+  """
   fab gets the diff of a draft no forge shows.
   """
   diffed: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
