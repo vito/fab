@@ -27,7 +27,7 @@ leaves them running. The one exception is a workstream you start on
 Use a single host account for setup and service. There are three separate
 paths to check, even if all three use the same `gh` login:
 
-- **Factory:** `dagger settings --global` in the [live setup](../README.md#run-live)
+- **Factory:** `dagger settings --global` in the [live setup](../README.md#connect-your-forges)
   stores a command, not a token, in the user's Dagger config keyed by the
   checkout's Git remote. The token needs contents read access (including
   organization SSO for private repos) and permission to open and edit PRs.
@@ -43,48 +43,54 @@ paths to check, even if all three use the same `gh` login:
 
 ## Connect Tangled
 
-Skip this unless you work on public repositories on
-[Tangled](https://tangled.org), your own or someone else's. Private ones
-aren't supported.
+Fab works on public repositories on [Tangled](https://tangled.org), your own
+or someone else's. Private ones aren't supported.
 
 1. If you don't own the repository, fork it on the site, even if you are a
    collaborator. Fab doesn't make the fork. It pushes to your fork and opens
    the pull request from there. A repository you own needs no fork: Fab pushes
    the branch straight to it. If you do have a fork of it, Fab uses that.
-2. Make an app password for the account and store it, for example in 1Password.
-3. From the Fab checkout, as the service user:
+2. [Make an app password](#make-an-app-password).
+3. In Fab, open **Settings**, enter your handle and the password, and choose
+   **Connect**. Fab logs in to check them before it saves anything.
+4. Start a workstream with `https://tangled.org/<handle>/<name>` as the repo.
+   The first one compiles a helper, which takes several minutes.
 
-   ```sh
-   dagger settings --global factory tangledHandle alice.example
-   dagger settings --global factory tangledPassword 'op://Work/tangled/password?cacheKey=tangled'
-   ```
+Before a builder starts, Fab logs in and looks for the place to push. If
+either fails, the workstream stops there and says what to do. A review of an
+existing pull request writes nothing, so it needs no login.
 
-4. Check them against any repository there:
+If Tangled ever refuses the password, connect again with a new one, then
+**Retry**. Open sessions and builders at work use it from then on. If you
+connect another account instead, a builder already at work can't push: it
+still works as the old one.
 
-   ```sh
-   dagger api call factory login --repo https://tangled.org/<handle>/<name>
-   ```
-
-   It logs in, prints your handle and logs out. It changes nothing on Tangled
-   and doesn't show the password. The first run compiles a helper, which takes
-   several minutes.
-5. Start a workstream with `https://tangled.org/<handle>/<name>` as the repo.
-   A session that was already open doesn't see the settings:
-   [start a new one](operations.md#renew-tangleds-password).
-
-Keep `?cacheKey=`: with it the password is read only for a write to Tangled.
-Without it, every step reads it, even for work on GitHub. If it can't be read,
-only Tangled work stops. Merges are still noticed, since reading needs no login.
-
-A session reads the password from 1Password once and remembers it, so
-[renewing it](operations.md#renew-tangleds-password) takes a new session. To
-have it read again now and then instead, which may prompt you again, end the
-setting with `?cacheKey=tangled&ttl=8h`.
+Fab keeps the password in `$FAB_HOME/tangled/`, in a file only its user can
+read, and never shows it again. It isn't in `fab.db` or its backups.
 
 - The reviewed draft [stays in Fab until PASS](workstreams.md#choose-a-path-and-start-work).
   Fab adds no footer to a description there.
 - Cleanup can't close a pull request or delete a branch on Tangled. It links
   to the page where you can.
+
+### Make an app password
+
+A Tangled account is an AT Protocol account, the kind Bluesky has, and app
+passwords belong to that account. An app password isn't the account's main
+password, which Fab doesn't need, and you can revoke it without affecting
+anything else.
+
+1. Sign in at [bsky.app](https://bsky.app) with your full handle, whoever
+   hosts the account. That includes `*.tngl.sh` accounts, made on Tangled:
+   Bluesky finds the host from the handle and asks you to confirm it.
+2. Open **Settings → Privacy and security →
+   [App passwords](https://bsky.app/settings/app-passwords)** and add one.
+3. Name it, for example `fab-tangled`: names have at least four characters.
+   Leave access to your direct messages off.
+4. Copy the password. It is shown only once.
+
+To revoke it, delete it on the same page. **Remove** in Fab's Settings only
+deletes Fab's copy.
 
 ## Select models and repository tools
 
@@ -143,9 +149,10 @@ credentials for it. `--session-cmd` doesn't apply to these sessions.
 and reporter, everything they run, the target repo, and the Fab checkout whose
 modules they use. That session has the same access as a local one: your model
 provider keys, Dagger user config, Git credentials and the factory's GitHub
-token. It reaches Fab's API through its own connection, so Fab isn't exposed.
-The ledger, chiefs, merge polls and other workstreams stay here. A model
-endpoint only this machine can reach won't work from there.
+token. Work on Tangled has your app password too, read from this machine for
+each use. The session reaches Fab's API through its own connection, so Fab
+isn't exposed. The ledger, chiefs, merge polls and other workstreams stay
+here. A model endpoint only this machine can reach won't work from there.
 
 A separate engine isn't a promise of a dedicated CPU. For when it ends, see
 [Dagger Cloud engines](operations.md#dagger-cloud-engines).
@@ -155,8 +162,10 @@ A separate engine isn't a promise of a dedicated CPU. For when it ends, see
 Check the generated `[[prompts.rules]]` before starting work. By default
 Fab answers `git-push` approvals for the builder's `fab/<workstream>/*`
 branches in that workstream's repo. This doesn't cover a separate remote
-approval (`git-push-remote`) or a force-push prompt. To disable the rule,
-remove its block, not the file: a missing file restores defaults at startup.
+approval (`git-push-remote`) or a force-push prompt. Nor does it cover
+Tangled, whose push address doesn't name the repository: approve the push
+when Fab asks. To disable the rule, remove its block, not the file: a
+missing file restores defaults at startup.
 
 Before approving a delayed remote or force push, check that the PR is still
 open on the intended branches. Deny the push if it has closed, merged or

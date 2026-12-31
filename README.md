@@ -1,10 +1,11 @@
 # fab 💅
 
-Fab is a private, Dagger-native software factory. Give it a GitHub repo and
-a brief. An investigation or design can finish with saved results and a
-private report. For code changes, a builder opens a draft, agents review it,
-and Fab marks reviewed work ready. You answer questions, steer the work
-and decide whether to merge. **Fab never merges.**
+Fab is a private, Dagger-native software factory. Give it a repository on
+GitHub or [Tangled](https://tangled.org) and a brief. An investigation or
+design can finish with saved results and a private report. For code changes,
+a builder opens a draft, agents review it, and Fab marks reviewed work ready.
+You answer questions, steer the work and decide whether to merge.
+**Fab never merges.**
 
 ## Build from a checkout
 
@@ -38,34 +39,53 @@ needs no running engine. Stop it with Ctrl+C before starting the real server.
 ## Run live
 
 Use the same Dagger installation. As the user who will run Fab, configure
-a model provider as for `dagger agent`. Give the factory
-[GitHub access](docs/configuration.md#connect-github) for checkouts, branch
-pushes and pull request updates:
+a model provider as for `dagger agent`.
+
+### Connect your forges
+
+Set up the ones you use.
+
+**GitHub:** before you start Fab, give the factory
+[access](docs/configuration.md#connect-github) for checkouts, branch pushes
+and pull request updates.
 
 ```sh
 dagger settings --global factory githubToken 'cmd://gh auth token --hostname github.com'
 gh auth setup-git --hostname github.com
+```
+
+**Tangled:** once [Fab is running](#start-fab), open **Settings**, enter your
+handle and an [app password](docs/configuration.md#make-an-app-password), and
+choose **Connect**. Fork repositories you don't own; Fab pushes to your fork.
+Only public repositories are supported.
+
+### Start Fab
+
+```sh
 fab probe
 fab probe --prompts
 fab probe --factory
 ```
 
-Check that `builderGithub` shows your login and `baseHead` a commit.
-The probes don't call a model. [Troubleshoot failures](docs/operations.md).
+The probes don't call a model. If you connected GitHub, check that
+`builderGithub` shows your login and `baseHead` a commit.
+[Troubleshoot failures](docs/operations.md#diagnose-a-failure).
 
 ```sh
 dagger api with-session fab serve --workspace .
 ```
 
-Open <http://127.0.0.1:7070> and start a workstream with a title, a trusted
-`owner/repo`, its base branch and a brief. Watch **Needs you** for decisions.
+Open <http://127.0.0.1:7070>. If you use Tangled, connect it in **Settings**.
+Then start a workstream with a title, a trusted repo, its base branch and a
+brief. The repo is `owner/repo` on GitHub, or
+`https://tangled.org/<handle>/<name>`. Watch **Needs you** for decisions.
 The API has **no authentication**. Keep it private; repository modules run
 code and builders can push branches.
 
 ## Learn more
 
 - **How it works** in the app explains the model with an interactive example.
-- [Configure Dagger, GitHub, tools and approvals](docs/configuration.md)
+- [Configure Dagger, GitHub, Tangled, tools and approvals](docs/configuration.md)
 - [Restart, upgrade and troubleshoot Fab](docs/operations.md)
 - [Plan work with a chief, organize notes and steer a build](docs/workstreams.md)
 - [Interpret the review gate and decide on delivery](docs/review.md)
