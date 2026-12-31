@@ -183,6 +183,25 @@ type Lifecycle {
   }
 
   """
+  Where fab adds no footer, the description is the builder's alone, and both
+  an opening and a new version are still finished with.
+  """
+  unsigned: Void @check @cache(policy: FunctionCachePolicy.NEVER) {
+    let w = world
+    let gate = w.recorded(w.held(w.build).replace(`"descriptionPolicy":"managed"`, `"descriptionPolicy":"preserve"`))
+    let first = w.deliver(w.review(gate, pass, "h1").state)
+    let pr = first.r.state.prs[0]!
+    assert(message: first.out) { pr.number == 1 and pr.shown == "h1" and first.phase == "deliver" and !first.r.again and first.r.state.failure == null }
+    let next = w.deliver(w.review(w.pushed(first.state), pass, "h2").state)
+    assert(message: next.out) { next.r.state.prs[0]!.shown == "h2" and next.phase == "deliver" and !next.r.again and next.r.state.failure == null }
+    assert { w.writes == ["open", "submit"] and w.shows == "h2" }
+    let body = w.sh("jq -r .body prs/1")
+    assert(message: body) { body == "Prose\n\n" + `<!-- draft:${pr.draftKey} -->` }
+    w.fab.stop
+    null
+  }
+
+  """
   A final BLOCK opens nothing, unless the owner goes ahead anyway.
   """
   blocked: Void @check @cache(policy: FunctionCachePolicy.NEVER) {

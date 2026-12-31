@@ -1,0 +1,31 @@
+[package]
+name = "fab-tangled"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[dependencies]
+anyhow = "1"
+futures = "0.3"
+http = "1"
+http-body = "1"
+jiff = "1"
+prost = "0.14"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "query"] }
+secrecy = "0.10"
+serde_json = "1"
+# Young, so exactly this one: its API and what it writes can change under us.
+# It is 0.0.4 and the line without which that doesn't compile ("queries
+# overflow the depth limit"). Go back to a release once there is another.
+tangled-sdk = { git = "https://tangled.org/did:plc:h6hatuhdg55mxwfjewebekdh", rev = "f22038f0400a9c24b74ee48ba336feebf1e4d433" }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
+tonic = { version = "0.14", default-features = false, features = ["router", "server", "transport"] }
+tonic-prost = "0.14"
+tower-service = "0.3"
+
+[profile.release]
+strip = true
+
+[lints.rust]
+unsafe_code = "forbid"

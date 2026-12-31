@@ -1,0 +1,93 @@
+# forge/ against tangled.org itself, on the owner's two test repositories: the
+# second is the first's fork. What only a real Tangled can say is checked
+# here; the api suite's forges case has the rest, on fakes.
+
+let liveRepo = "tangled.org/toogeneric.com/fab-test-repo"
+let liveFork = liveRepo + "-fork"
+
+# main's first commit, always the same one, then the given files as one more
+# commit each. Two repositories share a history only if they got it from here.
+let liveCommits(files: [String!]!): GitRef! {
+  container.from("alpine:3.22").withExec(["apk", "add", "--no-cache", "git"])
+    .withEnvVariable("FILES", files.join(" "))
+    .withEnvVariable("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z").withEnvVariable("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
+    .withExec(["sh", "-ec", '''
+      git init -qb main /repo
+      cd /repo
+      git config user.name "fab's checks"
+      git config user.email fab-dev@example.org
+      echo "Test pull requests go here." > README.md
+      git add . && git commit -qm "Start with a README"
+      for f in $FILES; do echo "$f" > "$f"; git add . && git commit -qm "Add $f"; done
+    '''])
+    .directory("/repo").asGit.head
+}
+
+let checkTangledLive(password: Secret!, stopHalfway: Boolean!): String! {
+  let run = Random.string.truncate(12).toLower
+  let branch = "fab/live/" + run
+  let marker = `<!-- draft:${run} -->`
+  let f = forge(tangledHandle: "toogeneric.com", tangledPassword: password)
+  let said: [String!]! = []
+  let note(line: String!): Void {
+    said += [line]
+    print(line)
+    null
+  }
+
+  note("logged in as " + f.actor(liveRepo))
+  assert { f.headRepo(liveRepo) == liveFork }
+  [liveRepo, liveFork].each { repo =>
+    if (f.branchHead(repo, "main") == "") {
+      note(`${repo} was empty: pushed ${liveCommits([]).push(to: f.pushTo(repo), branch: "main").sha} to main`)
+    }
+  }
+
+  # main may have moved on since, so start from the commit both have.
+  let first = liveCommits([run + "-1"])
+  let second = liveCommits([run + "-1", run + "-2"])
+  first.push(to: f.pushTo(liveFork), branch: branch).sha
+  assert(message: "the branch is on the fork alone") { f.branchHead(liveFork, branch) == first.commitSha and f.branchHead(liveRepo, branch) == "" }
+
+  let title = "Live check " + run
+  let body = "Opened by a check.\n\nIt has `code` and a [link](https://example.org).\n\n" + marker
+  let open(by: Dagger.Forge!): String! {
+    by.open(liveRepo, liveFork, branch, "main", title, body, sha: first.commitSha)
+  }
+  if (stopHalfway) {
+    let halting = forge(tangledHandle: "toogeneric.com", tangledPassword: password, gh: container.from("alpine:3.22")
+      .withExec(["apk", "add", "--no-cache", "git"]).withEnvVariable("TANGLED_STOP_HALFWAY", "1"))
+    let stopped = { open(halting); "" } rescue { err: Error! => err.message }
+    assert(message: "it did not stop between the ticket and its version") { stopped != "" }
+    assert(message: "a ticket without a version was taken for a pull request") { f.marked(liveRepo, liveFork, branch, marker) == null }
+    note("stopped between the ticket and its version, and it isn't taken for a pull request")
+  }
+  let refused = open(f)
+  assert(message: refused) { refused == "" }
+  let number = f.marked(liveRepo, liveFork, branch, marker)!
+  note(`opened https://${liveRepo}/pulls/${toString(number)} from the fork`)
+  # As after a response that was lost.
+  assert { open(f) == "" and f.marked(liveRepo, liveFork, branch, marker) == number }
+  note("opening it again made no other")
+
+  let shows(head: String!, title: String!): Void {
+    let p = JSON.decode(f.pullAt(liveRepo, number)) :: {{repo: String!, headRepo: String!, branch: String!, base: String!, head: String!, title: String!, body: String!, state: String!, author: String!}}!
+    assert(message: JSON.encode(p)) {
+      p.repo == liveRepo and p.headRepo == liveFork and p.branch == branch and p.base == "main" and p.head == head and
+        p.title == title and p.body == body and p.state == "OPEN" and p.author == "toogeneric.com"
+    }
+    null
+  }
+  shows(first.commitSha, title)
+  second.push(to: f.pushTo(liveFork), branch: branch, expectedRemoteSha: first.commitSha).sha
+  shows(first.commitSha, title)
+  note("a push alone changed nothing on it")
+  f.submit(liveRepo, number, second.commitSha)
+  f.submit(liveRepo, number, second.commitSha)
+  shows(second.commitSha, title)
+  note("submitted a second version: " + second.commitSha)
+  f.edit(liveRepo, number, title: title + ", edited")
+  shows(second.commitSha, title + ", edited")
+  note("edited its title, leaving the description")
+  said.join("\n")
+}

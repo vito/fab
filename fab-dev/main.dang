@@ -228,6 +228,24 @@ type FabDev {
   }
 
   """
+  forge/ against tangled.org, on two test repositories of the account whose
+  app password this is: push to the fork, open a pull request from it, open
+  it again, give it a second version and edit it. It leaves the pull request
+  open. E.g. `dagger call fab-dev tangled-live --password
+  op://<vault>/<item>/password`.
+  """
+  tangledLive(
+    password: Secret!,
+    """
+    Stop first between the two writes that open a pull request, and go on from
+    there.
+    """
+    stopHalfway: Boolean! = false,
+  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    checkTangledLive(password, stopHalfway)
+  }
+
+  """
   Restarting fab keeps its workstream sessions: `fab probe --restart` on an isolated
   engine. A first fab starts a detached `fab hold` for a session, spawns an
   idle agent in it and exits; a second reattaches to the holder, finds the

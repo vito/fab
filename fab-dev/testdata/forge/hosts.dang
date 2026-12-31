@@ -2,8 +2,8 @@
 # the interface allows: names with a host and any depth, its own pull request
 # paths, branches in the owner's fork, no credential, no drafts, stacks or
 # attachments, and a pull request that doesn't follow its branch.
-let hosts(githubToken: Secret, gh: Container): [Host!]! {
-  [ForgeTest(gh), GitHub(githubToken, gh)]
+let hosts(keys: Keys!, client: Container): [Host!]! {
+  [ForgeTest(client), GitHub(keys.github, client), Tangled(keys.tangledHandle, keys.tangledPassword, keys.tangledRepo, client)]
 }
 
 # The forge itself, in the /remote a check mounts: refs/<owner>/<branch>, and
@@ -134,4 +134,6 @@ type ForgeTest implements Host {
   agentLogin(source: Dagger.Workspace!): String! { "@reader" }
   agentProblem: AgentProblem { null }
   readBody: String! { "forge-test show" }
+  footers: Boolean! { true }
+  repoId(repo: String!): String! { "" }
 }

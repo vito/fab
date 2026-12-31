@@ -16,7 +16,7 @@ What fab needs of the places repositories live. Pick the one a repository is
 on by its name; give credentials here and nowhere else.
 """
 type Forge {
-  let githubToken: Secret = null
+  let keys: Keys! = Keys
   let service: Service = null
   let gh: Container = null
 
@@ -26,28 +26,39 @@ type Forge {
     """
     githubToken: Secret = null,
     """
+    The owner's handle on Tangled, and an app password of that account. Only
+    its own account server is ever sent it, and only for a write.
+    """
+    tangledHandle: String = null, tangledPassword: Secret = null,
+    """
+    "<repository> <DID>" of a repository on Tangled whose DID is known: see
+    repoId.
+    """
+    tangledRepo: String! = "",
+    """
     A Git fixture for the checks, serving the host its URLs name.
     """
     service: Service = null,
     """
-    A container with gh, git and jq in it, for the checks' fake GitHub.
+    What the forges' clients run in, for the checks' fake ones: a container
+    with git, and for GitHub gh and jq.
     """
     gh: Container = null,
   ) {
-    self.githubToken = githubToken
+    self.keys = Keys(github: githubToken, tangledHandle: tangledHandle, tangledPassword: tangledPassword, tangledRepo: tangledRepo)
     self.service = service
     self.gh = gh
     self
   }
 
   let find(ref: String!): Host {
-    hosts(githubToken, gh).find { h => h.repo(ref) != null }
+    hosts(keys, gh).find { h => h.repo(ref) != null }
   }
 
   let at(repo: String!): Host! {
     let host = find(repo)
     if (host == null) {
-      raise `${bare(repo)} is not a repository on ${hosts(null, null).map { h => h.name }.join(" or ")}, the only place fab can work`
+      raise `${bare(repo)} is not a repository on ${hosts(Keys, null).map { h => h.name }.join(" or ")}, the only place fab can work`
     }
     host
   }
@@ -64,7 +75,7 @@ type Forge {
   The pull request a web URL or <repo>#<number> names. Null if none.
   """
   pull(ref: String!): PullRef {
-    let found = hosts(null, null).map { h => h.pull(ref) }.filter { p => p != null }
+    let found = hosts(Keys, null).map { h => h.pull(ref) }.filter { p => p != null }
     found[0]
   }
 
@@ -82,6 +93,15 @@ type Forge {
   codeUrl(repo: String!, commit: String!, path: String!, line: String!): String! {
     let host = at(repo)
     host.codeUrl(host.repo(repo)!, commit, path, line)
+  }
+
+  """
+  What still finds the repository after a rename, to give back as
+  tangledRepo. "" if its forge follows renames itself.
+  """
+  repoId(repo: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let host = at(repo)
+    host.repoId(host.repo(repo)!)
   }
 
   """
@@ -130,7 +150,7 @@ type Forge {
   """
   abilities(repo: String!): Abilities! {
     let host = at(repo)
-    Abilities(name: host.name, drafts: host.drafts != null, stacks: host.stacks != null, attachments: host.attachments != null)
+    Abilities(name: host.name, drafts: host.drafts != null, stacks: host.stacks != null, attachments: host.attachments != null, footers: host.footers)
   }
 
   # The rest reads and writes pull requests for delivery/, which decides

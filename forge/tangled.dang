@@ -1,0 +1,156 @@
+# Tangled, for public repositories, through the helper in tangled/. Pull
+# requests come from the owner's fork, and show a new commit only once they
+# are given it as a new version.
+#
+# Reads are anonymous. Only what writes is given the password, which goes to
+# the owner's account server alone: a knot gets a token for one call.
+type Tangled implements Host {
+  let handle: String
+  let password: Secret
+  # "<repository> <DID>" of the one repository fab has the DID of. Its owner's
+  # handle can change, and then it is still that one.
+  let known: String!
+  # A container for the checks, with a Tangled of their own. Null uses ours.
+  let client: Container
+
+  name: String! { "Tangled" }
+
+  # tangled.org/<handle>/<name>.
+  repo(ref: String!): String {
+    let path = bare(ref)
+    if (path.containsMatch(`^tangled\.org/[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+/[A-Za-z0-9_.-]+$`)) { path } else { null }
+  }
+
+  pull(ref: String!): PullRef {
+    let m = ref.trimSpace.match(`^https?://(tangled\.org/.+)/pulls/([1-9][0-9]*)/?$`)
+    let p = numbered(if (m == null) { ref } else { m.captures[0]! + "#" + m.captures[1]! })
+    if (p == null or repo(p.repo) == null) { null } else { p }
+  }
+
+  url(repo: String!): String! {
+    let id = known.split(" ")
+    if (id.length == 2 and id[0]!.toLower == repo.toLower) { "https://tangled.org/" + id[1]! } else { "https://" + repo }
+  }
+
+  codeUrl(repo: String!, commit: String!, path: String!, line: String!): String! {
+    `https://${repo}/blob/${commit}/${path}#L${line}`
+  }
+
+  repoId(repo: String!): String! { said(reader("id", repo)) }
+
+  gitAuth: GitAuth { null }
+
+  # Git asks the helper for its credential, which is a new token each time.
+  pushTo(repo: String!): Dagger.GitRepository! {
+    let remote = said(reader("remote", repo))
+    let credentials = writer("credentials", repo).withEnvVariable("REMOTE", remote).withExposedPort(9000)
+      .asService(args: ["fab-tangled", "credentials"])
+    git(remote, httpAuthProvider: gitHttpAuthProvider(credentials.endpointByPort(9000).socket))
+  }
+
+  headRepo(repo: String!): String! { said(reader("fork", repo)) }
+
+  let reader(op: String!, repo: String!, number: Int = null): Container! {
+    let c = (client ?? tools).withFile("/usr/local/bin/fab-tangled", tangledHelper)
+      .withEnvVariable("OP", op).withEnvVariable("REPO", repo).withEnvVariable("TANGLED_ID", known)
+      .withEnvVariable("TANGLED_HANDLE", handle ?? "").withEnvVariable("INVOCATION", Random.string)
+    if (number == null) { c } else { c.withEnvVariable("NUM", toString(number)) }
+  }
+
+  let writer(op: String!, repo: String!, number: Int = null): Container! {
+    let secret = password
+    if (handle == null or secret == null) {
+      raise `Tangled credentials required: set the factory's tangledHandle and tangledPassword`
+    }
+    reader(op, repo, number).withSecretVariable("TANGLED_PASSWORD", secret)
+  }
+
+  let said(asked: Container!): String! {
+    scriptOutput(asked, `fab-tangled "$OP"`).trimSpace rescue { err: Error! => raise "Tangled: " + plain(err.message) }
+  }
+
+  # Logs in, so that a password that can't be read or is refused says so
+  # before anything is written.
+  actor: String! { said(writer("actor", "")) }
+
+  pullAt(repo: String!, number: Int!): Pull! { JSON.decode(said(reader("pull", repo, number))) }
+
+  marked(repo: String!, headRepo: String!, branch: String!, marker: String!): Int {
+    let n = said(reader("marked", repo).withEnvVariable("HEAD_REPO", headRepo).withEnvVariable("BRANCH", branch).withEnvVariable("MARKER", marker))
+    if (n == "") { null } else { n.toInt }
+  }
+
+  branchHead(repo: String!, branch: String!): String! { branchHeads(repo, [branch])[0]! }
+
+  branchHeads(repo: String!, branches: [String!]!): [String!]! {
+    let refs = branches.map { b => "refs/heads/" + b }
+    let tips: Map[String!]! = [:]
+    let asked = (client ?? tools).withEnvVariable("URL", url(repo)).withEnvVariable("REFS", refs.uniq.join(" ")).withEnvVariable("INVOCATION", Random.string)
+    let listed = scriptOutput(asked, `set -f; GIT_TERMINAL_PROMPT=0 git ls-remote "$URL" $REFS`) rescue { err: Error! => raise "Tangled: " + plain(err.message) }
+    listed.split("\n").filter { l => l != "" }.each { l =>
+      let cells = l.split("\t")
+      tips = tips.with(cells[1]!, cells[0]!)
+    }
+    refs.map { r => tips[r] ?? "" }
+  }
+
+  # Two writes: if it stops between them, asking again with the same marker
+  # goes on from there.
+  open(repo: String!, headRepo: String!, branch: String!, content: Content!): String! {
+    # Nothing is written yet if this fails.
+    let onto = branchHead(repo, content.base!) rescue { err: Error! => return err.message }
+    if (onto == "") { return `${repo} has no branch ${content.base!}` }
+    said(writer("open", repo).withEnvVariable("HEAD_REPO", headRepo).withEnvVariable("BRANCH", branch)
+      .withEnvVariable("BASE", content.base!).withEnvVariable("BASE_SHA", onto).withEnvVariable("TITLE", content.title!).withEnvVariable("SHA", content.sha)
+      .withNewFile("/in/body", content.body!))
+  }
+
+  edit(repo: String!, number: Int!, content: Content!): Void {
+    if (content.base != null) { raise "Tangled: a pull request's target can't be changed: close it and open another" }
+    said(writer("edit", repo, number).withNewFile("/in/edit", JSON.encode({{title: content.title, body: content.body}})))
+    null
+  }
+
+  submit(repo: String!, number: Int!, sha: String!): Void {
+    said(writer("submit", repo, number).withEnvVariable("SHA", sha))
+    null
+  }
+
+  # Without the reason: fab doesn't comment on Tangled.
+  close(repo: String!, number: Int!, reason: String!): Void {
+    said(writer("close", repo, number))
+    null
+  }
+
+  drafts: Drafts { null }
+  stacks: Stacks { null }
+  attachments: Attachments { null }
+  footers: Boolean! { false }
+
+  # A builder has the repository, and Tangled's pages need no login.
+  agentTools(base: Dagger.LLM!): Dagger.LLM! { base }
+  agentLogin(source: Dagger.Workspace!): String! { "anonymous" }
+  agentProblem: AgentProblem { null }
+  readBody: String! { "its page on tangled.org" }
+}
+
+# Compiled when Tangled is first asked something, in minutes, and then cached.
+# Its dependencies are a step of their own. A file of a synced directory is
+# known by its content, so the rest of the module can change.
+let tangledHelper: File! {
+  let module = currentModule.source.sync
+  let source(path: String!): File! { module.file("tangled/" + path) }
+  let build = ["cargo", "build", "--release", "--locked"]
+  container.from("rust:1.99-alpine")
+    .withExec(["apk", "add", "--no-cache", "musl-dev", "cmake", "make", "perl", "g++"])
+    .withWorkdir("/src")
+    .withFile("Cargo.toml", source("Cargo.toml"))
+    .withFile("Cargo.lock", source("Cargo.lock"))
+    .withNewFile("src/main.rs", "fn main() {}\n")
+    .withExec(build)
+    .withFile("src/main.rs", source("src/main.rs"))
+    .withFile("src/credentials.rs", source("src/credentials.rs"))
+    # Cargo goes by the time of a file, which here is no time at all.
+    .withExec(["sh", "-ec", "touch src/main.rs; " + build.join(" ")])
+    .file("target/release/fab-tangled")
+}
