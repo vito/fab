@@ -26,11 +26,11 @@ machine or tailnet, unauthenticated.
   in a vito/fab checkout. The factory and its agents live there, under one
   Dagger Cloud trace. Holders outlive `fab serve`, so a restart is a
   non-event. Housekeeping stays in fab serve's own trace.
-- **Only by the owner's choice at Start, on a Dagger Cloud engine**
-  (`cloud_engine.go`): that workstream's session, opened by a pinned CLI.
-  Everything else stays on the local engine. Opening one uses up a permit;
-  only Start, fab's own release or the owner gives another. Never fall back
-  to the local engine, or look its agents up from another session.
+- **If chosen at Start, one workstream's session runs on a Dagger Cloud
+  engine** (`cloud_engine.go`), opened by a pinned CLI.
+  Everything else stays on the local engine. A lost session is replaced as a
+  local one is, but always on Dagger Cloud. Never fall back to the local
+  engine, or look its agents up from another session.
 - **Agents:**
   - **Builders** are bound to an engine-side checkout of the target repo
     (or fork `headRepo` when working on cross-fork PRs).

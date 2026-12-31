@@ -154,9 +154,8 @@ Work runs on Fab's own engine unless you pick **Dagger Cloud** at Start, for
 work that shouldn't share this machine. The choice can't be changed later. It
 needs [a pinned version](configuration.md#offer-dagger-cloud-engines), which
 the workstream's header shows; **Details** shows what its engine says it runs.
-If that engine is lost or can't open, the workstream waits for you to
-[open another](operations.md#dagger-cloud-engines). It never moves to the
-local one.
+If that engine is lost, Fab [opens another](operations.md#dagger-cloud-engines).
+It never moves to the local one.
 
 **Why isn't a TASK ready?** It must be open, unblocked, without a workstream
 or `pr:` label, and not an umbrella for other open work. A follow-up waiting

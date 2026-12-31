@@ -614,7 +614,7 @@ type Holder struct {
 	Dir         string // the workspace whose modules the sessions load
 	StateDir    string // holders' <name>.json and <name>.log
 	// Cloud, if set, says which sessions open on a Dagger Cloud engine
-	// instead of with Command, and whether they may.
+	// instead of with Command.
 	Cloud *CloudPlacement
 	// StartTimeout bounds how long a holder may take to report its session
 	// (loading workspace modules can be slow the first time).
@@ -689,7 +689,7 @@ func (h *Holder) Session(ctx context.Context, name string) (*Client, error) {
 	defer unlock()
 	cur := h.get(name)
 	if cur != nil && !cur.alive() {
-		log.Printf("session %s: holder (pid %d) exited", name, cur.info.PID)
+		log.Printf("session %s: holder (pid %d) exited; starting another", name, cur.info.PID)
 		removeHolderInfo(h.StateDir, name, cur.info.PID)
 		h.set(name, nil)
 		cur = nil
@@ -707,7 +707,7 @@ func (h *Holder) Session(ctx context.Context, name string) (*Client, error) {
 	var engine *cloudEngineConfig
 	if h.Cloud != nil && !Housekeeping(ctx) {
 		var err error
-		if engine, err = h.Cloud.take(ctx, name); err != nil {
+		if engine, err = h.Cloud.engine(ctx, name); err != nil {
 			return nil, err
 		}
 	}
@@ -721,14 +721,6 @@ func (h *Holder) Session(ctx context.Context, name string) (*Client, error) {
 	}
 	p, err := h.spawn(ctx, name, engine)
 	if err != nil {
-		if engine != nil {
-			why := err.Error()
-			if ctx.Err() != nil {
-				why = "Fab stopped while the Cloud engine was opening"
-			}
-			h.Cloud.failed(ctx, name, why)
-			err = errEngineHeld{why}
-		}
 		return nil, err
 	}
 	h.set(name, p)

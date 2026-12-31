@@ -159,10 +159,8 @@ var migrations = []string{
 	`CREATE INDEX IF NOT EXISTS owner_turns ON conversation_turns(id,turn,started_at) WHERE event=''`,
 	`CREATE INDEX IF NOT EXISTS fab_turns ON conversation_turns(id,turn) WHERE event!=''`,
 	// The pinned version of a workstream's Cloud engine, '' for the default
-	// engine; why fab may not open one now, '' if it may (cloud_engine.go);
-	// and which engine a Cloud session got (SessionEngine).
+	// engine, and which engine a Cloud session got (SessionEngine).
 	`ALTER TABLE workstreams ADD COLUMN engine_pin TEXT NOT NULL DEFAULT ''`,
-	`ALTER TABLE workstreams ADD COLUMN engine_hold TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE ws_sessions ADD COLUMN engine TEXT NOT NULL DEFAULT ''`,
 }
 
@@ -197,9 +195,8 @@ type Workstream struct {
 	Stages []string `json:"stages"`
 	// Engine is "cloud" for a Dagger Cloud engine, else "" (the default).
 	// Fixed at Start, with EnginePin, the version it always opens.
-	Engine     string `json:"engine,omitempty"`
-	EnginePin  string `json:"enginePin,omitempty"`
-	engineHold string // why fab may not open one now
+	Engine    string `json:"engine,omitempty"`
+	EnginePin string `json:"enginePin,omitempty"`
 	// PRs and Adopt are creation-only inputs for seeding a workstream
 	// from existing GitHub pull requests (PR URLs or owner/repo#N).
 	PRs       []string      `json:"-"`
@@ -761,7 +758,7 @@ func (s *Store) strings(ctx context.Context, q string, args ...any) ([]string, e
 	return out, rows.Err()
 }
 
-const wsCols = `id, title, brief, repo, base, phase, error, created_at, updated_at, model_uncertain, engine_pin, engine_hold,
+const wsCols = `id, title, brief, repo, base, phase, error, created_at, updated_at, model_uncertain, engine_pin,
 	coalesce((SELECT old FROM former_paths WHERE id = workstreams.id AND files), ''),
 	CASE WHEN phase = 'build' THEN json_extract(state, '$.waitingOn') END, coalesce(json_extract(state,'$.workstream.images'),'null'),
 	coalesce(json_extract(state,'$.workstream.stages'),'[]'),
@@ -772,7 +769,7 @@ func scanWS(sc interface{ Scan(...any) error }, extra ...any) (Workstream, error
 	var c, u string
 	var images, stages, models string
 	var waiting sql.NullString
-	cols := []any{&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u, &w.ModelUncertain, &w.EnginePin, &w.engineHold, &w.original, &waiting, &images, &stages, &models}
+	cols := []any{&w.ID, &w.Title, &w.Brief, &w.Repo, &w.Base, &w.Phase, &w.Error, &c, &u, &w.ModelUncertain, &w.EnginePin, &w.original, &waiting, &images, &stages, &models}
 	err := sc.Scan(append(cols, extra...)...)
 	if err == nil {
 		err = errors.Join(json.Unmarshal([]byte(images), &w.Images), json.Unmarshal([]byte(stages), &w.Stages), json.Unmarshal([]byte(models), &w.Models))

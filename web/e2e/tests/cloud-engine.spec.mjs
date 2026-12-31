@@ -41,7 +41,6 @@ test.describe('a pinned version', () => {
     page.on('request', r => { if (r.method() === 'POST' && r.url().endsWith('/v1/workstreams')) sent = r.postDataJSON(); });
     let engine = await compose(page);
     await expect(engine.getByRole('radio', { name: 'Default' })).toBeChecked();
-    await expect(engine).not.toContainText('may cost money');
     await page.locator('[name=title]').fill('Run at home');
     await page.locator('[name=repo]').fill('sample/atlas');
     await page.locator('#composer-start').click();
@@ -52,8 +51,7 @@ test.describe('a pinned version', () => {
 
     engine = await compose(page);
     await engine.getByRole('radio', { name: 'Dagger Cloud · v1.0.1' }).check();
-    await expect(engine).toContainText('model keys, Git credentials and Fab’s GitHub token');
-    await expect(engine).toContainText('may cost money');
+    await expect(engine).toContainText('an engine of their own in Dagger Cloud');
     await page.locator('[name=title]').fill('Replay the benchmark');
     await page.locator('[name=repo]').fill('sample/atlas');
     await engine.scrollIntoViewIfNeeded();
@@ -64,53 +62,29 @@ test.describe('a pinned version', () => {
     assert.equal(sent.engine, 'cloud');
   });
 
-  test('a lost engine waits for the owner to open another', async ({ browser, fab, screens }) => {
+  test('Details show the engine it got', async ({ browser, fab, screens }) => {
     const page = await browser.newPage({ baseURL: fab, viewport: { width: 1320, height: 900 } });
     await quiet(page);
     const made = await page.request.post('/v1/workstreams', { data: { path: 'atlas/replay', title: 'Replay the benchmark', repo: 'sample/atlas', engine: 'cloud' } });
     assert(made.ok(), await made.text());
-
-    let lost = true;
-    let refuse = true;
-    const engine = { pin: 'v1.0.1', version: 'v1.0.1', name: 'cloud-engine-7' };
+    let session = 'held';
     await page.route('**/v1/workstreams/atlas%2Freplay', async route => {
       const response = await route.fetch();
       const d = await response.json();
-      const session = { ws: 'atlas/replay', traceId: '', housekeeping: false, startedAt: d.workstream.createdAt, engine };
-      await route.fulfill({
-        response,
-        json: {
-          ...d,
-          engineUnavailable: lost ? 'The Cloud engine’s session ended unexpectedly' : '',
-          session: lost ? 'released' : 'held',
-          sessions: [lost ? { ...session, endedAt: d.workstream.createdAt } : session],
-        },
-      });
-    });
-    const asked = [];
-    await page.route('**/v1/workstreams/atlas%2Freplay/engine', async route => {
-      asked.push(route.request().method());
-      if (refuse) return route.fulfill({ status: 409, json: { error: 'this workstream isn’t waiting for a Cloud engine' } });
-      lost = false;
-      return route.fulfill({ status: 202, json: {} });
+      const startedAt = d.workstream.createdAt;
+      const engine = { pin: 'v1.0.1', version: 'v1.0.1', name: 'cloud-engine-7' };
+      const ended = session === 'held' ? {} : { endedAt: startedAt };
+      await route.fulfill({ response, json: { ...d, session, sessions: [{ ws: 'atlas/replay', traceId: '', housekeeping: false, startedAt, engine, ...ended }] } });
     });
 
     await page.goto('/ws/atlas/replay');
-    const card = page.getByRole('group', { name: 'Dagger Cloud engine' });
-    await expect(card).toContainText('The Cloud engine’s session ended unexpectedly');
+    await page.locator('.rail details.more > summary').click();
+    await expect(page.locator('.engine-seen')).toHaveText('Dagger Cloud, pinned to v1.0.1; running v1.0.1 cloud-engine-7');
+    await shots(page, screens, 'details');
+    session = 'released';
+    await page.reload();
     await page.locator('.rail details.more > summary').click();
     await expect(page.locator('.engine-seen')).toHaveText('Dagger Cloud, pinned to v1.0.1; none running');
-    await shots(page, screens, 'lost');
-    assert.deepEqual(asked, [], 'reading the page asks for no engine');
-
-    const open = card.getByRole('button', { name: 'Open another engine' });
-    await open.click();
-    await expect(card).toContainText('isn’t waiting for a Cloud engine');
-    refuse = false;
-    await open.click();
-    await expect(card).toHaveCount(0);
-    await expect(page.locator('.engine-seen')).toHaveText('Dagger Cloud, pinned to v1.0.1; running v1.0.1 cloud-engine-7');
-    assert.deepEqual(asked, ['POST', 'POST']);
 
     await page.setViewportSize({ width: 375, height: 800 });
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

@@ -172,7 +172,6 @@ module Api exposing
     , changeStages
     , upgradeSession
     , SessionEngine
-    , openEngine
     , wsHref
     , scopeHref
     , isKnowledge
@@ -938,9 +937,6 @@ type alias WorkstreamDetail =
     , cloud : Maybe Cloud
     , sessions : List WsSession
     , fabTrace : String
-
-    -- Why it waits for you to open another Cloud engine, or "".
-    , engineUnavailable : String
     }
 
 
@@ -965,7 +961,6 @@ workstreamDetail =
         |> andMap (opt "cloud" cloud Nothing)
         |> andMap (opt "sessions" (D.list wsSession) [])
         |> andMap (str "fabTrace")
-        |> andMap (str "engineUnavailable")
 
 
 getWorkstream : String -> (Result Error WorkstreamDetail -> msg) -> Cmd msg
@@ -1039,14 +1034,6 @@ changeStages id stages =
 previewUpgrade : String -> (Result Error String -> msg) -> Cmd msg
 previewUpgrade id =
     get ("/v1/workstreams/" ++ escape id ++ "/upgrade") (D.field "generation" D.string)
-
-
-{-| openEngine opens another Dagger Cloud engine for a workstream that lost, or
-never got, its own.
--}
-openEngine : String -> (Result Error () -> msg) -> Cmd msg
-openEngine id =
-    post ("/v1/workstreams/" ++ escape id ++ "/engine") (E.object []) (D.succeed ())
 
 
 upgradeSession : String -> String -> (Result Error String -> msg) -> Cmd msg

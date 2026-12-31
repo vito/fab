@@ -88,8 +88,7 @@ version = "v1.0.1"
 
 - **`version`** is a stable release, or the full commit SHA of a
   `dagger/dagger` main build whose CLI and engine image are both published.
-  Many commits have neither; Fab says so before opening anything. A workstream
-  keeps the version it started with.
+  Many commits have neither. A workstream keeps the version it started with.
 - **`cli`** is a `dagger` on the PATH or an absolute path, by default `dagger`.
   One of another version downloads the pinned CLI and runs that. Your local
   CLI and engine stay as they are, whatever version they are.
@@ -106,8 +105,8 @@ token. It reaches Fab's API through its own connection, so Fab isn't exposed.
 The ledger, chiefs, merge polls and other workstreams stay here. A model
 endpoint only this machine can reach won't work from there.
 
-A separate engine isn't a promise of a dedicated CPU. For what it costs and
-when it ends, see [Dagger Cloud engines](operations.md#dagger-cloud-engines).
+A separate engine isn't a promise of a dedicated CPU. For when it ends, see
+[Dagger Cloud engines](operations.md#dagger-cloud-engines).
 
 ## Decide what needs approval
 

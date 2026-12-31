@@ -1562,7 +1562,7 @@ engineChoice busy available cloud =
             Ok _ ->
                 Ui.when cloud
                     (div [ class "engine-note", attribute "role" "status" ]
-                        [ text "Its agents, the repo and what they run move to an engine of their own in Dagger Cloud. It gets your model keys, Git credentials and Fab’s GitHub token. Fab releases it when the work finishes or waits for a merge. Until then it stays up, even while an agent waits on you, and may cost money." ]
+                        [ text "Its agents and what they run get an engine of their own in Dagger Cloud, with the same model keys and Git access as here." ]
                     )
         ]
 

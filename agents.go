@@ -170,7 +170,7 @@ func (a *EngineAgents) selectClient(ctx context.Context, handle string) (*Client
 			c, info, held := h.HeldSession(row.WS)
 			// Its agents are on that engine alone. Another could have
 			// one with the same handle, and a read must not open one.
-			pin, _, err := a.Store.engine(ctx, row.WS)
+			pin, err := a.Store.enginePin(ctx, row.WS)
 			if err != nil {
 				return nil, nil, err
 			}

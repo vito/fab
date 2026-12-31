@@ -71,10 +71,6 @@ curl -fsS "$api/brief?scope=fab&fold=decisions"
   pinned `version`, or the `error` why Dagger Cloud can't be chosen.
 - `GET /workstreams/{ws}` gives a workstream on Dagger Cloud its `enginePin`,
   and each of its `sessions` the `engine` it got (`pin`, `version`, `name`).
-  If `engineUnavailable` isn't empty, it waits for you to
-  `POST /workstreams/{ws}/engine`, which allows
-  [one more engine](operations.md#dagger-cloud-engines) (202) and may cost
-  money. A 409 means it isn't waiting for one.
 - `POST /workstreams/{ws}/stages` with e.g. `{"stages":["build"]}` changes
   the remaining stages any time before Done. Send the complete selection. A 202
   acknowledges the event: it applies after the current step, to wherever the

@@ -52,31 +52,19 @@ Two things are left to you:
 
 ## Dagger Cloud engines
 
-A workstream [started on Dagger Cloud](workstreams.md#choose-the-engine) holds
-its engine from its first step until Fab releases the session: when the work
-is done, abandoned or deleted, or waits only for your merge. It is held
-for whole turns, including model time, and while the builder waits on your
-question, a prompt or a failure's **Retry**. Assume all of that may be billed.
-Fab can't see what Dagger Cloud charges; check there. Answer promptly, or
-retire the work.
+A workstream [started on Dagger Cloud](workstreams.md#choose-the-engine) keeps
+its engine until Fab releases the session: when the work is done, abandoned or
+deleted, or waits only for your merge. Later work, such as a steer, opens
+another of the same version. Reading it or polling for a merge doesn't.
 
-Later work, such as a steer after delivery, opens another engine of the same
-version. Reading a page or report, and polling for a merge, never does.
+The engine lives as long as its connection from this machine. A dropped
+network, a sleeping laptop or the end of its `fab hold` process ends its
+agents, and any unpushed work. Fab then opens another and replaces the
+builder, as [on the local one](#restart-without-interrupting-work).
 
-**When one is lost.** An engine lives as long as its connection from this
-machine: a dropped network, a sleeping laptop or the end of its `fab hold`
-process ends its agents and any unpushed work. A server restart alone doesn't,
-if you [leave the holders running](#restart-without-interrupting-work).
-Fab won't open a replacement by itself, nor retry one that didn't open. The
-workstream says why under **No Dagger Cloud engine**. Its pushed work,
-notes and settled transcripts are kept. **Open another engine** allows exactly
-one more. Its waiting events then run, and a lost builder is replaced.
-
-If the reason is a version or login problem, fix that first. The workstream
-keeps its version, so to use another, start a new one. **Delete…** works
-without an engine; **Abandon…** waits for pending events. To check that nothing
-is left running, look for `fab hold --cloud-engine` processes, then at Dagger
-Cloud itself.
+If an engine doesn't open, the workstream shows why and Fab keeps trying. Fix
+a version or login problem in `fab.toml` or with `dagger login`. The
+workstream keeps its version, so to use another, start a new one.
 
 ## Back up and restore private note files
 

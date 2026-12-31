@@ -399,10 +399,6 @@ func (r *Runner) replaceSession(ctx context.Context, ws string, t *upgradeTarget
 		}
 	}
 	r.sessionUsed(ws)
-	// The owner asked for this one: its Cloud engine is replaced by another.
-	if err := r.Store.allowEngine(ctx, ws); err != nil {
-		return "", err
-	}
 	if _, err := r.Sessions.Session(ctx, ws); err != nil {
 		return "", err
 	}

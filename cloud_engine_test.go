@@ -16,9 +16,8 @@ import (
 	"time"
 )
 
-// fakeCloudCLI is a dagger CLI at $FAB_TEST_CLI_VERSION. It logs how it is
-// called, answers `version`, and opens sessions of the engine at
-// $FAB_TEST_CLOUD_URL.
+// fakeCloudCLI is a dagger CLI that logs how it is called and opens sessions
+// of the engine at $FAB_TEST_CLOUD_URL.
 func fakeCloudCLI(args []string) int {
 	f, err := os.OpenFile(os.Getenv("FAB_TEST_CLOUD_LOG"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
@@ -26,10 +25,6 @@ func fakeCloudCLI(args []string) int {
 	}
 	fmt.Fprintln(f, strings.Join(args, " "))
 	f.Close()
-	if args[1] == "version" {
-		fmt.Printf("version:     %s\ncommit:      0123abcd\ndirty:       no\nplatform:    linux/amd64\n", os.Getenv("FAB_TEST_CLI_VERSION"))
-		return 0
-	}
 	if os.Getenv("FAB_TEST_CLOUD_FAIL") != "" {
 		fmt.Fprintln(os.Stderr, "Error: provision engine: quota exceeded")
 		return 1
@@ -48,6 +43,7 @@ type cloudFixture struct {
 	srv          *httptest.Server
 	log          string
 	dir          string
+	grace        time.Duration // steps in flight get at a stop
 	stop         func()
 }
 
@@ -64,12 +60,11 @@ func spawns(prefix string) scriptFactory {
 }
 
 func newCloudFixture(t *testing.T, cloud Factory) *cloudFixture {
-	f := &cloudFixture{t: t, local: newFakeGQL(t, spawns("L")), cloud: newFakeGQL(t, cloud), st: openTestStore(t), dir: t.TempDir()}
+	f := &cloudFixture{t: t, local: newFakeGQL(t, spawns("L")), cloud: newFakeGQL(t, cloud), st: openTestStore(t), dir: t.TempDir(), grace: 5 * time.Second}
 	f.cloud.version = "v1.0.1"
 	f.log = filepath.Join(f.dir, "cli.log")
 	t.Setenv("FAB_TEST_CLOUD_LOG", f.log)
 	t.Setenv("FAB_TEST_CLOUD_URL", f.cloud.srv.URL)
-	t.Setenv("FAB_TEST_CLI_VERSION", "v1.0.1")
 	t.Setenv("FAB_TEST_CLOUD_FAIL", "")
 	f.configure("v1.0.1")
 	f.start()
@@ -105,7 +100,7 @@ func (f *cloudFixture) start() {
 	f.srv = httptest.NewServer(Handler(f.st, f.r))
 	f.stop = func() {
 		cancel()
-		f.r.Stop(5 * time.Second)
+		f.r.Stop(f.grace)
 		f.srv.Close()
 	}
 }
@@ -123,21 +118,13 @@ func (f *cloudFixture) startWS(path, engine string) {
 
 type cloudDetail struct {
 	wsDetail
-	Sessions          []WSSession
-	EngineUnavailable string
+	Sessions []WSSession
 }
 
 func (f *cloudFixture) detail(ws string) (d cloudDetail) {
 	f.t.Helper()
 	call(f.t, f.srv, "GET", "/v1/workstreams/"+ws, nil, 200, &d)
 	return d
-}
-
-// unavailable waits for ws to say it needs the owner, and why.
-func (f *cloudFixture) unavailable(ws string) string {
-	f.t.Helper()
-	eventually(f.t, ws+" to need an engine", func() bool { d := f.detail(ws); return d.EngineUnavailable != "" && d.Workstream.Error != "" })
-	return f.detail(ws).EngineUnavailable
 }
 
 // about counts what e was asked about handle.
@@ -187,7 +174,7 @@ func TestCloudWorkstream(t *testing.T) {
 	}
 	exe, _ := os.Executable()
 	d := f.detail("there")
-	if d.Workstream.Engine != "cloud" || d.Workstream.EnginePin != "v1.0.1" || d.Session != "held" || len(d.Sessions) != 1 || d.EngineUnavailable != "" ||
+	if d.Workstream.Engine != "cloud" || d.Workstream.EnginePin != "v1.0.1" || d.Session != "held" || len(d.Sessions) != 1 ||
 		d.Sessions[0].Engine == nil || *d.Sessions[0].Engine != (SessionEngine{Pin: "v1.0.1", Version: "v1.0.1", Name: "v1.0.1-engine"}) {
 		t.Errorf("cloud workstream: %+v, sessions %+v", d.Workstream, d.Sessions)
 	}
@@ -233,8 +220,6 @@ func TestCloudWorkstream(t *testing.T) {
 	_, info, _ := f.h.HeldSession("there")
 	syscall.Kill(-info.PID, syscall.SIGKILL)
 	eventually(t, "the loss seen", func() bool { a, _ := f.st.Agent(t.Context(), there); return a.State == "LOST" })
-	// With nothing queued, too: the ticks will replace its builder.
-	eventually(t, "the page to say so", func() bool { return f.detail("there").EngineUnavailable == engineLost })
 	var got struct {
 		Live     struct{ Error string }
 		Messages []AgentMessage
@@ -250,89 +235,83 @@ func TestCloudWorkstream(t *testing.T) {
 		t.Errorf("waiting on a lost agent: %v; want a final error", err)
 	}
 
-	// Its next step doesn't open another either, however often it is asked.
-	for range 3 {
-		call(t, f.srv, "POST", "/v1/workstreams/there/tick", nil, 202, nil)
-		if why := f.unavailable("there"); why != engineLost {
-			t.Errorf("unavailable: %q", why)
-		}
-	}
 	if n := f.opened(); n != 1 {
-		t.Fatalf("%d engines opened without the owner", n)
+		t.Errorf("%d engines opened by reading", n)
 	}
-	if code := postAs(t, f.srv, "/v1/workstreams/there/engine", map[string]string{"X-Fab-Client": "chief"}); code != 403 {
-		t.Errorf("a chief opening one: %d", code)
+
+	// Its next step opens another, and nothing runs here instead.
+	call(t, f.srv, "POST", "/v1/workstreams/there/steer", map[string]any{"text": "go on"}, 202, nil)
+	if h := f.agent("there", 3); h != "C3" || f.opened() != 2 {
+		t.Errorf("after the loss: agent %s, %d engines opened; want C3 and 2", h, f.opened())
 	}
-	call(t, f.srv, "POST", "/v1/workstreams/there/engine", map[string]any{}, 202, nil)
-	eventually(t, "the ticks stepped", func() bool { p, _ := f.st.PendingEvents(t.Context(), "there"); return len(p) == 0 })
-	if d := f.detail("there"); f.opened() != 2 || d.EngineUnavailable != "" || d.Workstream.Error != "" || d.Session != "held" {
-		t.Errorf("after opening another: %d opened, %+v", f.opened(), d.Workstream)
+	if d := f.detail("there"); d.Workstream.Error != "" || d.Session != "held" {
+		t.Errorf("after the loss: %+v, session %s", d.Workstream, d.Session)
 	}
-	for _, ws := range []string{"here", "there"} {
-		if code := postAs(t, f.srv, "/v1/workstreams/"+ws+"/engine", nil); code != 409 {
-			t.Errorf("opening an engine for %s, which needs none: %d", ws, code)
-		}
-	}
-	if n := about(f.local, "C1") + about(f.local, "C2") + f.local.callsTo("there", ""); n != 0 {
+	if n := about(f.local, "C1") + about(f.local, "C2") + about(f.local, "C3") + f.local.callsTo("there", ""); n != 0 {
 		t.Errorf("%d queries about the Cloud workstream went to the local engine", n)
 	}
 	raw, _ := os.ReadFile(f.log)
-	want := "--x-release=v1.0.1 version\n--x-release=v1.0.1 session --engine=cloud --load-workspace-modules --prompt-queue\n"
+	want := "--x-release=v1.0.1 session --engine=cloud --load-workspace-modules --prompt-queue\n"
 	if string(raw) != want+want {
 		t.Errorf("the CLI %s was called:\n%s", exe, raw)
 	}
 }
 
-// However an engine fails to open, no agent starts anywhere, and only the
-// owner has it tried again.
+// While no engine opens, the page says why and no agent starts anywhere. The
+// work goes on once one does.
 func TestCloudEngineDoesNotOpen(t *testing.T) {
-	for name, c := range map[string]struct {
-		env    map[string]string
-		engine string
-		opened int
-		why    string
-	}{
-		"no such CLI":  {env: map[string]string{"FAB_TEST_CLI_VERSION": "v1.0.0"}, opened: 0, why: "the CLI is v1.0.0"},
-		"no engine":    {env: map[string]string{"FAB_TEST_CLOUD_FAIL": "1"}, opened: 1, why: "quota exceeded"},
-		"other engine": {engine: "v1.0.2", opened: 1, why: "the Cloud engine is v1.0.2"},
+	for name, c := range map[string]struct{ fail, version, why string }{
+		"no engine":    {"1", "v1.0.1", "quota exceeded"},
+		"other engine": {"", "v1.0.2", "the Cloud engine is v1.0.2"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newCloudFixture(t, spawns("C"))
-			for k, v := range c.env {
-				t.Setenv(k, v)
-			}
-			if c.engine != "" {
-				f.cloud.version = c.engine
-			}
+			t.Setenv("FAB_TEST_CLOUD_FAIL", c.fail)
+			f.cloud.version = c.version
 			f.startWS("there", "cloud")
-			if why := f.unavailable("there"); !strings.Contains(why, c.why) {
-				t.Errorf("unavailable: %q; want %q", why, c.why)
+			eventually(t, "the page to say why", func() bool { return strings.Contains(f.detail("there").Workstream.Error, c.why) })
+			if n := f.cloud.callsTo("there", "step(") + f.local.callsTo("there", ""); n != 0 {
+				t.Errorf("%d steps or local queries", n)
 			}
-			time.Sleep(200 * time.Millisecond) // many retry delays
-			if n := f.opened(); n != c.opened {
-				t.Errorf("%d tries to open one; want %d", n, c.opened)
-			}
-			if n := f.cloud.callsTo("there", "step(") + f.local.callsTo("there", ""); n != 0 || f.h.Held("there") {
-				t.Errorf("%d steps or local queries, held: %v", n, f.h.Held("there"))
-			}
-			// It still waits for the owner after a restart.
-			f.stop()
-			f.start()
-			if why := f.unavailable("there"); !strings.Contains(why, c.why) || f.opened() != c.opened {
-				t.Errorf("after a restart: %q, %d tries", why, f.opened())
-			}
-
 			f.stop() // the fake's version isn't to change under a query
-			t.Setenv("FAB_TEST_CLI_VERSION", "v1.0.1")
 			t.Setenv("FAB_TEST_CLOUD_FAIL", "")
 			f.cloud.version = "v1.0.1"
 			f.start()
-			f.unavailable("there")
-			call(t, f.srv, "POST", "/v1/workstreams/there/engine", map[string]any{}, 202, nil)
-			if h := f.agent("there", 1); h != "C1" || f.opened() != c.opened+1 {
-				t.Errorf("agent %s after %d tries", h, f.opened())
+			if h := f.agent("there", 1); h != "C1" {
+				t.Errorf("agent %s", h)
 			}
 		})
+	}
+}
+
+// A server stopped mid-step ends that session. The next one steps the event
+// again on another Cloud engine, as it would on the local one.
+func TestCloudRestartMidStep(t *testing.T) {
+	f := newCloudFixture(t, spawns("C"))
+	hold := make(chan struct{})
+	t.Cleanup(func() { close(hold) }) // before the fake engine closes
+	f.startWS("there", "cloud")
+	f.agent("there", 1)
+	_, before, _ := f.h.HeldSession("there")
+	f.cloud.mu.Lock()
+	f.cloud.holdSteer = hold
+	f.cloud.mu.Unlock()
+	call(t, f.srv, "POST", "/v1/workstreams/there/steer", map[string]any{"text": "go"}, 202, nil)
+	eventually(t, "steer held", func() bool { f.cloud.mu.Lock(); defer f.cloud.mu.Unlock(); return f.cloud.held })
+	f.grace = 0
+	f.stop()
+	f.cloud.mu.Lock()
+	f.cloud.holdSteer = nil
+	f.cloud.mu.Unlock()
+
+	f.start()
+	eventually(t, "steer stepped", func() bool { p, _ := f.st.PendingEvents(t.Context(), "there"); return len(p) == 0 })
+	_, after, held := f.h.HeldSession("there")
+	if d := f.detail("there"); !held || after.Engine == nil || after.PID == before.PID || len(d.Agents) != 2 || d.Workstream.Error != "" {
+		t.Errorf("after the restart: %+v (was %d), %d agents, %+v", after, before.PID, len(d.Agents), d.Workstream)
+	}
+	if n := f.local.callsTo("there", ""); f.opened() != 2 || n != 0 {
+		t.Errorf("%d engines opened, %d local queries; want 2 and 0", f.opened(), n)
 	}
 }
 
@@ -357,9 +336,6 @@ func TestCloudEngineReleased(t *testing.T) {
 		d := f.detail("there")
 		return len(d.Sessions) == 1 && d.Sessions[0].EndedAt != nil && d.Session == "released"
 	})
-	if d := f.detail("there"); d.EngineUnavailable != "" || d.Workstream.Error != "" {
-		t.Errorf("released: %q, %+v", d.EngineUnavailable, d.Workstream)
-	}
 	ctx := t.Context()
 	if _, err := f.h.Session(WithHousekeeping(ctx), "there"); err != nil {
 		t.Fatal(err)
@@ -381,9 +357,6 @@ func TestCloudEngineReleased(t *testing.T) {
 	}
 	// Nor does a direct request for one.
 	f.h.Release("there")
-	if err := f.st.allowEngine(ctx, "there"); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := f.h.Session(WithHousekeeping(ctx), "there"); err != nil {
 		t.Fatal(err)
 	}
@@ -471,10 +444,6 @@ func TestStartOnCloud(t *testing.T) {
 		t.Errorf("settings: %v", settings.CloudEngine)
 	}
 	call(t, f.srv, "POST", "/v1/workstreams", map[string]any{"title": "x", "engine": "tcp://elsewhere"}, 400, nil)
-	chief := withActor(t.Context(), chiefActor{reason: "it would be faster"})
-	if _, err := f.r.Create(chief, Workstream{ID: "a/b", Title: "x", Engine: "cloud"}); !errors.As(err, new(errNotAllowed)) {
-		t.Errorf("on a chief's own decision: %v", err)
-	}
 	if err := os.WriteFile(filepath.Join(f.dir, "fab.toml"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}

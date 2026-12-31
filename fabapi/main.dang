@@ -892,10 +892,8 @@ type Fab {
     """
     stages: [String!]! = ["build", "gate", "deliver"],
     """
-    Where its agents run, "default" or "cloud". Only when the owner asks for
-    Dagger Cloud: its engine may cost money while it is up, even as an agent
-    waits, and gets the repo, model keys and Git access. Never on your
-    ownDecision. A lost Cloud engine is reopened by the owner in the UI.
+    Where its agents run: "default", or "cloud" for a Dagger Cloud engine of
+    its own, when the owner asks for one.
     """
     engine: String! = "default",
     """

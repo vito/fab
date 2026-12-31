@@ -148,7 +148,7 @@ def until(what, test):
             return got
         time.sleep(1)
     d = ws('there')
-    raise AssertionError((what, d['workstream'], d['session'], d['engineUnavailable'], d['agents'], d['questions'],
+    raise AssertionError((what, d['workstream'], d['session'], d['agents'], d['questions'],
                           {k: len(v) for k, v in call(provider).items()}, launches.read_text(),
                           Path('/tmp/serve.log').read_text()[-4000:]))
 
@@ -291,41 +291,36 @@ messages = call(api + f'agents/{there}')['messages']
 assert any('carry-on-fixture' in json.dumps(m) for m in messages)
 print('fab restarted: same sessions, no second engine; sent to, answered, and its notes still arrive')
 
-# The connection is cut mid-turn. Its agent is gone, and nothing replaces the engine.
+# The connection is cut mid-turn. Its agent is gone; reading it opens nothing.
 link.cut()
-why = until('the loss', lambda: ws('there')['engineUnavailable'])
-print('Cut off:', why)
-lost = ws('there')
-assert lost['agents'][0]['state'] == 'LOST' and lost['workstream']['error'], lost['agents']
+until('the loss', lambda: ws('there')['agents'][0]['state'] == 'LOST')
+got = call(api + f'agents/{there}')
+# As it was when it last settled for fab, like a local one's.
+assert got['live'].get('error') and got.get('storedAt') and 'made-remotely' in json.dumps(got['messages']), got['live']
+assert opened() == 1, launches.read_text()
+
+# While there is no engine to be had, the page says why. Then a new builder
+# takes over on another, never on the local one.
+call(api + 'workstreams/there/tick', {})
+print('Cut off:', until('the reason', lambda: ws('there')['workstream'].get('error')))
+assert len(call(provider)['there']) == 8
 link.up = True
-for _ in range(3):
-    call(api + 'workstreams/there/tick', {})
-    time.sleep(3)
-    got = call(api + f'agents/{there}')
-    # As it was when it last settled for fab, like a local one's.
-    assert got['live'].get('error') and got.get('storedAt') and 'made-remotely' in json.dumps(got['messages']), got['live']
-assert opened() == 1 and ws('there')['engineUnavailable'], launches.read_text()
+request('there', 9)
+until('the error to clear', lambda: not ws('there')['workstream'].get('error'))
 assert not alive(info['pid']), 'the cut-off holder lives on'
 assert ws('here')['agents'][0]['state'] == 'RUNNING' and len(call(provider)['here']) == 2
-print('Its history is kept, no engine was opened for it, and the local agent never noticed')
-
-# The owner opens another, and a new builder takes over there.
-call(api + 'workstreams/there/engine', {})
-request('there', 9)
-assert opened() == 2 and ws('there')['engineUnavailable'] == ''
+print('Connected again: one new builder, and the local agent never noticed')
 
 # That engine's holder dies, too.
+n = opened()
 os.killpg(holder('there')['pid'], signal.SIGKILL)
-until('the second loss', lambda: ws('there')['engineUnavailable'])
+until('the second loss', lambda: ws('there')['agents'][1]['state'] == 'LOST')
 call(api + 'workstreams/there/tick', {})
-time.sleep(5)
-assert opened() == 2 and len(call(provider)['there']) == 9
-call(api + 'workstreams/there/engine', {})
 opening = request('there', 10)
-assert opened() == 3 and opening['engine'] == cloud
+assert opened() == n + 1 and opening['engine'] == cloud
 agents = until('the new builder to run', lambda: (a := ws('there')['agents'])[-1]['state'] == 'RUNNING' and a)
 assert [a['state'] for a in agents] == ['LOST', 'LOST', 'RUNNING'], agents
-print('Holder killed: opened again only when asked, with one new builder')
+print('Holder killed: opened again, with one new builder')
 
 # Finished without a PR, from there, it gives the engine back.
 assignment = re.findall(r'finishWithResults\(assignment: \\"([^"\\]+)', json.dumps(opening['messages']))[-1]
@@ -339,13 +334,14 @@ until('done', lambda: ws('there')['workstream']['phase'] == 'done')
 pid = holder('there')['pid'] if (home / 'sessions/there.json').exists() else None
 done = until('released', lambda: (d := ws('there'))['session'] == 'released' and all(s.get('endedAt') for s in d['sessions']) and d)
 assert pid is None or not alive(pid)
-assert done['engineUnavailable'] == '' and done['reports'], done['reports']
+assert done['reports']
 page = call('http://127.0.0.1:7070' + done['reports'][-1]['url'], raw=True).decode()
 assert 'Measured remotely' in page, page[:500]
+n = opened()
 call(api + 'workstreams/there/tick', {})
 time.sleep(5)
 until('released again', lambda: ws('there')['session'] == 'released')
-assert opened() == 3
+assert opened() == n
 print('finishWithResults: done, reported and released; reading and ticking it opens nothing')
 
 assert {c['engine'] for c in call(provider)['here']} == {local} and {c['engine'] for c in call(provider)['there']} == {cloud}

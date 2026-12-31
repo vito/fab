@@ -1030,7 +1030,6 @@ let checkChiefHistory(): Void {
     .withNewFile("/v1/workstreams/test", '''
       {"workstream":{"id":"test","brief":"Original","enginePin":"v1.0.1"},
        "state":{"workstream":{"brief":"Original\n\nSteer from the owner: revised"}},
-       "engineUnavailable":"Its session ended",
        "cloud":{"org":"example"},"sessions":[{"traceId":"trace1","engine":{"pin":"v1.0.1","version":"v1.0.1+ac669653"}}]}
     ''')
     .withNewFile("/v1/prompts", "{}")
@@ -1108,7 +1107,7 @@ let checkChiefHistory(): Void {
   assert { f.gate(workstream: "missing").contains("round 3 · PASS") }
   let w = f.workstream(id: "test", events: 0)
   assert(message: w) { w.contains("Steer from the owner: revised") and w.contains("https://dagger.cloud/example/traces/trace1") }
-  assert(message: w) { w.contains(" · Dagger Cloud engine v1.0.1 · ") and w.contains("NO CLOUD ENGINE: Its session ended.") and w.contains("on Dagger Cloud v1.0.1+ac669653") }
+  assert(message: w) { w.contains(" · Dagger Cloud engine v1.0.1 · ") and w.contains("on Dagger Cloud v1.0.1+ac669653") }
   let n = f.readNote(id: "test").blocks.{{text}}[0]!.text
   assert(message: n) { n.contains("rev 2 2026-12-11") }
   null

@@ -100,7 +100,6 @@ type alias Model =
     , raw : Bool
     , menu : Bool
     , notice : String
-    , engine : EngineAsk
     }
 
 
@@ -108,14 +107,6 @@ type SteerStatus
     = Idle
     | Sending
     | Receipt String
-
-
-{-| EngineAsk is your request for another Dagger Cloud engine.
--}
-type EngineAsk
-    = NotAsked
-    | Asking
-    | AskFailed String
 
 
 type Upgrade
@@ -157,8 +148,6 @@ type Msg
     | CheckedUpgrade Int (Result Api.Error String)
     | UpgradeSession
     | GotUpgrade (Result Api.Error String)
-    | OpenEngine
-    | OpenedEngine (Result Api.Error ())
     | ToggleTranscript String
     | SetMessage String String
     | SendMessage String Bool
@@ -223,7 +212,6 @@ init _ wsId agent editing =
             , raw = False
             , menu = False
             , notice = ""
-            , engine = NotAsked
             }
     in
     reload model |> withCmd (Maybe.map scrollTo agent |> Maybe.withDefault Cmd.none)
@@ -759,21 +747,6 @@ update shared msg model =
                 Err e ->
                     reload { model | upgrade = UpgradeFailed e.message }
 
-        OpenEngine ->
-            if hasTarget model && model.engine /= Asking then
-                ( { model | engine = Asking }, Api.openEngine model.id OpenedEngine )
-
-            else
-                ( model, Cmd.none )
-
-        OpenedEngine result ->
-            case result of
-                Ok () ->
-                    reload { model | engine = NotAsked }
-
-                Err e ->
-                    reload { model | engine = AskFailed e.message }
-
         Tick ->
             if hasTarget model then
                 ( { model | menu = False, notice = "Stepping…", tickRequest = model.tickRequest + 1 }
@@ -1021,11 +994,7 @@ page shared model d =
         [ header shared model d st blockers
         , div [ class "layout" ]
             [ div [ class "main" ]
-                [ if d.engineUnavailable /= "" then
-                    engineCard d model.engine
-
-                  else
-                    Ui.when (d.ws.error /= "") (Ui.errorBanner d.ws.error)
+                [ Ui.when (d.ws.error /= "") (Ui.errorBanner d.ws.error)
                 , Ui.when (d.ws.phase /= "abandoned") (steerBox finished model)
                 , Html.map NotificationsMsg
                     (Notifications.view { clock = shared.clock, agents = d.agents, refused = d.notifyRefused } d.notifications model.notifications)
@@ -1059,31 +1028,6 @@ page shared model d =
                         Ui.none
                 , notesSection { model | notes = context }
                 , detailsSection shared model d
-                ]
-            ]
-        ]
-
-
-{-| engineCard is a workstream that lost, or never got, its Dagger Cloud engine
-and has work for one. Only you can open another.
--}
-engineCard : WorkstreamDetail -> EngineAsk -> Html Msg
-engineCard d ask =
-    div [ class "banner banner-warn engine-card", attribute "role" "group", attribute "aria-label" "Dagger Cloud engine" ]
-        [ Ui.icon Icon.cloud
-        , div [ class "grow" ]
-            [ Html.strong [] [ text "No Dagger Cloud engine" ]
-            , p [] [ text d.engineUnavailable ]
-            , p [ class "muted" ] [ text "Pushed work and notes are kept. Agents that were running there are gone. Another engine may cost money, so Fab waits for you." ]
-            , div [ class "row" ]
-                [ Ui.btn "primary" [ onClick OpenEngine, disabled (ask == Asking) ]
-                    [ if ask == Asking then Ui.spinner else Ui.icon Icon.cloud, text "Open another engine" ]
-                , case ask of
-                    AskFailed e ->
-                        span [ class "hint tone-red" ] [ text e ]
-
-                    _ ->
-                        Ui.none
                 ]
             ]
         ]
@@ -2316,9 +2260,6 @@ story workstream roles questions notices e =
         "session.upgrade-failed" ->
             Just ( Icon.circleAlert, "tone-red", [ text ("Session upgrade: " ++ fieldStr "error" d) ] )
 
-        "engine.reopened" ->
-            Just ( Icon.cloud, "tone-blue", [ text ("You asked for another Dagger Cloud engine · " ++ fieldStr "pin" d) ] )
-
         "question.asked" ->
             Just ( Icon.circleQuestionMark, "tone-orange", [ text "Asked: ", quote 300 (fieldStr "text" d) ] )
 
@@ -2782,9 +2723,6 @@ detailsSection shared model d =
                 [ text
                     (if d.session == "held" then
                         "held"
-
-                     else if d.engineUnavailable /= "" then
-                        "none; waits for you to open an engine"
 
                      else
                         "released; the next event opens one"

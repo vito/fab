@@ -88,7 +88,6 @@ func Handler(st *Store, r *Runner) http.Handler {
 	mux.HandleFunc("POST /v1/workstreams/{ws}/abandon", s.needRunner(s.abandon))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/upgrade", s.needRunner(s.previewUpgrade))
 	mux.HandleFunc("POST /v1/workstreams/{ws}/upgrade", s.needRunner(s.upgrade))
-	mux.HandleFunc("POST /v1/workstreams/{ws}/engine", s.needRunner(s.openEngine))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/preflight", s.needRunner(s.preflight))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/provenance", s.needRunner(s.provenance))
 	mux.HandleFunc("GET /v1/workstreams/{ws}/neighbors", s.needRunner(s.neighbors))
@@ -626,11 +625,6 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
-	unavailable, err := s.r.engineUnavailable(ctx, ws)
-	if err != nil {
-		storeError(w, err)
-		return
-	}
 	x, err := s.st.NoteIndex(ctx)
 	if err != nil {
 		storeError(w, err)
@@ -725,9 +719,6 @@ func (s *server) getWorkstream(w http.ResponseWriter, r *http.Request) {
 		"cloud":    s.r.cloudLinks(),
 		"sessions": sessions,
 		"fabTrace": s.r.ControlTrace,
-
-		// Why it waits for the owner to open another Cloud engine, or "".
-		"engineUnavailable": unavailable,
 	})
 }
 
