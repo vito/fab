@@ -168,8 +168,9 @@ title in the form. If you edit the description on the site,
 anywhere in it and with or without a note, Fab leaves it to you: builders can
 then change only the title, also from another workstream you start on the PR.
 Fab still updates its own section at the end, if the forge has one. All this
-goes for PRs opened without asking too. On your own repositories, builders can
-still replace a description you edited.
+goes for PRs opened without asking too, but not for PRs that didn't start as a
+draft in Fab, such as one you assigned. On those, and on your own repositories,
+builders can still replace a description you edited.
 
 To skip the question on a project from now on, such as one where you're a
 collaborator, tick **Next time, open pull requests on … without asking**. Later

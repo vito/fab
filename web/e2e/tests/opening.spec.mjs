@@ -212,6 +212,43 @@ test('not asking again is his choice, off until he ticks it', async ({ browser, 
   expect(sent[2]).toMatchObject({ revision: 'two', automatic: false });
 });
 
+test('a changed box survives another page and a reload, until he submits', async ({ browser, fab }) => {
+  const { page, ask, form, field, sent, open } = await asked(browser, fab);
+  await ask({ ...first, automatic: true });
+  await page.goto(`/ws/${ws}`);
+  const always = form.getByRole('checkbox');
+  await expect(always).toBeChecked();
+  await field.note.fill(note);
+  await always.uncheck();
+  await page.getByRole('link', { name: 'Settings' }).first().click();
+  await expect(page).toHaveURL(/\/settings/);
+  await expect(form).toHaveCount(0);
+  await page.goBack();
+  await expect(always).not.toBeChecked();
+  await expect(field.note).toHaveValue(note);
+  await page.reload();
+  await expect(field.note).toHaveValue(note);
+  await expect(always).not.toBeChecked();
+  // The last click and the reload in one breath.
+  for (const on of [true, false]) {
+    await page.evaluate(() => {
+      document.querySelector('[data-field="automatic"]').click();
+      location.reload();
+    });
+    await expect(field.note).toHaveValue(note);
+    await expect(always).toBeChecked({ checked: on });
+  }
+  await open.click();
+  await expect(page.getByText('Fab is opening the pull request.')).toBeVisible();
+  expect(sent.map(s => [s.automatic, s.note])).toEqual([[false, note]]);
+  expect(await page.evaluate(ws => JSON.parse(localStorage.getItem('fab-openings'))[ws], ws)).toEqual({});
+  // The next one asks afresh.
+  await ask(null);
+  await expect(page.getByText('Fab is opening the pull request.')).toHaveCount(0);
+  await ask({ ...first, revision: 'two', automatic: true });
+  await expect(always).toBeChecked();
+});
+
 test('the box follows the setting, and his text stays', async ({ browser, fab }) => {
   const { page, ask, form, field, sent, reply, open, home } = await asked(browser, fab);
   await home();
@@ -219,6 +256,8 @@ test('the box follows the setting, and his text stays', async ({ browser, fab })
   await field.note.fill(note);
   await always.check();
   await always.uncheck();
+  await page.reload();
+  await expect(field.note).toHaveValue(note);
   // Another form turned it on since this one was loaded.
   await page.route('**/v1/questions/*/open', async route => {
     sent.push(route.request().postDataJSON());
@@ -229,6 +268,8 @@ test('the box follows the setting, and his text stays', async ({ browser, fab })
   await expect(page.getByText('whether fab asks changed since this form was loaded')).toBeVisible();
   await expect(always).toBeChecked();
   await expect(field.note).toHaveValue(note);
+  await page.reload();
+  await expect(always).toBeChecked();
   // Turned off again in Settings.
   await ask({ ...first, revision: 'three' });
   await expect(always).not.toBeChecked();

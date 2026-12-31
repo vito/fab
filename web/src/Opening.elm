@@ -1,12 +1,12 @@
-port module Opening exposing (Change, Entry, Store, change, entry, form, heading, keep, stored, submission)
+port module Opening exposing (Change, Entry, Store, automatic, change, entry, form, heading, keep, stored, submission)
 
 {-| The form that opens a pull request on someone else's project: the owner's
-own note, and the draft's title and description to edit.
+own note, the draft's title and description to edit, and whether to ask again.
 
-What he types is kept in this browser under its workstream (see
+What he types or ticks is kept in this browser under its workstream (see
 static/boot.js), so it outlives a reload, a refused submit and another round
-of Build. Each edit remembers the text it was made on. If the draft has other
-text by now, the form shows the draft's, and what he had beside it.
+of Build. Each edit remembers what it was made on. If the draft has other text
+by now, the form shows the draft's, and what he had beside it.
 
 -}
 
@@ -29,13 +29,13 @@ port openings : (D.Value -> msg) -> Sub msg
 
 
 {-| base is the draft's text when this was typed; earlier, what he had before
-the draft's own text changed under it.
+the draft's own text changed under it. For the box, both are "on" or "off".
 -}
 type alias Edit =
     { base : String, text : String, earlier : List String }
 
 
-{-| By field: note, title, body.
+{-| By field: note, title, body, automatic.
 -}
 type alias Entry =
     Dict String Edit
@@ -49,6 +49,7 @@ type alias Store =
 
 type Change
     = Typed String String
+    | Ticked Bool
     | Restored String String
     | Dismissed String
 
@@ -91,8 +92,20 @@ drafted field draft =
         "title" ->
             draft.title
 
+        "automatic" ->
+            onOff draft.automatic
+
         _ ->
             draft.body
+
+
+onOff : Bool -> String
+onOff on =
+    if on then
+        "on"
+
+    else
+        "off"
 
 
 stale : Api.Opening -> String -> Edit -> Bool
@@ -140,11 +153,22 @@ change draft what edits =
         Typed field new ->
             put field new (had draft edits field)
 
+        Ticked on ->
+            put "automatic" (onOff on) []
+
         Restored field old ->
             put field old (List.filter ((/=) old) (had draft edits field))
 
         Dismissed field ->
             put field (shown draft edits field) []
+
+
+{-| What the box shows, and so what a submit saves: the setting as it is now,
+unless he changed it here.
+-}
+automatic : Api.Opening -> Entry -> Bool
+automatic draft edits =
+    shown draft edits "automatic" == onOff True
 
 
 {-| What a submit sends, and the edits that then stand for it: each field, so
@@ -176,7 +200,7 @@ heading question =
             Ui.none
 
 
-form : { change : Change -> msg, open : msg, busy : Bool, automatic : Bool, always : Bool -> msg } -> String -> Api.Opening -> Entry -> Html msg
+form : { change : Change -> msg, open : msg, busy : Bool } -> String -> Api.Opening -> Entry -> Html msg
 form act ws draft edits =
     let
         now =
@@ -217,7 +241,15 @@ form act ws draft edits =
             , div [ class "task-prose" ] [ Prose.markdown (List.filter ((/=) "") [ note, now "body" ] |> String.join "\n\n") ]
             ]
         , label [ class "opening-always" ]
-            [ input [ type_ "checkbox", checked act.automatic, onCheck act.always, disabled act.busy ] []
+            [ input
+                [ type_ "checkbox"
+                , checked (automatic draft edits)
+                , onCheck (act.change << Ticked)
+                , disabled act.busy
+                , attribute "data-field" "automatic"
+                , attribute "data-base" (drafted "automatic" draft)
+                ]
+                []
             , span [] [ text ("Next time, open pull requests on " ++ draft.name ++ " without asking") ]
             ]
         , div [ class "options" ]
