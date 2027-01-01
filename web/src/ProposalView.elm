@@ -776,7 +776,7 @@ plain : Proposal -> Html msg
 plain p =
     case p.operation of
         SteerWorkstream s ->
-            Prose.markdown s.text
+            Prose.prose True (Related.index []) s.text
 
         _ ->
             Prose.note True p.note
@@ -876,7 +876,7 @@ versionBody m p version compared =
                     div []
                         [ case v.content.steer of
                             Just s ->
-                                Prose.markdown s.text
+                                Prose.prose True (Related.index []) s.text
 
                             Nothing ->
                                 Prose.note True v.content.note

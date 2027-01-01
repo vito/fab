@@ -22,6 +22,59 @@ reportPath =
         |> Maybe.withDefault Regex.never
 
 
+type Destination
+    = Outside
+    | Inside
+    | Nowhere
+
+
+-- A Markdown destination is a link as written, or not at all. Absolute
+-- HTTP(S) links and private HTML reports open outside the app. No link leads
+-- to another scheme, to other files of a workstream (/r/) or to the API
+-- (/v1/, where a GET can open a session).
+leadsTo : String -> Destination
+leadsTo url =
+    let
+        before mark =
+            String.split mark >> List.head >> Maybe.withDefault ""
+
+        raw =
+            url |> before "#" |> before "?"
+
+        -- Malformed escapes lead nowhere.
+        path =
+            Url.percentDecode raw |> Maybe.withDefault "//"
+
+        -- Past the "/", "./" and "../" that it starts with.
+        names parts =
+            case parts of
+                first :: rest ->
+                    if List.member first [ "", ".", ".." ] then names rest else parts
+
+                [] ->
+                    []
+
+        named =
+            names (String.split "/" path)
+
+        unsafe =
+            String.startsWith "//" path
+                || String.any (\c -> c == '\\' || Char.toCode c < 0x20) path
+                || String.contains ":" (before "/" path)
+                || List.member (List.head named) [ Just "r", Just "v1" ]
+                -- To a browser, a/../r/x is r/x.
+                || List.any (\name -> name == "." || name == "..") named
+    in
+    if Url.fromString url /= Nothing || Regex.contains reportPath raw then
+        Outside
+
+    else if url == "" || unsafe then
+        Nowhere
+
+    else
+        Inside
+
+
 markdown : String -> Html msg
 markdown =
     Html.Lazy.lazy (prose False (Related.index []))
@@ -468,26 +521,16 @@ renderer editing paths =
         base =
             Markdown.defaultHtmlRenderer
 
-        link info children =
-            if Url.fromString info.destination /= Nothing || Regex.contains reportPath info.destination then
-                -- Open absolute HTTP(S) links and private HTML reports outside the app.
-                a [ href info.destination, attribute "rel" "noreferrer noopener", attribute "target" "_blank" ] children
+        link info children enabled =
+            case if enabled then leadsTo info.destination else Nowhere of
+                Outside ->
+                    a [ href info.destination, attribute "rel" "noreferrer noopener", attribute "target" "_blank" ] children
 
-            else
-                -- Allow local citations, not arbitrary relative URLs.
-                case String.split "?turn=" info.destination of
-                    [ path, number ] ->
-                        let
-                            name = String.dropLeft (String.length "/conversations/") path
-                        in
-                        if path == "/conversations/" ++ Api.escape name && name /= "" && String.all (\c -> Char.isAlphaNum c || c == '-') name && String.toInt number /= Nothing then
-                            a (href info.destination :: Related.protect editing) children
+                Inside ->
+                    a (href info.destination :: Related.protect editing) children
 
-                        else
-                            span [] children
-
-                    _ ->
-                        span [] children
+                Nowhere ->
+                    span [] children
 
         -- Delay rendering until we know whether we're already inside a
         -- Markdown link. Never nest anchors or rewrite the Markdown source.
@@ -503,7 +546,7 @@ renderer editing paths =
         config =
             { text = \str enabled -> span [] (leaf str enabled)
             , codeSpan = \str enabled -> Html.code [] (leaf str enabled)
-            , link = \info children _ -> link info (childrenOf False children)
+            , link = \info children -> link info (childrenOf False children)
             , image = \image _ -> text image.alt
             , paragraph = wrap base.paragraph
             , strong = wrap base.strong

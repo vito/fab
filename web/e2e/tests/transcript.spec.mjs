@@ -259,7 +259,7 @@ test('Markdown in a reply stays text, never markup', async ({ chat }) => {
   assert.deepEqual(remote, []);
 });
 
-test('only a final report opens from a reply', async ({ chat, fab }) => {
+test('of the reports, only a final one opens from a reply', async ({ chat, fab }) => {
   const { page, visit, history } = chat;
   const { msg, thread, threads } = await mockThreads(page);
   const review = thread('review', 'How did the migration rehearsal go?', 'idle', 1);
@@ -278,7 +278,7 @@ test('only a final report opens from a reply', async ({ chat, fab }) => {
   await visit('/conversations/review');
   const reply = history.locator('p').filter({ hasText: 'Final report' });
   await expect(reply).toHaveText('Final report Other Relative Wrong file Traversal Empty segment Branch', { useInnerText: true });
-  await expect(reply.locator('a')).toHaveText(['Final report']);
+  await expect(reply.locator('a')).toHaveText(['Final report', 'Other', 'Relative']);
   const popup = page.waitForEvent('popup');
   await reply.getByRole('link', { name: 'Final report' }).click();
   const reportTab = await popup;

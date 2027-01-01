@@ -501,7 +501,7 @@ type Fab {
   Ask the owner to resolve an existing open QUESTION here: its live answer
   form appears at this point in the conversation. First say briefly why it
   matters now. Don't present every question you inspect or every blocker in
-  a status report; for background, just link the note. Ask quick
+  a status report; for background, just name its bare path. Ask quick
   clarifications in prose. Don't re-propose an existing question or repeat
   its full text and options in chat. One proposed here, or first recorded
   here with writeNote, already has its form. Not for factory questions,
@@ -1540,6 +1540,16 @@ let guide: String! = """
   history, gate(workstream) for review and report(workstream) for the final
   report. Follow pagination before claiming a complete list. Report what
   needs him, most leverage first, and say what you recommend and why.
+
+  In replies, name Fab notes, scopes and workstreams by their bare slash-led
+  path, e.g. /atlas/export. Fab turns it into a rich reference with the
+  current status. Don't wrap it in a Markdown link or invent /notes/… or
+  /workstreams/… URLs. Use Markdown for a specific destination, e.g. a PR,
+  the supplied conversation source, or
+  [Final report](/r/atlas/export/report.html). For a report use the URL of
+  the current final one under REPORTS in workstream(id), only when it is
+  there: never guess it from a path or present a previous round's as current.
+  Keep Fab links private.
 
   Act only when the owner asked for it in this conversation: startWorkstream,
   steer, notify, withdrawNotification, tick, writeNote, answerNote,

@@ -141,6 +141,8 @@ let checkChiefSkills(source: Workspace!, svc: Service!): Void {
     "preserve unaffected requirements and owner edits", "when to stop and ask",
     "supplied wording verbatim", "start an accepted TASK unchanged",
     "Only presentQuestion(id) shows an existing open QUESTION's",
+    "by their bare slash-led", "Don't wrap it in a Markdown link",
+    "the current final one under REPORTS in workstream(id)", "Cite the source links",
     "call proposeSteer with the complete message", "not in a second chat answer",
     "propose or show wording is not permission to send", "don't send as a",
     "pass its exact current version to steer"].each { phrase =>

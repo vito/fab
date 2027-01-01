@@ -241,8 +241,8 @@ presentQuestion(id: "/atlas/export/format")
 ```
 
 Don't repeat its text and options, propose it again or present every
-question you read. A link is enough for background: the owner can open it
-and answer there. Presenting records and starts nothing.
+question you read. Its bare path is enough for background: the owner can
+open it and answer there. Presenting records and starts nothing.
 
 **Before `answerNote`**, check `noteProposals()` in Conversations. The
 owner can accept the TASK first, then save a question with an answer or
