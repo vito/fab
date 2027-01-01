@@ -14,7 +14,12 @@ const note = () => {
   const { place } = history.state;
   if (place) places.set(place, [scrollX, scrollY]);
 };
-const stay = () => { going = null; };
+// Where they are is their place now, if they scroll no more.
+const stay = () => {
+  if (!going) return;
+  going = null;
+  note();
+};
 // A link may be followed before the last scroll is heard of.
 const leave = () => { stay(); note(); };
 const arrive = () => { going = places.get(history.state?.place) ?? null; };
@@ -29,6 +34,8 @@ export const keepPlaces = () => {
   for (const type of ['click', 'submit']) addEventListener(type, leave, first);
   for (const type of ['wheel', 'touchmove', 'pointerdown', 'keydown']) addEventListener(type, stay, first);
   addEventListener('pagehide', store);
+  // A reload, or Back from another document, is to an entry there was.
+  arrive();
 };
 
 export const toTop = () => {

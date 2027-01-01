@@ -521,6 +521,58 @@ for (const engine of engines) test(`Back to a chart that is read again: there on
   assert.equal(await y(), 0);
 });
 
+const ways = {
+  'a reload': async page => {
+    const loaded = page.waitForEvent('load');
+    await page.evaluate(() => { location.reload(); });
+    await loaded;
+  },
+  'Back from another document': async page => {
+    await page.goto('/how-it-works');
+    await page.goBack();
+  },
+};
+for (const engine of engines) for (const [way, go] of Object.entries(ways)) test(`a chart read late after ${way}: where it was left, in ${engine}`, async ({ open }) => {
+  const page = await open({ engine, viewport: { width: 1000, height: 400 } });
+  const asked = [];
+  await page.route(summary, route => { asked.push(route); });
+  const y = () => page.evaluate(() => Math.round(scrollY));
+  const chart = async n => {
+    await expect.poll(() => asked.length).toBe(n);
+    await expect(page.getByText('Loading…')).toBeVisible();
+    await answered(page, asked[n - 1], { json: activity() });
+    await expect(columns(page)).toHaveCount(12);
+    await painted(page);
+  };
+  await begin(page, dang + '?page=usage');
+  await chart(1);
+  assert.equal(await y(), 0);
+  await scroll(page, 300);
+  assert.equal(await y(), 300);
+  for (const n of [2, 3]) {
+    await go(page);
+    await chart(n);
+    assert.equal(await y(), 300);
+  }
+  // Another entry of the same address has no place yet.
+  await page.goto('/how-it-works');
+  await page.goto(dang + '?page=usage');
+  await chart(4);
+  assert.equal(await y(), 0);
+  // A reader who does something first stays, and that is then where it was left.
+  // Firefox itself puts them back in a new document, unless what they do scrolls.
+  if (engine === 'firefox') return;
+  await scroll(page, 300);
+  await go(page);
+  await expect(page.getByText('Loading…')).toBeVisible();
+  await page.keyboard.press('Home');
+  await chart(5);
+  assert.equal(await y(), 0);
+  await go(page);
+  await chart(6);
+  assert.equal(await y(), 0);
+});
+
 test('the links are links: a new tab, a copy, a reload and a direct load', async ({ open }) => {
   const page = await open();
   await page.context().route(summary, route => route.fulfill({ json: activity() }));

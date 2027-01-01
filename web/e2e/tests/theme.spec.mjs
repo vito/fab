@@ -2,7 +2,7 @@
 // Dang, which has no picker of its own.
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
-import { test } from '../fixtures.mjs';
+import { painted, test } from '../fixtures.mjs';
 
 test.use({
   demo: { settle: '2s', seed: 'findings', manual: true },
@@ -17,14 +17,21 @@ const picker = page => page.getByRole('button', { name: 'colour scheme' });
 test('a scheme picked in one tab is in every other, and in one gone back to', async ({ browser, fab }) => {
   const context = await browser.newContext({ baseURL: fab, colorScheme: 'light' });
   await context.addInitScript(() => {
-    window.listening = [];
-    const add = window.addEventListener;
-    window.addEventListener = function (type, ...args) {
-      if (type === 'storage') window.listening.push(type);
-      return add.call(this, type, ...args);
+    // Each scheme put on the page, by its background: a page hears of more in
+    // storage than the scheme.
+    window.applied = [];
+    const set = CSSStyleDeclaration.prototype.setProperty;
+    CSSStyleDeclaration.prototype.setProperty = function (name, value, ...args) {
+      if (name === '--base00' && this === document.documentElement.style) window.applied.push(value);
+      return set.call(this, name, value, ...args);
     };
-    add.call(window, 'pageshow', e => { window.kept = e.persisted; });
+    window.addEventListener('pageshow', e => { window.kept = e.persisted; });
   });
+  // Once for each, and no more once the page has done with it.
+  const applied = async (page, ...schemes) => {
+    await painted(page);
+    assert.deepEqual(await page.evaluate(() => window.applied), schemes.map(s => s.split(',')[1]));
+  };
   const [picking, elm, other] = [await context.newPage(), await context.newPage(), await context.newPage()];
   const errors = [];
   for (const page of [picking, elm, other]) page.on('pageerror', e => errors.push(e.message));
@@ -35,7 +42,7 @@ test('a scheme picked in one tab is in every other, and in one gone back to', as
   const first = await scheme(picking);
   for (const page of [elm, other]) {
     await expect.poll(() => scheme(page)).toBe(first);
-    assert.deepEqual(await page.evaluate(() => window.listening), ['storage']);
+    await applied(page, first);
   }
   await picker(elm).click();
   const pick = async title => {
@@ -45,7 +52,10 @@ test('a scheme picked in one tab is in every other, and in one gone back to', as
   await pick('Dracula');
   await expect.poll(() => scheme(picking)).not.toBe(first);
   const dracula = await scheme(picking);
-  for (const page of [elm, other]) await expect.poll(() => scheme(page)).toBe(dracula);
+  for (const page of [elm, other]) {
+    await expect.poll(() => scheme(page)).toBe(dracula);
+    await applied(page, first, dracula);
+  }
   // Elm's own model has it too: its open picker says which is on.
   await expect(elm.locator('.picker-item.on')).toContainText('Dracula');
 
@@ -60,6 +70,9 @@ test('a scheme picked in one tab is in every other, and in one gone back to', as
     await expect.poll(() => scheme(page)).toBe(gruvbox);
   }
   assert.equal(await other.evaluate(() => window.kept), true, 'the browser kept the page');
+  await applied(other, first, dracula, gruvbox);
+  // Elm's may be a new document, which starts with it.
+  await applied(elm, ...(await elm.evaluate(() => window.kept) ? [first, dracula, gruvbox] : [gruvbox]));
   assert.equal(await other.evaluate(() => 'Elm' in window), false);
   assert.deepEqual(errors, []);
   await context.close();
