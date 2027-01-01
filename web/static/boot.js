@@ -722,7 +722,24 @@ document.addEventListener('keydown', e => {
     catch (e) { return []; }
   }
 
+  function setTheme(slug) {
+    choice = slug || "";
+    try {
+      if (choice) localStorage.setItem(KEY, choice);
+      else localStorage.removeItem(KEY);
+    } catch (e) { /* kept for this page only */ }
+    apply();
+  }
+
   window.fab = {
+    // The static app has a native picker instead of the Elm ports.
+    picker: function (select) {
+      select.add(new Option('Follow system', ''));
+      for (const t of themes) select.add(new Option(`${t.name} · ${t.variant}`, t.slug));
+      select.onchange = () => setTheme(select.value);
+      tellApp = slug => { select.value = slug; };
+      tellApp(choice);
+    },
     start: function () {
       // Review controls can move between the clicks of one double-click
       // (saving an edit reveals Accept, accepting leaves a link to the note,
@@ -814,14 +831,7 @@ document.addEventListener('keydown', e => {
       });
       dark.addEventListener("change", function () { app.ports.systemDark.send(dark.matches); });
 
-      app.ports.setTheme.subscribe(function (slug) {
-        choice = slug || "";
-        try {
-          if (choice) localStorage.setItem(KEY, choice);
-          else localStorage.removeItem(KEY);
-        } catch (e) { /* kept for this page only */ }
-        apply();
-      });
+      app.ports.setTheme.subscribe(setTheme);
       tellApp = app.ports.themeChanged.send;
 
       // One replaceable tail for the visible running conversation. Ignore

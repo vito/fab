@@ -594,7 +594,7 @@ test('the links are links: a new tab, a copy, a reload and a direct load', async
   assert.equal(href, new URL(dang + '?page=usage', there).href);
   // The rest of the header is the current UI's.
   assert.deepEqual(await page.locator('.topbar a').evaluateAll(all => all.map(a => [a.textContent, a.getAttribute('href')])), [
-    ['fab', '/'], ['Home', '/'], ['Conversations', '/conversations'], ['Notes', '/notes'], ['Sessions', '/sessions'],
+    ['fab', '/'], ['Home', '?page=home'], ['Conversations', '/conversations'], ['Notes', '/notes'], ['Sessions', '/sessions'],
     ['Usage', '?page=usage'], ['Findings', '?'], ['Settings', '/settings'], ['How it works', '/how-it-works'],
   ]);
   await page.goto(href + '&window=7d&by=agents&scale=share');

@@ -11,5 +11,8 @@ path = "../kit"
 [imports.Findings]
 path = "../findings"
 
+[imports.Home]
+path = "../home"
+
 [imports.Usage]
 path = "../usage"

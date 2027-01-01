@@ -122,7 +122,7 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
 - `fab-dev/`: fab's own check suites (`suites.dang`) and dev services.
 - `web/`: the UI, one Elm application (`web/src`), built by
   `fab-dev/webAssets` into `web/dist` (never committed). `web/dang`: an
-  opt-in app in Dang with Findings and Usage, a document of its own.
+  opt-in app in Dang with Home, Findings and Usage, a document of its own.
   `web/e2e`: Playwright tests of both.
 
 ## Verify your change

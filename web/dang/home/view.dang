@@ -1,0 +1,156 @@
+import HTML
+import Kit
+import Web
+
+let escaped(id: String!): String! {
+  URL("").withQueryParam("n", id).string.trimPrefix("?n=").replace("+", "%20")
+}
+
+let heading(label: String!, n: Int!): View[Msg!]! {
+  div(class: "floor-heading") {[h2(label), span(toString(n), class: "muted")]}
+}
+
+let dashboard(page: Page!): View[Msg!]! {
+  let f = page.floor
+  let qs = ["", "intake", "build", "gate", "deliver", "failed", "done", "pulls"]
+  let queue = if (qs.contains(page.queue)) { page.queue } else { "" }
+  let labels = ["": "In flight", "intake": "Intake", "build": "Build", "gate": "Gate", "deliver": "Deliver", "failed": "Failed", "done": "Done", "pulls": "Open PRs"]
+  let q = page.query.trimSpace.toLower
+  let work = f.workstreams.filter { w =>
+    if (q == "") { w.inQueue(queue) } else { (w.title + " " + w.id + " " + w.repo).toLower.contains(q) }
+  }
+  let questions = f.needs.filter { n => n.kind == "note" } + f.otherQuestions
+  let links = ["needs": "Needs you", "ready": "Ready", "questions": "Open questions", "activity": "Recent activity"]
+  let chosen = links[page.queue] != null and q == ""
+  div(class: "inbox floor") {[
+    div(class: "row") {[
+      h1("Factory floor", class: "grow"),
+      a("Talk to a chief", href: "/conversations", class: "btn"),
+      a("New, notify & all actions", href: "/", class: "btn btn-primary"),
+    ]},
+    div(class: "row") {[
+      input(class: "input", placeholder: "Find work…", aria: ["label": "Find work"], value: page.query) { v => Search(v) },
+      span(page.live + " " + page.problem, role: "status", class: if (page.problem == "" and page.live == "Live") { "muted grow" } else { "floor-alert grow" }),
+      button("Refresh", class: "btn btn-sm", onClick: Refresh),
+    ]},
+    div(class: "floor-grid") {[
+      div(class: "floor-main") {[
+        nav(class: "queues", aria: ["label": "Queues"]) { qs.map { k =>
+          let count = f.workstreams.filter { w => w.inQueue(k) }.length
+          let href = if (k == "") { "?page=home" } else { "?page=home&queue=" + k }
+          a(labels[k]! + " · ${count}", key: "phase:" + k, class: if (!chosen and queue == k and q == "") { "on" } else { "" }, href: href)
+        } + ["needs", "ready", "questions", "activity"].map { k =>
+          let count = case (k) {
+            "needs" => f.needs.length
+            "ready" => f.ready.length
+            "questions" => questions.length
+            else => f.activity.length
+          }
+          a(links[k]! + " · ${count}", key: k, class: if (chosen and page.queue == k) { "on" } else { "" }, href: "?page=home&queue=" + k)
+        } },
+        div { if (chosen) { [] } else { [
+          heading(if (q == "") { labels[queue]! } else { "Matches" }, work.length),
+          div(class: "work floor-cards") { if (work.isEmpty) {
+            [div(if (page.loaded) { "Nothing here" } else if (page.problem == "") { "Loading…" } else { "Unavailable" }, class: "floor-empty")]
+          } else { work.map { w => card(w, page.folds[w.id] ?? false) } } },
+        ] } },
+        section(class: "floor-ready") {
+          if (!chosen or page.queue == "ready") { [
+            heading("Ready to start", f.ready.length),
+            div { f.ready.map { t => ready(t) } },
+          ] } else if (page.queue == "activity") { [history(f.activity)] }
+          else if (page.queue == "questions") { [asks("Open questions", questions)] }
+          else { [asks("Needs you", f.needs)] }
+        },
+      ]},
+      div(class: "floor-rail") { if (chosen) { [] } else { [
+        asks("Needs you", f.needs),
+        asks("Other open questions", f.otherQuestions),
+        history(f.activity),
+      ] } },
+    ]},
+  ]}
+}
+
+let asks(label: String!, rows: [Need!]!): View[Msg!]! {
+  section {[
+    heading(label, rows.length),
+    div(class: "floor-cards") { rows.map { n => need(n) } },
+  ]}
+}
+
+let history(rows: [Change!]!): View[Msg!]! {
+  section {[
+    heading("Recent activity", rows.length),
+    div(class: "floor-cards", aria: ["live": "polite"]) { rows.map { c => change(c) } },
+  ]}
+}
+
+let need(n: Need!): View[Msg!]! {
+  let rec = n.question.recommended ?? n.note.recommended ?? ""
+  a(key: n.key, class: "floor-card waiting", href: "/#answer-" + escaped(n.id), dataset: ["need": n.id]) {[
+    span(n.kind + " · " + n.id, class: "mono floor-line"),
+    strong(n.summary, class: "floor-clamp"),
+    span(if (rec == "") { "" } else { "Recommended: " + rec }, class: "small"),
+    span(class: "floor-line") {[
+      span("${n.waiting} waiting" + (if ((n.idle ?? []).isEmpty) { "" } else { " · Agent waiting" }), class: "grow"),
+      span("Answer →", class: "floor-answer"),
+    ]},
+  ]}
+}
+
+let ready(t: Task!): View[Msg!]! {
+  let start = URL("/").withQueryParam("start", t.id).withQueryParam("title", t.title)
+    .withQueryParam("brief", t.brief).withQueryParam("repos", (t.repos ?? []).join(",")).string
+  div(class: "floor-ready-row", key: t.id) {[
+    a(class: "floor-ready-main", href: "/notes#note=" + escaped(t.id)) {[
+      strong(t.title), span(t.id + " · ${t.waiting} waiting", class: "mono floor-line"),
+      span(t.brief, class: "small floor-clamp"),
+    ]},
+    a("Start…", key: start, href: start, class: "btn btn-sm"),
+  ]}
+}
+
+let change(c: Change!): View[Msg!]! {
+  let href = if (c.question != "") { "/#answer-" + escaped(c.id) }
+    else if (c.state != "") { "/conversations/" + escaped(c.id) } else { Kit.wsHref(c.id) }
+  a(key: c.key + href, href: href) {[
+    strong(c.title), span(c.label + " · " + c.when, class: "floor-line"),
+  ]}
+}
+
+let card(w: Work!, expanded: Boolean!): View[Msg!]! {
+  let more: [View[Msg!]!]! = if (!expanded) { [] } else { [
+    div(w.repo + " · " + w.base),
+    div(w.error),
+    div((w.blockedOn ?? []).join(", ")),
+    div { w.waitingOn.map { id => a(id, key: id, href: "/#answer-" + escaped(id)) } },
+    div { w.agents.map { ag =>
+      let name = [ag.role, ag.unit, ag.name].filter { s => s != "" }.join(" ")
+      let who = name + " · " + ag.state + (if (ag.waiting) { " · waiting" } else { "" })
+      a(who, key: ag.handle, href: URL(Kit.wsHref(w.id)).withQueryParam("agent", ag.handle).string, class: "floor-line")
+    } },
+    div { w.prs.map { p =>
+      let name = p.repo + p.label + " " + p.title + " · " + p.state + (if (p.draft) { " · draft" } else { "" })
+      if (p.url.hasPrefix("https://")) { a(name, key: p.url, href: p.url, class: "floor-line") } else { div(name) }
+    } },
+    span(w.stack),
+  ] }
+  let tone = case (w.phase) {
+    "build" => "blue"
+    "gate" => "purple"
+    "failed" => "red"
+    else => "green"
+  }
+  div(key: w.id, class: if (w.waiting) { "floor-card waiting" } else { "floor-card" }, dataset: ["card": w.id]) {
+    [button(aria: ["expanded": if (expanded) { "true" } else { "false" }], onClick: Toggle(w.id)) {[
+      strong(w.title + (if (expanded) { " ▴" } else { " ▾" })),
+      span(class: "floor-line") {[span(w.stage, class: "pill tone-" + tone), span(w.status)]},
+    ]},
+    a(w.id, class: "mono small", href: Kit.wsHref(w.id)),
+    span(w.when + " · " + (w.stages ?? []).join(" → "), class: "floor-route"),
+    span((if (w.blocked) { "Blocked " } else { "" }) + (if (w.error == "") { "" } else { "Error" }), class: "tone-red small"),
+    div { w.pulls.map { p => span(p.label + " · " + w.verdict, class: "pill") } },
+    ] + more
+  }
+}
