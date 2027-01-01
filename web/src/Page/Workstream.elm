@@ -2303,6 +2303,9 @@ story workstream roles questions notices e =
 
         "delivery.receipt" ->
             let
+                operation =
+                    fieldStr "operation" d
+
                 outcome =
                     if D.decodeValue (D.field "rejected" D.bool) d == Ok True then
                         " rejected"
@@ -2313,7 +2316,7 @@ story workstream roles questions notices e =
                     else
                         " started"
             in
-            Just ( Icon.gitPullRequest, "tone-blue", [ text ("GitHub · " ++ fieldStr "operation" d ++ outcome) ] )
+            Just ( Icon.gitPullRequest, "tone-blue", [ text (String.toUpper (String.left 1 operation) ++ String.dropLeft 1 operation ++ outcome) ] )
 
         "delivery.plan" ->
             Just ( Icon.packageCheck, "tone-blue", [ text ("Builder planned " ++ Ui.plural (fieldInt "count" d) "pull request") ] )

@@ -1,4 +1,4 @@
-module Cleanup exposing (actions, github, modal, pull)
+module Cleanup exposing (actions, modal, pull, pullsAndBranches)
 
 {-| The shared Delete and Abandon preview. Each operation supplies its own
 permanent effects, available cleanup choices and confirmation requirements.
@@ -37,12 +37,12 @@ modal icon title root close body =
         ]
 
 
-github : Bool -> List (Html msg) -> Html msg
-github checked rows =
+pullsAndBranches : Bool -> List (Html msg) -> Html msg
+pullsAndBranches checked rows =
     div [ class "delete-sec" ]
         (div [ class "delete-sec-title" ]
             [ Ui.icon Icon.gitPullRequest
-            , text (if checked then "On GitHub" else "On GitHub, as fab recorded it")
+            , text ("Pull requests and branches" ++ (if checked then "" else ", as fab recorded them"))
             ]
             :: rows
         )

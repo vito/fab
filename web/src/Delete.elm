@@ -228,7 +228,7 @@ body model =
                         ]
                     ]
                 ]
-            , Ui.when (r.closed /= []) (div [] [ text ("Closed on GitHub: " ++ String.join ", " r.closed) ])
+            , Ui.when (r.closed /= []) (div [] [ text ("Closed pull requests: " ++ String.join ", " r.closed) ])
             , Ui.when (r.deletedBranches /= []) (div [] [ text ("Deleted branches: " ++ String.join ", " r.deletedBranches) ])
             , Ui.when (r.errors /= []) (Ui.errorBanner (String.join "\n" r.errors))
             , div [ class "modal-actions" ] [ Ui.btn "primary" [ onClick Finish, attribute "data-deleted" "" ] [ text "Done" ] ]
@@ -325,7 +325,7 @@ preview model p busy =
             ]
         )
     , Ui.when (p.workstreams /= [])
-        (Cleanup.github p.githubChecked
+        (Cleanup.pullsAndBranches p.githubChecked
             [ Ui.when (p.githubError /= "") (div [ class "need-error" ] [ text p.githubError ])
             , if p.pulls == [] && p.branches == [] then
                 div [ class "muted" ] [ text "No branches or pull requests." ]

@@ -229,13 +229,13 @@ preview target p close busy =
             ]
         )
     , Ui.when (p.pulls /= [])
-        (Cleanup.github True
+        (Cleanup.pullsAndBranches True
             [ div [ class "delete-list" ] (List.map Cleanup.pull p.pulls ++ List.map branch p.pulls)
             , Ui.when (drafts > 0)
                 (Ui.cleanupOption "closeDraftPRs" close (busy || blocked p) CloseDrafts
                     ("Close open draft pull requests (" ++ String.fromInt drafts ++ ")")
                 )
-            , Ui.when (blocked p) (Ui.errorBanner "Close ready PRs on GitHub first, then preview again. No drafts will close yet.")
+            , Ui.when (blocked p) (Ui.errorBanner "Close ready PRs first, then preview again. No drafts will close yet.")
             ]
         )
     , Cleanup.actions Nothing Close
