@@ -2,6 +2,7 @@
 // workstreams in prose are fab's own references.
 import assert from 'node:assert/strict';
 import { api, expect, mockThreads, test } from '../chat.mjs';
+import { painted } from '../fixtures.mjs';
 
 const repair = 'demo/web/repair-updates', report = `/r/${repair}/report.html`;
 const hrefs = links => links.evaluateAll(all => all.map(a => a.getAttribute('href')));
@@ -92,12 +93,18 @@ test('a saved reply names a workstream and links its report', async ({ chat, clo
   await steer.fill('Also the count');
   const list = page.getByRole('link', { name: 'the list' });
   if (!await list.isVisible()) await page.getByText('Original request', { exact: true }).first().click();
-  await list.click();
-  await page.waitForURL(`**/ws/${repair}#list`);
-  await expect(steer).toHaveValue('Also the count');
-  await page.goBack();
-  await page.waitForURL('**/ws/' + repair);
-  await expect(steer).toHaveValue('Also the count');
+  for (let i = 0; i < 2; i++) { // the second time, the page is already there
+    await list.click();
+    await page.waitForURL(`**/ws/${repair}#list`);
+    await painted(page);
+    await expect(steer).toHaveValue('Also the count');
+  }
+  for (const url of [`**/ws/${repair}#list`, '**/ws/' + repair]) {
+    await page.goBack();
+    await page.waitForURL(url);
+    await painted(page);
+    await expect(steer).toHaveValue('Also the count');
+  }
 });
 
 test('links keep the open note, a message and an edit', async ({ chat }) => {

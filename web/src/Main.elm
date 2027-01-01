@@ -473,12 +473,13 @@ changeUrl url model =
         ( next, Cmd.none )
 
      else
-        case ( within model.page url, samePage url model.url && url.fragment /= model.url.fragment ) of
+        case ( within model.page url, samePage url model.url && (url.fragment /= Nothing || model.url.fragment /= Nothing) ) of
             ( Just page, _ ) ->
                 setPage next page
 
             ( Nothing, True ) ->
-                -- Another place on this page, which keeps what is typed in it.
+                -- A place on this page, even the same one again. Keep what is
+                -- typed in it.
                 ( next, Cmd.none )
 
             ( Nothing, False ) ->
