@@ -737,6 +737,8 @@ let runTangledSetup(source: Workspace!): String! {
   devClient(source, provider: provider)
     .withServiceBinding("provider", provider)
     .withFile("/usr/local/bin/fab", fab)
+    # Compiled here, once with the api suite's: its own engine has nothing cached.
+    .withFile("/fab/forge/fab-tangled", forge.tangledClient)
     .withExec(["apk", "add", "git", "python3"])
     .withDirectory("/fab", source.directory("/", exclude: ["mnt/", "tmp/"]))
     .withWorkdir("/fab")

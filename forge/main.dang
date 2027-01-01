@@ -334,4 +334,9 @@ type Forge {
     let host = at(repo)
     host.readBody
   }
+
+  """
+  Tangled's compiled helper, for a check on an engine with nothing cached.
+  """
+  tangledClient: File! { tangledHelper }
 }
