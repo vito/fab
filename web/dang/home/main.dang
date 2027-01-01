@@ -1,0 +1,129 @@
+import HTML
+import Kit
+import Web
+
+union Msg {
+  Visit { queue: String!; returning: Boolean! }
+  Search { q: String! }
+  Toggle { id: String! }
+  Heard { signal: Signal! }
+  Tick { signal: Signal! }
+  Refresh
+  Cooled { turn: Int! }
+  Loaded { turn: Int!; through: String!; floor: Floor! }
+  Polled { turn: Int!; changes: [Change!]! }
+  Failed { turn: Int!; why: String! }
+}
+
+let read: Cmd[Floor!]! {
+  hostCommand("./snapshot.mjs", "read", {{}}, rendered: false) { r => r :: Floor! }
+}
+
+let activity: Cmd[[Change!]!]! {
+  hostCommand("./snapshot.mjs", "activity", {{}}, rendered: false) { r => r :: [Change!]! }
+}
+
+type Page implements Subscribing[Msg!] {
+  turn: Int! = 0
+  cursor: String! = "0"
+  received: String! = "0"
+  reading: Boolean! = false
+  cooling: Boolean! = false
+  dirty: Boolean! = false
+  live: String! = "Connecting"
+  problem: String! = ""
+  loaded: Boolean! = false
+  floor: Floor! = Floor
+  queue: String! = ""
+  query: String! = ""
+  folds: Map[Boolean!]! = [:]
+
+  subscriptions: [Sub[Msg!]!]! {
+    let feed = hostSource("./events.mjs", "events", {{ws: ""}}, resume: cursor).map { s => Heard(s) }
+    if (live == "Live") {
+      [feed, hostSource("./events.mjs", "clock", {{}}).map { s => Tick(s) }]
+    } else { [feed] }
+  }
+
+  update(msg: Msg!): Page! {
+    case (msg) {
+      v: Visit! => {
+        queue = v.queue
+        query = ""
+        if (v.returning) { emit Kit.toPlace } else { emit Kit.toTop }
+        return refresh
+      }
+      s: Search! => { query = s.q }
+      t: Toggle! => { folds = folds.with(t.id, !(folds[t.id] ?? false)) }
+      r: Refresh! => return refresh
+      h: Heard! => case (h.signal) {
+        o: SourceOpened! => { live = "Connecting" }
+        l: SourceLost! => { live = "Offline · reconnecting" }
+        e: SourceEnded! => { live = "Offline · reload to reconnect" }
+        e: SourceEvent! => {
+          # The opening frame can jump *back* after a ledger restore. Every
+          # handshake, even an equal one, closes the gap after the visit read.
+          let id = e.id!
+          let handshake = e.data == "cursor" or e.data == "resume"
+          if (!handshake and id.toInt <= received.toInt) { return self }
+          live = "Live"
+          received = id
+          return refresh
+        }
+      }
+      t: Tick! => case (t.signal) {
+        e: SourceEvent! => {
+          if (reading or cooling or dirty or problem != "") { return self }
+          reading = true
+          turn += 1
+          let n = turn
+          emit activity.map { rows => Polled(n, rows) }.rescuing { e => Failed(n, Kit.why(e)) }
+        }
+        else => {}
+      }
+      c: Cooled! => { if (c.turn == turn) { cooling = false } }
+      p: Polled! => {
+        if (p.turn != turn or !reading) { return self }
+        reading = false
+        floor.activity = p.changes
+      }
+      l: Loaded! => {
+        if (l.turn != turn or !reading) { return self }
+        reading = false
+        loaded = true
+        floor = l.floor
+        cursor = l.through
+        problem = ""
+        emit Kit.toPlace
+      }
+      f: Failed! => {
+        if (f.turn != turn or !reading) { return self }
+        reading = false
+        problem = "Stale: " + f.why
+      }
+    }
+    pump
+  }
+
+  let refresh: Page! emits Cmd[Msg!]! {
+    dirty = true
+    pump
+  }
+
+  # The later of completion and cooldown releases one pending read. These
+  # four endpoints all do substantial work; limit sustained starts to 4/s.
+  let pump: Page! emits Cmd[Msg!]! {
+    if (!dirty or reading or cooling) { return self }
+    dirty = false
+    reading = true
+    cooling = true
+    turn += 1
+    let n = turn
+    let through = received
+    emit after(250, Cooled(n))
+    emit read.map { f => Loaded(n, through, f) }.rescuing { e => Failed(n, Kit.why(e)) }
+    self
+  }
+
+  view: View[Msg!]! { dashboard(self) }
+}

@@ -10,6 +10,20 @@
 .finding-notice .btn, .follow-up .banner .btn { flex: none; }
 .review-history .btn[aria-disabled=true] { opacity: .45; cursor: default; transform: none; }
 .review-history .btn-primary[aria-disabled=true]:hover { filter: none; }
+fab-scheme { margin-left:auto; width:clamp(32px,12vw,160px); min-width:28px }
+.floor { padding-top:16px; overflow-wrap:anywhere }
+.floor-grid:has(.floor-rail:empty) { grid-template-columns:minmax(0,1fr) }
+.floor-card :empty { display:none }
+.floor .row { flex-wrap:wrap; margin-bottom:12px }
+.floor input { max-width:22rem }
+.floor .work { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,17rem),1fr)); align-items:start }
+.floor-card button { cursor:pointer; text-align:left; background:none; color:inherit; border:0; padding:0; font:inherit; overflow-wrap:anywhere }
+.floor-card button strong { display:block; margin-bottom:6px }
+.floor-card .floor-line { flex-wrap:wrap }
+.floor .queues { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:14px }
+.floor .queues a { padding:4px 9px; border-radius:7px; background:var(--surface); color:var(--fg-muted) }
+.floor .queues a.on { color:var(--on-accent); background:var(--accent) }
+.floor [role=status] { min-height:1.6em }
 </style>
 <script src="/static/themes.js"></script>
 <script src="/static/boot.js"></script>

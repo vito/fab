@@ -1,6 +1,7 @@
 import Findings
 import HTML
 import History
+import Home
 import Kit
 import Usage
 import Web
@@ -11,10 +12,12 @@ import Web
 
 type AtFindings { filters: Findings.Filters! }
 type AtUsage { selection: Usage.Selection! }
-union Route = AtFindings | AtUsage
+type AtHome { queue: String! }
+union Route = AtFindings | AtUsage | AtHome
 
 # Links from before there was another page name none.
 let routeOf(address: Address!): Route! {
+  if (address.param("page") == "home") { return AtHome(address.param("queue") ?? "") }
   let search = URL(address.text).rawQuery ?? ""
   if (address.param("page") == "usage") { AtUsage(Usage.selectionOf(search)) } else { AtFindings(Findings.filtersOf(search)) }
 }
@@ -27,6 +30,7 @@ let bare(to: String!): String! {
 let titleOf(r: Route!): String! {
   case (r) {
     f: AtFindings! => "Review findings · fab"
+    h: AtHome! => "Factory floor · fab"
     u: AtUsage! => "Token usage · fab"
   }
 }
@@ -44,20 +48,32 @@ union Msg {
   # A page's own, whichever is shown.
   OfFindings { msg: Findings.Msg! }
   OfUsage { msg: Usage.Msg! }
+  OfHome { msg: Home.Msg! }
 }
 
-type App implements Component[Msg!] {
+type App implements Subscribing[Msg!] {
+  subscriptions: [Sub[Msg!]!]! {
+    case (route) {
+      h: AtHome! => home.subscriptions.map { s => s.map { m => OfHome(m) } }
+      else => []
+    }
+  }
+
   # Null until the page says, before anything is shown of it.
   address: Address = null
   findings: Findings.Page! = Findings.Page
   usage: Usage.Page! = Usage.Page
+  home: Home.Page! = Home.Page
 
   let route: Route { if (address == null) { null } else { routeOf(address!) } }
 
   update(msg: Msg!): App! {
     # The view to come takes away or sets what the reader has typed and opened.
-    findings = findings.holding
-    usage = usage.holding
+    case (route) {
+      f: AtFindings! => { findings = findings.holding }
+      u: AtUsage! => { usage = usage.holding }
+      else => {}
+    }
     case (msg) {
       s: Start! => {
         emit History.begin
@@ -82,7 +98,13 @@ type App implements Component[Msg!] {
       }
       f: OfFindings! => return onFindings(f.msg)
       u: OfUsage! => return onUsage(u.msg)
+      h: OfHome! => return onHome(h.msg)
     }
+    self
+  }
+
+  let onHome(msg: Home.Msg!): App! emits Cmd[Msg!]! {
+    home = home.update(msg) handle { cmd: Cmd! => emit cmd.map { m => OfHome(m) } }
     self
   }
 
@@ -101,10 +123,16 @@ type App implements Component[Msg!] {
       u: AtUsage! => false
       else => true
     }
-    address = at
     let to = routeOf(at)
+    # Retire old command tags as well as removing the live subscriptions.
+    case (to) {
+      h: AtHome! => {}
+      else => { home = Home.Page(turn: home.turn + 1) }
+    }
+    address = at
     emit titled(titleOf(to))
     case (to) {
+      h: AtHome! => onHome(Home.Visit(h.queue, returning))
       f: AtFindings! => onFindings(Findings.Visit(f.filters, returning))
       u: AtUsage! => onUsage(Usage.Visit(u.selection, entering, returning))
     }
@@ -120,6 +148,7 @@ type App implements Component[Msg!] {
         case (r) {
           f: AtFindings! => [embedView(findings) { m => OfFindings(m) }]
           u: AtUsage! => [embedView(usage) { m => OfUsage(m) }]
+          h: AtHome! => [embedView(home) { m => OfHome(m) }]
           null => []
         }
       },

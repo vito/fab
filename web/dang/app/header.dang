@@ -24,7 +24,10 @@ let header(at: Route): View[Msg!]! {
   HTML.header(class: "topbar") {[
     a(class: "logo", href: "/", title: "fab") {[span(class: "logo-mark") {[Kit.icon(Kit.factory)]}, span("fab", class: "logo-word")]},
     nav(class: "nav") {[
-      to(Kit.house, "Home", "/"),
+      to(Kit.house, "Home", "?page=home", on: case (at) {
+        h: AtHome! => true
+        else => false
+      }),
       to(Kit.messageCircle, "Conversations", "/conversations"),
       to(Kit.notebookPen, "Notes", "/notes"),
       to(Kit.history, "Sessions", "/sessions"),
@@ -33,5 +36,6 @@ let header(at: Route): View[Msg!]! {
       to(Kit.settings, "Settings", "/settings"),
       to(Kit.circleQuestionMark, "How it works", "/how-it-works"),
     ]},
+    Element("fab-scheme"),
   ]}
 }
