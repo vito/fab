@@ -455,6 +455,11 @@ noteId url =
             query url "note"
 
 
+samePage : Url -> Url -> Bool
+samePage a b =
+    a.path == b.path && a.query == b.query
+
+
 changeUrl : Url -> Model -> ( Model, Cmd Msg )
 changeUrl url model =
     let
@@ -462,17 +467,21 @@ changeUrl url model =
             { model | url = url, reading = Nothing, picker = False, depth = if noteId url == "" then 0 else model.depth }
 
         overlay =
-            (noteId url /= "" || noteId model.url /= "") && url.path == model.url.path && url.query == model.url.query
+            (noteId url /= "" || noteId model.url /= "") && samePage url model.url
     in
     (if overlay then
         ( next, Cmd.none )
 
      else
-        case within model.page url of
-            Just page ->
+        case ( within model.page url, samePage url model.url && url.fragment /= model.url.fragment ) of
+            ( Just page, _ ) ->
                 setPage next page
 
-            Nothing ->
+            ( Nothing, True ) ->
+                -- Another place on this page, which keeps what is typed in it.
+                ( next, Cmd.none )
+
+            ( Nothing, False ) ->
                 let
                     -- Switching threads reuses chats. Park the outgoing
                     -- thread before nextVisit drops its in-flight answers.
@@ -622,7 +631,11 @@ update msg model =
             else if url == model.url && noteId url /= "" then
                 ( model, Cmd.none )
 
-            else if noteId url /= "" && url.path == model.url.path && url.query == model.url.query then
+            else if noteId url == "" && noteId model.url /= "" && url.fragment /= Nothing && samePage url model.url then
+                -- A heading in the open note. Going there would close the note.
+                ( model, Cmd.none )
+
+            else if noteId url /= "" && samePage url model.url then
                 let
                     -- A deep link has no Back button but is still a parent.
                     depth = if noteId model.url == "" then 1 else max 1 model.depth + 1
