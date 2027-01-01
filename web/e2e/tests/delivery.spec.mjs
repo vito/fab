@@ -295,11 +295,13 @@ test('live delivery submissions and a demo stack through draft creation', async 
   const observed = {number:42,repo:'vito/fab',branch:'fab/typo/topic',base:'main',head:'h1',draft:true,state:'OPEN',url:'https://github.com/vito/fab/pull/42',title:'Early draft'};
   const receipt = {key:randomUUID(),kind:'open',actor:'operator',target:{branch:observed.branch}};
   await submit('typo', {receipt:{...receipt,key:randomUUID(),rejected:true}});
-  await page.getByText('GitHub · open rejected').waitFor();
+  await page.getByText('Open rejected', {exact:true}).waitFor();
   await expect(page.locator('.rail a.chip-draft')).toHaveCount(0);
   await submit('typo', {receipt});
   await submit('typo', {receipt:{...receipt,observed}});
   await page.locator('.rail a.chip-draft[href$="/pull/42"]').waitFor();
+  await expect(page.getByText('Open started', {exact:true})).toBeVisible();
+  await expect(page.getByText('Open confirmed', {exact:true})).toBeVisible();
   await page.getByText('Review pending').waitFor();
   await submit('typo', { answer: {round: 1, finding: 1, status:'FIXED', commit:'1234abc', note:'Updated the default'} });
   await page.locator('.round summary').click();
@@ -439,6 +441,7 @@ test('live delivery submissions and a demo stack through draft creation', async 
   await page.locator('.step-failed').waitFor();
   await open.click();
   await cleanup.waitFor();
+  await expect(preview.getByText('Pull requests and branches', {exact:true})).toBeVisible();
   await expect(preview.locator('a')).toHaveCount(2);
   await expect(cleanup).toBeChecked();
   await cleanup.uncheck();
