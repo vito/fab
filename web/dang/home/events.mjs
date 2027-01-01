@@ -42,12 +42,14 @@ export async function events({ws}, {from, signal, opened, push}) {
 // Conversation completions in /activity need not write a feed entry.
 export async function clock(_, {signal, opened, push}) {
   opened();
+  let ticks = 0;
   while (!signal.aborted) {
     await new Promise(resolve => {
       const stop = () => { clearTimeout(timer); resolve(); };
       const timer = setTimeout(() => { signal.removeEventListener('abort', stop); resolve(); }, 3000);
       signal.addEventListener('abort', stop, {once: true});
     });
-    if (signal.aborted || !(await push('poll'))) return;
+    // Main.elm's safety refresh also covers a silently stalled stream.
+    if (signal.aborted || !(await push(++ticks % 10 ? 'poll' : 'refresh'))) return;
   }
 }

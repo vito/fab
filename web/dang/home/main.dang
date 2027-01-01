@@ -40,9 +40,7 @@ type Page implements Subscribing[Msg!] {
 
   subscriptions: [Sub[Msg!]!]! {
     let feed = hostSource("./events.mjs", "events", {{ws: ""}}, resume: cursor).map { s => Heard(s) }
-    if (live == "Live") {
-      [feed, hostSource("./events.mjs", "clock", {{}}).map { s => Tick(s) }]
-    } else { [feed] }
+    [feed, hostSource("./events.mjs", "clock", {{}}).map { s => Tick(s) }]
   }
 
   update(msg: Msg!): Page! {
@@ -73,7 +71,8 @@ type Page implements Subscribing[Msg!] {
       }
       t: Tick! => case (t.signal) {
         e: SourceEvent! => {
-          if (reading or cooling or dirty or problem != "") { return self }
+          if (e.data == "refresh") { return refresh }
+          if (live != "Live" or reading or cooling or dirty or problem != "") { return self }
           reading = true
           turn += 1
           let n = turn

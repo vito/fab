@@ -30,7 +30,7 @@ let dashboard(page: Page!): View[Msg!]! {
     ]},
     div(class: "row") {[
       input(class: "input", placeholder: "Find work…", aria: ["label": "Find work"], value: page.query) { v => Search(v) },
-      span(page.live + " " + page.problem, role: "status", class: if (page.problem == "" and page.live == "Live") { "muted grow" } else { "tone-orange grow" }),
+      span(page.live + " " + page.problem, role: "status", class: if (page.problem == "" and page.live == "Live") { "muted grow" } else { "floor-alert grow" }),
       button("Refresh", class: "btn btn-sm", onClick: Refresh),
     ]},
     div(class: "floor-grid") {[
@@ -126,7 +126,8 @@ let card(w: Work!, expanded: Boolean!): View[Msg!]! {
     div((w.blockedOn ?? []).join(", ")),
     div { w.waitingOn.map { id => a(id, key: id, href: "/#answer-" + escaped(id)) } },
     div { w.agents.map { ag =>
-      let who = ag.role + " " + ag.name + " · " + ag.state + (if (ag.waiting) { " · waiting" } else { "" })
+      let name = [ag.role, ag.unit, ag.name].filter { s => s != "" }.join(" ")
+      let who = name + " · " + ag.state + (if (ag.waiting) { " · waiting" } else { "" })
       a(who, key: ag.handle, href: URL(Kit.wsHref(w.id)).withQueryParam("agent", ag.handle).string, class: "floor-line")
     } },
     div { w.prs.map { p =>

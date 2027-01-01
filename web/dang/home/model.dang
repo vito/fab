@@ -1,5 +1,5 @@
 # Summary data only. The destinations own full histories and actions.
-type Agent { handle: String!; role: String!; state: String!; name: String! = ""; waiting: Boolean! = false }
+type Agent { handle: String!; role: String!; unit: String! = ""; state: String!; name: String! = ""; waiting: Boolean! = false }
 type Pull {
   repo: String! = ""
   branch: String! = ""

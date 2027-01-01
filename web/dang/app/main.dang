@@ -98,7 +98,10 @@ type App implements Subscribing[Msg!] {
       }
       f: OfFindings! => return onFindings(f.msg)
       u: OfUsage! => return onUsage(u.msg)
-      h: OfHome! => return onHome(h.msg)
+      h: OfHome! => case (route) {
+        mounted: AtHome! => return onHome(h.msg)
+        else => {}
+      }
     }
     self
   }
