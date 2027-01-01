@@ -91,6 +91,7 @@ type App implements Subscribing[Msg!] {
       s: Stayed! => { emit load(s.to) }
       s: Shown! => {
         case (route) {
+          h: AtHome! => return onHome(Home.Restored)
           f: AtFindings! => return onFindings(Findings.Kept)
           u: AtUsage! => return onUsage(Usage.Visit(u.selection, entering: true, returning: true))
           else => {}

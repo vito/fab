@@ -4,6 +4,7 @@ import Web
 
 union Msg {
   Visit { queue: String!; returning: Boolean! }
+  Restored
   Search { q: String! }
   Toggle { id: String! }
   Heard { signal: Signal! }
@@ -49,6 +50,10 @@ type Page implements Subscribing[Msg!] {
         queue = v.queue
         query = ""
         if (v.returning) { emit Kit.toPlace } else { emit Kit.toTop }
+        return refresh
+      }
+      r: Restored! => {
+        live = "Reconnecting"
         return refresh
       }
       s: Search! => { query = s.q }
@@ -98,7 +103,7 @@ type Page implements Subscribing[Msg!] {
       f: Failed! => {
         if (f.turn != turn or !reading) { return self }
         reading = false
-        problem = "Stale: " + f.why
+        problem = (if (loaded) { "Stale: " } else { "Unavailable: " }) + f.why
       }
     }
     pump

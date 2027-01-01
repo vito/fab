@@ -9,11 +9,11 @@ const live = p => p.getByRole('status');
 
 // Only replace the transport. Feed real frames into the packaged reader;
 // keep the visit answer independent of the opening frame.
-async function floor(open, options) {
+async function floor(open, { initial = {}, ...options } = {}) {
   const p = await open(options);
-  await p.addInitScript(() => {
+  await p.addInitScript(initial => {
     const fetch = window.fetch;
-    const d = window.demo = { seen: [], active: 0, reads: [], version: 0, holds: [] };
+    const d = window.demo = { seen: [], active: 0, reads: [], version: 0, holds: [], ...initial };
     const work = { id: 'work/first', updatedAt: '2026-12-01T10:00:00Z', phase: 'build', repo: 'sample/project', agents: [{ role: 'builder', state: 'RUNNING', handle: 'A' }] };
     d.send = (n, type = 'transition') => {
       d.version = n;
@@ -34,12 +34,17 @@ async function floor(open, options) {
             d.write('retry: 2000\n: cursor 0\n\n');
           } }), { headers: { 'Content-Type': 'text/event-stream' } });
         }
-        case '/v1/needs': return Response.json({ needs: [{ id: 'work/first:q', kind: 'question', question: { text: `Choice ${d.version}`, instance: 1 } }] });
+        case '/v1/needs': return Response.json({ needs: d.empty ? [] : [{ id: 'work/first:q', kind: 'question', question: { text: `Choice ${d.version}`, instance: 1 } }] });
         case '/v1/ready': return d.fail ? new Response('', { status: 503 }) : Response.json({ ready: [{ id: 'work/task', title: 'Next', brief: 'A & B', repos: ['sample/project'] }] });
         case '/v1/activity': return Response.json([{ key: 'turn:1', id: 'chat', title: 'Discussion', state: 'idle' }]);
         case '/v1/workstreams': {
           const n = d.version;
           d.reads.push(n);
+          if (d.long) {
+            const workstreams = Array.from({ length: 24 }, (_, i) => ({ ...work, id: `work/${i}`, title: `Card ${i}` }));
+            if (n) workstreams.unshift(workstreams.splice(15, 1)[0]);
+            return Response.json({ workstreams });
+          }
           const rows = [{ ...work, title: `Job ${n}`, phase: n === 3 ? 'gate' : 'build' }];
           if (n % 2 === 0 && n > 0) rows.unshift({ ...work, id: 'work/new', title: 'Job added' });
           rows.push({ ...work, title: 'Finished', phase: 'done', id: 'work/done', stages: ['build', 'gate'],
@@ -51,7 +56,7 @@ async function floor(open, options) {
         default: return fetch(url, opts);
       }
     };
-  });
+  }, initial);
   return p;
 }
 
@@ -62,6 +67,75 @@ async function enter(p) {
   await p.evaluate(() => demo.send(1, 'resume'));
   await expect(first(p)).toContainText('Job 1');
 }
+
+test('a connected stream is not a count of outstanding needs', async ({ open }) => {
+  const p = await floor(open, { initial: { hold: true } });
+  await p.goto(home + '&queue=needs');
+  await p.waitForFunction(() => demo.holds.length && demo.write);
+  await p.evaluate(() => demo.send(1, 'resume'));
+  await expect(live(p)).toContainText('Loading');
+  await expect(p.locator('.queues .on')).toHaveText('Needs you · …');
+  await expect(p.locator('.queues')).not.toContainText('· 0');
+  await expect(p.locator('.floor-main section')).toContainText('Loading');
+  await p.evaluate(() => { demo.hold = false; demo.holds.shift()(); });
+  await expect(p.locator('[data-need]')).toContainText('Choice 1');
+  await expect(p.locator('.queues .on')).toHaveText('Needs you · 1');
+});
+
+test('an unavailable queue is not empty until a successful read says so', async ({ open }) => {
+  const p = await floor(open, { initial: { fail: true, empty: true } });
+  await p.goto(home + '&queue=needs');
+  await expect(live(p)).toContainText('ready: 503');
+  await expect(p.locator('.queues .on')).toHaveText('Needs you · —');
+  await expect(p.locator('.floor-main section')).toContainText('Unavailable');
+  await p.evaluate(() => { demo.fail = false; });
+  await p.getByText('Refresh', { exact: true }).click();
+  await expect(p.locator('.queues .on')).toHaveText('Needs you · 0');
+  await expect(p.locator('.floor-heading .muted')).toHaveText('0');
+});
+
+test('restore rechecks before the new handshake without losing the mounted view', async ({ open }) => {
+  const p = await floor(open);
+  await enter(p);
+  await p.getByLabel('Find work').fill('Job');
+  await first(p).getByRole('button').press('Enter');
+  await p.evaluate(() => dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+  await p.waitForFunction(() => demo.active === 0);
+  await p.evaluate(() => { demo.version = 2; });
+  await shown(p);
+  await p.waitForFunction(() => demo.seen.length >= 2);
+  await expect(live(p)).toHaveText('Reconnecting');
+  await expect(first(p)).toContainText('Job 2');
+  await expect(p.getByLabel('Find work')).toHaveValue('Job');
+  await expect(first(p).getByRole('button')).toHaveAttribute('aria-expanded', 'true');
+  await p.evaluate(() => demo.send(3, 'resume'));
+  await expect(first(p)).toContainText('Job 3');
+  await expect(live(p)).toHaveText('Live');
+  assert.deepEqual(await p.evaluate(() => [demo.active, demo.seen, demo.reads]), [1, ['0', '1'], [0, 1, 2, 3]]);
+});
+
+test('a live reorder keeps the viewport, not the focused card, in place', async ({ open }) => {
+  const p = await floor(open, { initial: { long: true }, viewport: { width: 375, height: 810 } });
+  await p.goto(home);
+  const cards = p.locator('[data-card]');
+  await expect(cards).toHaveCount(24);
+  await p.waitForFunction(() => demo.write);
+  await p.evaluate(() => demo.send(0, 'cursor'));
+  await expect(live(p)).toHaveText('Live');
+  const button = cards.nth(15).getByRole('button');
+  await button.evaluate(el => { window.focused = el; el.focus(); el.scrollIntoView({ block: 'center' }); });
+  await painted(p);
+  const before = await p.evaluate(() => scrollY);
+  assert.ok(before > 1000);
+  await p.evaluate(() => demo.send(1));
+  await expect(cards.first()).toHaveAttribute('data-card', 'work/15');
+  await painted(p);
+  assert.equal(await p.evaluate(() => scrollY), before);
+  await expect(p.locator('[data-card="work/16"]')).toBeInViewport();
+  assert.ok(await cards.first().getByRole('button').evaluate(el => el === window.focused && el === document.activeElement));
+  await p.keyboard.press('Enter');
+  await expect(p.locator('[data-card]:has([aria-expanded=true])')).toHaveAttribute('data-card', 'work/15');
+});
 
 test('an equal opening cursor still repairs the visit read, and a gap invalidates', async ({ open }) => {
   const p = await floor(open);
@@ -116,7 +190,7 @@ test('failed ready waits for workstreams, keeps the last floor and can be retrie
   await p.waitForTimeout(350);
   await expect(live(p)).not.toContainText('Stale');
   await p.evaluate(() => demo.holds.shift()());
-  await expect(live(p)).toContainText('Stale: ready: 503');
+  await expect(live(p)).toHaveText('Stale: ready: 503');
   await expect(first(p)).toContainText('Job 1');
   await p.waitForTimeout(350);
   assert.deepEqual(await p.evaluate(() => demo.reads), [0, 1, 2]);

@@ -22,6 +22,14 @@ let dashboard(page: Page!): View[Msg!]! {
   let questions = f.needs.filter { n => n.kind == "note" } + f.otherQuestions
   let links = ["needs": "Needs you", "ready": "Ready", "questions": "Open questions", "activity": "Recent activity"]
   let chosen = links[page.queue] != null and q == ""
+  let pending = if (page.problem == "") { "Loading…" } else { "Unavailable" }
+  let tally(n: Int!): String! {
+    if (page.loaded) { toString(n) } else if (page.problem == "") { "…" } else { "—" }
+  }
+  let status = if (page.live != "Live") { page.live + " " + page.problem }
+    else if (page.problem != "") { page.problem }
+    else if (!page.loaded) { pending }
+    else { page.live }
   div(class: "inbox floor") {[
     div(class: "row") {[
       h1("Factory floor", class: "grow"),
@@ -30,7 +38,7 @@ let dashboard(page: Page!): View[Msg!]! {
     ]},
     div(class: "row") {[
       input(class: "input", placeholder: "Find work…", aria: ["label": "Find work"], value: page.query) { v => Search(v) },
-      span(page.live + " " + page.problem, role: "status", class: if (page.problem == "" and page.live == "Live") { "muted grow" } else { "floor-alert grow" }),
+      span(status, role: "status", class: if (page.problem == "" and page.live == "Live") { "muted grow" } else { "floor-alert grow" }),
       button("Refresh", class: "btn btn-sm", onClick: Refresh),
     ]},
     div(class: "floor-grid") {[
@@ -38,7 +46,7 @@ let dashboard(page: Page!): View[Msg!]! {
         nav(class: "queues", aria: ["label": "Queues"]) { qs.map { k =>
           let count = f.workstreams.filter { w => w.inQueue(k) }.length
           let href = if (k == "") { "?page=home" } else { "?page=home&queue=" + k }
-          a(labels[k]! + " · ${count}", key: "phase:" + k, class: if (!chosen and queue == k and q == "") { "on" } else { "" }, href: href)
+          a(labels[k]! + " · " + tally(count), key: "phase:" + k, class: if (!chosen and queue == k and q == "") { "on" } else { "" }, href: href)
         } + ["needs", "ready", "questions", "activity"].map { k =>
           let count = case (k) {
             "needs" => f.needs.length
@@ -46,16 +54,19 @@ let dashboard(page: Page!): View[Msg!]! {
             "questions" => questions.length
             else => f.activity.length
           }
-          a(links[k]! + " · ${count}", key: k, class: if (chosen and page.queue == k) { "on" } else { "" }, href: "?page=home&queue=" + k)
+          a(links[k]! + " · " + tally(count), key: k, class: if (chosen and page.queue == k) { "on" } else { "" }, href: "?page=home&queue=" + k)
         } },
-        div { if (chosen) { [] } else { [
+        div { if (chosen or !page.loaded) { [] } else { [
           heading(if (q == "") { labels[queue]! } else { "Matches" }, work.length),
           div(class: "work floor-cards") { if (work.isEmpty) {
-            [div(if (page.loaded) { "Nothing here" } else if (page.problem == "") { "Loading…" } else { "Unavailable" }, class: "floor-empty")]
+            [div("Nothing here", class: "floor-empty")]
           } else { work.map { w => card(w, page.folds[w.id] ?? false) } } },
         ] } },
         section(class: "floor-ready") {
-          if (!chosen or page.queue == "ready") { [
+          if (!page.loaded) { [
+            h2(if (q != "") { "Matches" } else { links[page.queue] ?? labels[queue]! }),
+            div(pending, class: "floor-empty"),
+          ] } else if (!chosen or page.queue == "ready") { [
             heading("Ready to start", f.ready.length),
             div { f.ready.map { t => ready(t) } },
           ] } else if (page.queue == "activity") { [history(f.activity)] }
@@ -63,7 +74,7 @@ let dashboard(page: Page!): View[Msg!]! {
           else { [asks("Needs you", f.needs)] }
         },
       ]},
-      div(class: "floor-rail") { if (chosen) { [] } else { [
+      div(class: "floor-rail") { if (chosen or !page.loaded) { [] } else { [
         asks("Needs you", f.needs),
         asks("Other open questions", f.otherQuestions),
         history(f.activity),
