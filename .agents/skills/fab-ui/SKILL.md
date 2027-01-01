@@ -7,7 +7,7 @@ description: fab's web UI — pages, the live SSE feed, the workstream controls 
 
 One Elm application in `web/`, written so it can be translated to Dang's
 frontend architecture later. `server.go` serves its `index.html` for every
-page and its assets at `/static/`, from `web/dist`, embedded. Findings
+page and its assets at `/static/`, from `web/dist`, embedded. Home, Findings
 and Usage also have a [version in Dang](#the-app-in-dang).
 
 ## Building
@@ -48,21 +48,26 @@ and Usage also have a [version in Dang](#the-app-in-dang).
 
 ## The app in Dang
 
-`web/dang/app` is `/findings` and `/usage` again, at `/static/dang/findings/`:
-one document, one header, the same endpoints. `?page=usage` is Usage, with the
-same query as `/usage` after it; anything else is Findings. Elm's pages stay the
-default and link to it. A change to what `Page/Findings.elm` or `Page/Usage.elm`
+`web/dang/app` lives at `/static/dang/findings/`: one document, one header,
+the same endpoints. `?page=home` is the live floor (`queue` selects a queue),
+`?page=usage` is Usage, with the same query as `/usage` after it; anything
+else is Findings. Elm stays the default and handles Home actions.
+A change to what `Page/Findings.elm` or `Page/Usage.elm`
 shows needs the same change in `web/dang/findings` or `web/dang/usage`, and one to
 `Main.elm`'s header in `web/dang/app/header.dang`, or the `dang-*` specs fail.
 Links and layout that differ on purpose are not compared.
 
 - The address alone says which page is shown (`Route` in `app/main.dang`), and the
   header, title and content each follow from it. Keep no second record of it.
-- Each page is a component with its own messages and commands, which go on while
-  the other is shown. The app wraps both (`OfUsage`), and tells a page of a new
-  address with its `Visit`. For another page: its module, then a line or so each in
+- Each page is a component with its own messages and commands. Findings saves
+  still complete while away. The app wraps child messages (`OfUsage`) and tells
+  a page of a new address with its `Visit`. For another page: its module, then a line or so each in
   `Route`, `routeOf`, `titleOf`, `Msg`, `update`, `arriving`, `view` and the header.
-- `update` asks each page for its `holding` before anything else: what the reader
+- Only on Home, the parent maps `home.subscriptions`: a global feed and a
+  clock for activity and periodic refresh. Leave retires the read tags as well
+  as the sources. A notification asks for fresh snapshots, not a new connection;
+  the cursor advances on a successful read, not on receipt of an event.
+- `update` asks the mounted Findings or Usage for its `holding`: what the reader
   typed or opened is only in the document, and the next view may take it away.
 - Links and the search form are plain ones, with real addresses. `fab-following`
   (`app/page.mjs`) hears those to this document and leaves the browser every other,
