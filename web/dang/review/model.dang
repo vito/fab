@@ -95,10 +95,24 @@ type Proposal {
 type Local {
   from: Proposal!
   draft: Note!
+  awaitingDetail: Boolean! = false
+  uncertain: Note = null
+
+  # Keep a second comparison point for fields that may have been saved.
+  # A reversion to the original is still a correction to that submission.
+  unconfirmed(submitted: Note!): Local! {
+    let original = from.editable
+    uncertain = Local(from, submitted).overlay(uncertain ?? original, original)
+    self
+  }
+
   # A stale save takes only fields the owner changed. It names the *new*
   # version, and is offered separately from saving an unchanged base.
-  over(p: Proposal!, before: Note! = self.from.editable): Note! {
-    let n = p.editable
+  over(p: Proposal!): Note! {
+    let merged = overlay(p.editable, from.editable)
+    if (uncertain == null) { merged } else { overlay(merged, uncertain!) }
+  }
+  overlay(n: Note!, before: Note!): Note! {
     if (draft.text != before.text) { n.text = draft.text }
     if (draft.images != before.images) { n.images = draft.images }
     if (draft.by != before.by) { n.by = draft.by }

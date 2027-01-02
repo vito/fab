@@ -55,14 +55,19 @@ let composer(e: Editor!): View[Msg!]! {
   ]}
 }
 
+# Keep the editor mounted, but not a press that would now send to
+# another turn, start instead of queue, or use another model.
+let actionKey(e: Editor!, act: String!): String! {
+  let t = e.thread
+  let revision = if (act == "retry") { t.revision } else { "" }
+  JSON.encode({{act, revision, turn: t.turn, state: t.state, current: e.current,
+    failed: t.failedRead, choice: e.choice, keepGoing: e.draft.keepGoing}})
+}
+
 let action(e: Editor!): View[Msg!]! {
   let act = e.control
   let n = e.visit
-  # Keep the editor mounted, but not a press that would now send to
-  # another turn, start instead of queue, or use another model.
-  let t = e.thread
-  let key = JSON.encode({{act, turn: t.turn, state: t.state, current: e.current,
-    failed: t.failedRead, choice: e.choice, keepGoing: e.draft.keepGoing}})
+  let key = actionKey(e, act)
   if (act == "pause") {
     return button(key: key, dataset: ["chat-action": act], class: "btn btn-primary btn-icon", type: ButtonType.BUTTON, aria: ["label": "Interrupt"], title: "Interrupt",
       disabled: !e.ready, onClick: Submit(n, act, "")) {[Kit.icon('<rect width="16" height="16" x="4" y="4" rx="2"/>')]}
@@ -75,6 +80,6 @@ let action(e: Editor!): View[Msg!]! {
 }
 
 retry(e: Editor!): View[Msg!]! {
-  button("Retry", key: "retry:${e.thread.turn}:${e.thread.revision}", dataset: ["chat-action": "retry"], class: "btn", type: ButtonType.BUTTON, disabled: !e.ready or e.choosing[e.key] != null,
+  button("Retry", key: actionKey(e, "retry"), dataset: ["chat-action": "retry"], class: "btn", type: ButtonType.BUTTON, disabled: !e.ready or e.choosing[e.key] != null,
     onClick: Submit(e.visit, "retry", e.thread.revision))
 }

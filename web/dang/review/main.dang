@@ -68,6 +68,8 @@ type Review implements Component[Msg!] {
     drafts.filter { p => p.pending and (p.operation == "" or p.operation == "move") and p.suggested.isEmpty and
       !settled.has(p.version) and !locals.has(toString(p.slot)) }
   }
+  selectable: Boolean! { !busy and changing == 0 }
+  eligibleKeys: [String!]! { eligible.map { p => p.key } }
   chosen: [Proposal!]! { eligible.filter { p => selected.contains(p.key) } }
   missing: [Proposal!]! {
     let needed = chosen.flatMap { p => p.needs(drafts) }
@@ -117,6 +119,7 @@ type Review implements Component[Msg!] {
         if (pending.action == PREVIEW) { pending = null }
       }
       s: Show! => {
+        let prior = if (active) { eligibleKeys } else { null }
         active = true
         fresh = true
         reload = false
@@ -127,6 +130,15 @@ type Review implements Component[Msg!] {
           p.pending and p.seen != p.version and (revised.contains(p.key) or (old != null and old != p.key))
         }.map { p => p.key }
         drafts = s.drafts
+        # Edit receipts omit the reader's derived fields (such as start
+        # eligibility). Fill them in once, only for the acknowledged version.
+        drafts.each { p =>
+          let id = toString(p.slot)
+          let local = locals[id]
+          if (local != null and local.awaitingDetail and local.from.version == p.version) {
+            locals = locals.with(id, Local(p, local.over(p)))
+          }
+        }
         if (before != current.key) {
           if (before != null and current.pending == true) {
             # Also cover a revision arriving just *before* a press. The DOM
@@ -140,8 +152,12 @@ type Review implements Component[Msg!] {
           historyError = false
           previews = [:]
         }
-        selected = eligible.filter { p => selected.contains(p.key) }.map { p => p.key }
-        if (drafts.any { p => p.pending and (p.startCandidate or p.operation == "steer") }) { return poll }
+        # Reordering the list can put another checkbox under a tap even
+        # when the originally touched row is still mounted.
+        selected = eligibleKeys.filter { k => selected.contains(k) }
+        let shown = if (current == null and prior != null and prior != eligibleKeys) { settling } else { self }
+        if (drafts.any { p => p.pending and (p.startCandidate or p.operation == "steer") }) { return shown.poll }
+        return shown
       }
       c: Check! => { if (active) { return poll } }
       r: Polled! => {
@@ -201,7 +217,9 @@ type Review implements Component[Msg!] {
       c: Change! => {
         let e = locals[toString(c.slot)]
         if (active and slot == c.slot and e.from.key == c.from) {
-          locals = locals.with(toString(slot), Local(e!.from, c.draft))
+          let next = e!
+          next.draft = c.draft
+          locals = locals.with(toString(slot), next)
         }
       }
       d: Discard! => {
@@ -209,12 +227,12 @@ type Review implements Component[Msg!] {
       }
       r: Reviewed! => { if (current.key == r.key) { finished = finished.with(r.key, true); return settling } }
       c: Choose! => {
-        if (busy or !eligible.any { p => p.key == c.key }) { return self }
+        if (!selectable or !eligibleKeys.contains(c.key)) { return self }
         selected = selected.reject { k => k == c.key }
         if (c.checked) { selected += [c.key] }
       }
       a: All! => {
-        if (!busy and eligible.map { p => p.key } == a.keys) { selected = if (a.checked) { a.keys } else { [] } }
+        if (selectable and eligibleKeys == a.keys) { selected = if (a.checked) { a.keys } else { [] } }
       }
       b: Batch! => {
         if (busy or changing != 0 or !missing.isEmpty or chosen.map { p => p.key } != b.keys or ordered.isEmpty) { return self }
@@ -311,6 +329,7 @@ type Review implements Component[Msg!] {
     }
     previews = previews.without(p.key)
     if (r.error != "") {
+      if (s.action == EDIT and r.unsure) { locals = locals.with(id, locals[id]!.unconfirmed(s.submitted!)) }
       if (s.action == LAUNCH and r.unsure) { starts = starts.with(p.version, "retry") }
       if (s.action == START) { starts = starts.with(p.acceptedFrom, "retry") }
       let extra = case (s.action) {
@@ -338,7 +357,7 @@ type Review implements Component[Msg!] {
         # to the original proposal. Reverting a field is itself an edit.
         let local = locals[id]!
         if (local.draft == s.submitted) { locals = locals.without(id) }
-        else { locals = locals.with(id, Local(saved, local.over(saved, before: s.submitted!))) }
+        else { locals = locals.with(id, Local(saved, local.overlay(saved.editable, s.submitted!), awaitingDetail: true)) }
       }
       notices = notices.with(id, if (saved.pending) { "Draft saved." } else { saved.state })
     }

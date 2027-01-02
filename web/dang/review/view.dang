@@ -38,21 +38,21 @@ let panel(m: Review!): View[Msg!]! {
 
 let listing(m: Review!): View[Msg!]! {
   let chosen = m.chosen.map { p => p.key }
-  let all = m.eligible.map { p => p.key }
+  let all = m.eligibleKeys
   let missing = m.missing.map { p => "/" + p.path }
   div(class: "review-list", key: "list") {[
     div(class: "draft-head") {[
       strong("Proposals"),
       if (all.isEmpty) { div("") } else {
-        label(" Select all eligible", key: JSON.encode(all)) {[
-          input(type: CHECKBOX, checked: all.length == chosen.length, disabled: m.busy, onCheck: { c => All(all, c) }),
+        label(" Select all eligible", key: "${m.changing}:" + JSON.encode(all)) {[
+          input(type: CHECKBOX, checked: all.length == chosen.length, disabled: !m.selectable, onCheck: { c => All(all, c) }),
         ]}
       },
     ]},
     div(class: "draft-scroll") { m.drafts.map { p =>
       div(key: "row-${p.slot}", class: "review-row") {[
         if (all.contains(p.key)) {
-          input(type: CHECKBOX, key: p.key, checked: chosen.contains(p.key), disabled: m.busy, aria: ["label": "Select /" + p.path], onCheck: { c => Choose(p.key, c) })
+          input(type: CHECKBOX, key: "${m.changing}:" + p.key, checked: chosen.contains(p.key), disabled: !m.selectable, aria: ["label": "Select /" + p.path], onCheck: { c => Choose(p.key, c) })
         } else { span("") },
         button(class: "review-open", key: "open:" + p.key, onClick: Open(p.slot, p.key)) {[
           span {[

@@ -457,7 +457,13 @@ type Page implements Subscribing[Msg!] {
               # fresh snapshot, not a retry loop on a possibly older list.
               let latest = observed[target.name]
               let row = threads.find { t => t.id == target.name }
-              if ((latest != null and latest.newerThan(ok.value.thread)) or row.disagreesWith(ok.value.thread) == true) { return readDetail }
+              let incoming = ok.value.thread
+              if ((latest != null and latest.newerThan(incoming)) or row.disagreesWith(incoming) == true) {
+                # Either read may be the first to show a model change. Do
+                # not leave the old route actionable during reconciliation.
+                if (row != null and !row.sameModel(incoming)) { editor.thread.failedRead = true }
+                return readDetail
+              }
             }
             if (dirty and !queued) { return accept(ok.value).readDetail }
             return accept(ok.value)

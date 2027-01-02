@@ -16,7 +16,7 @@ let editor(m: Review!, p: Proposal!, e: Local!): View[Msg!]! {
         let right = xs.dropFirst(i + 1)
         div {[
           field("${name} ${i + 1}", s, 2) { v => apply(left + [v] + right) },
-          button("Remove", class: "btn btn-ghost", onClick: Change(p.slot, from, apply(left + right))),
+          button("Remove", key: JSON.encode({{name, i, s}}), class: "btn btn-ghost", onClick: Change(p.slot, from, apply(left + right))),
         ]}
       } + [button("+ " + name, class: "btn", key: "add", onClick: Change(p.slot, from, apply(xs + [""])))]
     }

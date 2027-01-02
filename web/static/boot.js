@@ -616,6 +616,18 @@ function insertNotePath(event, option) {
   box.setRangeText((option.dataset.note ?? option.dataset.path), +start, +end, 'end');
   box.dispatchEvent(Object.assign(new Event('input', {bubbles:true}), {completed:true}));
 }
+// Touchend goes to the original node even after a keyed replacement,
+// but the browser can synthesize a click on the new control. Cancel that
+// default on the detached node, without guessing a target from position.
+function endChatTouch(e) {
+  if (!this.isConnected) e.preventDefault();
+}
+document.addEventListener('touchstart', e => {
+  if (e.target.closest?.('.conversation-reader :is(button, label, input)')) {
+    e.target.addEventListener('touchend', endChatTouch, {once: true, passive: false});
+  }
+}, {capture: true, passive: true});
+
 // Capture before Elm commits a model or reset and removes the menu.
 document.addEventListener('click', e => {
   // A fast receipt can replace Send with Interrupt or Resume (or offer

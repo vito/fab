@@ -186,6 +186,86 @@ const center = async control => {
   return {x: x + width / 2, y: y + height / 2};
 };
 
+// Deliver a real press to the old DOM and release it only after repaint.
+// A touch browser can synthesize a click on an entirely different node.
+async function heldPress(p, control, touch, repaint) {
+  await expect(control).toBeEnabled();
+  const {x, y} = await center(control);
+  assert(await control.evaluate((el, {x, y}) => el.contains(document.elementFromPoint(x, y)), {x, y}));
+  if (touch) {
+    const cdp = await p.context().newCDPSession(p);
+    const timestamp = Date.now() / 1000;
+    await cdp.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x, y}], timestamp});
+    await repaint();
+    await cdp.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: [], timestamp: timestamp + .145});
+    await cdp.detach();
+  } else {
+    await p.mouse.move(x, y);
+    await p.mouse.down();
+    await repaint();
+    await p.mouse.up();
+  }
+  await painted(p);
+}
+
+const phone = (browser, baseURL) => browser.newPage({baseURL, viewport: {width: 375, height: 812}, hasTouch: true, isMobile: true});
+
+for (const interrupted of [true, false]) test(`touch Send during refresh: ${interrupted ? 'interrupted' : 'same turn'}`, async ({browser, fab}) => {
+  const p = await phone(browser, fab);
+  await noPoll(p);
+  const f = await fixture(p, null, 'running');
+  const text = 'Only a follow-up';
+  await message(p).fill(text);
+  const send = button(p, 'Send');
+  const hold = Promise.withResolvers(), list = Promise.withResolvers();
+  await p.route(detailPath, async r => { await hold.promise; await r.fallback(); });
+  await p.route('**/v1/conversations', async r => { await list.promise; await r.fallback(); });
+  const pending = Promise.all([p.waitForRequest(detailPath), p.waitForRequest('**/v1/conversations')]);
+  await update(p);
+  await pending;
+  await heldPress(p, send, true, async () => {
+    f.detail.messages[0].text = 'Repainted';
+    if (interrupted) {
+      Object.assign(f.detail.conversation, {state: 'interrupted', updatedAt: '2026-12-20T10:00:02Z'});
+    }
+    list.resolve();
+    if (interrupted) await expect(p.locator('.chat-heading')).toContainText('Last confirmed: interrupted');
+    hold.resolve();
+    await expect(p.locator('#row-0')).toContainText('Repainted');
+    await expect(p.locator('.chat-heading')).toContainText((interrupted ? 'interrupted' : 'running') + ' · Turn 1');
+    await expect(send).toBeEnabled();
+  });
+  if (interrupted) {
+    assert.deepEqual(f.writes, []);
+    await expect(message(p)).toHaveValue(text);
+    await send.tap();
+  }
+  await expect.poll(() => f.writes.length).toBe(1);
+  assert.deepEqual(f.writes, [[base + 'messages', {text}]]);
+  await p.close();
+});
+
+for (const touch of [true, false]) test(`Retry cannot carry over to another model (touch=${touch})`, async ({browser, fab}) => {
+  const p = await phone(browser, fab);
+  await noPoll(p);
+  const f = await fixture(p, null, 'failed');
+  const retry = button(p, 'Retry');
+  const hold = Promise.withResolvers();
+  await p.route('**/v1/conversations', async r => { await hold.promise; await r.fallback(); });
+  await heldPress(p, retry, touch, async () => {
+    Object.assign(f.detail.conversation, {model: 'sample', provider: 'fixture'});
+    await update(p);
+    await expect(p.locator('.chat-heading')).toContainText('sample');
+    await expect(retry).toBeEnabled();
+  });
+  assert.deepEqual(f.writes, []);
+  hold.resolve();
+  await retry.press('Enter');
+  await expect.poll(() => f.writes.length).toBe(1);
+  assert.deepEqual(f.writes, [[base + 'retry', {failedAt: at}]]);
+  await p.close();
+});
+
 for (const state of ['interrupted', 'paused', 'running']) test(`a held Send cannot change intent: running → ${state}`, async ({chat: {page: p}}) => {
   const f = await fixture(p, null, 'running');
   const send = button(p, 'Send');
@@ -240,6 +320,38 @@ for (const covered of [false, true]) test(`same-stamp settings during a read: ${
   assert.deepEqual(f.writes, []);
 });
 
+test('a model seen first in detail also fences Send during same-stamp catch-up', async ({chat: {page: p}}) => {
+  await noPoll(p);
+  const f = await fixture(p, null);
+  const text = 'Use the right model';
+  await message(p).fill(text);
+  const first = Promise.withResolvers(), second = Promise.withResolvers();
+  let reads = 0;
+  await p.route(detailPath, async r => {
+    await (++reads === 1 ? first : second).promise;
+    return r.fallback();
+  });
+  await update(p);
+  await expect.poll(() => reads).toBe(1);
+  f.detail.conversation.title = 'Rename only';
+  await update(p, 'prompt.answered');
+  await expect(p.locator('.chat-index')).toContainText('Rename only');
+  Object.assign(f.detail.conversation, {model: 'sample', provider: 'fixture'});
+  first.resolve();
+  await expect.poll(() => reads).toBe(2);
+  const send = button(p, 'Send');
+  await expect(send).toBeDisabled();
+  await message(p).press('Control+Enter');
+  second.resolve();
+  await expect(p.locator('.chat-composer .model-trigger')).toHaveAttribute('title', 'sample via fixture');
+  await expect(send).toBeEnabled();
+  assert.equal(reads, 2);
+  assert.deepEqual(f.writes, []);
+  await send.click();
+  await expect.poll(() => f.writes.length).toBe(1);
+  assert.deepEqual(f.writes, [[base + 'messages', {text}]]);
+});
+
 test('a second tap leaving history cannot launch the current draft', async ({browser, fab}) => {
   const p = await browser.newPage({baseURL: fab, viewport: {width: 375, height: 812}, hasTouch: true, isMobile: true});
   const f = await fixture(p, {...task, seen: task.version});
@@ -261,6 +373,40 @@ test('a second tap leaving history cannot launch the current draft', async ({bro
   await button(p, 'Accept').press('Enter');
   await expect(p.locator('.draft-foot')).toContainText('403: Not allowed');
   assert.deepEqual(f.writes, [accept]);
+  await p.close();
+});
+
+for (const all of [true, false]) test(`touch selection cannot transfer to a retargeted move (all=${all})`, async ({browser, fab}) => {
+  const p = await phone(browser, fab);
+  await noPoll(p);
+  const path = 'team/' + 'long-path-'.repeat(6) + 'source';
+  const move = {to: 'team/alpha', notes: [], references: []};
+  const original = {...task, startCandidate: false, operation: 'move', move, base: {...task.note, text: 'Original'}, note: {...task.note, id: path}};
+  const f = await fixture(p, original, 'running');
+  await button(p, 'Review · 1 pending').click();
+  const checkbox = p.getByLabel(all ? 'Select all eligible' : `Select /${path}`);
+  const hold = Promise.withResolvers();
+  await p.route(detailPath, async r => { await hold.promise; await r.fallback(); });
+  const pending = p.waitForRequest(detailPath);
+  await update(p);
+  await pending;
+  await heldPress(p, checkbox, true, async () => {
+    const to = 'team/' + 'destination-'.repeat(5) + 'beta';
+    f.detail.proposals = [{...original, version: 'retargeted', move: {...move, to}}];
+    hold.resolve();
+    const row = p.locator('.review-row');
+    await expect(row).toContainText('Move and revise to /' + to);
+    await expect(row).toContainText('changed');
+    assert(await row.evaluate(el => el.scrollWidth <= el.clientWidth && el.closest('.draft-scroll').scrollWidth <= el.closest('.draft-scroll').clientWidth));
+  });
+  await expect(checkbox).toBeEnabled();
+  await expect(checkbox).not.toBeChecked();
+  await expect(button(p, 'Accept selected (0)')).toBeDisabled();
+  assert.deepEqual(f.writes, []);
+  await checkbox.tap();
+  await button(p, 'Accept selected (1)').tap();
+  await expect.poll(() => f.writes.length).toBe(1);
+  assert.deepEqual(f.writes, [[accept[0], {note: {id: path}, rejected: [], operation: 'move', version: 'retargeted', revise: true}]]);
   await p.close();
 });
 
@@ -365,14 +511,19 @@ for (const lost of [true, false]) test(`accept and start: ${lost ? 'lost accepta
   assert.deepEqual(f.writes, [accept, start]);
 });
 
-test('reverting a field during Save is an edit against the acknowledged draft', async ({chat: {page: p}}) => {
+// The edit endpoint returns a proposal, not a threadProposal. Only the
+// subsequent detail assigns slots and computes whether Start is available.
+function editReceipt({slot, startCandidate, ...proposal}) { return proposal; }
+
+for (const lost of [false, true]) test(`reverting a field during Save remains a correction (lost=${lost})`, async ({chat: {page: p}}) => {
   const f = await fixture(p);
   const hold = Promise.withResolvers();
   f.write = async (r, path, body) => {
     await hold.promise;
     const next = {...task, version: `saved-${f.writes.length}`, note: body.note};
     f.detail.proposals = [next];
-    return r.fulfill({json: next});
+    if (lost && f.writes.length === 1) return r.abort();
+    return r.fulfill({json: editReceipt(next)});
   };
   await open(p);
   await button(p, 'Edit').click();
@@ -382,18 +533,63 @@ test('reverting a field during Save is an edit against the acknowledged draft', 
   await expect.poll(() => f.writes.length).toBe(1);
   await edit.fill(task.note.text);
   hold.resolve();
-  await expect(button(p, 'Save draft')).toBeEnabled();
+  await expect(p.locator('.draft-foot')).toContainText(lost ? 'Not confirmed' : 'Draft saved');
+  await expect(button(p, lost ? 'Save mine on top' : 'Save draft')).toBeEnabled();
   await expect(edit).toBeFocused();
   await expect(edit).toHaveValue(task.note.text);
-  // A further remote change must survive the correction too.
-  f.detail.proposals = [{...task, version: 'later', note: {...task.note, text: 'Export all orders', labels: ['remote']}}];
-  await update(p);
+  assert.equal(f.writes.length, 1);
+  if (!lost) {
+    await expect(p.locator('.draft-body')).not.toContainText('Changed while you edited');
+    // A further remote change must survive the correction too.
+    f.detail.proposals = [{...task, version: 'later', note: {...task.note, text: 'Export all orders', labels: ['remote']}}];
+    await update(p);
+    await expect(p.locator('.draft-body')).toContainText('Changed while you edited');
+  }
   await button(p, 'Save mine on top').click();
   await expect(edit).toHaveCount(0);
   assert.deepEqual(f.writes.map(([path, b]) => [path, b.version, b.note.text, b.note.labels]), [
     [base + 'proposals/edit', 'v1', 'Export all orders', task.note.labels],
-    [base + 'proposals/edit', 'later', task.note.text, ['remote']],
+    [base + 'proposals/edit', lost ? 'saved-1' : 'later', task.note.text, lost ? task.note.labels : ['remote']],
   ]);
+});
+
+for (const touch of [false, true]) test(`a held Remove cannot delete a replacement label during Save (touch=${touch})`, async ({browser, fab}) => {
+  const p = await phone(browser, fab);
+  await noPoll(p);
+  const f = await fixture(p);
+  const hold = Promise.withResolvers();
+  f.write = async (r, path, body) => {
+    await hold.promise;
+    const next = {...task, version: `saved-${f.writes.length}`, note: body.note};
+    f.detail.proposals = [next];
+    return r.fulfill({json: editReceipt(next)});
+  };
+  await open(p);
+  await button(p, 'Edit').click();
+  const edit = p.getByLabel('Note text');
+  const label = p.getByLabel('Labels 1');
+  const labels = ['repo:changed/new'];
+  await edit.fill('First change');
+  f.detail.proposals = [{...task, version: 'v2', note: {...task.note, labels}}];
+  await update(p);
+  await button(p, 'Save mine on top').click();
+  await expect.poll(() => f.writes.length).toBe(1);
+  await edit.fill('Second change');
+  await expect(label).toHaveValue(task.note.labels[0]);
+  await heldPress(p, button(p, 'Remove'), touch, async () => {
+    hold.resolve();
+    await expect(label).toHaveValue(labels[0]);
+  });
+  await expect(label).toHaveValue(labels[0]);
+  await button(p, 'Save draft').click();
+  await expect(edit).toHaveCount(0);
+  assert.deepEqual(f.writes.map(([, b]) => [b.version, b.note.text, b.note.labels]), [
+    ['v2', 'First change', labels], ['saved-1', 'Second change', labels],
+  ]);
+  await button(p, 'Edit').click();
+  await button(p, 'Remove').click();
+  await expect(label).toHaveCount(0);
+  await p.close();
 });
 
 test('edit survives streaming, a conflicting revision and a round trip', async ({chat: {page: p}}) => {
