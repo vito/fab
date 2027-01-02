@@ -5,7 +5,9 @@ import Web
 union Msg {
   Visit { queue: String!; returning: Boolean! }
   Restored
-  Search { q: String! }
+  Search { q: String }
+  Browse { queue: String!; key: String! = "" }
+  Inspect { key: String! }
   Toggle { id: String! }
   Heard { signal: Signal! }
   Tick { signal: Signal! }
@@ -36,7 +38,10 @@ type Page implements Subscribing[Msg!] {
   loaded: Boolean! = false
   floor: Floor! = Floor
   queue: String! = ""
-  query: String! = ""
+  query: String = null
+  selected: String! = ""
+  pending: String! = ""
+  inspecting: Boolean! = false
   folds: Map[Boolean!]! = [:]
 
   subscriptions: [Sub[Msg!]!]! {
@@ -48,7 +53,11 @@ type Page implements Subscribing[Msg!] {
     case (msg) {
       v: Visit! => {
         queue = v.queue
-        query = ""
+        query = null
+        selected = if (v.returning) { "" } else { pending }
+        pending = ""
+        inspecting = selected != ""
+        if (selected == "" and loaded) { selected = rows(floor, queue)[0].key ?? "" }
         if (v.returning) { emit Kit.toPlace } else { emit Kit.toTop }
         return refresh
       }
@@ -57,6 +66,14 @@ type Page implements Subscribing[Msg!] {
         return refresh
       }
       s: Search! => { query = s.q }
+      b: Browse! => {
+        pending = b.key
+        emit Kit.follow(if (b.queue == "") { "?page=home" } else { "?page=home&queue=" + b.queue })
+      }
+      i: Inspect! => {
+        inspecting = i.key != ""
+        if (inspecting) { selected = i.key }
+      }
       t: Toggle! => { folds = folds.with(t.id, !(folds[t.id] ?? false)) }
       r: Refresh! => return refresh
       h: Heard! => case (h.signal) {
@@ -96,6 +113,7 @@ type Page implements Subscribing[Msg!] {
         reading = false
         loaded = true
         floor = l.floor
+        if (selected == "") { selected = rows(floor, queue)[0].key ?? "" }
         cursor = l.through
         problem = ""
         emit Kit.toPlace

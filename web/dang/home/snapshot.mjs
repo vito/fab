@@ -25,6 +25,7 @@ export async function read() {
   });
   if (![workstreams, needs, otherQuestions, ready].every(Array.isArray)) throw Error('Incomplete floor');
   for (const n of [...needs, ...otherQuestions]) {
+    n.when = stamp(n.at);
     if (!['prompt', 'question', 'note'].includes(n.kind) || !n[n.kind]) throw Error('Invalid need');
   }
   const work = workstreams.filter(w => w.phase !== 'abandoned');

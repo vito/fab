@@ -17,13 +17,26 @@ export function begin() {
     if (e.target.closest('model-options')) e.preventDefault();
   });
   document.addEventListener('keydown', e => {
-    if (e.isComposing && e.key === 'Enter') e.stopPropagation();
+    if (e.isComposing && e.key === 'Enter' && e.target.closest('.need,model-menu')) e.stopPropagation();
+    if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing &&
+        !document.querySelector('dialog[open]') && !e.target.closest('input,textarea,select,[contenteditable]')) {
+      const find = document.getElementById('find-work');
+      if (find) { e.preventDefault(); find.click(); }
+    }
     if (e.key === 'Enter' && e.ctrlKey && e.target.closest('model-menu')) {
       e.preventDefault();
       e.stopPropagation();
     }
   }, true);
   customElements.define('private-entry', PrivateEntry);
+  // Dang owns the open attribute, including on later patches. Let
+  // app-dialog open it modally (not as a second, nonmodal window).
+  customElements.define('floor-dialog', class extends customElements.get('app-dialog') {
+    connectedCallback() {
+      this.querySelector('dialog').removeAttribute('open');
+      super.connectedCallback();
+    }
+  });
 }
 
 // Never reflect a secret into HTML, a view or a draft. The one change

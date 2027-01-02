@@ -1,3 +1,4 @@
+import Controls
 import Findings
 import HTML
 import History
@@ -81,6 +82,7 @@ type App implements Subscribing[Msg!] {
       s: Start! => {
         emit History.begin
         emit Kit.keepPlaces
+        emit Controls.begin
         emit begin
         emit Picker.begin.map { m => OfPicker(m) }
       }

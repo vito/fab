@@ -14,20 +14,23 @@
 .topbar .picker { max-width:calc(100vw - 16px) }
 /* The top bar's backdrop-filter contains even fixed descendants. */
 .topbar .menu-backdrop { height:100dvh }
-.floor { padding-top:16px; overflow-wrap:anywhere }
-.floor-grid:has(.floor-rail:empty) { grid-template-columns:minmax(0,1fr) }
+.floor { overflow-wrap:anywhere }
+.floor-status { display:flex; align-items:center; gap:14px; margin-bottom:12px; flex-wrap:wrap; font-size:13px }
+.floor-grid { overflow-anchor:none }
 .floor-card :empty { display:none }
-.floor .row { flex-wrap:wrap; margin-bottom:12px }
-.floor input { max-width:22rem }
-/* Don't follow a focused card to a new rank on live updates. */
-.floor .work { overflow-anchor:none; display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,17rem),1fr)); align-items:start }
-.floor-card button { cursor:pointer; text-align:left; background:none; color:inherit; border:0; padding:0; font:inherit; overflow-wrap:anywhere }
-.floor-card button strong { display:block; margin-bottom:6px }
-.floor-card .floor-line { flex-wrap:wrap }
-.floor .queues { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:14px }
-.floor .queues a { padding:4px 9px; border-radius:7px; background:var(--surface); color:var(--fg-muted) }
-.floor .queues a.on { color:var(--on-accent); background:var(--accent) }
-.floor [role=status] { min-height:1.6em }
+.floor-card button { cursor:pointer; text-align:left; background:none; border:0; padding:0 }
+.floor-card > a, .floor-card strong { display:block; color:inherit }
+.floor-card .floor-states, .floor .row { flex-wrap:wrap }
+.floor-card .work-detail, .floor-card .work-detail h2 { font-size:13px }
+.floor .inbox-destination { display:flex; justify-content:space-between; flex-wrap:wrap }
+.floor .inbox-pane .need-text, .floor .prose { white-space:pre-wrap }
+.floor .inbox-row { overflow-wrap:anywhere }
+.floor .back-list { display:none }
+@media(max-width:820px){
+  .floor .inspecting > :is(.inbox-tabs,.inbox-list) { display:none }
+  .floor .inspecting > .inbox-pane { display:block; overflow:auto }
+  .floor .back-list { display:block; margin-bottom:12px }
+}
 .floor-alert { color:var(--impact); font-weight:600 }
 </style>
 <script src="/static/themes.js"></script>

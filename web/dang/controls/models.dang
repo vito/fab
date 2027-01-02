@@ -142,7 +142,7 @@ let menu(caption: String!, current: ModelChoice!, catalog: [CatalogModel!]!, pic
     "ArrowUp": Menu(Picker(setting, q, if (index > 0) { index - 1 } else { 0 })),
     "Enter": if (index < results.length) { choose(results[index]!) } else { Menu(picker) },
   ]
-  Element("model-menu", attrs: [Attr("role", "dialog"), Attr("aria-label", caption + " and effort")],
+  Element("model-menu", attrs: [Attr("popover", "manual"), Attr("role", "dialog"), Attr("aria-label", caption + " and effort")],
     children: [
       button(type: ButtonType.BUTTON, class: "dismiss-menu", hidden: true, onClick: Menu(Picker)),
       input(class: "input", role: "combobox", autocomplete: "off", value: q, placeholder: "Filter by name, ID or provider…",

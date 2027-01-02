@@ -235,6 +235,9 @@ customElements.define('model-menu', class extends HTMLElement {
     visualViewport.addEventListener('scroll', place, {signal});
     document.addEventListener('scroll', place, {signal, capture: true});
     // A warning or a new reply can move the trigger under an open menu.
+    // The Dang client reconciles attributes, including inline styles.
+    this.position = new MutationObserver(() => { if (!this.style.top) place(); });
+    this.position.observe(this, {attributes:true, attributeFilter:['style']});
     this.resized = new ResizeObserver(place);
     for (const el of [picker, picker.closest('form') ?? picker, document.body]) this.resized.observe(el);
     place();
@@ -243,6 +246,7 @@ customElements.define('model-menu', class extends HTMLElement {
   disconnectedCallback() {
     this.listeners.abort();
     this.resized.disconnect();
+    this.position.disconnect();
     if (document.activeElement === document.body) this.trigger.focus({preventScroll:true});
   }
 });

@@ -1,0 +1,98 @@
+import HTML
+import Kit
+import Web
+
+type Row {
+  key: String!
+  id: String!
+  title: String!
+  hint: String!
+  work: Work = null
+  need: Need = null
+  task: ReadyTask = null
+  change: Change = null
+}
+
+let needRow(n: Need!): Row! { Row(n.key, n.id, n.summary, "${n.waiting} waiting · " + n.when, need: n) }
+
+let rows(f: Floor!, q: String!): [Row!]! {
+  case (q) {
+    "" => []
+    "ready" => f.ready.map { t => Row(t.key, t.id, t.title, "r${t.rev} · ${t.waiting} waiting", task: t) }
+    "activity" => f.activity.takeFirst(20).map { c => Row("change:" + c.key, c.id, c.title, c.label + " · " + c.when, change: c) }
+    "needs" => f.needs.map { n => needRow(n) }
+    "questions" => (f.needs.filter { n => n.kind == "note" } + f.otherQuestions).map { n => needRow(n) }
+    else => f.workstreams.filter { w => w.inQueue(q) }.map { w =>
+      let hint = if (w.pulls.isEmpty) { w.status } else { w.pulls.map { p => p.label }.join(", ") + " · " + w.verdict }
+      Row("work:" + w.id, w.id, w.title, w.stage + " · " + hint, work: w)
+    }
+  }
+}
+
+let queues(page: Page!): View[Msg!]! {
+  let q = page.queue
+  let entries = rows(page.floor, q)
+  let selected = entries.find { r => r.key == page.selected }
+  let tab(k: String!): View[Msg!]! {
+    button(key: k, dataset: ["tab": name(k)], aria: ["pressed": toString(k == q)], onClick: Browse(k)) {[
+      symbol(k), span(name(k)), count(page, rows(page.floor, k).length),
+    ]}
+  }
+  let label = if (q == "ready") { "Ready to start" } else if (q == "questions") { "Open questions" } else { name(q) }
+  modal("All work", "inbox-queues", Browse(""), false) {[
+    div(class: if (page.inspecting) { "inbox-grid inspecting" } else { "inbox-grid" }) {[
+      aside(class: "inbox-tabs") {[
+        h2("Queues"), tab("needs"), tab("pulls"), tab("ready"), tab("questions"), h2("Workstreams"),
+        tab("intake"), tab("build"), tab("gate"), tab("deliver"), tab("done"), tab("failed"), tab("activity"),
+      ]},
+      div(class: "inbox-list", key: q) {[
+        div(class: "inbox-heading") {[
+          span(label), count(page, entries.length), span(class: "grow"),
+          span(if (q == "questions") { "Active first" } else if (q == "needs" or q == "ready") { "By impact" } else { "Latest first" }, class: "muted small"),
+        ]},
+        div { if (entries.isEmpty) { [empty(page, if (q == "needs") { "Nothing needs you." } else { "Nothing here yet." })] } else {
+          entries.map { r =>
+            button(key: r.key, class: "inbox-row", dataset: ["item": r.id], aria: ["pressed": toString(page.selected == r.key)], onClick: Inspect(r.key)) {[
+              span(r.id, class: "inbox-line mono ellipsis"), strong(r.title), span(r.hint, class: "inbox-line"),
+            ]}
+          }
+        } },
+      ]},
+      div(class: "inbox-pane", key: "pane:" + page.selected, id: "inbox-pane") {[
+        button("← Back to list", class: "link-btn back-list", onClick: Inspect("")),
+        if (selected != null) { reader(selected, page) } else if (page.selected != "") { div("No longer in this queue. Select another item.", class: "muted") } else { span() },
+      ]},
+    ]},
+  ]}
+}
+
+let reader(r: Row!, page: Page!): View[Msg!]! {
+  if (r.work != null) { return detail(r.work!) }
+  if (r.change != null) {
+    let c = r.change!
+    let href = if (c.question != "") { "/#answer-" + escaped(c.id) }
+      else if (c.state != "") { "/conversations/" + escaped(c.id) } else { Kit.wsHref(c.id) }
+    return div {[h2(c.title), div(r.hint), a("Open →", href: href)]}
+  }
+  let direct = (r.task.unblocks ?? r.need.blocks) ?? []
+  let n = r.need
+  div(class: "need inbox-question") {[
+    div(r.id, class: "mono"), div(r.hint, class: "muted"),
+    div(r.title, class: "need-text"),
+    div(class: "need-holds", hidden: direct.isEmpty) { direct.map { id => a(id, key: id, href: "/notes#note=" + escaped(id)) } },
+    div(if ((n.idle ?? []).isEmpty) { "" } else { "Agent waiting · " + n.idle!.join(", ") }),
+    if (r.task != null) {
+      div(class: "ready-card") {[
+        div(r.task!.brief, class: "prose"), div((r.task!.repos ?? []).join(" or ")), startTask(r.task!),
+      ]}
+    } else { ask(n!, page) },
+    div(class: "inbox-destination") {[
+      a("History, evidence and waits →", href: "/notes#note=" + escaped(r.id), hidden: r.task == null and n.note == null),
+      a("Open workstream", href: Kit.wsHref(n.ws ?? ""), hidden: (n.ws ?? "") == ""),
+    ]},
+  ]}
+}
+
+let ask(n: Need!, page: Page!): View[Msg!]! {
+  a("Review in Elm →", href: "/#answer-" + escaped(n.id))
+}
