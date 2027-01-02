@@ -62,7 +62,7 @@ let dashboard(page: Page!): View[Msg!]! {
       span(status, role: "status", class: if (page.problem == "" and page.live == "Live") { "muted" } else { "floor-alert" }),
       button("Refresh", class: "link-btn", onClick: Refresh),
       button("Recent activity", class: "link-btn", onClick: Browse("activity")),
-      button("All work", class: "link-btn", onClick: Browse("needs")),
+      button("All work", class: "link-btn", aria: ["haspopup": "dialog"], onClick: Browse("needs")),
     ]},
     div { if (page.actions.started == "") { [] } else { [div("Started ", class: "composer-status") {[a(page.actions.started, href: Kit.wsHref(page.actions.started))]}] } },
     nav(class: "floor-shortcuts", aria: ["label": "Queues"]) { ["needs", "pulls", "ready"].map { q =>
@@ -151,12 +151,12 @@ let needsRail(page: Page!): View[Msg!]! {
         ]}
       }
     } },
-    div { if (retries.isEmpty) { [] } else { [button("Retry or abandon", class: "floor-row", dataset: ["retries": ""], onClick: Browse("needs", retries[0]!.key)) {[count(page, retries.length)]}] } },
+    div { if (retries.isEmpty) { [] } else { [button("Retry or abandon", class: "floor-row", dataset: ["retries": ""], aria: ["haspopup": "dialog"], onClick: Browse("needs", retries[0]!.key)) {[count(page, retries.length)]}] } },
     div { if (questions == 0) { [] } else { [button("Open questions", class: "floor-row", dataset: ["queue": "Questions"], onClick: Browse("questions")) {[count(page, questions)]}] } },
   ]}
 }
 let startTask(t: ReadyTask!, page: Page!): View[Msg!]! {
-  button("Start…", key: t.key, class: "btn btn-sm", disabled: page.stale or page.actions.busy, onClick: Act(page.actions.serial, NewWork(t.key)))
+  button("Start…", key: t.key, class: "btn btn-sm", aria: ["haspopup": "dialog"], disabled: page.stale or page.actions.busy, onClick: Act(page.actions.serial, NewWork(t.key)))
 }
 let hit(w: Work!): View[Msg!]! {
   a(key: w.id, href: Kit.wsHref(w.id), title: w.id) {[

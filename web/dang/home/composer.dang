@@ -32,6 +32,8 @@ type Composer {
   catalog: Catalog = null
   loadingError: String! = ""
 
+  # Leave a cleared field alone until the next title or repo edit.
+  pathEdited: Boolean! { (path ?? "").trimSpace != "" }
   destination: String! {
     if (path != null) { return path! }
     let root = repo.trimSpace.trimSuffix(".git").split("/").reverse[0] ?? ""
@@ -56,7 +58,7 @@ type Composer {
     modelled.each { s =>
       if (overrides.has(s)) { models = models.with(s, overrides[s]!.fields) }
     }
-    let unique = path == null
+    let unique = !pathEdited
     let fields = {{title: title.trimSpace, repo: repo.trimSpace, path: destination.trimSpace, brief: brief.trimSpace,
       base: if (!prs.isEmpty and base.trimSpace == "main") { "" } else { base.trimSpace }, unique, stages, prs, models}}
     if (settings.cloudEngine == null) { return JSON.encode(fields) }
@@ -65,10 +67,10 @@ type Composer {
   }
   edit(m: Editing!): Composer! {
     case (m) {
-      t: Title! => { title = t.s }
+      t: Title! => { title = t.s; if (!pathEdited) { path = null } }
       b: Brief! => { brief = b.s }
       b: Base! => { base = b.s }
-      r: Repo! => { repo = r.s }
+      r: Repo! => { repo = r.s; if (!pathEdited) { path = null } }
       p: Path! => { path = p.s }
       p: PRs! => { existing = p.s }
       c: Cloud! => { cloud = c.on and (settings.cloudEngine.version ?? "") != "" }

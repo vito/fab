@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
-import { test, painted, quiet } from '../fixtures.mjs';
+import { test, doubleClick, painted, quiet } from '../fixtures.mjs';
 import { dang } from '../dang.mjs';
 
 test.use({ demo: { held: true, manual: true } });
@@ -13,6 +13,71 @@ const enter = async (browser, fab, path = home) => {
   await expect(p.locator('.floor-need').first()).toBeVisible();
   return p;
 };
+
+for (const queue of [false, true]) {
+  test(`double-clicking Start… in the Ready ${queue ? 'reader' : 'lane'} never submits`, async ({browser, fab}) => {
+    const p = await enter(browser, fab, home + (queue ? '&queue=ready' : ''));
+    const opener = button(p.locator(queue ? '.inbox-pane' : '.floor-ready'), 'Start…').first();
+    await expect(opener).toBeVisible();
+    // Force overlap independent of fonts, viewport and the number of tasks.
+    await p.evaluate(() => {
+      window.submits = 0;
+      document.addEventListener('submit', () => window.submits++, true);
+    });
+    const selector = queue ? '.ready-card button' : '.floor-ready-row:first-child .btn';
+    await p.addStyleTag({content: `
+      .floor * { animation:none !important; }
+      ${selector}, #composer-start { position:fixed; top:320px; left:800px; z-index:100; }
+    `});
+    const spot = {x:820, y:335};
+    const atSpot = el => el.evaluate((e, {x,y}) => e === document.elementFromPoint(x,y), spot);
+    const writes = [];
+    await p.route('**/v1/workstreams', r => {
+      if (r.request().method() !== 'POST') return r.continue();
+      writes.push(r.request().postDataJSON());
+      return r.fulfill({status:409,json:{error:'Fixture only'}});
+    });
+    const start = p.locator('#composer-start');
+    assert(await atSpot(opener));
+    await doubleClick(p, spot, async () => {
+      await expect(start).toBeEnabled();
+      assert(await atSpot(start));
+    });
+    await expect(start).toBeEnabled();
+    assert.equal(await p.evaluate(() => window.submits), 0);
+    assert.deepEqual(writes, []);
+    await start.press('Enter');
+    await expect(p.locator('form.composer')).toContainText('Fixture only');
+    assert.equal(writes.length, 1);
+  });
+}
+
+test('clearing a custom path resumes suggestions and unique starts as in Elm', async ({browser, fab}) => {
+  for (const path of ['/', home]) {
+    const p = await enter(browser, fab, path);
+    await button(p,'New workstream').click();
+    const form = p.locator('.composer');
+    const title = form.getByLabel('Title');
+    const repo = form.getByLabel('Repo', {exact:true});
+    const dest = form.getByLabel('Path');
+    await title.fill('Take one');
+    await dest.fill('custom/path');
+    await repo.fill('demo/atlas');
+    await expect(dest).toHaveValue('custom/path');
+    await dest.fill('');
+    await title.fill('Take two');
+    await expect(dest).toHaveValue('atlas/take-two');
+    await dest.fill('   ');
+    await repo.fill('demo/shop');
+    await expect(dest).toHaveValue('shop/take-two');
+    const post = p.waitForRequest(r => r.method() === 'POST');
+    await button(form,'Start').click();
+    const body = (await post).postDataJSON();
+    assert.equal(body.path,'shop/take-two');
+    assert.equal(body.unique,true);
+    await p.close();
+  }
+});
 
 test('a Ready task shows only matching history; Start adopts its exact path', async ({browser,fab}) => {
   const p = await enter(browser,fab);
