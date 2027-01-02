@@ -1,3 +1,4 @@
+import Controls
 import Findings
 import HTML
 import History
@@ -81,6 +82,7 @@ type App implements Subscribing[Msg!] {
       s: Start! => {
         emit History.begin
         emit Kit.keepPlaces
+        emit Controls.begin
         emit begin
         emit Picker.begin.map { m => OfPicker(m) }
       }
@@ -108,7 +110,10 @@ type App implements Subscribing[Msg!] {
       u: OfUsage! => return onUsage(u.msg)
       h: OfHome! => case (route) {
         mounted: AtHome! => return onHome(h.msg)
-        else => {}
+        else => case (h.msg) {
+          done: Home.Finished! => return onHome(done)
+          else => {}
+        }
       }
     }
     self
@@ -138,7 +143,7 @@ type App implements Subscribing[Msg!] {
     # Retire old command tags as well as removing the live subscriptions.
     case (to) {
       h: AtHome! => {}
-      else => { home = Home.Page(turn: home.turn + 1) }
+      else => { home = home.leaving }
     }
     picker = picker.closed
     address = at

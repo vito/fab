@@ -1,0 +1,191 @@
+import HTML
+import Kit
+import Web
+
+begin[m]: Cmd[m]! { hostNotify("./fields.mjs", "begin", {{}}, rendered: false) }
+
+type Draft {
+  pick: String = null
+  text: String! = ""
+  notes: String! = ""
+
+  editing(msg: Reply!): Draft! {
+    case (msg) {
+      p: Pick! => { pick = p.value }
+      t: Typed! => { text = t.value }
+      n: Notes! => { notes = n.value }
+      else => {}
+    }
+    self
+  }
+
+  answer(options: [String!]!, guidance: Boolean!): String! {
+    let option = pick ?? ""
+    if (!options.contains(option)) { return "" }
+    if (option == "") { return text.trimSpace }
+    if (guidance and option == options[0] and text.trimSpace != "") { return option + "\n\n" + text.trimSpace }
+    option
+  }
+}
+
+union Reply {
+  Pick { value: String! }
+  Typed { value: String! }
+  Notes { value: String! }
+  Send
+  YesNo { value: Boolean! }
+  Decide { value: String! }
+  Secret { value: String! }
+  Option { id: String! }
+}
+
+# The parent supplies the exact set, including "" only for free text. A
+# recommendation decorates an option; it doesn't make a factory decision.
+choices(group: String!, options: [String!]!, recommended: String!, draft: Draft!, guidance: Boolean!, busy: Boolean!, caption: String!): View[Reply!]! {
+  let other = if (options.contains("Other")) { "Write my own answer" } else { "Other" }
+  let field = options.contains("") or (guidance and draft.pick != null and draft.pick == options[0])
+  let hint = if (!options.contains("")) { "Guidance for the builder (optional)…" }
+    else if (draft.pick == "" or options == [""]) { "Write your answer…" } else { "Add context (optional)…" }
+  div(class: "need-actions") {[
+    div(class: "inbox-choices") { if (options == [""]) { [] } else { options.map { o =>
+      label(key: "option:" + o) {[
+        input(type: InputType.RADIO, name: group, value: o, checked: draft.pick == o, disabled: busy, onCheck: { b => Pick(o) }),
+        span(class: "choice-copy") {
+          [span(if (o == "") { other } else { o })] +
+            (if (o != "" and o == recommended) { [span("Recommended", class: "pill tone-green")] } else { [] })
+        },
+      ]}
+    } } },
+    div { if (field) { [textarea("\n" + draft.text, class: "input", rows: 2, aria: ["label": "Answer"], placeholder: hint, disabled: busy, onInput: Typed)] } else { [] } },
+    div(class: "row") {[button(caption, type: ButtonType.BUTTON, class: "btn btn-primary", onClick: Send, disabled: busy or draft.answer(options, guidance) == "")]},
+  ]}
+}
+
+type Requester {
+  module: String! = ""
+  moduleRef: String! = ""
+  function: String! = ""
+  agentHandle: String! = ""
+  agentName: String! = ""
+}
+type Approval {
+  question: String! = ""
+  subject: String! = ""
+  danger: Boolean!
+  decisions: [String!]!
+}
+type PromptOption { id: String!; label: String! = ""; description: String! = "" }
+type Choice {
+  choices: [PromptOption!]!
+  default: String! = ""
+  recommended: String! = ""
+  allowOther: Boolean! = false
+  allowNotes: Boolean! = false
+}
+type YesNoPrompt { default: Boolean! }
+type TextPrompt { default: String! = ""; multiline: Boolean! = false }
+type Prompt {
+  ws: String! = ""
+  id: String!
+  createdAt: String! = ""
+  title: String! = ""
+  type: String!
+  kind: String! = ""
+  message: String! = ""
+  requester: Requester = null
+  approval: Approval = null
+  choice: Choice = null
+  boolean: YesNoPrompt = null
+  string: TextPrompt = null
+  secret: TextPrompt = null
+
+  key: String! { JSON.encode({{ws, id, createdAt, type, approval, choice, requester}}) }
+  draft: Draft! { Draft(text: string.default ?? "") }
+  decisions(chief: Boolean!): [String!]! {
+    (approval.decisions ?? []).filter { d =>
+      d == "once" or d == "deny" or (approval.danger == false and (d == "session" or (d == "forever" and !chief)))
+    }
+  }
+  ruleable: Boolean! { type == "approval" and (requester.module ?? "") != "" and decisions(false).contains("session") }
+
+  # Only explicit decisions, as offered by this prompt. Never save this
+  # return value as a receipt: it can include a secret.
+  body(msg: Reply!, edit: Draft!, chief: Boolean!): String {
+    case (msg) {
+      d: Decide! => if (type == "approval" and decisions(chief).contains(d.value)) { return JSON.encode({{approval: d.value}}) }
+      y: YesNo! => if (type == "boolean") { return JSON.encode({{boolean: y.value}}) }
+      s: Secret! => if (type == "secret" and s.value != "") { return JSON.encode({{secret: s.value}}) }
+      s: Send! => if (type == "string") { return JSON.encode({{string: edit.text}}) }
+      o: Option! => {
+        if (type != "choice" or choice == null) { return null }
+        let answer: Map[String!]! = [:]
+        if (o.id == "") {
+          if (!choice!.allowOther or edit.text.trimSpace == "") { return null }
+          answer = answer.with("other", edit.text.trimSpace)
+        } else {
+          if (!choice!.choices.any { c => c.id == o.id }) { return null }
+          answer = answer.with("id", o.id)
+        }
+        if (choice!.allowNotes and edit.notes.trimSpace != "") { answer = answer.with("notes", edit.notes.trimSpace) }
+        return JSON.encode({{choice: answer}})
+      }
+      else => {}
+    }
+    null
+  }
+}
+
+prompt(p: Prompt!, draft: Draft!, busy: Boolean!, chief: Boolean!): View[Reply!]! {
+  let a = p.approval
+  let c = p.choice
+  let r = p.requester ?? Requester
+  let question = if ((a.question ?? "") != "") { a.question! } else { p.message }
+  let who = if (r.agentName != "") { r.agentName } else if (chief) { "the chief" } else if (r.agentHandle == "") { "the session" } else { r.agentHandle }
+  div(key: p.key, class: if (a.danger == true) { "need need-danger" } else { "need" }, dataset: ["prompt": p.id, "type": p.type]) {[
+    strong(p.title, class: "need-title"), div(question, class: "need-text"),
+    if ((a.subject ?? "") != "") { div(a.subject!, class: "subject mono") } else { span() },
+    if (a.danger == true) { div("Destructive: fab never offers to remember this.", class: "need-warn") } else { span() },
+    div(class: "requester") {[
+      if (!chief and r.agentHandle != "" and p.ws != "") { HTML.a(who, href: URL(Kit.wsHref(p.ws)).withQueryParam("agent", r.agentHandle).string) } else { span(who) },
+      span(r.module + " " + r.function, title: r.moduleRef, class: "mono"),
+    ]},
+    case (p.type) {
+      "approval" => div(class: "options") { p.decisions(chief).map { d =>
+        let wording = ["deny": "Deny", "once": "Allow once", "session": "Allow for session", "forever": "Always allow"]
+        let tone = if (d == "deny") { "ghost" } else if (a.danger == true) { "danger" } else if (d == "session") { "primary" } else { "" }
+        button(wording[d]!, key: d, type: ButtonType.BUTTON, class: "btn btn-" + tone, dataset: ["decision": d], disabled: busy, onClick: Decide(d),
+          title: if (d == "forever") { "Remember this grant and allow the same request by this module in every session from now on" } else { "" })
+      } }
+      "boolean" => div(class: "options") { [true, false].map { yes =>
+        button(if (yes) { "Yes" } else { "No" }, type: ButtonType.BUTTON, class: if (p.boolean.default == yes) { "btn btn-primary" } else { "btn" }, disabled: busy, onClick: YesNo(yes))
+      } }
+      "string" => div(class: "reply") {[
+        if (p.string.multiline == true) {
+          textarea("\n" + draft.text, class: "input", rows: 3, disabled: busy, aria: ["label": "answer"], onInput: Typed)
+        } else {
+          input(class: "input", autocomplete: "off", value: draft.text, disabled: busy, aria: ["label": "answer"], onKeydown: ["Enter": Send], onInput: Typed)
+        },
+        button("Send", type: ButtonType.BUTTON, class: "btn", disabled: busy, onClick: Send),
+      ]}
+      "secret" => div {[
+        Element("private-entry", attrs: [Attr("data-lines", toString(p.secret.multiline == true)), Attr("data-busy", toString(busy))],
+          on: [Handler("change") { e => Secret(e.value) }]),
+        div("Goes to the session only; fab never stores or logs it.", class: "hint"),
+      ]}
+      "choice" => div(class: "choice") {[
+        div(class: "choice-list") { (c.choices ?? []).map { o =>
+          let tag = if (o.id == c.recommended) { " · recommended" } else if (o.id == c.default) { " · default" } else { "" }
+          button(key: o.id, type: ButtonType.BUTTON, class: "choice-item", disabled: busy or o.id == "", onClick: Option(o.id)) {[
+            span((if (o.label == "") { o.id } else { o.label }) + tag, class: "choice-label"), span(o.description, class: "choice-desc"),
+          ]}
+        } },
+        div(class: "reply") { if (c.allowOther == true) { [
+          input(class: "input", value: draft.text, aria: ["label": "other answer"], disabled: busy, placeholder: "Something else…", onKeydown: ["Enter": Option("")], onInput: Typed),
+          button("Answer", type: ButtonType.BUTTON, class: "btn", onClick: Option(""), disabled: busy or draft.text.trimSpace == ""),
+        ] } else { [] } },
+        div { if (c.allowNotes == true) { [input(class: "input", value: draft.notes, aria: ["label": "notes"], placeholder: "Notes for the agent (optional)", disabled: busy, onInput: Notes)] } else { [] } },
+      ]}
+      else => span("Unsupported prompt")
+    },
+  ]}
+}

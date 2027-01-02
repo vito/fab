@@ -1,0 +1,14 @@
+import Controls
+
+let options = ["Retry", "Abandon"]
+let free = Controls.choices("test", ["Yes", "No", ""], "", Controls.Draft, false, false, "Send").render
+assert { free.contains("Other") and !free.contains("Recommended") }
+assert { Controls.Draft.answer(options, true) == "" }
+assert { Controls.Draft("Retry", "  Instructions ").answer(options, true) == "Retry\n\nInstructions" }
+assert { Controls.Draft("Abandon", "Instructions").answer(options, true) == "Abandon" }
+let approval = Controls.Prompt(id: "request", type: "approval", approval: Controls.Approval(danger: false, decisions: ["once", "session", "forever"]))
+assert { approval.body(Controls.Send, Controls.Draft, false) == null }
+assert { approval.body(Controls.Decide("forever"), Controls.Draft, true) == null }
+assert { approval.body(Controls.Decide("once"), Controls.Draft, false) == '{"approval":"once"}' }
+let dangerous = Controls.Prompt(id: "request", type: "approval", approval: Controls.Approval(danger: true, decisions: ["once", "session"]))
+assert { dangerous.body(Controls.Decide("session"), Controls.Draft, false) == null }

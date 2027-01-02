@@ -1,0 +1,60 @@
+import HTML
+import Kit
+import Web
+
+type Dependency {
+  id: String!
+  title: String! = ""
+  blockers: Int! = 0
+  via: String! = ""
+}
+type History {
+  note: Note!
+  waiting: [Dependency!] = null
+  blockers: [Dependency!] = null
+  history: [Note!] = null
+
+  # The summary and the note are separate reads. Never mix versions.
+  matches(r: Row!): Boolean! {
+    if (note.id != r.id or (waiting ?? []).length != (r.task.waiting ?? r.need.waiting ?? 0)) { return false }
+    if (r.task != null) {
+      return note.ready and note.rev == r.task.rev and note.updatedAt == r.task.updatedAt and (note.blocks ?? []) == (r.task.unblocks ?? [])
+    }
+    note.rev == r.need.note.rev and note.createdAt == r.need.note.createdAt and (note.blocks ?? []) == (r.need.blocks ?? [])
+  }
+}
+
+let dependencies(title: String!, entries: [Dependency!]!): View[Msg!]! {
+  div(hidden: entries.isEmpty) {[
+    strong("${title} · ${entries.length}"),
+    div { entries.map { d =>
+      div(key: d.id) {[
+        a(d.id, class: "mono", href: "/notes#note=" + escaped(d.id)), span(" " + d.title),
+        span(" · via " + d.via, hidden: d.via == ""), span(" · ${d.blockers} blockers", hidden: d.blockers == 0),
+      ]}
+    } },
+  ]}
+}
+
+let embedded(page: Page!, r: Row!): View[Msg!]! {
+  let h = page.history
+  if (r.task == null and r.need.note == null) { return span() }
+  if (h != null and h.matches(r)) {
+    let revisions = h.history ?? []
+    let evidence = h.note.evidence ?? []
+    return div(class: "embedded-reader") {[
+      div("Revision ${h.note.rev} · ${h.note.by} · ${h.note.updatedAt}", class: "hint"),
+      dependencies("Blocked by", h.blockers ?? []), dependencies("Waiting", h.waiting ?? []),
+      div(hidden: evidence.isEmpty) {[strong("Evidence"), div(evidence.join("\n"), class: "prose")]},
+      button("History · ${revisions.length}", class: "link-btn", hidden: revisions.isEmpty, aria: ["expanded": toString(page.historyOpen)], onClick: ShowHistory(r.key)),
+      div { if (!page.historyOpen) { [] } else { revisions.map { n =>
+        div(key: toString(n.rev)) {[strong("r${n.rev} · " + n.by), div(n.text, class: "prose")]}
+      } } },
+    ]}
+  }
+  if (page.detailPending) { return div("Loading details…", class: "hint") }
+  div(class: "row", role: "alert") {[
+    span("History, evidence and full waits unavailable. " + page.detailError),
+    button("Retry", class: "btn", onClick: RetryHistory),
+  ]}
+}

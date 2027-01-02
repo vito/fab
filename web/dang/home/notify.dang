@@ -1,0 +1,77 @@
+import HTML
+import Kit
+import Web
+
+type Target { id: String!; title: String!; phase: String! }
+type Notification { id: Int!; ws: String!; text: String! }
+type Skipped { ws: String!; reason: String! }
+type Recorded { notifications: [Notification!] = null; skipped: [Skipped!] = null }
+
+type Notice {
+  choices: [Target!]!
+  chosen: Map[Boolean!]! = [:]
+  text: String! = ""
+  was: Notification = null
+  sent: Recorded = null
+  blank: Boolean! { chosen.keys.isEmpty or text.trimSpace == "" or text.trimSpace == was.text.trimSpace }
+  body: String! { JSON.encode({{workstreams: chosen.keys.sort, text: text.trimSpace, replaces: was.id ?? 0}}) }
+  choosing(id: String!, on: Boolean!): Notice! {
+    if (was != null) { return self }
+    choices.each { t =>
+      if (id == "" or id == t.id) { chosen = if (on) { chosen.with(t.id, true) } else { chosen.without(t.id) } }
+    }
+    self
+  }
+}
+let targets(f: Floor!): [Target!]! {
+  f.workstreams.filter { w => w.phase != "done" and w.phase != "abandoned" }.map { w => Target(w.id, w.title, w.phase) }
+}
+let notify(a: Actions!, n: Notice!): View[Msg!]! {
+  let busy = a.busy or a.unknown
+  let close = Act(a.serial, Cancel)
+  let all = n.chosen.keys.length == n.choices.length
+  let sent = n.sent.notifications ?? []
+  let skipped = n.sent.skipped ?? []
+  modal("Notify workstreams", "", close, a.busy) {[
+    if (n.sent != null) {
+      div(class: "composer", role: "status") {[
+        div("Recorded for " + Kit.plural(toString(sent.length), "workstream") + ". Each one’s page shows which agents have it."),
+        div { sent.map { item =>
+          div(class: "row", key: toString(item.id)) {[
+            HTML.a(item.ws, class: "mono grow", href: Kit.wsHref(item.ws)),
+            button("Replace", class: "btn btn-sm", onClick: Act(a.serial, Replace(item.id))),
+          ]}
+        } },
+        div("Skipped, already finished:", hidden: skipped.isEmpty),
+        div { skipped.map { s => HTML.a(s.ws + " · " + name(s.reason), class: "floor-line", href: Kit.wsHref(s.ws)) } },
+        button("Done", class: "btn btn-primary", onClick: close),
+      ]}
+    } else {
+      form(class: "composer", method: FormMethod.DIALOG, autocomplete: OnOff.OFF, onSubmit: Act(a.serial, Notify)) {[
+        label(if (n.was == null) { "What should their agents know?" } else { "Replacement notification" }, class: "field") {[
+          textarea("\n" + n.text, class: "input", autofocus: true, disabled: busy, rows: 3, onInput: { s => Act(a.serial, NoticeText(s)) }),
+        ]},
+        div("Context for builders, reviewers and reporters until the work is done. It wakes nobody and changes no brief, phase or review. To change the work, steer it.", class: "hint"),
+        if (n.was != null) { div("Replace for " + n.was!.ws, class: "mono") } else {
+          div(class: "field") {[
+            div(class: "row") {[
+              span("Workstreams · ${n.chosen.keys.length} selected", class: "grow"),
+              button(if (all) { "Select none" } else { "Select all" }, type: ButtonType.BUTTON, class: "link-btn", disabled: busy, onClick: Act(a.serial, SelectTarget("", !all))),
+            ]},
+            div(class: "notify-choices") { n.choices.map { t =>
+              label(key: t.id, class: "notify-choice", dataset: ["choice": t.id]) {[
+                input(type: InputType.CHECKBOX, checked: n.chosen.has(t.id), disabled: busy, onCheck: { on => Act(a.serial, SelectTarget(t.id, on)) }),
+                span(t.title, class: "grow") {[span(t.id, class: "mono muted")]}, span(name(t.phase), class: "pill tone-" + tone(t.phase)),
+              ]}
+            } },
+          ]}
+        },
+        feedback(a),
+        div(class: "row") {[
+          span(class: "grow"), button("Cancel", type: ButtonType.BUTTON, class: "btn", disabled: a.busy, onClick: close),
+          button(if (n.was == null) { "Notify" } else { "Replace" }, type: ButtonType.SUBMIT, class: "btn btn-primary", disabled: busy or n.blank),
+        ]},
+      ]}
+    },
+  ]}
+}

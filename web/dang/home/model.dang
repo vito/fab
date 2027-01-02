@@ -1,4 +1,4 @@
-# Summary data only. The destinations own full histories and actions.
+import Controls
 type Agent { handle: String!; role: String!; unit: String! = ""; state: String!; name: String! = ""; waiting: Boolean! = false }
 type Pull {
   repo: String! = ""
@@ -8,6 +8,9 @@ type Pull {
   title: String! = ""
   state: String! = ""
   draft: Boolean! = false
+  inHouse: Boolean! = false
+  draftKey: String! = ""
+  held: Boolean! { inHouse and number == 0 and draftKey != "" }
   label: String! { if (number > 0) { "#${number}" } else { branch } }
 }
 type Round { build: Int! = 0; gate: Int! = 0 }
@@ -20,6 +23,8 @@ type Work {
   base: String! = ""
   phase: String!
   when: String!
+  started: String! = ""
+  changed: String! = ""
   error: String! = ""
   stages: [String!] = null
   blocked: Boolean! = false
@@ -36,7 +41,8 @@ type Work {
   publication: String! = ""
 
   waiting: Boolean! { openQuestions + prompts > 0 or waitingOn.length > 0 }
-  pulls: [Pull!]! { prs.filter { p => p.state.toUpper == "OPEN" } }
+  pulls: [Pull!]! { prs.filter { p => p.state.toUpper == "OPEN" and !p.held } }
+  holding: Boolean! { prs.any { p => p.state.toUpper == "OPEN" and p.held } }
   verdict: String! {
     if (publication == "Not reviewed") { return publication }
     let delivered = phase == "deliver" or (phase == "done" and !(stages ?? []).contains("deliver"))
@@ -53,14 +59,14 @@ type Work {
     case (phase) {
       "build" => if (working) { "Builder working" } else { "Builder idle" }
       "gate" => if (working) { "Reviewing" } else { "Review pending" }
-      "deliver" => if (working) { "Reporting" } else { publication }
+      "deliver" => if (!pulls.isEmpty) { "" } else if (working) { "Reporting" } else if (holding) { "Draft in fab" } else { "Opening PRs" }
       else => publication
     }
   }
   stage: String! {
     let n = case (phase) {
       "gate" => round.gate + (if (hasGateWork) { 1 } else { 0 })
-      "build" => round.build
+      "build" => if (round.build > 1) { round.build } else { 0 }
       else => 0
     }
     if (n > 0) { "${phase} · R${n}" } else { phase }
@@ -74,28 +80,57 @@ type Work {
   }
 }
 
-type Question { text: String!; instance: Int! = 0; recommended: String! = "" }
-type Note { text: String!; createdAt: String!; rev: Int!; recommended: String! = "" }
-type Approval { question: String! = ""; subject: String! = "" }
-type Prompt { title: String! = ""; message: String! = ""; approval: Approval = null }
+type Question {
+  text: String!
+  instance: Int! = 0
+  recommended: String! = ""
+  id: String! = ""
+  ws: String! = ""
+  key: String! = ""
+  kind: String! = ""
+  design: Boolean! = false
+  options: [String!] = null
+  guidance: Boolean! { kind == "gate-cap" or (kind == "failed" and text.hasPrefix("build failed:")) }
+}
+type Note {
+  text: String!
+  createdAt: String!
+  rev: Int!
+  recommended: String! = ""
+  options: [String!] = null
+  id: String! = ""
+  kind: String! = ""
+  status: String! = ""
+  updatedAt: String! = ""
+  by: String! = ""
+  evidence: [String!] = null
+  blocks: [String!] = null
+  ready: Boolean! = false
+}
 type Need {
   id: String!
   kind: String!
   ws: String! = ""
   question: Question = null
   note: Note = null
-  prompt: Prompt = null
+  prompt: Controls.Prompt = null
+  blocks: [String!] = null
+  when: String! = ""
   waiting: Int! = 0
   idle: [String!] = null
-  key: String! { "${kind}:${id}@${question.instance ?? 0}:${note.createdAt ?? ""}:${note.rev ?? 0}" }
+  key: String! { "${kind}:${id}@${question.instance ?? 0}:${note.createdAt ?? ""}:${note.rev ?? 0}:${prompt.key ?? ""}" }
   summary: String! {
-    let message = [prompt.title, prompt.message].compact.filter { t => t != "" }.join(" · ")
-    question.text ?? note.text ?? (if (message == "") { prompt.approval.question ?? id } else { message })
+    question.text ?? note.text ?? ([prompt.approval.question, prompt.title, prompt.message].compact.find { t => t != "" } ?? id)
   }
 }
 type ReadyTask {
   id: String!
   title: String!
+  rev: Int! = 0
+  updatedAt: String! = ""
+  at: String! = ""
+  unblocks: [String!] = null
+  key: String! { "ready:${id}@${at}:${rev}:${updatedAt}" }
   brief: String! = ""
   repos: [String!] = null
   waiting: Int! = 0

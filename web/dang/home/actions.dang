@@ -1,0 +1,316 @@
+import Controls
+import HTML
+import HTTP
+import Kit
+import Web
+
+union Action {
+  NewWork { key: String! = "" }
+  ReloadOptions
+  Edit { what: Editing! }
+  Launch
+  OpenNotify
+  SelectTarget { id: String!; on: Boolean! }
+  NoticeText { text: String! }
+  Notify
+  Replace { id: Int! }
+  Cancel
+  ReplyTo { key: String!; reply: Controls.Reply! }
+  PreviewRule { key: String!; scope: String! }
+  SaveRule { key: String!; scope: String! }
+  ClosePRs { key: String!; close: Boolean! }
+  Retire { key: String!; token: String! }
+  DismissPreview
+}
+
+# No event from a snapshot, navigation or default selection is a submission.
+# Tag reads/receipts separately from floor turns: once issued a write can
+# finish while the reader is elsewhere, but never navigate them away.
+union Result {
+  Defaults { settings: Settings! }
+  Options { catalog: Catalog! }
+  Unavailable { why: String! }
+  Checked { tasks: [ReadyTask!]! }
+  RuleRead { rule: Rule! }
+  PreviewRead { preview: Abandon! }
+  NotRead { why: String! }
+  Created { id: String! }
+  Notified { recorded: Recorded! }
+  Answered { text: String! }
+  Refused { why: String! }
+  Unknown
+}
+type ListReady { ready: [ReadyTask!]! }
+type Started { workstream: Identity! }
+type Identity { id: String! }
+type Confirmed { question: Identity = null; prompt: Identity = null; abandoned: Boolean! = false }
+
+let result(kind: String!, r: Response!): Result! {
+  if (r.status >= 400 and r.status < 500 and Kit.refusalOf(r) != "") {
+    return Refused(if (kind == "secret") { "Secret refused. Check the request before trying again." } else { Kit.refusalOf(r) })
+  }
+  if (kind == "start" and r.status == 201) {
+    let id = (JSON.decode(r.body) :: Started!).workstream.id
+    if (id != "") { return Created(id) }
+  }
+  if (kind == "notify" and r.status == 201) {
+    let recorded: Recorded! = JSON.decode(r.body)
+    if (!(recorded.notifications ?? []).isEmpty) { return Notified(recorded) }
+  }
+  if (r.status != 200) { return Unknown }
+  let confirmed: Confirmed! = JSON.decode(r.body)
+  case (kind) {
+    "rule" => {
+      let saved: Rule! = JSON.decode(r.body)
+      if (!saved.saved) { return Unknown }
+      Answered(if (saved.error != "") { "Rule saved, but: " + saved.error } else { "Rule saved; allowed for the session." })
+    }
+    "secret" => if (confirmed.prompt != null) { Answered("Sent, not kept") } else { Unknown }
+    "abandon" => if (confirmed.abandoned) { Answered("Workstream abandoned.") } else { Unknown }
+    "answer" => if (confirmed.question != null or confirmed.prompt != null) { Answered("Answer sent.") } else { Unknown }
+    else => Unknown
+  }
+}
+
+type Actions {
+  serial: Int! = 0
+  busy: Boolean! = false
+  checking: Boolean! = false
+  composer: Composer = null
+  notice: Notice = null
+  error: String! = ""
+  unknown: Boolean! = false
+  started: String! = ""
+  drafts: Map[Controls.Draft!]! = [:]
+  receipts: Map[String!]! = [:]
+  answering: String! = ""
+  preview: Preview = null
+  editing: Boolean! { composer != null or notice != null }
+
+  # No second submit on an uncertain outcome. The next request is only a
+  # refresh, never a replay (in particular, never a second unique start).
+  let post(kind: String!, task: Task[Response!]!): Actions! emits Cmd[Msg!]! {
+    serial += 1
+    let tag = serial
+    busy = true
+    error = ""
+    emit task.map { res => result(kind, res) }.attempt(onSuccess: { r => Finished(tag, r) }, onError: { e => Finished(tag, Unknown) })
+    self
+  }
+
+  let open(c: Composer!): Actions! emits Cmd[Msg!]! {
+    serial += 1
+    let tag = serial
+    composer = c
+    started = ""
+    error = ""
+    emit HTTP.get("/v1/settings").map { r => JSON.decode(Kit.bodyOf(r)) :: Settings! }.attempt(
+      onSuccess: { s => Finished(tag, Defaults(s)) }, onError: { e => Finished(tag, Unavailable("Could not load settings.")) })
+    emit HTTP.get("/v1/models").map { r => JSON.decode(Kit.bodyOf(r)) :: Catalog! }.attempt(
+      onSuccess: { c => Finished(tag, Options(c)) }, onError: { e => Finished(tag, Unavailable("Could not load models.")) })
+    self
+  }
+
+  let launch(c: Composer!): Actions! emits Cmd[Msg!]! {
+    if (c.source == null) { return post("start", HTTP.post("/v1/workstreams", c.body)) }
+    # Editable starts do not accept acceptedVersion. Check the source again
+    # on submit, not just when the feed happens to tell us it changed.
+    serial += 1
+    let tag = serial
+    checking = true
+    busy = true
+    error = ""
+    emit HTTP.get("/v1/ready").map { r => JSON.decode(Kit.bodyOf(r)) :: ListReady! }.attempt(
+      onSuccess: { r => Finished(tag, Checked(r.ready)) }, onError: { e => Finished(tag, NotRead("Could not verify the TASK. Nothing started.")) })
+    self
+  }
+
+  interrupted: Actions! {
+    if (checking) {
+      busy = false
+      checking = false
+      error = "Check interrupted. Nothing sent."
+      serial += 1
+    }
+    if (!busy) { preview = null }
+    self
+  }
+
+  act(m: Action!, f: Floor!, selected: String!, stale: Boolean!): Actions! emits Cmd[Msg!]! {
+    if (busy) { return self }
+    let c = composer
+    let n = notice
+    case (m) {
+      cancel: Cancel! => {
+        composer = null
+        notice = null
+        error = ""
+        unknown = false
+        serial += 1
+        return self
+      }
+      else => {}
+    }
+    if (unknown) { return self }
+    case (m) {
+      w: NewWork! => {
+        if (editing) { return self }
+        if (w.key == "") { return open(Composer) }
+        let task = f.ready.find { t => t.key == w.key }
+        if (task != null and !stale) { return open(prefill(task)) }
+      }
+      r: ReloadOptions! => if (c != null and c.loadingError != "") {
+        c.loadingError = ""
+        c.settings = null
+        c.cloud = false
+        c.catalog = null
+        return open(c)
+      }
+      e: Edit! => if (c != null) { composer = c.edit(e.what) }
+      l: Launch! => if (c != null and c.missing(f) == "" and (c.source == null or !stale)) { return launch(c) }
+      o: OpenNotify! => if (!editing and !targets(f).isEmpty) {
+        serial += 1
+        error = ""
+        notice = Notice(targets(f))
+      }
+      t: SelectTarget! => if (n != null and n.sent == null) { notice = n.choosing(t.id, t.on) }
+      t: NoticeText! => if (n != null and n.sent == null) {
+        n.text = t.text
+        notice = n
+      }
+      s: Notify! => if (n != null and n.sent == null and !n.blank) { return post("notify", HTTP.post("/v1/notifications", n.body)) }
+      r: Replace! => {
+        let was = (n.sent.notifications ?? []).find { item => item.id == r.id }
+        if (was != null) {
+          serial += 1
+          notice = Notice([], chosen: [was.ws: true], text: was.text, was: was)
+        }
+      }
+      d: DismissPreview! => { preview = null; serial += 1; error = "" }
+      else => {
+        let current = (f.needs + f.otherQuestions).find { item => item.key == selected }
+        if (!editing and current != null and !receipts.has(selected)) { return reply(m, current, stale) }
+      }
+    }
+    self
+  }
+
+  let reply(m: Action!, n: Need!, stale: Boolean!): Actions! emits Cmd[Msg!]! {
+    let p = n.prompt
+    let q = n.question
+    let d = drafts[n.key] ?? p.draft ?? Controls.Draft
+    let showing = preview
+    if (answering != n.key) { error = "" }
+    answering = n.key
+    case (m) {
+      e: ReplyTo! => {
+        if (e.key != n.key or showing != null) { return self }
+        drafts = drafts.with(n.key, d.editing(e.reply))
+        if (stale) { return self }
+        if (p != null and n.kind == "prompt" and p.ws == n.ws and p.ws != "" and n.id == p.ws + ":" + p.id) {
+          let body = p.body(e.reply, d, false)
+          if (body != null) {
+            return post(if (p.type == "secret") { "secret" } else { "answer" }, request(["prompts", p.ws, p.id], body))
+          }
+        }
+        if (q == null or n.kind != "question" or q.kind == "opening" or q.id != n.id or q.ws != n.ws or q.instance <= 0) { return self }
+        case (e.reply) {
+          s: Controls.Send! => {
+            let answer = d.answer(q.options ?? [], q.guidance)
+            if (answer == "") { return self }
+            if (retires(q, answer)) {
+              return check(request(["workstreams", q.ws, "abandon"], null).map { r => PreviewRead(JSON.decode(Kit.bodyOf(r)) :: Abandon!) })
+            }
+            return post("answer", request(["questions", q.id, "answer"], JSON.encode({{answer, expected: q.instance}})))
+          }
+          else => {}
+        }
+      }
+      v: PreviewRule! => {
+        if (v.key != n.key or stale or p == null or !p.ruleable or p.ws != n.ws or p.ws == "") { return self }
+        let task = request(["prompts", p.ws, p.id, "rule"], JSON.encode({{scope: v.scope, save: false}}))
+        return check(task.map { r => RuleRead(JSON.decode(Kit.bodyOf(r)) :: Rule!) })
+      }
+      s: SaveRule! => {
+        if (s.key != n.key or stale or p == null or !p.ruleable or showing.key != n.key or showing.rule.scope != s.scope or s.scope == "") { return self }
+        return post("rule", request(["prompts", p.ws, p.id, "rule"], JSON.encode({{scope: s.scope, save: true}})))
+      }
+      c: ClosePRs! => if (c.key == n.key and showing != null and showing.key == n.key and showing.abandon != null) {
+        showing.close = c.close
+        preview = showing
+      }
+      t: Retire! => {
+        if (t.key != n.key or stale or q == null or showing == null or showing.key != n.key or showing.abandon.token != t.token or t.token == "" or showing.abandon.blocked != false) { return self }
+        let answer = d.answer(q.options ?? [], q.guidance)
+        if (!retires(q, answer)) { return self }
+        return post("abandon", request(["workstreams", q.ws, "abandon"], JSON.encode({{
+          token: t.token, closeDraftPRs: showing.close, question: q.key, expected: q.instance, answer,
+        }})))
+      }
+      else => {}
+    }
+    self
+  }
+
+  let check(task: Task[Result!]!): Actions! emits Cmd[Msg!]! {
+    serial += 1
+    let tag = serial
+    preview = null
+    busy = true
+    checking = true
+    error = ""
+    emit task.attempt(onSuccess: { r => Finished(tag, r) }, onError: { e => Finished(tag, NotRead("Preview unavailable. " + Kit.why(e))) })
+    self
+  }
+
+  finish(r: Result!, f: Floor!, selected: String!, stale: Boolean!): Actions! emits Cmd[Msg!]! {
+    let c = composer
+    let n = notice
+    case (r) {
+      d: Defaults! => { if (c != null) { c.settings = d.settings; composer = c }; return self }
+      o: Options! => { if (c != null) { c.catalog = o.catalog; composer = c }; return self }
+      u: Unavailable! => { if (c != null) { c.loadingError = u.why; composer = c }; return self }
+      else => {}
+    }
+    if (!busy) { return self }
+    busy = false
+    checking = false
+    serial += 1
+    case (r) {
+      v: Checked! => {
+        if (c != null and !stale and c.missing(f) == "" and c.current(v.tasks)) { return post("start", HTTP.post("/v1/workstreams", c.body)) }
+        error = "TASK changed or is no longer ready. Review the current revision."
+      }
+      v: PreviewRead! => {
+        if (answering == selected and !stale) { preview = Preview(selected, abandon: v.preview, close: v.preview.pulls.any { p => p.closable }) }
+        return self
+      }
+      v: RuleRead! => {
+        if (answering == selected and !stale) { preview = Preview(selected, rule: v.rule) }
+        return self
+      }
+      v: NotRead! => { error = v.why; preview = null }
+      v: Created! => { started = v.id; composer = null }
+      v: Notified! => if (n != null) { n.sent = v.recorded; notice = n }
+      v: Answered! => {
+        receipts = receipts.with(answering, v.text)
+        drafts = drafts.without(answering)
+        preview = null
+      }
+      v: Refused! => { error = v.why; preview = null }
+      v: Unknown! => {
+        error = "Outcome unknown. Check the refreshed list before taking further action."
+        if (editing) { unknown = true }
+        else { receipts = receipts.with(answering, error); preview = null }
+      }
+      else => {}
+    }
+    self
+  }
+}
+
+let feedback(state: Actions!): View[Msg!]! {
+  if (state.busy) { div(if (state.checking) { "Checking…" } else { "Sending…" }, role: "status") }
+  else if (state.error != "") { div(state.error, class: "floor-alert", role: "alert") }
+  else { span() }
+}

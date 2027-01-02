@@ -1,0 +1,162 @@
+import Controls
+import HTML
+import HTTP
+import Kit
+import Web
+
+type Engine { version: String! = ""; error: String! = "" }
+type Settings { models: Map[Controls.ModelChoice!]!; cloudEngine: Engine = null }
+type Catalog { models: [Controls.CatalogModel!]! }
+
+let slug(s: String!): String! {
+  let parts = s.toLower.split("").map { c => if ("abcdefghijklmnopqrstuvwxyz0123456789".contains(c)) { c } else { "-" } }
+  let clipped = parts.join("").split("-").filter { p => p != "" }.join("-").truncate(40).trim("-")
+  if (clipped == "") { return "ws" }
+  if (clipped.contains("-") and clipped.split("-")[0]!.split("").all { c => "0123456789".contains(c) }) { return "ws-" + clipped }
+  clipped
+}
+
+type Composer {
+  source: ReadyTask = null
+  title: String! = ""
+  brief: String! = ""
+  repo: String! = ""
+  base: String! = "main"
+  path: String = null
+  existing: String! = ""
+  stages: [String!]! = Controls.allStages
+  cloud: Boolean! = false
+  picker: Controls.Picker! = Controls.Picker
+  overrides: Map[Controls.ModelChoice!]! = [:]
+  settings: Settings = null
+  catalog: Catalog = null
+  loadingError: String! = ""
+
+  destination: String! {
+    if (path != null) { return path! }
+    let root = repo.trimSpace.trimSuffix(".git").split("/").reverse[0] ?? ""
+    if (title.trimSpace == "") { "" } else { slug(if (root == "") { "fab" } else { root }) + "/" + slug(title) }
+  }
+  prs: [String!]! {
+    existing.replace(",", " ").replace("\t", " ").replace("\n", " ").replace("\r", " ").split(" ").filter { s => s != "" }
+  }
+  modelled: [String!]! { ["build", "gate", "report"].filter { s => s == "report" or stages.contains(s) } }
+  missing(f: Floor!): String! {
+    if (source != null and !current(f.ready)) { return "TASK changed or is no longer ready. Review the current revision before starting." }
+    if (title.trimSpace == "") { return "Add a title" }
+    if (!stages.contains("build") and prs.isEmpty) { return "Name the PRs to review" }
+    if (settings == null or catalog == null) { return "Waiting for settings and models" }
+    ""
+  }
+  current(ready: [ReadyTask!]!): Boolean! {
+    ready.any { t => t.key == source.key and t.title == source.title and t.brief == source.brief and t.repos == source.repos }
+  }
+  body: String! {
+    let models: Map[Map[String!]!]! = [:]
+    modelled.each { s =>
+      if (overrides.has(s)) { models = models.with(s, overrides[s]!.fields) }
+    }
+    let unique = path == null
+    let fields = {{title: title.trimSpace, repo: repo.trimSpace, path: destination.trimSpace, brief: brief.trimSpace,
+      base: if (!prs.isEmpty and base.trimSpace == "main") { "" } else { base.trimSpace }, unique, stages, prs, models}}
+    if (settings.cloudEngine == null) { return JSON.encode(fields) }
+    JSON.encode({{title: fields.title, repo: fields.repo, path: fields.path, brief: fields.brief, base: fields.base,
+      unique: fields.unique, stages, prs, models, engine: if (cloud) { "cloud" } else { "default" }}})
+  }
+  edit(m: Editing!): Composer! {
+    case (m) {
+      t: Title! => { title = t.s }
+      b: Brief! => { brief = b.s }
+      b: Base! => { base = b.s }
+      r: Repo! => { repo = r.s }
+      p: Path! => { path = p.s }
+      p: PRs! => { existing = p.s }
+      c: Cloud! => { cloud = c.on and (settings.cloudEngine.version ?? "") != "" }
+      s: Stages! => { stages = s.selected; picker = Controls.Picker }
+      m: Models! => case (m.msg) {
+        p: Controls.Menu! => { picker = p.picker }
+        c: Controls.Choose! => {
+          picker = c.picker
+          if (c.choice != null) { overrides = overrides.with(c.setting, c.choice!) }
+          else { overrides = overrides.without(c.setting) }
+        }
+      }
+    }
+    self
+  }
+}
+
+union Editing {
+  Title { s: String! }
+  Brief { s: String! }
+  Base { s: String! }
+  Repo { s: String! }
+  Path { s: String! }
+  PRs { s: String! }
+  Cloud { on: Boolean! }
+  Stages { selected: [String!]! }
+  Models { msg: Controls.ModelMsg! }
+}
+
+let prefill(t: ReadyTask!): Composer! {
+  let repos = t.repos ?? []
+  Composer(source: t, title: t.title, brief: t.brief, path: t.id, repo: if (repos.length == 1) { repos[0]! } else { "" })
+}
+
+let compose(page: Page!, c: Composer!): View[Msg!]! {
+  let a = page.actions
+  let busy = a.busy or a.unknown
+  let change(m: Editing!): Msg! { Act(a.serial, Edit(m)) }
+  let close = Act(a.serial, Cancel)
+  let why = c.missing(page.floor)
+  let engine = c.settings.cloudEngine
+  let version = engine.version ?? ""
+  let builds = c.stages.contains("build")
+  let repos = c.source.repos ?? []
+  let adoption = if (repos.length == 1) { "" } else if (repos.isEmpty) { "Pick its repo." } else { "Pick its repo: " + repos.join(" or ") }
+  let stale = c.source != null and (!c.current(page.floor.ready) or page.stale)
+  modal("New workstream", "", close, a.busy) {[
+    form(class: "composer", method: FormMethod.DIALOG, autocomplete: OnOff.OFF, onSubmit: Act(a.serial, Launch)) {[
+      label("Title", class: "field") {[input(class: "input", value: c.title, disabled: busy, autofocus: c.source == null, placeholder: "What should the factory do?") { v => change(Title(v)) }]},
+      label("Brief", class: "field") {[textarea("\n" + c.brief, class: "input", rows: 3, disabled: busy, onInput: { v => change(Brief(v)) })]},
+      div(class: "field") {[
+        span("Stages"), Controls.stages(c.stages, busy).map { s => change(Stages(s)) },
+        div(Controls.outcome(c.stages), class: "stages-effect", role: "status"),
+      ]},
+      label(if (builds) { "Existing PRs (optional)" } else { "Existing PRs" }, class: "field") {[
+        input(class: "input", value: c.existing, required: !builds, disabled: busy, placeholder: "PR URLs or owner/repo#12, separated by spaces") { v => change(PRs(v)) },
+      ]},
+      div(class: "composer-fields") {[
+        label("Repo", class: "field") {[input(class: "input", value: c.repo, list: "composer-repos", autofocus: c.source != null and repos.length != 1,
+          placeholder: if (c.prs.isEmpty) { "owner/repo or URL" } else { "From the PRs" }, disabled: busy) { v => change(Repo(v)) }]},
+        label("Base", class: "field") {[input(class: "input", value: c.base, disabled: busy, placeholder: "main") { v => change(Base(v)) }]},
+      ]},
+      datalist(id: "composer-repos") { repos.map { r => option(value: r) } },
+      label("Path", class: "field") {[input(class: "input", value: c.destination, disabled: busy, title: "Suggested from the title, under the repo’s name.") { v => change(Path(v)) }]},
+      div(class: "model-rows", role: "group", aria: ["label": "Models"]) { c.modelled.map { s =>
+        Controls.modelRow(s, (c.settings.models ?? [:])[s] ?? Controls.ModelChoice, c.overrides[s], c.catalog.models ?? [], c.picker,
+          busy or c.settings == null or c.catalog == null).map { msg => change(Models(msg)) }
+      } },
+      div(class: "field engine-choice", role: "radiogroup", aria: ["label": "Engine"], hidden: engine == null) {[
+        span("Engine"), div(class: "row") { [false, true].map { cloud =>
+          label(class: "radio") {[
+            input(type: InputType.RADIO, name: "engine", checked: c.cloud == cloud, disabled: busy or (cloud and version == ""), onCheck: { b => change(Cloud(cloud)) }),
+            span(if (!cloud) { "Default" } else if (version == "") { "Dagger Cloud" } else { "Dagger Cloud · " + version }),
+          ]}
+        } },
+        div(if (c.cloud) { "Its agents and what they run get an engine of their own in Dagger Cloud, with the same model keys and Git access as here." } else { engine.error ?? "" }, class: "hint"),
+      ]},
+      div(class: "small") { if (c.source == null) { [] } else { [
+        span("Starting at ${c.source!.id} adopts its TASK note (r${c.source!.rev}). " + adoption),
+        HTML.a("Review TASK", href: "/notes#note=" + escaped(c.source!.id), target: "_blank", rel: "noopener"),
+      ] } },
+      div(if (stale and page.stale) { "Waiting for the current floor. " + page.problem } else if (stale) { why } else { c.loadingError }, class: "floor-alert", hidden: !stale and c.loadingError == ""),
+      button("Retry settings and models", type: ButtonType.BUTTON, class: "btn", hidden: c.loadingError == "", onClick: Act(a.serial, ReloadOptions)),
+      feedback(a),
+      div(class: "row") {[
+        span(class: "grow"), button("Cancel", type: ButtonType.BUTTON, class: "btn", onClick: close, disabled: a.busy),
+        button("Start", type: ButtonType.SUBMIT, id: "composer-start", class: "btn btn-primary", title: why, disabled: busy or stale or why != "", autofocus: c.source != null and repos.length == 1),
+      ]},
+    ]},
+  ]}
+}

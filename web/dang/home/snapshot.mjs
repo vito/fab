@@ -10,6 +10,18 @@ async function get(path) {
 const local = new Intl.DateTimeFormat(undefined, {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'});
 const stamp = at => at ? local.format(new Date(at)) : '';
 
+// Read the clock with the snapshot. The regular refresh updates ages
+// without a second timer, or calling out to the host during a render.
+function age(now, at) {
+  if (!at) return '';
+  const seconds = Math.floor((now - Date.parse(at)) / 1000);
+  if (seconds < 10) return 'just now';
+  if (seconds < 60) return `${seconds}s ago`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
+  return `${Math.floor(seconds / 86400)}d ago`;
+}
+
 export async function activity() {
   const rows = await get('activity?live=1');
   return rows.map(e => ({...e, when: stamp(e.at)}));
@@ -24,12 +36,16 @@ export async function read() {
     return r.value;
   });
   if (![workstreams, needs, otherQuestions, ready].every(Array.isArray)) throw Error('Incomplete floor');
+  const now = Date.now();
   for (const n of [...needs, ...otherQuestions]) {
+    n.when = age(now, n.at);
     if (!['prompt', 'question', 'note'].includes(n.kind) || !n[n.kind]) throw Error('Invalid need');
   }
   const work = workstreams.filter(w => w.phase !== 'abandoned');
   for (const w of work) {
-    w.when = stamp(w.updatedAt);
+    w.when = age(now, w.updatedAt);
+    w.started = stamp(w.createdAt);
+    w.changed = stamp(w.updatedAt);
     w.updated = Date.parse(w.updatedAt);
   }
   work.sort((a, b) => b.updated - a.updated);
