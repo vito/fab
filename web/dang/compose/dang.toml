@@ -1,0 +1,10 @@
+dang = "2.5"
+
+[imports.Controls]
+path = "../controls"
+
+[imports.HTTP]
+path = "../http"
+
+[imports.Kit]
+path = "../kit"
