@@ -1,5 +1,8 @@
 dang = "2.5"
 
+[imports.Proposals]
+path = "../review"
+
 [imports.Compose]
 path = "../compose"
 

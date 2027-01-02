@@ -2,6 +2,7 @@ import Compose
 import Controls
 import HTML
 import Kit
+import Proposals
 import Web
 
 union Msg {
@@ -25,7 +26,11 @@ union Msg {
   Found { version: Int!; result: Result[Results!]! }
   Listed { visit: Int!; serial: Int!; result: Result[[Thread!]!]! }
   Loaded { visit: Int!; serial: Int!; following: Boolean!; result: Result[Detail!]! }
+  Review { id: String!; visit: Int!; msg: Proposals.Msg! }
+  Panel { visit: Int!; show: Boolean! }
+  Setting { id: String!; visit: Int!; msg: Proposals.SettingMsg! }
   Answer { visit: Int!; serial: Int!; path: String!; result: Result[Recorded!]! }
+  Prompt { msg: Proposals.PromptMsg! }
   Pulse { signal: Signal! }
   Tick { signal: Signal! }
   CatchUp { visit: Int! }
@@ -72,8 +77,10 @@ type Page implements Subscribing[Msg!] {
   # A null frame can precede the final checkpoint; only poll until
   # the clock lets another same-turn connection try.
   ending: Boolean! = false
+  desk: Desk! = Desk
   serial: Int! = 0
   reading: Boolean! = false
+  changedDuringRead: Boolean! = false
   problem: String! = ""
   omit: Int! = -1
   expanded: Boolean! = false
@@ -106,13 +113,6 @@ type Page implements Subscribing[Msg!] {
       let sent = editor.sending[editor.key]
       # Pending Latest keeps the previous omit bound until its GET lands.
       windowPost = if (!latestPending and reveal == "" and omit == detail.omitted.committed) { sent } else { null }
-      # Start observing before the receipt: the list may report completion
-      # while the control response is still in flight on another page.
-      if (sent != null and sent.action != "send") {
-        let current = threads.find { t => t.id == sent.id }
-        let status = (observed[sent.id] ?? DisplayStatus).observing(current).observing(detail.thread, detail.turn ?? 0)
-        observed = observed.with(sent.id, status)
-      }
     }
     if (editor.created != "") { emit Kit.follow(link(editor.created)); return self }
     if (editor.refresh) {
@@ -148,8 +148,9 @@ type Page implements Subscribing[Msg!] {
     # A newer observation can retire actions, not authorize new ones.
     # Only a matching detail replaces the editor's thread context.
     let latest = next.observed[next.target.name]
-    if (latest != null and next.detail != null and latest.newerThan(next.detail!.thread)) {
+    if (latest != null and next.detail != null and latest.supersedes(next.detail!) and !next.editor.thread.superseded) {
       next.editor.thread.superseded = true
+      next.desk = next.desk.stale(next.target.name)
     }
     # The menu takes focus on mount. A read, receipt or editor event that
     # hides it must close it, not reopen it when choosing becomes possible.
@@ -203,9 +204,37 @@ type Page implements Subscribing[Msg!] {
             reading = false
             if (detail == null) { return compose(reply) }
             d.thread.title = detail!.thread.title
-            return accept(d, statusOnly: !sameWindow).compose(reply)
+            return accept(d, receipt: true, statusOnly: !sameWindow).compose(reply)
           }
         }
+      }
+      r: Review! => {
+        if (r.visit != -1 and (!mounted or r.visit != visit or r.id != target.name)) { return self }
+        let before = desk.review(r.id).reload
+        desk = desk.reviewing(r.id, r.msg)
+        case (r.msg) {
+          o: Proposals.Open! => { desk.panel = true }
+          else => {}
+        }
+        if (mounted and !before and desk.review(r.id).reload) { return changed(r.id) }
+        return self
+      }
+      s: Setting! => {
+        if (s.visit != -1 and (!mounted or s.visit != visit)) { return self }
+        let before = desk.options(s.id).reload
+        desk = desk.setting(s.id, s.msg)
+        if (!before and desk.options(s.id).reload) {
+          case (s.msg) {
+            c: Proposals.Changed! => {
+              if (c.grant != null) {
+                observed = observed.with(s.id, (observed[s.id] ?? DisplayStatus).confirming(c.grant!))
+              }
+            }
+            else => {}
+          }
+          if (mounted) { return changed(s.id) }
+        }
+        return self
       }
       r: Restored! => {
         if (editor.documentId != "") { editor = compose(Compose.Shown).editor }
@@ -213,13 +242,13 @@ type Page implements Subscribing[Msg!] {
       }
       v: Visit! => {
         if (!mounted or target.elm != v.target.elm) {
-          return Page(editor: editor, accepted: accepted, controls: controls, observed: observed, mounted: true, visit: visit + 1, threads: threads, listed: listed, search: search,
+          return Page(editor: editor, desk: desk.leaving(target.name), accepted: accepted, controls: controls, observed: observed, mounted: true, visit: visit + 1, threads: threads, listed: listed, search: search,
             only: only, archived: archived, cursor: cursor, connected: connected, visibility: visibility, lost: lost)
             .compose(Compose.Visit(v.target.composing)).arrive(v)
         }
         return arrive(v)
       }
-      l: Leave! => return Page(editor: editor, accepted: accepted, controls: controls, observed: observed, visit: visit + 1, search: Search(version: search.version + 1)).compose(Compose.Leave)
+      l: Leave! => return Page(editor: editor, desk: desk.leaving(target.name), accepted: accepted, controls: controls, observed: observed, visit: visit + 1, search: Search(version: search.version + 1)).compose(Compose.Leave)
       else => { if (!mounted) { return self } }
     }
     case (msg) {
@@ -241,6 +270,16 @@ type Page implements Subscribing[Msg!] {
         }
       }
       f: Fallback! => { if (f.visit == visit and waiting) { return snapshot } }
+      p: Panel! => {
+        if (p.visit != visit) { return self }
+        desk.panel = p.show
+        if (!p.show and target.name != "") { desk = desk.reviewing(target.name, Proposals.Close) }
+      }
+      p: Prompt! => {
+        let sending = desk.prompts.sending
+        desk = desk.prompting(p.msg)
+        if (sending != 0 and desk.prompts.sending == 0) { return readDetail }
+      }
       r: Refresh! => { return readList.readDetail }
       a: Archive! => { archived = !archived }
       f: Filter! => { only = if (only == f.only) { "" } else { f.only } }
@@ -343,6 +382,10 @@ type Page implements Subscribing[Msg!] {
                 if (kind == "workstream.created" or change.phase == "") { dirty = true }
               }
             }
+            if (kind.hasPrefix("prompt")) { desk = desk.prompting(Proposals.Refresh) }
+            if (desk.panel and (kind == "transition" or kind == "workstream.created")) {
+              desk = desk.reviewing(target.name, Proposals.Check)
+            }
             if (!queued) { queued = true; emit after(250, CatchUp(visit)) }
           }
         }
@@ -365,12 +408,38 @@ type Page implements Subscribing[Msg!] {
             listError = ""
             let previous = threads.filter { t => t.id == target.name }[0]
             threads = ok.value
-            if (!observed.keys.isEmpty) { threads.each { t => observed = observing(t) } }
+            let prior = observed[target.name]
+            threads.each { t =>
+              observed = observing(t)
+              if (t.id != target.name) {
+                desk = desk.summary(t, [], t.sidebar.through)
+              } else {
+                # Only the index has the exact update boundary. It may
+                # arrive after the detail, even on the initial visit.
+                let options = desk.options(t.id)
+                let summary = options.summary
+                if (summary != null) {
+                  let s = summary!
+                  s.sidebar = Proposals.Sidebar(t.sidebar.through)
+                  options.summary = s
+                  desk.settings = desk.settings.with(t.id, options)
+                }
+              }
+            }
             if (!threads.any { t => t.matches(only) }) { only = "" }
             let current = threads.filter { t => t.id == target.name }[0]
-            let changed = listed and current != previous
+            let changed = if (listed) { current != previous }
+              else { current != null and (detail == null or current.disagreesWith(detail!.thread)) }
             listed = true
-            if (target.name != "" and changed) { return readDetail }
+            # A newer list can retire an action even before the first write.
+            # A different model on the same stamp also requires confirmation.
+            if (target.name != "" and (observed[target.name] != prior or changed)) {
+              if (current != null and detail != null and current.updatedAt == detail!.thread.updatedAt and !current.sameModel(detail!.thread)) {
+                editor.thread.failedRead = true
+              }
+              if (!reading) { return readDetail }
+              changedDuringRead = true
+            }
           }
         }
         emit Kit.toPlace
@@ -380,13 +449,30 @@ type Page implements Subscribing[Msg!] {
         reading = false
         case (d.result) {
           ok: Ok[Detail!]! => {
-            # A default read can race a manual scroll. Pin before retiring
-            # any live frame or accepting a newly compacted window.
-            if (d.following and below and omit >= 0 and ok.value.omitted.committed > omit) { return readDetail }
+            let incoming = ok.value.thread
+            let latest = observed[target.name]
+            let row = threads.find { t => t.id == target.name }
+            # The turn and model are evidence even when scrolling raced
+            # compaction. Retire old actions before retrying the window;
+            # only accept can install rows or enable the new actions.
+            if (incoming.id == target.name and !ok.value.olderThan(detail.status) and !ok.value.olderThan(controls[target.name])) {
+              observed = observing(incoming, ok.value.turn)
+              if (detail != null and !detail!.thread.sameModel(incoming)) { editor.thread.failedRead = true }
+            }
+            let pin = d.following and below and omit >= 0 and ok.value.omitted.committed > omit
+            let reconcile = changedDuringRead and ((latest != null and latest.newerThan(incoming)) or row.disagreesWith(incoming) == true)
+            if (pin or reconcile) {
+              if (row != null and !row.sameModel(incoming)) { editor.thread.failedRead = true }
+              return readDetail
+            }
             if (dirty and !queued) { return accept(ok.value).readDetail }
             return accept(ok.value)
           }
-          e: Err! => { problem = Kit.why(e.error); editor.thread.failedRead = true }
+          e: Err! => {
+            problem = Kit.why(e.error)
+            editor.thread.failedRead = true
+            desk = desk.stale(target.name)
+          }
         }
         if (dirty and !queued) { return readDetail }
       }
@@ -446,6 +532,12 @@ type Page implements Subscribing[Msg!] {
     readList.readDetail
   }
   let restored: Page! emits Cmd[Msg!]! {
+    if (target.name != "") {
+      # The user can keep typing while the waking tab revalidates. Retire
+      # pre-sleep reads even while waiting for the feed's cursor.
+      reading = false
+      desk = desk.stale(target.name)
+    }
     phases = [:]
     listing = false
     checkAgain = true
@@ -462,6 +554,8 @@ type Page implements Subscribing[Msg!] {
   let arrive(v: Visit!): Page! emits Cmd[Msg!]! {
     windowPost = null
     target = v.target
+    let row = threads.find { t => t.id == target.name }
+    if (row != null) { observed = observing(row) }
     emit hostNotify("./scroll.mjs", "visibility", {{visit, restored: false}})
     if (v.returning) { emit Kit.toPlace } else { emit Kit.toTop }
     if (target.path != "" and target.name == "") {
@@ -487,6 +581,12 @@ type Page implements Subscribing[Msg!] {
     self
   }
 
+  let changed(id: String!): Page! emits Cmd[Msg!]! {
+    listing = false
+    if (id == target.name) { return readList.readDetail }
+    readList
+  }
+
   let readList: Page! emits Cmd[Msg!]! {
     if (listing) { return self }
     listing = true
@@ -510,6 +610,7 @@ type Page implements Subscribing[Msg!] {
     dirty = false
     if (target.name == "") { return self }
     reading = true
+    changedDuringRead = false
     serial += 1
     let n = visit
     let k = serial
@@ -517,16 +618,16 @@ type Page implements Subscribing[Msg!] {
     let following = !expanded and !below
     let bound = if (following) { -1 } else { omit }
     emit hostCommand("./read.mjs", "detail", {{name: target.name, omit: bound, turn: show.turn, message: show.message,
-      followup: show.followup, block: show.block, match}}, rendered: false) { x => x :: Detail! }.result { r => Loaded(n, k, following, r) }
+      followup: show.followup, block: show.block, match, slots: desk.review(target.name).heldSlots}}, rendered: false) { x => x :: Detail! }.result { r => Loaded(n, k, following, r) }
     self
   }
 
-  # Only track threads that have had controls dispatched in this document.
-  # The sidebar and the receipt need not catch up in the same order.
+  # Follow visited threads even before the first write. A list can report
+  # the end of a running turn while its detail is still in flight.
   let observing(t: Thread!, turn: Int! = 0): Map[DisplayStatus!]! {
     let prior = observed[t.id]
-    if (prior == null) { return observed }
-    let next = prior.observing(t, turn)
+    if (prior == null and t.id != target.name) { return observed }
+    let next = (prior ?? DisplayStatus).observing(t, turn)
     if (next == prior) { observed } else { observed.with(t.id, next) }
   }
 
@@ -537,12 +638,13 @@ type Page implements Subscribing[Msg!] {
 
   # A preview belongs to exactly the next committed position. While a GET
   # catches up keep the outgoing reply and the newest ahead frame separately.
-  let accept(d: Detail!, statusOnly: Boolean! = false): Page! emits Cmd[Msg!]! {
+  let accept(d: Detail!, receipt: Boolean! = false, statusOnly: Boolean! = false): Page! emits Cmd[Msg!]! {
     let latest = observed[target.name]
     if (d.thread.id != target.name or d.olderThan(detail.status) or d.olderThan(controls[target.name]) or
         (latest != null and latest.newerThan(d.thread))) {
       problem = "Stale conversation"
       editor.thread.failedRead = true
+      desk = desk.stale(target.name)
       return self
     }
     if (stopped or d.turn != detail.turn or d.thread.state != "running" or detail.thread.state != "running") {
@@ -570,6 +672,8 @@ type Page implements Subscribing[Msg!] {
       current.turn = d.turn
       current.error = d.error
       detail = current
+      # A status receipt has no rights over the old window's controls.
+      desk = desk.stale(target.name)
       editor.thread = contextFor(d, editor.thread.query)
       return self
     }
@@ -610,6 +714,12 @@ type Page implements Subscribing[Msg!] {
       }
     }
     checkAgain = false
+    # A composer receipt doesn't request held slots. Keep the open edit
+    # until the follow-up GET, even when the reply compacted its turn.
+    if (receipt) { desk = desk.stale(target.name) }
+    else { desk = desk.opened(d, threads.find { row => row.id == d.thread.id }.sidebar.through) }
+    d.drafts = []
+    d.watches = []
     d.lines = []
     detail = d
     if (reveal != "") { emit place(reveal); reveal = "" }

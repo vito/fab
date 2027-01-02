@@ -1,0 +1,141 @@
+import Controls
+import HTML
+import Web
+
+# This is a live queue for one visit, never part of the history or composer.
+type Queue { turn: Int!; prompts: [Controls.Prompt!]!; restoring: Boolean! = false }
+union PromptMsg {
+  Observe { thread: String!; turn: Int!; waiting: Boolean! }
+  Clear
+  Revalidate
+  Refresh
+  Fetched { n: Int!; queue: Queue }
+  Reveal { key: String! }
+  Card { visit: Int!; key: String!; message: Controls.Reply! }
+  Answered { attempt: Int!; status: Int! }
+}
+
+let promptsOf(thread: String!): Task[Queue!]! {
+  hostCommand("./request.mjs", "prompts", {{thread}}, rendered: false) { value => value :: Queue! }
+}
+let answerPrompt(p: Controls.Prompt!, body: String!): Task[Int!]! {
+  hostCommand("./request.mjs", "answer", {{ws: p.ws, id: p.id, body}}, rendered: false) { value => value :: Int! }
+}
+
+type Prompts implements Component[PromptMsg!] {
+  thread: String! = ""
+  turn: Int! = 0
+  visit: Int! = 0
+  serial: Int! = 0
+  loading: Int! = 0
+  again: Boolean! = false
+  awaitingDetail: Boolean! = false
+  awaitingQueue: Boolean! = false
+  restoring: Boolean! = false
+  failed: Boolean! = false
+  stale: Boolean! { awaitingDetail or awaitingQueue or failed or restoring }
+  rows: [Controls.Prompt!]! = []
+  shown: String! = ""
+  current: Controls.Prompt { rows.find { p => p.key == shown } }
+  drafts: Map[Controls.Draft!]! = [:]
+  sending: Int! = 0
+  sent: Map[Boolean!]! = [:]
+  status: String! = ""
+
+  update(msg: PromptMsg!): Prompts! {
+    case (msg) {
+      c: Clear! => return Prompts(visit: visit + 1, serial: serial, sent: sent)
+      r: Revalidate! => {
+        # An old queue response cannot re-enable a reply before detail
+        # confirms the turn. Keep the editor and its ordinary draft mounted.
+        loading = 0
+        again = false
+        awaitingDetail = true
+      }
+      o: Observe! => {
+        if (o.thread != thread or o.turn != turn) {
+          return Prompts(thread: o.thread, turn: o.turn, visit: visit + 1, serial: serial, sent: sent).fetch
+        }
+        if (awaitingDetail) { awaitingDetail = false; awaitingQueue = turn > 0 }
+        if (o.waiting or stale or !rows.isEmpty) { return fetch }
+      }
+      r: Refresh! => return fetch
+      f: Fetched! => {
+        if (loading != f.n or loading == 0) { return self }
+        loading = 0
+        awaitingQueue = false
+        failed = f.queue.turn != turn
+        if (failed and f.queue != null) { rows = []; drafts = [:]; shown = "" }
+        if (!failed) {
+          let next = f.queue!.prompts.filter { p => p.ws == "chief@${thread}-${turn}" and p.id != "" }
+          restoring = f.queue!.restoring
+          if (!restoring) {
+            drafts = next.reduce([:]) { kept, p => kept.with(p.key, drafts[p.key] ?? p.draft) }
+            rows = next
+            # If another tab resolved it, require an explicit choice of the
+            # next prompt. Don't move another approval under the same click.
+            if (shown == "") { shown = rows[0].key ?? "" }
+          }
+        }
+        if (again) { return fetch }
+      }
+      r: Reveal! => { if (rows.any { p => p.key == r.key }) { shown = r.key } }
+      c: Card! => {
+        let p = current
+        if (c.visit != visit or p == null or c.key != p.key or sending != 0 or sent.has(c.key)) { return self }
+        let d = drafts[c.key] ?? p!.draft
+        let body = if (stale) { null } else { p!.body(c.message, d, true) }
+        if (body == null) {
+          if (p!.type != "secret") { drafts = drafts.with(c.key, d.editing(c.message)) }
+          return self
+        }
+        serial += 1
+        sending = serial
+        sent = sent.with(c.key, true)
+        let attempt = serial
+        status = ""
+        emit answerPrompt(p!, body!).attempt(onSuccess: { code => Answered(attempt, code) }, onError: { e => Answered(attempt, 0) })
+      }
+      a: Answered! => {
+        if (sending == 0 or a.attempt != sending) { return self }
+        sending = 0
+        status = if (a.status == 200) { "Answer received." } else if (a.status >= 400 and a.status < 500) {
+          "Answer refused (${a.status}). Check the request."
+        } else { "Answer not confirmed. Check the request." }
+        return fetch
+      }
+    }
+    self
+  }
+
+  let fetch: Prompts! emits Cmd[PromptMsg!]! {
+    if (turn <= 0 or thread == "" or awaitingDetail) { return self }
+    if (loading != 0) { again = true; return self }
+    again = false
+    serial += 1
+    loading = serial
+    let n = serial
+    emit promptsOf(thread).attempt(onSuccess: { q => Fetched(n, q) }, onError: { e => Fetched(n, null) })
+    self
+  }
+
+  view: View[PromptMsg!]! {
+    let p = current
+    let disabled = sending != 0 or sent.has(shown)
+    if (rows.isEmpty and !failed and !restoring and status == "") { return div("", key: "chief-${visit}") }
+    div(key: "chief-${visit}", class: "chief-prompts", role: "region", dataset: ["stale": toString(stale)], aria: ["label": "Requests from the chief"]) {[
+      div(status, role: "status"),
+      if (failed and !awaitingDetail) { button("Retry reading requests", class: "btn", onClick: Refresh) }
+      else if (restoring) { div("Restoring requests…") }
+      else if (stale) { div("Reply unavailable until requests refresh.", role: "status") } else { div() },
+      if (stale and p.type == "secret") { div() }
+      else if (p == null and !rows.isEmpty) { div("That request went away. Choose another.") }
+      else if (p == null) { div("") }
+      else if (sending == 0 and sent.has(shown)) { div("Check this request in Elm before answering again.") }
+      else { Controls.prompt(p!, drafts[shown] ?? p!.draft, disabled, true).map { m => Card(visit, p!.key, m) } },
+      div(class: "row") { if (rows.length > 1 or p == null) { rows.map { row, index =>
+        button("Request ${index + 1}", key: row.key, class: "btn btn-sm", disabled: row.key == shown, onClick: Reveal(row.key))
+      } } else { [] } },
+    ]}
+  }
+}

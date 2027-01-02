@@ -1,4 +1,5 @@
 import HTML
+import Proposals
 import Kit
 import Web
 
@@ -99,6 +100,7 @@ let recordedView(record: Recorded, original: Int! = 0): View[Msg!]! {
     }
   }
   div { [strong(r.status + " · r${r.rev}"),
+    if (r.status == "OPEN") { div("Answering in Elm can steer or reopen work.", class: "small") } else { span() },
     prose(r.parts), gallery(r.images), div((r.options ?? []).join(" · "))] +
     (if (r.recommended == "") { [] } else { [div("Recommended: " + r.recommended)] }) }
 }
@@ -118,6 +120,8 @@ let cards(g: Group!, page: Page!): View[Msg!]! {
   }
 }
 let proposalCard(page: Page!, p: Proposal!, turn: Int!): View[Msg!]! {
+  let id = page.target.name
+  let draft = page.desk.review(id).drafts.find { x => x.slot == p.slot and x.version == p.version }
   section(class: "chat-document card", key: "proposal-${p.slot}") {[
     strong(p.kind + " · /" + p.path),
     span(" · " + p.state + (if (p.unread) { " · unread" } else { "" }), class: "small muted"),
@@ -128,7 +132,10 @@ let proposalCard(page: Page!, p: Proposal!, turn: Int!): View[Msg!]! {
       if (r != null and p.createdAt != "" and p.createdAt != r.createdAt) { div("Original question no longer available.") }
       else { recordedView(r, p.rev) }
     } else { div() },
-    a("Review proposal in Elm", href: Target(page.target.name, turn).actions),
+    if (draft != null) {
+      button("Review proposal", class: "btn", key: draft!.key, onClick: Review(id, page.visit, Proposals.Open(p.slot, draft!.key)))
+    } else { span() },
+    a("Review proposal in Elm", class: "small", key: "elm-${turn}", href: Target(id, turn).actions),
   ]}
 }
 let turnCards(cards: [Card!]!, name: String!): [View[Msg!]!]! {

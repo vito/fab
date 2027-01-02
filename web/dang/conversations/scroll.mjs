@@ -245,9 +245,9 @@ export function place({visit, action}) {
         if (!row || !h.contains(row)) return;
         const target = row.querySelector('mark') || row;
         // A same-thread reveal can finish after the user has moved on to
-        // composing. Still show the match, but don't end an IME session
-        // or redirect the next keystroke away from a composer control.
-        if (!document.activeElement?.closest('.conversation-reader .chat-foot')) {
+        // editing. Still show the match, but don't end an IME session
+        // or redirect the next keystroke away from the focused editor.
+        if (!document.activeElement?.closest('.conversation-reader :is(.chat-foot, .review, .chat-title)')) {
           target.focus({preventScroll: true});
         }
         if (target.matches('mark')) target.scrollIntoView({block: 'center', inline: 'nearest'});

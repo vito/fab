@@ -1,0 +1,102 @@
+import Web
+
+type Response { status: Int!; body: String! }
+type Problem { error: String! }
+type Deletion { preview: Preview! }
+type History { versions: [Version!]! }
+type Started { workstream: Identity! }
+type Identity { id: String! }
+
+let request(thread: String!, action: String!, body: String! = "{}", preview: String! = ""): Task[Response!]! {
+  hostCommand("./request.mjs", "request", {{thread, action, body, preview}}, rendered: false) { r => r :: Response! }
+}
+
+let nonblank(items: [String!]): [String!]! { (items ?? []).reject { x => x.trimSpace == "" } }
+
+# LAUNCH is the only acceptance that authorizes a second request.
+enum Action { ACCEPT LAUNCH DISMISS EDIT PREVIEW SEND REOPEN START }
+type Submission {
+  action: Action!
+  p: Proposal!
+  edit: Note = null
+  token: String! = ""
+  submitted: Note = null
+
+  post(thread: String!): Task[Response!]! {
+    let version = p.version
+    let id = p.path
+    if (action == START) { return request(thread, "start", JSON.encode({{path: id, acceptedVersion: version}})) }
+    if (action == PREVIEW) { return request(thread, "", preview: id) }
+    let verb = case (action) {
+      EDIT => "edit"
+      DISMISS => "dismiss"
+      SEND => "send"
+      REOPEN => "send"
+      else => "accept"
+    }
+    let n = edit ?? p.note
+    let images = n.images.map { i => {{id: i.id, caption: i.caption}} }
+    if (p.operation == "steer") {
+      let body = case (action) {
+        EDIT => JSON.encode({{version, workstream: id, text: n.text, images}})
+        REOPEN => JSON.encode({{version, workstream: id, reopen: true}})
+        else => JSON.encode({{version, workstream: id}})
+      }
+      return request(thread, "steers/" + verb, body)
+    }
+    let rejected: [String!]! = if (verb == "accept") { p.suggested } else { [] }
+    let note = {{id}}
+    let body = if (p.operation == "deletion") {
+      JSON.encode({{version, rejected, note, operation: "deletion", token}})
+    } else if (verb == "accept" and p.operation == "move") {
+      JSON.encode({{version, rejected, note, operation: "move", revise: p.revises}})
+    } else if (verb == "accept" and p.parentTask != "") {
+      JSON.encode({{version, rejected, note, parentTask: p.parentTask, parentSince: p.parentSince}})
+    } else if (action == EDIT and p.operation == "move") {
+      JSON.encode({{version, rejected, note: {{id, kind: n.kind, text: n.text}}}})
+    } else if (action == EDIT) {
+      JSON.encode({{version, rejected, note: {{
+        id, images, kind: n.kind, text: n.text, status: n.status, by: n.by,
+        evidence: nonblank(n.evidence), labels: nonblank(n.labels), blockedBy: nonblank(n.blockedBy),
+        context: nonblank(n.context), blocking: n.blocking, design: n.design,
+        options: nonblank(n.options), recommended: n.recommended,
+      }}}})
+    } else { JSON.encode({{version, rejected, note}}) }
+    request(thread, "proposals/" + verb, body)
+  }
+
+  received(res: Response!): ResultOfReview! {
+    if (res.status >= 400 and res.status < 500) {
+      let problem: Problem! = JSON.decode(res.body)
+      return ResultOfReview(error: "${res.status}: ${problem.error}")
+    }
+    if (action == START and res.status == 201) {
+      let result: Started! = JSON.decode(res.body)
+      if (result.workstream.id == p.path) { return ResultOfReview }
+    } else if (res.status == 200 and action == PREVIEW) {
+      let result: Deletion! = JSON.decode(res.body)
+      let d = result.preview
+      if (d.root == p.path and d.kind == "note" and d.token != "" and d.notes.length == 1 and d.notes[0].id == p.path) {
+        return ResultOfReview(preview: d)
+      }
+    } else if (res.status == 200 and action != START) {
+      let saved: Proposal! = JSON.decode(res.body)
+      let matches = case (action) {
+        DISMISS => saved.state == "dismissed"
+        EDIT => saved.pending
+        SEND => saved.state == "sent" and saved.acceptedFrom == p.version
+        REOPEN => saved.state == "sent" and saved.acceptedFrom == p.version
+        else => saved.state == "accepted" and saved.acceptedFrom == p.version
+      }
+      if (matches and saved.operation == p.operation and saved.version != "" and saved.version != p.version and
+          (saved.path == p.path or (p.operation == "move" and saved.path == p.move.to))) {
+        saved.slot = p.slot
+        return ResultOfReview(saved: saved)
+      }
+    }
+    unknown
+  }
+}
+
+type ResultOfReview { saved: Proposal = null; preview: Preview = null; error: String! = ""; unsure: Boolean! = false }
+let unknown: ResultOfReview! { ResultOfReview(error: "Not confirmed. Check the latest before trying again.", unsure: true) }

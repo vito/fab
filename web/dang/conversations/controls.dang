@@ -1,0 +1,66 @@
+import HTML
+import Proposals
+import Web
+
+# UI messages belong to a visit. Writes outlive it, so their commands
+# return to the original thread, even while looking at another one.
+type Desk {
+  reviews: Map[Proposals.Review!]! = [:]
+  settings: Map[Proposals.Settings!]! = [:]
+  prompts: Proposals.Prompts! = Proposals.Prompts
+  panel: Boolean! = false
+
+  review(name: String!): Proposals.Review! { reviews[name] ?? Proposals.Review(name) }
+  options(name: String!): Proposals.Settings! { settings[name] ?? Proposals.Settings(name) }
+
+  reviewing(name: String!, msg: Proposals.Msg!): Desk! emits Cmd[Msg!]! {
+    let updated = review(name).update(msg) handle { c: Cmd! => emit c.map { m => Review(name, -1, m) } }
+    reviews = reviews.with(name, updated)
+    self
+  }
+  setting(name: String!, msg: Proposals.SettingMsg!): Desk! emits Cmd[Msg!]! {
+    let updated = options(name).update(msg) handle { c: Cmd! => emit c.map { m => Setting(name, -1, m) } }
+    settings = settings.with(name, updated)
+    self
+  }
+  prompting(msg: Proposals.PromptMsg!): Desk! emits Cmd[Msg!]! {
+    prompts = prompts.update(msg) handle { c: Cmd! => emit c.map { m => Prompt(m) } }
+    self
+  }
+  stale(name: String!): Desk! emits Cmd[Msg!]! {
+    reviewing(name, Proposals.Stale).setting(name, Proposals.Invalidate).prompting(Proposals.Revalidate)
+  }
+  leaving(name: String!): Desk! emits Cmd[Msg!]! {
+    panel = false
+    if (name != "") { return reviewing(name, Proposals.Away).setting(name, Proposals.Invalidate).prompting(Proposals.Clear) }
+    self
+  }
+  summary(t: Thread!, watches: [Proposals.Watch!]!, through: Proposals.Through): Desk! emits Cmd[Msg!]! {
+    let state = Proposals.Thread(t.id, t.title, t.pinned, t.archived, t.keepGoing, t.watching, Proposals.Sidebar(through))
+    setting(t.id, Proposals.Read(state, watches))
+  }
+  opened(d: Detail!, through: Proposals.Through): Desk! emits Cmd[Msg!]! {
+    let t = d.thread
+    let turn = if (["running", "waiting", "paused"].contains(t.state)) { d.turn } else { 0 }
+    let next = summary(t, d.watches, through)
+    let moved = options(t.id).watchGeneration != next.options(t.id).watchGeneration
+    next.reviewing(t.id, Proposals.Show(d.drafts, watchesChanged: moved))
+      .prompting(Proposals.Observe(t.id, turn, t.state == "waiting"))
+  }
+}
+
+let reviewPanel(page: Page!): View[Msg!]! {
+  let id = page.target.name
+  let visit = page.visit
+  let review = page.desk.review(id)
+  let options = page.desk.options(id)
+  aside(class: "review", key: "panel-" + id, aria: ["label": "Review proposals and watches"]) {[
+    div(class: "review-head") {[
+      strong("Review", class: "grow"),
+      a("Open in Elm", class: "small", href: page.target.actions),
+      button("Close", class: "btn btn-sm", onClick: Panel(visit, false)),
+    ]},
+    options.watching.map { m => Setting(id, visit, m) },
+    embedView(review) { m => Review(id, visit, m) },
+  ]}
+}

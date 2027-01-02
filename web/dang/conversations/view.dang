@@ -1,6 +1,7 @@
 import Compose
 import HTML
 import Kit
+import Proposals
 import Web
 
 let warning(why: String!): View[Msg!]! {
@@ -16,17 +17,25 @@ let threadRow(t: Thread!, page: Page!): View[Msg!]! {
   let badge = if (page.editor.sending[key] != null) { "Sending…" }
     else if (draft.uncertain == true or page.editor.errors[key] != null) { "Check send" }
     else if ((draft.body ?? "") != "" or (page.editor.uploads[key].length ?? 0) > 0) { "Draft" } else { "" }
+  let options = page.desk.options(t.id)
   let e = t.sidebar
   let need = e.need
   let updates = e.updates ?? []
   let latest = page.observed[t.id]
   let state = latest.state ?? t.state
-  let status = [badge, state, if (t.automatic) { "Fab started" } else { "" }, if (t.keepGoing) { "Keep going" } else { "" },
+  let status = [badge, state, if (t.automatic) { "Fab started" } else { "" }, if (latest.keepGoing ?? t.keepGoing) { "Keep going" } else { "" },
     if (t.pending > 0) { "${t.pending} pending" } else { "" }, if (t.watching > 0) { "Watching ${t.watching}" } else { "" }]
   div(key: "thread-" + t.id, class: "conversation-reader-row" + (if (current) { " current" } else { "" }), dataset: ["thread": t.id]) {
     [a(t.title, href: link(t.id), class: "chat-subject", aria: ["current": toString(current)]),
      div(status.filter { s => s != "" }.join(" · "), class: "small muted"),
-     div(when(latest.revision ?? t.updatedAt), class: "small muted")] +
+     div(when(latest.revision ?? t.updatedAt), class: "small muted"),
+     if (options.summary == null) { span() } else {
+       details(class: "thread-menu small") {[
+         summary("Organize", aria: ["label": "Organize " + t.title]),
+         options.organization.map { m => Setting(t.id, page.visit, m) },
+       ]}
+     },
+     if (current) { span() } else { div(options.status, role: "status", class: "small") }] +
     (if (need == null) { [] } else {
       [div(need!.kind + " · " + need!.text + (if (need!.more > 0) { " +${need!.more}" } else { "" }), class: "conversation-reader-need")]
     }) +
@@ -129,10 +138,23 @@ let thread(page: Page!, d: Detail!): View[Msg!]! {
   let superseded = page.editor.thread.superseded
   let counts = if (superseded) { confirmedLabel(page.observed[page.target.name]!) }
     else { d.thread.state + " · Turn ${d.turn}" + (if (d.thread.model == "") { "" } else { " · " + d.thread.model }) }
+  let id = d.thread.id
+  let options = page.desk.options(id)
+  let grant = page.observed[id].keepGoing ?? d.thread.keepGoing
+  let visit = page.visit
+  let review = page.desk.review(id)
+  let active = review.drafts.filter { p => p.pending }.length
   div(class: "chat-thread") {[
     div(class: "chat-heading") {[
-      div(class: "row") {[a("← List", href: "?page=conversations"), strong(d.thread.title, class: "grow chat-subject"),
+      div(class: "row") {[a("← List", href: "?page=conversations"),
+        options.heading.map { m => Setting(id, visit, m) },
         button(if (page.unread) { "New · Latest ↓" } else { "Latest ↓" }, class: "btn", onClick: Latest)]},
+      div(class: "row") {[
+        if (!review.drafts.isEmpty or options.watches.any { w => w.ended == "" }) {
+          button("Review · ${active} pending", class: "btn btn-sm", onClick: Panel(visit, true))
+        } else { span() },
+        span(options.status, class: "small", role: "status"),
+      ]},
       div(class: "chat-counts") {[span(counts),
         span(if (page.connected) { "" } else { "Reconnecting…" }, role: "status")]},
       div(class: "conversation-reader-links") {
@@ -146,7 +168,10 @@ let thread(page: Page!, d: Detail!): View[Msg!]! {
     ]},
     transcript(page, d),
     div(class: "chat-foot") {[
+      embedView(page.desk.prompts) { m => Prompt(m) },
       div(class: "row small muted") {[
+        Compose.keepGoing(id, grant, options.busy or options.switching != 0 or grant != d.thread.keepGoing,
+          Setting(id, visit, Proposals.Save(id, Proposals.Delegate(!grant)))),
         if (superseded) { span("Waiting for current conversation details.") }
         else if (d.thread.state == "failed") { Compose.retry(page.editor).map { m => Writing(m) } }
         else { span(case (d.thread.state) {
@@ -162,7 +187,9 @@ let thread(page: Page!, d: Detail!): View[Msg!]! {
   ]}
 }
 let reader(page: Page!): View[Msg!]! {
-  div(class: "chats conversation-reader" + (if (page.target.name == "") { " listing" } else { "" })) {[
+  let open = page.desk.panel and page.detail != null
+  let mode = if (page.target.name == "") { " listing" } else if (open) { " with-panel over" } else { "" }
+  div(class: "chats conversation-reader" + mode) {[
     Element("chat-visibility", attrs: [Attr("hidden", ""), Attr("id", "visibility-${page.visit}")],
       on: [Handler("change") { e => Visibility(page.visit, e.value) }]),
     sidebar(page),
@@ -176,5 +203,6 @@ let reader(page: Page!): View[Msg!]! {
           p(if (page.problem == "") { "Loading…" } else { "" }), a("Open in Elm", href: page.target.actions)]
       } else { [thread(page, page.detail!)] }
     },
+    if (open) { reviewPanel(page) } else { text("") },
   ]}
 }

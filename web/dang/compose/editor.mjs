@@ -41,8 +41,9 @@ function upload(key, url, signal) {
 
 // One request, including the images, as in Api.actOnConversation. The host
 // must supply the bytes here rather than send them through command history.
-export async function post({key, path, body, urls}) {
+export async function post({key, path, body, urls, keepGoing}) {
   const fields = JSON.parse(body);
+  if (path === '' && keepGoing === true) fields.keepGoing = true;
   const controller = new AbortController();
   const signal = controller.signal;
   const timer = setTimeout(() => controller.abort(), 20000);

@@ -616,18 +616,32 @@ function insertNotePath(event, option) {
   box.setRangeText((option.dataset.note ?? option.dataset.path), +start, +end, 'end');
   box.dispatchEvent(Object.assign(new Event('input', {bubbles:true}), {completed:true}));
 }
+// Touchend goes to the original node even after a keyed replacement,
+// but the browser can synthesize a click on the new control. Cancel that
+// default on the detached node, without guessing a target from position.
+function endChatTouch(e) {
+  if (!this.isConnected) e.preventDefault();
+}
+document.addEventListener('touchstart', e => {
+  if (e.target.closest?.('.conversation-reader :is(button, label, input)')) {
+    e.target.addEventListener('touchend', endChatTouch, {once: true, passive: false});
+  }
+}, {capture: true, passive: true});
+
 // Capture before Elm commits a model or reset and removes the menu.
 document.addEventListener('click', e => {
   // A fast receipt can replace Send with Interrupt or Resume (or offer
   // the same Send again) under the second click of a double-click.
-  const control = e.target.closest('model-menu button, model-menu [role=option], .conversation-reader [data-chat-action]');
+  // A chief reply can also remove the prompt and expose a writer.
+  const writer = '.conversation-reader :is([data-chat-action], .chief-prompts button)';
+  const control = e.target.closest('model-menu button, model-menu [role=option], ' + writer);
   if (control) rememberPopupClick(e, control);
   // Only a navigation → writer transition uses the whole visible list
   // item. Its sibling links keep their own, separate activation areas.
   const link = e.target.closest('.conversation-reader a[href^="?page=conversations"]');
   if (link) {
     const item = link.closest('.conversation-reader-row, .chat-results .chat-link') ?? link;
-    rememberPopupClick(e, link, {selector: '.conversation-reader [data-chat-action]', region: item.getBoundingClientRect()});
+    rememberPopupClick(e, link, {selector: writer, region: item.getBoundingClientRect()});
   }
   // A reader or composer appearing under a second click must not submit.
   if (e.target.closest('.floor :is(.floor-need, .inbox-row, [data-queue], [data-shortcut], [data-floor-popup])')) rememberPopupClick(e);

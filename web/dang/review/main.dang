@@ -1,0 +1,394 @@
+import HTML
+import Web
+
+union Msg {
+  # Only from the reader, after its own visit/read checks.
+  Show { drafts: [Proposal!]!; watchesChanged: Boolean! }
+  Away
+  Stale
+  Check
+  Polled { serial: Int!; ready: Ready }
+  Open { slot: Int!; key: String! }
+  Close
+  HistoryOf { key: String! }
+  Loaded { serial: Int!; versions: History }
+  Seen
+  Settled { serial: Int! }
+  Begin { key: String! }
+  Change { slot: Int!; from: String!; draft: Note! }
+  Discard { slot: Int! }
+  Reviewed { key: String! }
+  Choose { generation: Int!; key: String!; checked: Boolean! }
+  All { generation: Int!; keys: [String!]!; checked: Boolean! }
+  Batch { generation: Int!; keys: [String!]! }
+  Act { key: String!; action: Action!; token: String! = "" }
+  Received { serial: Int!; result: ResultOfReview! }
+}
+
+type ListRow { key: String!; status: String!; checkbox: Boolean! }
+
+# One instance per conversation, parked (not rebound) on navigation. The
+# parent forwards completions even while away, and reads again on reload.
+type Review implements Component[Msg!] {
+  thread: String!
+  active: Boolean! = false
+  fresh: Boolean! = false
+  reload: Boolean! = false
+  drafts: [Proposal!]! = []
+  slot: Int! = -1
+  current: Proposal { drafts.find { p => p.slot == slot } }
+  locals: Map[Local!]! = [:]
+  versions: History = null
+  historyRead: Int! = 0
+  historyError: Boolean! = false
+  ready: Ready! = Ready
+  polling: Int! = 0
+  again: Boolean! = false
+  failed: Boolean! = false
+  finished: Map[Boolean!]! = [:]
+  previews: Map[Preview!]! = [:]
+  revised: [String!]! = []
+  generation: Int! = 0
+  selected: [String!]! = []
+  queue: [Proposal!]! = []
+  serial: Int! = 0
+  pending: Submission = null
+  attempt: Int! = 0
+  # A lost acceptance can lead to an explicit Start, never an automatic one.
+  starts: Map[String!]! = [:]
+  notices: Map[String!]! = [:]
+  # A read started before the receipt can't bring its actions back.
+  settled: Map[Boolean!]! = [:]
+  changing: Int! = 0
+  batchError: String! = ""
+
+  heldSlots: [Int!]! {
+    let held = drafts.filter { p => p.slot == slot or selected.contains(p.key) or notices.has(toString(p.slot)) }.map { p => p.slot }
+    (held + locals.values.map { e => e.from.slot } + queue.map { p => p.slot } + [pending.p.slot].compact).uniq
+  }
+  busy: Boolean! { !active or !fresh or pending != null or reload }
+  let canSelect(p: Proposal!): Boolean! {
+    p.pending and (p.operation == "" or p.operation == "move") and p.suggested.isEmpty and
+      !settled.has(p.version) and !locals.has(toString(p.slot))
+  }
+  eligible: [Proposal!]! { drafts.filter { p => canSelect(p) } }
+  selectable: Boolean! { current == null and !busy and changing == 0 }
+  rowStatus(p: Proposal!): String! {
+    let badge = if (revised.contains(p.key)) { " · changed" } else if (p.pending and p.seen != p.version) { " · unread" } else { "" }
+    (notices[toString(p.slot)] ?? p.state) + badge + (if (p.edits > 0) { " · ${p.edits} edits" } else { "" })
+  }
+  let layout: [ListRow!]! { drafts.map { p => ListRow(p.key, rowStatus(p), canSelect(p)) } }
+  eligibleKeys: [String!]! { eligible.map { p => p.key } }
+  chosen: [Proposal!]! { eligible.filter { p => selected.contains(p.key) } }
+  missing: [Proposal!]! {
+    let needed = chosen.flatMap { p => p.needs(drafts) }
+    drafts.filter { p => needed.contains(p) and !chosen.contains(p) }
+  }
+  # Dependency order, breaking neither cycles nor absent prerequisites by
+  # pretending a draft has been accepted.
+  ordered: [Proposal!]! {
+    let rest = chosen
+    let out: [Proposal!]! = []
+    loop {
+      if (rest.isEmpty) { break }
+      let next = rest.find { item => item.needs(rest).isEmpty }
+      if (next == null) { return [] }
+      out += [next!]
+      rest = rest.reject { x => x.slot == next!.slot }
+    }
+    out
+  }
+
+  # Changing panes, discarding edits or getting a fast reply can expose
+  # Accept under the second click of a double-click. Fence the action,
+  # without trying to infer which control the pointer was heading for.
+  let settling: Review! emits Cmd[Msg!]! {
+    serial += 1
+    changing = serial
+    emit after(600, Settled(serial))
+    self
+  }
+
+  update(msg: Msg!): Review! {
+    let next = advance(msg)
+    # Any displayed row (including a parked edit) or active watch can
+    # shift a different checkbox. Retire the controls and their messages,
+    # not the scrollport, editor or still-valid selections.
+    if (next.active and next.current == null) {
+      let moved = case (msg) {
+        s: Show! => s.watchesChanged
+        else => false
+      }
+      if (moved or current != null or selectable != next.selectable or layout != next.layout) {
+        next.generation += 1
+      }
+    }
+    next
+  }
+
+  let advance(msg: Msg!): Review! emits Cmd[Msg!]! {
+    case (msg) {
+      a: Away! => {
+        active = false
+        let held = heldSlots
+        drafts = drafts.filter { p => held.contains(p.slot) }
+        versions = null
+        historyRead = 0
+        return update(Stale)
+      }
+      s: Stale! => {
+        fresh = false
+        polling = 0
+        again = false
+        ready = Ready
+        previews = [:]
+        if (pending.action == PREVIEW) { pending = null }
+      }
+      s: Show! => {
+        let prior = if (active) { eligibleKeys } else { null }
+        active = true
+        fresh = true
+        reload = false
+        let before = current.key
+        let previous: Map[String!]! = drafts.reduce([:]) { bySlot, p => bySlot.with(toString(p.slot), p.key) }
+        revised = s.drafts.filter { p =>
+          let old = previous[toString(p.slot)]
+          p.pending and p.seen != p.version and (revised.contains(p.key) or (old != null and old != p.key))
+        }.map { p => p.key }
+        drafts = s.drafts
+        # Edit receipts omit the reader's derived fields (such as start
+        # eligibility). Fill them in once, only for the acknowledged version.
+        drafts.each { p =>
+          let id = toString(p.slot)
+          let local = locals[id]
+          if (local != null and local.awaitingDetail and local.from.version == p.version) {
+            locals = locals.with(id, Local(p, local.over(p)))
+          }
+        }
+        if (before != current.key) {
+          if (before != null and current.pending == true) {
+            # Also cover a revision arriving just *before* a press. The DOM
+            # key alone protects only changes during a gesture.
+            serial += 1
+            changing = serial
+            emit after(1000, Settled(serial))
+          }
+          historyRead = 0
+          versions = null
+          historyError = false
+          previews = [:]
+        }
+        # Reordering the list can put another checkbox under a tap even
+        # when the originally touched row is still mounted.
+        selected = eligibleKeys.filter { k => selected.contains(k) }
+        let shown = if (current == null and prior != null and prior != eligibleKeys) { settling } else { self }
+        if (drafts.any { p => p.pending and (p.startCandidate or p.operation == "steer") }) { return shown.poll }
+        return shown
+      }
+      c: Check! => { if (active) { return poll } }
+      r: Polled! => {
+        if (r.serial != polling or polling == 0) { return self }
+        polling = 0
+        ready = r.ready ?? Ready
+        failed = r.ready == null
+        drafts.each { p =>
+          let target = ready.targets[p.version]
+          if (p.pending and target != null) {
+            finished = finished.with(p.key, target!.phase == "done" and (finished[p.key] ?? true))
+          }
+        }
+        if (again) { return poll }
+      }
+      o: Open! => {
+        let p = drafts.find { x => x.slot == o.slot }
+        if (!active or p == null or p.key != o.key) { return self }
+        slot = o.slot
+        emit focus(".review .draft-scroll").discard
+        historyRead = 0
+        versions = null
+        historyError = false
+        previews = [:]
+        if (!busy and p!.seen != p!.version and !locals.has(toString(slot))) {
+          emit request(thread, "proposals/seen", JSON.encode({{slot, version: p!.version}})).attempt(onSuccess: { r => Seen }, onError: { e => Seen })
+        }
+        return settling
+      }
+      c: Close! => { slot = -1; historyRead = 0; versions = null; previews = [:]; return settling }
+      h: HistoryOf! => {
+        if (!active or h.key != current.key or historyRead != 0) { return self }
+        if (versions != null) { versions = null; return settling }
+        serial += 1
+        historyRead = serial
+        let n = serial
+        emit request(thread, "proposals/${slot}/versions").map { r =>
+          let list: History! = JSON.decode(r.body)
+          list
+        }.attempt(onSuccess: { x => Loaded(n, x) }, onError: { e => Loaded(n, null) })
+      }
+      h: Loaded! => {
+        if (historyRead != h.serial or historyRead == 0) { return self }
+        historyRead = 0
+        versions = h.versions
+        historyError = versions == null
+      }
+      s: Seen! => {}
+      s: Settled! => { if (s.serial == changing) { changing = 0 } }
+      b: Begin! => {
+        let p = current
+        if (busy or p == null or p.key != b.key or !p!.pending or p!.operation == "deletion" or locals.has(toString(slot))) { return self }
+        locals = locals.with(toString(slot), Local(p!, p!.editable))
+        selected = selected.reject { k => k == b.key }
+        return settling
+      }
+      c: Change! => {
+        let e = locals[toString(c.slot)]
+        if (active and slot == c.slot and e.from.key == c.from) {
+          let next = e!
+          next.draft = c.draft
+          locals = locals.with(toString(slot), next)
+        }
+      }
+      d: Discard! => {
+        if (d.slot == slot and pending == null) { locals = locals.without(toString(slot)); return settling }
+      }
+      r: Reviewed! => { if (current.key == r.key) { finished = finished.with(r.key, true); return settling } }
+      c: Choose! => {
+        if (!selectable or c.generation != generation or !eligibleKeys.contains(c.key)) { return self }
+        selected = selected.reject { k => k == c.key }
+        if (c.checked) { selected += [c.key] }
+      }
+      a: All! => {
+        if (selectable and a.generation == generation and eligibleKeys == a.keys) { selected = if (a.checked) { a.keys } else { [] } }
+      }
+      b: Batch! => {
+        if (!selectable or b.generation != generation or !missing.isEmpty or chosen.map { p => p.key } != b.keys or ordered.isEmpty) { return self }
+        batchError = ""
+        queue = ordered
+        selected = []
+        return next
+      }
+      a: Act! => {
+        let p = current
+        if (busy or p == null or a.key != p.key or !allowed(p!, a.action)) { return self }
+        if (p!.operation == "deletion" and a.action == ACCEPT and previews[a.key].token != a.token) { return self }
+        let edit = locals[toString(slot)]
+        let change = if (a.action == EDIT) { edit!.over(p!) } else { null }
+        return submit(Submission(a.action, p!, change, a.token, edit.draft))
+      }
+      r: Received! => {
+        if (pending == null or attempt != r.serial) { return self }
+        let s = pending!
+        pending = null
+        return settle(s, r.result).settling
+      }
+    }
+    self
+  }
+
+  allowed(p: Proposal!, a: Action!): Boolean! {
+    if (busy or versions != null or changing != 0 or settled.has(p.version) or p.version == "" or p.path == "" or p.slot < 0) { return false }
+    let edit = locals[toString(p.slot)]
+    if (edit != null) {
+      return a == EDIT and p.pending and p.operation == edit!.from.operation and p.note.kind == edit!.from.note.kind and
+        p.path == edit!.from.path and (p.operation != "steer" or edit!.draft.text.trimSpace != "")
+    }
+    if (a == START) { return p.state == "accepted" and starts[p.acceptedFrom] == "retry" and p.note.kind == "TASK" }
+    if (!p.pending) { return false }
+    if (a == DISMISS) { return true }
+    if (p.operation == "deletion") { return a == PREVIEW or (a == ACCEPT and previews.has(p.key)) }
+    if (p.operation == "steer") {
+      let phase = ready.targets[p.version].phase ?? ""
+      if (phase == "done") { return a == REOPEN and finished[p.key] == true }
+      return a == SEND and ["intake", "build", "gate", "deliver", "failed"].contains(phase)
+    }
+    if (p.operation == "move") { return a == ACCEPT and p.move != null }
+    if (p.operation != "" or p.prerequisite != "" or !p.needs(drafts).isEmpty) { return false }
+    case (a) {
+      ACCEPT => true
+      LAUNCH => p.startCandidate and p.note.kind == "TASK" and ready.reasons[p.version] == ""
+      else => false
+    }
+  }
+
+  let poll: Review! emits Cmd[Msg!]! {
+    if (polling != 0) { again = true; return self }
+    again = false
+    serial += 1
+    polling = serial
+    let n = serial
+    emit request(thread, "proposals?readiness=").map { r =>
+      let data: Ready! = JSON.decode(r.body)
+      if (r.status == 200) { data } else { null }
+    }.attempt(onSuccess: { x => Polled(n, x) }, onError: { e => Polled(n, null) })
+    self
+  }
+
+  let next: Review! emits Cmd[Msg!]! {
+    if (queue.isEmpty) { reload = true; return self }
+    let p = queue[0]!
+    if (!active or !fresh or !eligible.any { x => x.key == p.key }) {
+      queue = []
+      batchError = "Stopped. Check the remaining drafts."
+      reload = true
+      return self
+    }
+    queue = queue.dropFirst
+    submit(Submission(ACCEPT, p))
+  }
+
+  let submit(s: Submission!): Review! emits Cmd[Msg!]! {
+    serial += 1
+    attempt = serial
+    pending = s
+    notices = notices.without(toString(s.p.slot))
+    let n = serial
+    emit s.post(thread).map { res => s.received(res) }.attempt(onSuccess: { r => Received(n, r) }, onError: { e => Received(n, unknown) })
+    self
+  }
+
+  let settle(s: Submission!, r: ResultOfReview!): Review! emits Cmd[Msg!]! {
+    let p = s.p
+    let id = toString(p.slot)
+    if (r.preview != null) {
+      if (active and current.key == p.key) { previews = previews.with(p.key, r.preview!) }
+      return self
+    }
+    previews = previews.without(p.key)
+    if (r.error != "") {
+      if (s.action == EDIT and r.unsure) { locals = locals.with(id, locals[id]!.unconfirmed(s.submitted!)) }
+      if (s.action == LAUNCH and r.unsure) { starts = starts.with(p.version, "retry") }
+      if (s.action == START) { starts = starts.with(p.acceptedFrom, "retry") }
+      let extra = case (s.action) {
+        LAUNCH => " No start was sent."
+        START => " The task was accepted."
+        else => ""
+      }
+      notices = notices.with(id, r.error + extra)
+      if (!queue.isEmpty) { batchError = "Stopped at /${p.path}. Check the remaining drafts." }
+      queue = []
+      reload = true
+      return self
+    }
+    if (s.action == START) {
+      starts = starts.with(p.acceptedFrom, "started")
+      notices = notices.with(id, "Started /${p.path}.")
+    } else {
+      let saved = r.saved!
+      settled = settled.with(p.version, true)
+      if (s.action == LAUNCH and saved.note.kind == "TASK") {
+        return submit(Submission(START, saved))
+      }
+      if (s.action == EDIT) {
+        # Edits after Save are relative to what the owner submitted, not
+        # to the original proposal. Reverting a field is itself an edit.
+        let local = locals[id]!
+        if (local.draft == s.submitted) { locals = locals.without(id) }
+        else { locals = locals.with(id, Local(saved, local.overlay(saved.editable, s.submitted!), awaitingDetail: true)) }
+      }
+      notices = notices.with(id, if (saved.pending) { "Draft saved." } else { saved.state })
+    }
+    next
+  }
+
+  view: View[Msg!]! { panel(self) }
+}

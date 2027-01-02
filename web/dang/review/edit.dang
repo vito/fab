@@ -1,0 +1,79 @@
+import HTML
+
+let editor(m: Review!, p: Proposal!, e: Local!): View[Msg!]! {
+  let n = e.draft
+  let from = e.from.key
+  let field(name: String!, value: String!, rows: Int!, &apply(v: String!): Note!): View[Msg!]! {
+    label(name, key: name) {[
+      textarea("\n" + value, rows: rows, class: "input", onInput: { s => Change(p.slot, from, apply(s)) }),
+    ]}
+  }
+  let items(name: String!, values: [String!], &apply(v: [String!]!): Note!): View[Msg!]! {
+    let xs = values ?? []
+    div(class: "proposal-items", key: name) {
+      xs.map { s, i =>
+        let left = xs.takeFirst(i)
+        let right = xs.dropFirst(i + 1)
+        div {[
+          field("${name} ${i + 1}", s, 2) { v => apply(left + [v] + right) },
+          button("Remove", key: JSON.encode({{name, i, s}}), class: "btn btn-ghost", onClick: Change(p.slot, from, apply(left + right))),
+        ]}
+      } + [button("+ " + name, class: "btn", key: "add", onClick: Change(p.slot, from, apply(xs + [""])))]
+    }
+  }
+  let pick(name: String!, now: String!, choices: [String!]!, &apply(v: String!): Note!): View[Msg!]! {
+    label(name) {[
+      select(class: "select", onChange: { s => Change(p.slot, from, apply(s)) }) {
+        choices.map { s => option(s, value: s, selected: now == s) }
+      },
+    ]}
+  }
+  let toggle(name: String!, now: Boolean!, &apply(v: Boolean!): Note!): View[Msg!]! {
+    label(name) {[input(type: CHECKBOX, checked: now, onCheck: { c => Change(p.slot, from, apply(c)) })]}
+  }
+  let note = e.from.operation == ""
+  let question = n.kind == "QUESTION"
+  let statuses = if (n.kind == "TASK") { ["OPEN", "DONE", "DROPPED"] } else { ["OPEN", "DROPPED"] }
+  let extra: [View[Msg!]!]! = if (note and question) {[
+    toggle("Blocking", n.blocking) { b => let x = n; x.blocking = b; x },
+    toggle("Design", n.design) { b => let x = n; x.design = b; x },
+    items("Options", n.options) { xs => let x = n; x.options = xs; x },
+    field("Recommended", n.recommended, 1) { v => let x = n; x.recommended = v; x },
+  ]} else { [] }
+  let paths: [View[Msg!]!]! = if (note and (question or n.kind == "TASK")) {[
+    items("Blocked by", n.blockedBy) { xs => let x = n; x.blockedBy = xs; x },
+    items("Context", n.context) { xs => let x = n; x.context = xs; x },
+  ]} else { [] }
+  let inherited = e.from.base.labels ?? []
+  let fields: [View[Msg!]!]! = if (note) {[
+    div(class: "row") {[
+      pick("By", n.by, ["AGENT", "USER"]) { v => let x = n; x.by = v; x },
+      pick("Status", n.status, statuses) { v => let x = n; x.status = v; x },
+    ]},
+    div(if (inherited.isEmpty) { "" } else { "Retained labels (add branch: to replace): " + inherited.join(", ") }),
+    items("Labels", n.labels) { xs => let x = n; x.labels = xs; x },
+    items("Evidence", n.evidence) { xs => let x = n; x.evidence = xs; x },
+  ]} else { [] }
+  let removals: [View[Msg!]!]! = if (e.from.operation == "move") { [] } else {
+    n.images.map { i, index =>
+      let x = n
+      x.images = n.images.takeFirst(index) + n.images.dropFirst(index + 1)
+      button("Remove image ${index + 1} · ${i.caption}", key: i.id, class: "btn", onClick: Change(p.slot, from, x))
+    }
+  }
+  div(class: "proposal-editor small", key: "editor:${p.slot}") {
+    [
+      div(if (e.from.snapshot == "") { "" } else { "Saving refreshes the review history and evidence. Review them before accepting." }),
+      gallery(n.images),
+      field(if (e.from.operation == "steer") { "Message" } else { "Note text" }, n.text, 8) { v => let x = n; x.text = v; x },
+    ] + removals + fields + paths + extra + [
+      if (!p.pending) { div("Reviewed elsewhere. Copy any unsaved edits before discarding.", class: "review-needs", role: "status") }
+      else if (from != p.key) {
+        div(key: "latest") {[
+          div("Changed while you edited. Saving puts your changed fields on top of this version:", class: "review-needs", role: "status"),
+          bodyOf(p.note, p.steer.text, p.steer.images),
+        ]}
+      } else { div("") },
+    ]
+  }
+}
