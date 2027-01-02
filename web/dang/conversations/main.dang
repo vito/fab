@@ -8,13 +8,16 @@ union Msg {
   Restored
   Refresh
   Earlier
+  AllLinks
+  Links { visit: Int!; serial: Int!; result: Result[[Related!]!]! }
   Latest
+  Reading { visit: Int!; state: String! }
   Filter { only: String! }
   Archive
   Edit { query: String!; activity: Boolean! }
-  Fetch { version: Int! }
+  Fetch { version: Int!; reset: Boolean! = false }
   Found { version: Int!; result: Result[Results!]! }
-  Listed { visit: Int!; result: Result[[Thread!]!]! }
+  Listed { visit: Int!; serial: Int!; result: Result[[Thread!]!]! }
   Loaded { visit: Int!; serial: Int!; result: Result[Detail!]! }
   Answer { visit: Int!; serial: Int!; path: String!; result: Result[Recorded!]! }
   Pulse { signal: Signal! }
@@ -30,22 +33,38 @@ type Page implements Subscribing[Msg!] {
   threads: [Thread!]! = []
   listed: Boolean! = false
   listing: Boolean! = false
+  listSerial: Int! = 0
+  lost: Boolean! = false
   listError: String! = ""
   only: String! = ""
   archived: Boolean! = false
   search: Search! = Search
   cursor: String! = "0"
   connected: Boolean! = false
+  phases: Map[String!]! = [:]
   queued: Boolean! = false
   dirty: Boolean! = false
   detail: Detail
+  links: [Related!]
+  linksSerial: Int! = 0
+  linksError: Boolean! = false
+  loadingLinks: Boolean! = false
   groups: [Group!]! = []
   receipts: [Line!]! = []
   records: Map[Recorded!]! = [:]
+  checking: Map[Int!]! = [:]
+  checkAgain: Boolean! = false
+  # A null frame can precede the final checkpoint; only poll until
+  # the clock lets another same-turn connection try.
+  ending: Boolean! = false
   serial: Int! = 0
   reading: Boolean! = false
   problem: String! = ""
   omit: Int! = -1
+  expanded: Boolean! = false
+  hidden: Boolean! = false
+  below: Boolean! = false
+  unread: Boolean! = false
   reveal: String! = ""
   match: String! = ""
   stream: Int! = 0
@@ -54,9 +73,10 @@ type Page implements Subscribing[Msg!] {
   ahead: Frame
 
   subscriptions: [Sub[Msg!]!]! {
+    if (hidden) { return [] }
     let n = visit
     let g = stream
-    let feed = Kit.events(cursor).map { s => Pulse(s) }
+    let feed = Kit.events(cursor, page: "conversations").map { s => Pulse(s) }
     let clock = Kit.clock.map { s => Tick(s) }
     if (detail.thread.state != "running" or stopped) { return [feed, clock] }
     [feed, clock, hostSource("./read.mjs", "live", {{name: target.name, visit: n, stream: g, turn: detail!.turn}}).map { s => Reply(n, g, s) }]
@@ -75,13 +95,7 @@ type Page implements Subscribing[Msg!] {
       else => { if (!mounted) { return self } }
     }
     case (msg) {
-      r: Restored! => {
-        stream += 1
-        stopped = true
-        preview = null
-        ahead = null
-        return readList.readDetail
-      }
+      r: Restored! => return restored
       r: Refresh! => { return readList.readDetail }
       a: Archive! => { archived = !archived }
       f: Filter! => { only = if (only == f.only) { "" } else { f.only } }
@@ -89,7 +103,11 @@ type Page implements Subscribing[Msg!] {
         search = Search(version: search.version + 1, query: e.query, activity: e.activity)
         if (search.active) { search.loading = true; emit after(250, Fetch(search.version)) }
       }
-      f: Fetch! => { if (f.version == search.version and search.active) { return findMore } }
+      f: Fetch! => {
+        if (f.version != search.version or !search.active) { return self }
+        if (f.reset) { search.hits = []; search.more = false }
+        return findMore
+      }
       f: Found! => {
         if (f.version != search.version) { return self }
         search.loading = false
@@ -98,38 +116,95 @@ type Page implements Subscribing[Msg!] {
           e: Err! => { search.error = Kit.why(e.error) }
         }
       }
+      a: AllLinks! => { if (!loadingLinks and detail != null) { return readLinks } }
+      l: Links! => {
+        if (l.visit != visit or l.serial != linksSerial) { return self }
+        loadingLinks = false
+        case (l.result) {
+          ok: Ok[[Related!]!]! => { links = ok.value; linksError = false }
+          else => { links = null; linksError = true }
+        }
+      }
       e: Earlier! => {
         if (reading or detail == null) { return self }
         omit = detail!.omitted.committed - 1
         if (omit < 0) { omit = 0 }
+        expanded = true
         reveal = "earlier"
         return readDetail
       }
+      b: Reading! => {
+        if (b.visit != visit) { return self }
+        if (b.state == "hidden") {
+          hidden = true
+          connected = false
+          stream += 1
+          preview = null
+          ahead = null
+          return self
+        }
+        if (b.state == "visible") { return restored }
+        below = b.state == "below"
+        if (!below) { unread = false }
+      }
       l: Latest! => {
         emit place("latest")
+        below = false
+        unread = false
         reveal = ""
+        if (expanded) {
+          expanded = false
+          match = ""
+          omit = -1
+          return readDetail
+        }
       }
       t: Tick! => case (t.signal) {
         e: SourceEvent! => {
-          if (!reading and (e.data == "refresh" or problem != "" or active)) { return readList.readDetail }
+          if (e.data == "refresh") { checkAgain = true }
+          if (!reading and (e.data == "refresh" or problem != "" or active)) {
+            ending = false
+            return readList.readDetail
+          }
           return readList
         }
         else => {}
       }
       p: Pulse! => case (p.signal) {
         e: SourceEvent! => {
+          let change = JSON.decode(e.data) :: Change!
+          let kind = change.kind
+          let handshake = kind == "resume" or kind == "cursor"
+          if (!handshake and e.id!.toInt <= cursor.toInt) { return self }
+          let resume = kind == "resume" or (kind == "cursor" and (lost or cursor != e.id))
           cursor = e.id!
-          let resume = e.data == "resume" or (e.data == "cursor" and !connected and listed)
           connected = true
-          if (resume) { return readList.readDetail }
-          if (e.data != "cursor") {
-            # Refresh phases, paths and recorded answers even if the conversation
-            # summary hasn't changed. Never rebuild an unrelated history per tick.
-            if (e.data != "transition" or (detail.related.length ?? 0) > 0) { dirty = true }
+          lost = false
+          if (resume) {
+            listing = false
+            checkAgain = true
+            phases = [:]
+            return readList.readDetail
+          }
+          if (!handshake) {
+            let moved = kind == "scope.moved" or kind == "deleted"
+            if (moved) { phases = [:] }
+            if (moved or kind == "note" or kind.hasPrefix("note.")) {
+              checkAgain = true
+              dirty = true
+            }
+            # The feed outranks older reads. Unrelated transitions shouldn't
+            # require another full transcript for a new badge in the sidebar.
+            if (kind == "transition" or kind == "workstream.created") {
+              if (reading or loadingLinks or (links ?? detail.related ?? []).any { r => r.path == change.ws }) {
+                if (change.phase != "") { phases = phases.with(change.ws, change.phase) }
+                if (kind == "workstream.created" or change.phase == "") { dirty = true }
+              }
+            }
             if (!queued) { queued = true; emit after(250, CatchUp(visit)) }
           }
         }
-        l: SourceLost! => { connected = false }
+        l: SourceLost! => { connected = false; lost = true }
         e: SourceEnded! => { connected = false }
         else => {}
       }
@@ -140,7 +215,7 @@ type Page implements Subscribing[Msg!] {
         return readList
       }
       l: Listed! => {
-        if (l.visit != visit or !listing) { return self }
+        if (l.visit != visit or l.serial != listSerial or !listing) { return self }
         listing = false
         case (l.result) {
           e: Err! => { listError = Kit.why(e.error) }
@@ -170,7 +245,8 @@ type Page implements Subscribing[Msg!] {
         if (dirty and !queued) { return readDetail }
       }
       a: Answer! => {
-        if (a.visit != visit or a.serial != serial) { return self }
+        if (a.visit != visit or a.serial != checking[a.path]) { return self }
+        checking = checking.without(a.path)
         case (a.result) {
           ok: Ok[Recorded!]! => { records = records.with(a.path, ok.value) }
           else => { records = records.without(a.path) }
@@ -186,9 +262,13 @@ type Page implements Subscribing[Msg!] {
               let newer = f!.base != ahead.base
               ahead = f
               if (newer) { return readDetail }
-            } else { preview = f }
+            } else {
+              if (below and preview != f) { unread = true }
+              preview = f
+            }
           }
           e: SourceEnded! => {
+            ending = true
             stopped = true
             ahead = null
             return readDetail
@@ -206,6 +286,19 @@ type Page implements Subscribing[Msg!] {
     self
   }
 
+  let restored: Page! emits Cmd[Msg!]! {
+    hidden = false
+    phases = [:]
+    listing = false
+    checkAgain = true
+    stream += 1
+    stopped = true
+    ending = false
+    preview = null
+    ahead = null
+    readList.readDetail
+  }
+
   let active: Boolean! { ["running", "waiting", "paused"].contains(detail.thread.state ?? "") }
 
   let arrive(v: Visit!): Page! emits Cmd[Msg!]! {
@@ -220,6 +313,7 @@ type Page implements Subscribing[Msg!] {
     reveal = if (target.turn > 0) { "turn-${target.turn}" }
       else if (target.followup > 0) { "send-${target.followup}" }
       else if (target.message >= 0) { "row-${target.message}" } else { "latest" }
+    if (reveal != "latest") { expanded = true }
     readList.readDetail
   }
 
@@ -236,8 +330,19 @@ type Page implements Subscribing[Msg!] {
   let readList: Page! emits Cmd[Msg!]! {
     if (listing) { return self }
     listing = true
+    listSerial += 1
     let n = visit
-    emit hostCommand("./read.mjs", "list", {{}}, rendered: false) { x => x :: [Thread!]! }.result { r => Listed(n, r) }
+    let k = listSerial
+    emit hostCommand("./read.mjs", "list", {{}}, rendered: false) { x => x :: [Thread!]! }.result { r => Listed(n, k, r) }
+    self
+  }
+
+  let readLinks: Page! emits Cmd[Msg!]! {
+    linksSerial += 1
+    loadingLinks = true
+    let n = visit
+    let k = linksSerial
+    emit hostCommand("./read.mjs", "related", {{name: target.name}}, rendered: false) { x => x :: [Related!]! }.result { r => Links(n, k, r) }
     self
   }
 
@@ -248,8 +353,9 @@ type Page implements Subscribing[Msg!] {
     serial += 1
     let n = visit
     let k = serial
-    emit hostCommand("./read.mjs", "detail", {{name: target.name, omit, turn: target.turn, message: target.message,
-      followup: target.followup, block: target.block, match}}, rendered: false) { x => x :: Detail! }.result { r => Loaded(n, k, r) }
+    let show = if (expanded) { target } else { Target(target.name) }
+    emit hostCommand("./read.mjs", "detail", {{name: target.name, omit, turn: show.turn, message: show.message,
+      followup: show.followup, block: show.block, match}}, rendered: false) { x => x :: Detail! }.result { r => Loaded(n, k, r) }
     self
   }
 
@@ -257,30 +363,47 @@ type Page implements Subscribing[Msg!] {
   # catches up keep the outgoing reply and the newest ahead frame separately.
   let accept(d: Detail!): Page! emits Cmd[Msg!]! {
     if (d.thread.id != target.name or d.base < (detail.base ?? 0)) { problem = "Stale conversation"; return self }
-    if (stopped or d.turn != detail.turn or d.thread.state != "running" or !active) {
+    if (stopped or d.turn != detail.turn or d.thread.state != "running" or detail.thread.state != "running") {
       stream += 1
-      stopped = false
+      stopped = ending and d.turn == detail.turn and d.thread.state == "running"
       preview = null
       ahead = null
     } else if (d.base != detail.base) {
       preview = if (d.base == ahead.base) { ahead } else { null }
       if (d.base >= (ahead.base ?? 0)) { ahead = null }
     }
+    if (below and d.omitted.committed > (detail.omitted.committed ?? d.omitted.committed)) {
+      omit = detail!.omitted.committed
+      return readDetail
+    }
+    if (below and d.base > (detail.base ?? d.base)) { unread = true }
     problem = ""
     omit = d.omitted.committed
     let end = 0
     d.lines.each { l, i => if (!l.receipt) { end = i + 1 } }
     receipts = Int.range(end, d.lines.length).map { i => d.lines[i]! }
     groups = split(d, end)
-    let paths = d.lines.flatMap { l => l.blocks.filter { b => b.question != "" and !b.later }.map { b => b.path } }.uniq
+    # Question reads have their own lifetime: a slow answer can span many
+    # running checkpoints. A feed invalidation supersedes that answer.
+    let asked = d.lines.flatMap { l => l.blocks.filter { b => b.question != "" and !b.later }.map { b => b.path } }
+    let saved = d.proposals.filter { p => p.kind == "QUESTION" and p.state == "accepted" }.map { p => p.path }
     let n = visit
     let k = serial
-    paths.each { path =>
-      emit hostCommand("./read.mjs", "recorded", {{path}}, rendered: false) { x => x :: Recorded! }.result { r => Answer(n, k, path, r) }
+    (asked + saved).uniq.each { path =>
+      if (checkAgain or (records[path] == null and checking[path] == null)) {
+        checking = checking.with(path, k)
+        emit hostCommand("./read.mjs", "recorded", {{path}}, rendered: false) { x => x :: Recorded! }.result { r => Answer(n, k, path, r) }
+      }
     }
+    checkAgain = false
     d.lines = []
     detail = d
     if (reveal != "") { emit place(reveal); reveal = "" }
+    if (d.omitted.related == 0) {
+      links = null
+      loadingLinks = false
+      linksSerial += 1
+    } else if (links != null or loadingLinks) { return readLinks }
     self
   }
 

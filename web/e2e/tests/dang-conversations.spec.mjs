@@ -9,6 +9,48 @@ const preview = p => transcript(p).locator('.chat-preview');
 const byTitle = (p, title) => p.locator('.chat-index').getByRole('link', { name: title, exact: true });
 const gap = p => transcript(p).evaluate(h => Math.abs(h.scrollHeight - h.scrollTop - h.clientHeight));
 
+test.describe('server compaction boundaries', () => {
+  test.use({ demo: { held: true, seed: 'window', manual: true } });
+  test('each earlier request anchors below the opener and Latest returns to the compaction', async ({ open }) => {
+    const p = await open();
+    await p.goto(reader);
+    await p.locator('.chat-index').getByRole('link', { name: /Audit the quarterly export/ }).click();
+    const h = transcript(p), earlier = h.getByRole('button', { name: /Show earlier/ });
+    await p.getByRole('button', { name: /earlier links/ }).click();
+    await expect(p.locator('.conversation-reader-links')).toContainText('atlas/manifest');
+    for (const [before, after] of [['Only the archive is left', 'The second pass is finished.'], ['The second pass is finished.', 'Last quarter was smaller.'], ['Last quarter was smaller.', 'Reconcile the ledger first']]) {
+      await earlier.scrollIntoViewIfNeeded();
+      const top = () => h.getByText(before).first().evaluate(x => x.getBoundingClientRect().top);
+      const y = await top();
+      await earlier.click();
+      await expect(h).toContainText(after);
+      await expect.poll(async () => Math.abs(await top() - y)).toBeLessThanOrEqual(2);
+    }
+    await expect(earlier).toHaveCount(0);
+    await p.getByRole('button', { name: /Latest/ }).click();
+    await expect(h.getByText('Context compacted')).toHaveCount(1);
+    await expect.poll(() => gap(p)).toBeLessThanOrEqual(2);
+  });
+});
+
+test.describe('stored conversations', () => {
+  test.use({ demo: { held: true, seed: 'questions', manual: true } });
+  test('real tool projections, decision, proposal and search without marking anything seen', async ({ open }) => {
+    const p = await open();
+    await p.goto(reader);
+    const list = p.locator('.chat-index');
+    await list.getByRole('link', { name: /Record a question about rounding/ }).click();
+    await expect(transcript(p)).toContainText('How should totals be rounded?');
+    await expect(transcript(p)).toContainText('After the total.');
+    await list.getByRole('link', { name: /Compare the open export/ }).click();
+    await expect(transcript(p).locator('.chat-document')).toContainText('What should the file be called?');
+    await list.getByRole('searchbox').fill('Two blockers');
+    await list.getByText('Two blockers', { exact: true }).click();
+    await expect(transcript(p).locator('mark')).toHaveText('Two blockers');
+    await expect(transcript(p)).toContainText('Which separator should the export use?');
+  });
+});
+
 async function openReader(open, options = {}, start = alpha) {
   const p = await open(options);
   // Keep obsolete producers callable even after cancellation, independent of GETs.
@@ -38,7 +80,7 @@ async function openReader(open, options = {}, start = alpha) {
             d.replies.push(frame => write(`data: ${JSON.stringify(frame)}\n\n`));
             d.cut = () => c.close();
           } else {
-            d.event = (type, n) => write(`id: ${n}\nevent: ${type}\ndata: ${JSON.stringify({ type, seq: n })}\n\n`);
+            d.event = (type, n, extra) => write(`id: ${n}\nevent: ${type}\ndata: ${JSON.stringify({ type, seq: n, ...extra })}\n\n`);
             d.event('cursor', 0);
           }
         } }), { headers: { 'Content-Type': 'text/event-stream' } });
@@ -117,6 +159,26 @@ test('disconnect and persisted return reread durable history; leaving retires bo
   await p.waitForFunction(() => demo.feeds === 0);
 });
 
+test('a growing preview keeps the selected passage and a turn reveal stops following', async ({ open }) => {
+  const p = await openReader(open);
+  await p.evaluate(() => demo.frame(101, 'this selection will be real'));
+  await preview(p).locator('p span').evaluate(node => new Promise(resolve => {
+    document.addEventListener('selectionchange', () => resolve(), { once: true });
+    getSelection().setBaseAndExtent(node.firstChild, 5, node.firstChild, 14);
+  }));
+  await p.evaluate(() => demo.frame(101, 'this selection will be real long'));
+  await expect(preview(p)).toContainText('long');
+  assert.equal(await p.evaluate(() => getSelection().toString()), 'selection');
+  await p.locator('.chat-index').getByText('Turn 3 · idle').click();
+  const turn = transcript(p).getByRole('link', { name: 'Turn 3', exact: true });
+  await expect(turn).toBeFocused();
+  await p.evaluate(() => demo.frame(101, 'growth '.repeat(600)));
+  await expect(preview(p)).toContainText('growth');
+  await expect(turn).toBeInViewport();
+  await expect(turn).toBeFocused();
+  assert.equal(await p.evaluate(() => demo.replies.length), 1);
+});
+
 test('search by keyboard, stale hits, reveal, grouping and archive', async ({ open }) => {
   const p = await openReader(open);
   const box = p.getByRole('searchbox');
@@ -165,6 +227,23 @@ test('a compaction preserves the opener and counts pending receipts outside the 
   await expect(transcript(p)).not.toContainText('private summary');
 });
 
+test('an image resizing above a manual anchor does not take the reader with it', async ({ open }) => {
+  const p = await openReader(open, {}, reader);
+  await p.route('**/v1/images/sample', r => r.fulfill({ contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="180"><rect width="240" height="180" fill="teal"/></svg>' }));
+  await p.evaluate(() => { demo.messages[14].images = [{ id: 'sample', caption: 'A map' }]; });
+  await byTitle(p, 'Alpha').click();
+  const row = rows(p).nth(20);
+  await row.evaluate(x => x.scrollIntoView({ block: 'center' }));
+  const img = p.getByAltText('A map');
+  await expect.poll(() => img.evaluate(x => x.naturalWidth)).toBe(240);
+  const start = await row.evaluate(x => x.getBoundingClientRect().top);
+  const height = await img.evaluate(x => x.closest('.private-gallery').offsetHeight);
+  await img.evaluate(x => { x.closest('.private-gallery').style.height = '246px'; });
+  assert.ok(height < 200);
+  await expect.poll(() => row.evaluate((x, y) => Math.abs(y - x.getBoundingClientRect().top), start)).toBeLessThanOrEqual(2);
+});
+
 test('cards refresh without activating hostile Markdown or fetching its images', async ({ open }) => {
   const p = await openReader(open, {}, reader);
   const foreign = [];
@@ -185,8 +264,12 @@ test('cards refresh without activating hostile Markdown or fetching its images',
   await expect(h.getByRole('link', { name: 'ok', exact: true })).toHaveAttribute('rel', /noreferrer/);
   await expect(h.locator('code a')).toHaveAttribute('href', '/ws/team/task');
   await expect(h.locator('pre code').first()).toHaveText('code');
-  await p.evaluate(() => { demo.question = 'Next question'; demo.event('note.changed', 1); });
+  await p.evaluate(() => {
+    demo.event('transition', 1, { ws: 'team/task', data: { to: 'gate' } });
+    demo.question = 'Next question'; demo.event('note', 2);
+  });
   await expect(h).toContainText('Next question');
+  await expect(p.locator('.conversation-reader-links')).toContainText('/team/task gate');
   assert.deepEqual(foreign, []);
   assert.deepEqual(await p.evaluate(() => demo.writes), []);
 });

@@ -104,10 +104,15 @@ export async function search({query, path, activity, offset}) {
   if (activity) params.set('activity', 'true');
   return get('conversations/search?' + params);
 }
+export async function related({name}) {
+  const d = await get('conversations/' + segment(name) + '/related');
+  return [...d.related || [], ...d.workstreams || []];
+}
 export async function recorded({path}) {
   const {note} = await get('notes/' + segment(path));
-  if (note.id !== path || note.kind !== 'QUESTION') throw Error('Question unavailable');
-  return {...note, parts: parse(note.text), images: images(note.images)};
+  if (note.id !== path || !['QUESTION', 'DECISION'].includes(note.kind)) throw Error('Question unavailable');
+  return {id: note.id, rev: note.rev, createdAt: note.createdAt, kind: note.kind, status: note.status,
+    parts: parse(note.text), images: images(note.images), options: note.options, recommended: note.recommended};
 }
 
 export async function detail({name, omit, turn, message, followup, block: selected, match}) {
@@ -122,7 +127,9 @@ export async function detail({name, omit, turn, message, followup, block: select
   for (const r of d.related || []) for (const token of r.mentions || []) refs.set(token, r);
   let number = o.turns || 0, sends = o.followups || 0, base = o.committed || 0;
   const lines = d.messages.map((m, i) => {
-    const opener = !!m.turnState, mine = m.role === 'USER', summary = m.role === 'SUMMARY';
+    const opener = !!m.turnState, summary = m.role === 'SUMMARY';
+    const result = m.blocks?.some(b => b.kind === 'TOOL_RESULT');
+    const mine = m.role === 'USER' && !result && !m.event;
     const receipt = !!m.sendState && m.sendState !== 'confirmed';
     if (!receipt) base++;
     if (opener) number++;
@@ -130,7 +137,8 @@ export async function detail({name, omit, turn, message, followup, block: select
     const index = (o.messages || 0) + i - (i ? 0 : o.gap || 0);
     const hit = m.sendState ? followup === sends : !followup && message === index;
     const id = m.sendState ? `send-${sends}` : `row-${index}`;
-    let author = m.event ? 'Fab' : mine ? 'You' : summary ? 'Context compacted' : 'Chief';
+    if (m.role === 'SYSTEM') return null;
+    let author = m.event ? 'Fab' : mine ? 'You' : summary ? 'Context compacted' : result ? 'Tool result' : 'Chief';
     if (m.ref) author += ' · ' + m.ref;
     if (m.sendState) author += ' · ' + m.sendState;
     if (['failed','interrupted'].includes(m.turnState)) author += ' · ' + m.turnState;
@@ -139,11 +147,12 @@ export async function detail({name, omit, turn, message, followup, block: select
       href: opener ? `?page=conversations&thread=${encode(name)}&turn=${number}` : '',
       style: 'chat-message' + (m.event ? ' fab-event' : mine ? ' mine' : summary ? ' muted' : ''),
       blocks: blocks.map((b, j) => block(b, refs, hit && j === selected && match))};
-  });
+  }).filter(Boolean);
   const proposals = (d.proposals || []).map((p, slot) => {
     const content = p.steer || p.note;
     return {slot: p.slot ?? slot, version: p.version, state: p.state, turns: p.turns || [],
       kind: p.operation || p.note.kind, path: p.steer?.workstream || p.note.id,
+      createdAt: p.note.createdAt, options: p.note.options, recommended: p.note.recommended,
       parts: parse([content.text, p.move?.to, p.reason].filter(Boolean).join('\n\n'), refs),
       images: images(content.images), unread: p.state === 'pending' && p.seen !== p.version};
   });
