@@ -29,10 +29,11 @@ export function place({visit, action}) {
       h.addEventListener('click', this, true);
       this.port = h;
       this.preview = h.querySelector('.chat-preview');
-      this.changes = new MutationObserver(records => {
+      this.changes = new MutationObserver(() => {
         this.restoreSelection();
-        // A commit can move the preview without resizing the transcript.
-        if (this.anchor?.base && records.some(r => r.attributeName === 'data-base')) this.restore();
+        // Observe the clamp now: a checkpoint can expand the range again
+        // before the browser delivers either scroll or ResizeObserver.
+        if (this.anchor?.base) this.restore();
       });
       this.changes.observe(this.preview, {subtree: true, characterData: true, childList: true, attributeFilter: ['data-base']});
       document.addEventListener('selectionchange', this);
@@ -51,6 +52,11 @@ export function place({visit, action}) {
     // only within this preview. Never map them to a different reply.
     rememberSelection() {
       const s = getSelection(), p = this.preview;
+      // Removing the preview can itself fire selectionchange. Keep the
+      // original offsets only while that interim range is untouched.
+      const gap = this.selection?.gap;
+      if (gap && gap.anchor === s.anchorNode && gap.a === s.anchorOffset &&
+          gap.focus === s.focusNode && gap.b === s.focusOffset) return;
       this.selection = null;
       if (s.isCollapsed || !this.port.contains(s.anchorNode) || !this.port.contains(s.focusNode) ||
           !p.contains(s.anchorNode) && !p.contains(s.focusNode)) return;
@@ -67,17 +73,30 @@ export function place({visit, action}) {
     restoreSelection() {
       if (!this.selection) return;
       const {a, b, base, prefix} = this.selection, p = this.preview;
-      if (!p.isConnected || p.dataset.base !== base || !p.textContent.startsWith(prefix)) {
+      const s = getSelection();
+      const matches = (pt, node, i) => pt.node ? pt.node === node && pt.i === i && this.port.contains(node) : p.contains(node);
+      const target = this.replyAt(base);
+      if (!p.isConnected || !matches(a, s.anchorNode, s.anchorOffset) || !matches(b, s.focusNode, s.focusOffset)) {
         this.selection = null;
         return;
       }
-      const s = getSelection();
-      const matches = (pt, node, i) => pt.node ? pt.node === node && pt.i === i && this.port.contains(node) : p.contains(node);
-      if (!matches(a, s.anchorNode, s.anchorOffset) || !matches(b, s.focusNode, s.focusOffset)) return;
+      // A preview may vanish or shrink before its checkpoint arrives.
+      // Never carry its offsets into the next step's reused preview.
+      const text = target?.textContent ?? '';
+      if ((!target && p.dataset.base === '-1') || (target === p && text.length < prefix.length && prefix.startsWith(text))) {
+        this.selection.gap = {anchor: s.anchorNode, a: s.anchorOffset, focus: s.focusNode, b: s.focusOffset};
+        return;
+      }
+      if (!target || !text.startsWith(prefix)) {
+        this.selection = null;
+        return;
+      }
+      if (target === p) this.selection.gap = null;
+      else this.selection = null;
       const point = pt => {
         if (pt.node) return [pt.node, pt.i];
         let n = pt.offset;
-        const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+        const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
         while (walker.nextNode()) {
           const node = walker.currentNode;
           if (n <= node.length) return [node, n];
@@ -87,10 +106,15 @@ export function place({visit, action}) {
       const start = point(a), end = point(b);
       if (start && end) s.setBaseAndExtent(...start, ...end);
     }
-    report(h) {
-      if (this.anchor?.base && this.preview.dataset.base === '-1') return;
-      const below = h.scrollHeight - h.clientHeight - h.scrollTop > 24 || this.engaged();
-      if (below === this.below) return;
+    replyAt(base) {
+      return base === this.preview.dataset.base ? this.preview : this.port.querySelector(`article.committed-${base}`);
+    }
+    report(h, force = false) {
+      // A same-base frame can be empty or shorter even though the reader
+      // never scrolled. Only navigation or a checkpoint releases that pin.
+      const pinned = this.anchor?.base && this.anchor.pinned;
+      const below = pinned || h.scrollHeight - h.clientHeight - h.scrollTop > 24 || this.engaged();
+      if (!force && below === this.below) return;
       if (!below) this.anchor = null;
       this.below = below;
       this.value = below ? 'below' : 'end';
@@ -139,19 +163,23 @@ export function place({visit, action}) {
         row = Array.from(h.querySelectorAll('article,section,.chat-preview')).find(x => x.getBoundingClientRect().bottom > r.top);
       }
       if (row) this.anchor = {row, dy: row.getBoundingClientRect().top - r.top,
+        pinned: h.scrollHeight - h.clientHeight - h.scrollTop > 24,
         base: row === this.preview && row.dataset.base !== '-1' ? row.dataset.base : null};
     }
     restore() {
       if (!this.isConnected) return;
       const h = this.port;
+      // A checkpoint can arrive while disconnected, with no preview mutation.
+      if (this.selection?.gap && this.preview.dataset.base === '-1') this.restoreSelection();
       // A scroll may already have happened but its event not yet fired.
       this.handleEvent();
       if (this.anchor) {
         let {row, dy, base} = this.anchor;
         // The preview node is reused for the next reply. Follow its
         // committed position instead, including across a gap in streaming.
+        if (base === this.preview.dataset.base && !this.preview.hasChildNodes()) return;
         if (base && base !== this.preview.dataset.base) {
-          row = h.querySelector(`article.committed-${base}`);
+          row = this.replyAt(base);
           if (!row && this.preview.dataset.base === '-1') return;
           if (!row) return this.seek('latest');
           this.anchor.base = null;
@@ -170,7 +198,14 @@ export function place({visit, action}) {
     }
     seek(action) {
       const h = this.port;
-      if (action === 'latest') {
+      if (action === 'latest' || action === 'follow') {
+        if (action === 'follow') {
+          // Explicit Latest exits review. A button click need not clear
+          // the browser selection; don't let it silently veto following.
+          const s = getSelection();
+          this.selection = null;
+          if (!s.isCollapsed && (h.contains(s.anchorNode) || h.contains(s.focusNode))) s.removeAllRanges();
+        }
         this.anchor = null;
         h.scrollTop = h.scrollHeight;
       } else if (action === 'earlier') {
@@ -184,7 +219,8 @@ export function place({visit, action}) {
         this.remember();
       }
       this.top = h.scrollTop;
-      this.report(h);
+      // Acknowledge the model's explicit reset even if focus still pins us.
+      this.report(h, action === 'follow');
     }
   });
   document.getElementById('position-' + visit)?.seek(action);

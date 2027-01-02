@@ -104,7 +104,11 @@ async function openReader(open, options = {}, start = alpha, cursor = 0) {
           if (d.hold) { d.hold = false; await new Promise(resolve => d.release = resolve); }
           return body;
         }
-        case '/v1/notes/team%2Fq': return Response.json(d.noteHistory || { note: { id: 'team/q', kind: 'QUESTION', status: 'OPEN', text: d.question || 'Pick a path' } });
+        case '/v1/notes/team%2Fq': {
+          const body = Response.json(d.noteHistory || { note: { id: 'team/q', kind: 'QUESTION', status: 'OPEN', text: d.question || 'Pick a path' } });
+          if (d.holdNote) { d.holdNote = false; await new Promise(resolve => d.releaseNote = resolve); }
+          return body;
+        }
         default: throw Error('Unexpected read: ' + path);
       }
     };
@@ -200,10 +204,12 @@ test('a growing preview keeps the selected passage and a turn reveal stops follo
   assert.equal(await p.evaluate(() => demo.replies.length), 1);
 });
 
-test('selection across saved and streaming text survives appends in both directions', async ({ open }) => {
+test('selection across saved and streaming text survives appends and commitment in both directions', async ({ open }) => {
   const p = await openReader(open);
-  await p.evaluate(() => demo.frame(101, 'this selection will be real'));
   for (const reverse of [false, true]) {
+    const base = reverse ? 102 : 101;
+    await p.evaluate(base => demo.frame(base, 'this selection will be real'), base);
+    await expect(preview(p)).toContainText('this selection');
     const before = await preview(p).locator('p span').evaluate((node, reverse) => new Promise(resolve => {
       const saved = document.querySelector('#row-100 p strong span').firstChild;
       document.addEventListener('selectionchange', () => resolve(getSelection().toString()), { once: true });
@@ -212,9 +218,21 @@ test('selection across saved and streaming text survives appends in both directi
     }), reverse);
     assert.match(before, /^Row100[^]*this selection$/);
     const longer = 'this selection will be real' + (reverse ? ' even longer' : ' long');
-    await p.evaluate(text => demo.frame(101, text), longer);
+    await p.evaluate(([base, text]) => demo.frame(base, text), [base, longer]);
     await expect(preview(p)).toContainText(longer);
     assert.equal(await p.evaluate(() => getSelection().toString()), before);
+    if (reverse) {
+      await p.evaluate(() => demo.replies.at(-1)({ base: 102, blocks: [], tools: 0 }));
+      await expect(preview(p)).toBeEmpty();
+    }
+    await p.evaluate(([base, text]) => {
+      demo.messages.push(demo.row(text + ' and more', 101));
+      demo.frame(base + 1, 'next step');
+    }, [base, longer]);
+    await expect(preview(p)).toContainText('next step');
+    assert.equal(await p.evaluate(() => getSelection().toString()), before);
+    assert.equal(await p.evaluate(reverse => (reverse ? getSelection().anchorNode : getSelection().focusNode)
+      .parentElement.closest('article').id, reverse), `row-${base}`);
   }
 });
 
@@ -289,8 +307,11 @@ test('hidden readers leave the HTTP/1.1 pool free, including the list and a dela
   }
 });
 
-for (const finish of ['next step', 'terminal']) test(`reading halfway through a reply survives commit: ${finish}`, async ({ open }) => {
-  const p = await openReader(open);
+for (const [finish, engine] of [
+  ['next step', 'chromium'], ['truncated', 'chromium'], ['terminal', 'chromium'],
+  ...engines.map(engine => ['empty', engine]),
+]) test(`reading halfway through a reply survives commit: ${finish} in ${engine}`, async ({ open }) => {
+  const p = await openReader(open, { engine });
   const long = Array.from({ length: 80 }, (_, i) => `Paragraph ${i}`).join('\n\n');
   await p.evaluate(text => demo.frame(101, text), long);
   const paragraph = transcript(p).getByText('Paragraph 30', { exact: true });
@@ -307,6 +328,20 @@ for (const finish of ['next step', 'terminal']) test(`reading halfway through a 
     await p.waitForFunction(() => demo.active && demo.replies.length >= 2);
     await p.evaluate(text => demo.frame(101, text), long);
     await expect.poll(async () => Math.abs(await y() - start)).toBeLessThanOrEqual(2);
+  } else if (finish === 'empty' || finish === 'truncated') {
+    // Telemetry can advance before the checkpoint. Wait for the browser
+    // to clamp the scroll range before letting the saved article arrive.
+    if (finish === 'empty') {
+      await p.evaluate(() => demo.replies.at(-1)({ base: 101, blocks: [], tools: 0 }));
+      await expect(preview(p)).toBeEmpty();
+    } else {
+      await p.evaluate(() => demo.frame(101, 'Paragraph 0'));
+      await expect(preview(p).locator('p')).toHaveCount(1);
+    }
+    await expect.poll(() => gap(p)).toBeLessThanOrEqual(2);
+    await expect(p.getByRole('button', { name: /New · Latest/ })).toBeVisible();
+  }
+  if (finish !== 'terminal') {
     await p.evaluate(text => { demo.messages.push(demo.row(text, 101)); demo.frame(102, 'next step'); }, long);
     await expect(preview(p)).toContainText('next step');
     await expect.poll(async () => Math.abs(await y() - start)).toBeLessThanOrEqual(2);
@@ -364,6 +399,80 @@ test('following the end picks up a new compaction without a return visit', async
   await expect(rows(p)).toHaveCount(3);
   await expect(transcript(p)).toContainText('Show earlier messages · 100');
   await expect.poll(() => gap(p)).toBeLessThanOrEqual(2);
+});
+
+for (const held of [false, true]) test(`an omitted question's ${held ? 'pending read' : 'cached answer'} expires on invalidation`, async ({ open }) => {
+  const p = await openReader(open, {}, reader);
+  await p.evaluate(held => {
+    const note = { id: 'team/q', createdAt: demo.a.updatedAt, kind: 'QUESTION', status: 'OPEN', rev: 1, text: 'Continue?' };
+    demo.noteHistory = { note };
+    demo.holdNote = held;
+    demo.extra = { proposals: [{ version: 'one', turns: [1], state: 'accepted', note }] };
+  }, held);
+  await byTitle(p, 'Alpha').click();
+  const card = transcript(p).locator('.chat-document');
+  if (held) await p.waitForFunction(() => demo.releaseNote);
+  else await expect(card).toContainText('OPEN · r1');
+  await p.waitForFunction(() => demo.active);
+  await compact(p);
+  await expect(rows(p)).toHaveCount(3);
+  await expect(card).toHaveCount(0);
+  await p.evaluate(() => {
+    const { note } = demo.noteHistory;
+    demo.noteHistory = { note: { ...note, rev: 2, kind: 'DECISION', answeredQuestion: note.text, text: 'No' } };
+    demo.window.messages[2] = demo.row('Refreshed checkpoint', 103);
+    demo.event('note.answered', 1);
+  });
+  await expect(rows(p).last()).toContainText('Refreshed checkpoint');
+  if (held) await p.evaluate(() => demo.releaseNote());
+  await p.getByRole('button', { name: /Show earlier messages/ }).click();
+  await expect(card).toHaveText(/Answered · r2[^]*No/);
+});
+
+test('related phases stay current through automatic compaction and expansion', async ({ open }) => {
+  const p = await openReader(open, {}, reader);
+  await p.evaluate(() => {
+    demo.extra = { related: [{ path: 'team/task', turn: 1, phase: 'build' }] };
+  });
+  await byTitle(p, 'Alpha').click();
+  const links = p.locator('.conversation-reader-links');
+  await expect(links).toContainText('/team/task build');
+  await p.evaluate(() => demo.event('transition', 1, { ws: 'team/task', data: { to: 'gate' } }));
+  await expect(links).toContainText('/team/task gate');
+  await p.waitForFunction(() => demo.active);
+  await compact(p);
+  await expect(rows(p)).toHaveCount(3);
+  await expect(links).not.toContainText('team/task');
+  await p.evaluate(() => {
+    demo.extra.related[0].phase = 'done';
+    demo.event('transition', 2, { ws: 'team/task', data: { to: 'done' } });
+    demo.window.messages[2] = demo.row('Latest checkpoint', 103);
+    demo.event('note', 3);
+  });
+  await expect(rows(p).last()).toContainText('Latest checkpoint');
+  await p.getByRole('button', { name: /Show earlier messages/ }).click();
+  await expect(links).toContainText('/team/task done');
+});
+
+test('Latest leaves selection review and a subsequent scroll pins history again', async ({ open }) => {
+  const p = await openReader(open);
+  await rows(p).nth(98).locator('p strong').dblclick();
+  await p.waitForFunction(() => !getSelection().isCollapsed && document.querySelector('chat-position').value === 'below');
+  await p.evaluate(() => demo.frame(101, 'Long reply '.repeat(500)));
+  await p.getByRole('button', { name: /New · Latest/ }).click();
+  await expect.poll(() => gap(p)).toBeLessThanOrEqual(2);
+  await p.evaluate(() => demo.frame(101, 'Longer reply '.repeat(1000)));
+  await expect(preview(p)).toContainText('Longer reply');
+  await expect.poll(() => gap(p)).toBeLessThanOrEqual(2);
+  const row = rows(p).nth(15);
+  await row.evaluate(x => x.scrollIntoView({ block: 'center' }));
+  await p.waitForFunction(() => document.querySelector('chat-position').value === 'below');
+  await p.evaluate(() => demo.frame(101, 'More output'));
+  await expect(p.getByRole('button', { name: /New · Latest/ })).toBeVisible();
+  await compact(p);
+  await expect(preview(p)).toContainText('After checkpoint');
+  await expect(row).toBeInViewport();
+  assert.equal(await p.evaluate(() => demo.reads.at(-1)), '?omit=0');
 });
 
 test('a selection reaching into history pins it even at the bottom', async ({ open }) => {

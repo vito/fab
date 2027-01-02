@@ -159,7 +159,7 @@ type Page implements Subscribing[Msg!] {
         if (!below) { unread = false }
       }
       l: Latest! => {
-        emit place("latest")
+        emit place("follow")
         let pinned = below or expanded
         below = false
         unread = false
@@ -207,8 +207,11 @@ type Page implements Subscribing[Msg!] {
             # The feed outranks older reads. Unrelated transitions shouldn't
             # require another full transcript for a new badge in the sidebar.
             if (kind == "transition" or kind == "workstream.created") {
-              if (reading or loadingLinks or (links ?? detail.related ?? []).any { r => r.path == change.ws }) {
+              # A feed override survives compaction, so keep listening for
+              # that path even while the server omits the link.
+              if (reading or loadingLinks or phases[change.ws] != null or (links ?? detail.related ?? []).any { r => r.path == change.ws }) {
                 if (change.phase != "") { phases = phases.with(change.ws, change.phase) }
+                else { phases = phases.without(change.ws) }
                 if (kind == "workstream.created" or change.phase == "") { dirty = true }
               }
             }
@@ -414,7 +417,14 @@ type Page implements Subscribing[Msg!] {
     let saved = d.proposals.filter { p => p.kind == "QUESTION" and p.state == "accepted" }.map { p => p.path }
     let n = visit
     let k = serial
-    (asked + saved).uniq.each { path =>
+    let paths = (asked + saved).uniq
+    if (checkAgain) {
+      # The invalidation covers omitted cards too. Retire old requests
+      # and only keep displayed receipts while their refresh is in flight.
+      checking = [:]
+      records.keys.each { path => if (!paths.contains(path)) { records = records.without(path) } }
+    }
+    paths.each { path =>
       if (checkAgain or (records[path] == null and checking[path] == null)) {
         checking = checking.with(path, k)
         emit hostCommand("./read.mjs", "recorded", {{path}}, rendered: false) { x => x :: Recorded! }.result { r => Answer(n, k, path, r) }
