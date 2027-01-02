@@ -170,9 +170,11 @@ test('a replacement question cannot inherit consent, even when it reuses the pat
   await quiet(p);
   const question = {id:'shop/task:Q1',ws:'shop/task',instance:4,key:'Q1',kind:'gate-cap',text:'Gate cap reached',options:['Retry','Abandon'],recommended:'Retry'};
   const writes = [];
-  await p.route('**/v1/needs', r => r.fulfill({json:{needs:[{id:question.id,ws:question.ws,kind:'question',question}]}}));
+  let open = true;
+  await p.route('**/v1/needs', r => r.fulfill({json:{needs:open ? [{id:question.id,ws:question.ws,kind:'question',question}] : []}}));
   await p.route('**/v1/questions/**/answer', r => {
     writes.push(r.request().postDataJSON());
+    open = false;
     return r.fulfill({json:{question}});
   });
   await p.goto(home+'&queue=needs');
@@ -192,8 +194,100 @@ test('a replacement question cannot inherit consent, even when it reuses the pat
   await expect(p.getByLabel('Answer',{exact:true})).toHaveValue('');
   await p.getByLabel('Answer',{exact:true}).fill(' New guidance ');
   await send.click();
-  await expect(p.locator('.need-sent')).toContainText('Answer sent');
+  const pane = p.locator('.inbox-pane');
+  await expect(pane).toContainText('No longer');
+  await expect(pane.getByText('Answer sent.')).toBeVisible();
+  // FailStep can reopen the very same instance.
+  open = true;
+  await p.request.post('/v1/notes',{data:{id:'test/reopened',kind:'TASK',text:'Refresh'}});
+  await p.locator('.inbox-row').click();
+  await expect(send).toBeDisabled();
+  await expect(pane.getByRole('radio',{checked:true})).toHaveCount(0);
+  await p.getByRole('radio',{name:/Retry/}).check();
+  await expect(p.getByLabel('Answer',{exact:true})).toHaveValue('');
   assert.deepEqual(writes,[{answer:'Retry\n\nNew guidance',expected:5}]);
+  await send.click();
+  await expect(pane).toContainText('No longer');
+  assert.deepEqual(writes[1],{answer:'Retry',expected:5});
+});
+
+test('a factory question can reopen between reads without inheriting the accepted answer', async ({browser,fab}) => {
+  const p = await browser.newPage({baseURL:fab});
+  await quiet(p);
+  const question = {id:'shop/task:Q1',ws:'shop/task',instance:73,key:'Q1',kind:'gate-cap',text:'Try again?',options:['Retry','Abandon']};
+  const writes = [];
+  let hold = false;
+  const pending = [];
+  await p.route('**/v1/needs', async r => {
+    const text = writes.length ? 'Reopened' : hold ? 'Older snapshot' : question.text;
+    if (hold) await new Promise(resolve => pending.push(resolve));
+    await r.fulfill({json:{needs:[{id:question.id,ws:question.ws,kind:'question',question:{...question,text}}]}});
+  });
+  await p.route('**/v1/questions/**/answer', r => {
+    writes.push(r.request().postDataJSON());
+    return r.fulfill({json:{question}});
+  });
+  await p.goto(home+'&queue=needs');
+  await p.getByRole('radio',{name:'Retry'}).check();
+  hold = true;
+  await p.request.post('/v1/notes',{data:{id:'test/older',kind:'TASK',text:'Refresh'}});
+  await expect.poll(() => pending.length).toBe(1);
+  const send = button(p,'Send answer');
+  await send.click();
+  await expect(p.locator('.need-sent')).toHaveText('Answer sent.');
+  pending.shift()();
+  await expect(p.locator('.inbox-pane')).toContainText('Older snapshot');
+  await expect(p.locator('.need-sent')).toHaveText('Answer sent.');
+  await expect.poll(() => pending.length).toBe(1);
+  hold = false;
+  pending.shift()();
+  await expect(p.locator('.inbox-pane')).toContainText('Reopened');
+  await expect(p.getByRole('radio',{name:'Retry'})).toBeEnabled();
+  await expect(send).toBeDisabled();
+  assert.deepEqual(writes,[{answer:'Retry',expected:73}]);
+});
+
+for (const action of ['New workstream','Notify…']) {
+  test(`Back keeps ${action} above All work until the draft is dismissed`, async ({browser,fab}) => {
+    const p = await enter(browser,fab);
+    await button(p,'All work').click();
+    await button(p,'Close').click();
+    await expect(p.getByRole('dialog')).toHaveCount(0);
+    await button(p,action).click();
+    const draft = p.locator('dialog textarea').first();
+    await draft.fill('Preserve this draft');
+    await p.goBack();
+    await expect(p).toHaveURL(/queue=needs/);
+    await painted(p);
+    await expect(p.locator('dialog')).toHaveCount(1);
+    await expect(draft).toHaveValue('Preserve this draft');
+    await button(p,'Cancel').click();
+    await p.locator('[data-item*=demo06]').click();
+    const field = p.getByLabel('secret');
+    await field.fill('test-input');
+    const post = p.waitForRequest(r => r.method() === 'POST');
+    await field.press('Enter');
+    assert.deepEqual((await post).postDataJSON(),{secret:'test-input'});
+    await expect(p.locator('.inbox-pane')).toContainText('No longer');
+  });
+}
+
+test('chief approvals link to the conversation and cannot grant persistent access', async ({browser,fab,clock}) => {
+  const p = await enter(browser,fab);
+  const res = await p.request.post('/v1/conversations',{data:{text:'Demo: ask approval choice'}});
+  const {conversation:{id}} = await res.json();
+  await clock.settle(id);
+  const session = `chief@${id}-1`;
+  await p.locator(`[data-need="${session}:1"]`).click();
+  const pane = p.locator('.inbox-pane');
+  await expect(pane.getByRole('link',{name:'Open conversation'})).toHaveAttribute('href','/conversations/'+id);
+  await expect(pane.locator('a[href^="/ws/"], .always, [data-decision=forever]')).toHaveCount(0);
+  const post = p.waitForRequest(r => r.method() === 'POST');
+  await button(pane,'Allow once').click();
+  const req = await post;
+  assert.equal(decodeURIComponent(new URL(req.url()).pathname), `/v1/prompts/${session}/1`);
+  assert.deepEqual(req.postDataJSON(),{approval:'once'});
+  await expect(pane).toContainText('No longer');
 });
 
 test('rules require a preview and explicit save; cancel grants nothing', async ({browser,fab}) => {
@@ -358,8 +452,9 @@ test('a frozen notification cannot follow a reused workstream path on refresh', 
     assert.equal(res.status(),201);
   };
   await create('Original work');
-  const card = p.locator(`[data-card="${path}"]`);
-  await expect(card).toContainText('Original work');
+  // The replacement can settle out of Build before the next snapshot.
+  const latest = p.locator(`.floor-updates a[href="/ws/${path}"]`);
+  await expect(latest).toContainText('Original work');
   await button(p,'Notify…').click();
   const choice = p.locator(`[data-choice="${path}"] input`);
   await choice.check();
@@ -370,7 +465,7 @@ test('a frozen notification cannot follow a reused workstream path on refresh', 
   const deleted = await p.request.delete(endpoint,{data:{token:preview.token}});
   assert(deleted.ok(),await deleted.text());
   await create('Other work');
-  await expect(card).toContainText('Other work');
+  await expect(latest).toContainText('Other work');
   await expect(button(p,'Notify')).toBeDisabled();
   await expect(p.locator('[role=alert]:visible')).toContainText('deleted or replaced');
   await expect(choice).toBeChecked();

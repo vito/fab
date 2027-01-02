@@ -10,5 +10,8 @@ let approval = Controls.Prompt(id: "request", type: "approval", approval: Contro
 assert { approval.body(Controls.Send, Controls.Draft, false) == null }
 assert { approval.body(Controls.Decide("forever"), Controls.Draft, true) == null }
 assert { approval.body(Controls.Decide("once"), Controls.Draft, false) == '{"approval":"once"}' }
+let chief = Controls.Prompt(ws: "chief@test-thread-12", id: "request", type: "approval", requester: Controls.Requester(module: "Demo"), approval: approval.approval)
+assert { chief.chief and chief.conversation == "test-thread" and !chief.ruleable }
+assert { chief.body(Controls.Decide("forever"), Controls.Draft, chief.chief) == null }
 let dangerous = Controls.Prompt(id: "request", type: "approval", approval: Controls.Approval(danger: true, decisions: ["once", "session"]))
 assert { dangerous.body(Controls.Decide("session"), Controls.Draft, false) == null }

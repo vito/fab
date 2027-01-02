@@ -76,7 +76,7 @@ type Page implements Subscribing[Msg!] {
       }
       f: Finished! => {
         if (f.serial != actions.serial) { return self }
-        actions = actions.finish(f.result, floor, selected, stale)
+        actions = actions.finish(f.result, floor, selected, stale, turn)
         if (!mounted) { return self }
         case (f.result) {
           c: Created! => if (queue != "") { emit Kit.follow("?page=home") }
@@ -176,8 +176,7 @@ type Page implements Subscribing[Msg!] {
         reading = false
         loaded = true
         floor = l.floor
-        if (actions.notice != null) { actions.notice = actions.notice!.verified(floor.created) }
-        if (actions.preview != null and !floor.needs.any { n => n.key == actions.preview.key }) { actions.preview = null }
+        actions = actions.refreshed(floor, selected, turn)
         if (selected == "") { selected = rows(floor, queue)[0].key ?? "" }
         cursor = l.through
         problem = ""

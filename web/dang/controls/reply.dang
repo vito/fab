@@ -101,12 +101,18 @@ type Prompt {
 
   key: String! { JSON.encode({{ws, id, createdAt, type, approval, choice, requester}}) }
   draft: Draft! { Draft(text: string.default ?? "") }
+  chief: Boolean! { ws.hasPrefix("chief@") }
+  conversation: String! {
+    if (!chief) { return "" }
+    # Turn sessions are chief@<conversation>-<turn>.
+    ws.trimPrefix("chief@").split("-").dropLast(1).join("-")
+  }
   decisions(chief: Boolean!): [String!]! {
     (approval.decisions ?? []).filter { d =>
       d == "once" or d == "deny" or (approval.danger == false and (d == "session" or (d == "forever" and !chief)))
     }
   }
-  ruleable: Boolean! { type == "approval" and (requester.module ?? "") != "" and decisions(false).contains("session") }
+  ruleable: Boolean! { !chief and type == "approval" and (requester.module ?? "") != "" and decisions(false).contains("session") }
 
   # Only explicit decisions, as offered by this prompt. Never save this
   # return value as a receipt: it can include a secret.

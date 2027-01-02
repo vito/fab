@@ -37,7 +37,7 @@ union Result {
   NotRead { why: String! }
   Created { id: String! }
   Notified { recorded: Recorded! }
-  Answered { text: String! }
+  Answered { text: String!; question: Boolean! = false }
   Refused { why: String! }
   Unknown
 }
@@ -68,10 +68,12 @@ let result(kind: String!, r: Response!): Result! {
     }
     "secret" => if (confirmed.prompt != null) { Answered("Sent, not kept") } else { Unknown }
     "abandon" => if (confirmed.abandoned) { Answered("Workstream abandoned.") } else { Unknown }
-    "answer" => if (confirmed.question != null or confirmed.prompt != null) { Answered("Answer sent.") } else { Unknown }
+    "answer" => if (confirmed.question != null or confirmed.prompt != null) { Answered("Answer sent.", question: confirmed.question != null) } else { Unknown }
     else => Unknown
   }
 }
+
+type Receipt { text: String!; turn: Int!; question: Boolean! = false }
 
 type Actions {
   serial: Int! = 0
@@ -83,7 +85,9 @@ type Actions {
   unknown: Boolean! = false
   started: String! = ""
   drafts: Map[Controls.Draft!]! = [:]
-  receipts: Map[String!]! = [:]
+  receipts: Map[Receipt!]! = [:]
+  departed: String! = ""
+  departure: String! = ""
   answering: String! = ""
   preview: Preview = null
   editing: Boolean! { composer != null or notice != null }
@@ -212,7 +216,7 @@ type Actions {
         drafts = drafts.with(n.key, d.editing(e.reply))
         if (stale) { return self }
         if (p != null and n.kind == "prompt" and p.ws == n.ws and p.ws != "" and n.id == p.ws + ":" + p.id) {
-          let body = p.body(e.reply, d, false)
+          let body = p.body(e.reply, d, p.chief)
           if (body != null) {
             return post(if (p.type == "secret") { "secret" } else { "answer" }, request(["prompts", p.ws, p.id], body))
           }
@@ -267,7 +271,26 @@ type Actions {
     self
   }
 
-  finish(r: Result!, f: Floor!, selected: String!, stale: Boolean!): Actions! emits Cmd[Msg!]! {
+  refreshed(f: Floor!, selected: String!, turn: Int!): Actions! {
+    if (notice != null) { notice = notice!.verified(f.created) }
+    let open = (f.needs + f.otherQuestions).map { n => n.key }
+    if (preview != null and !open.contains(preview!.key)) { preview = null }
+    if (departed != selected or open.contains(departed)) { departed = ""; departure = "" }
+    drafts.keys.each { k => if (!open.contains(k)) { drafts = drafts.without(k) } }
+    receipts.keys.each { k =>
+      let receipt = receipts[k]!
+      # Ignore a read already underway at confirmation. An accepted factory
+      # answer closes the question transactionally: if a later read shows it
+      # open, FailStep may have reopened it even between two snapshots.
+      if (turn > receipt.turn and (receipt.question or !open.contains(k))) {
+        receipts = receipts.without(k)
+        if (k == selected and !open.contains(k)) { departed = k; departure = receipt.text }
+      }
+    }
+    self
+  }
+
+  finish(r: Result!, f: Floor!, selected: String!, stale: Boolean!, turn: Int!): Actions! emits Cmd[Msg!]! {
     let c = composer
     let n = notice
     case (r) {
@@ -302,7 +325,7 @@ type Actions {
       v: Created! => { started = v.id; composer = null }
       v: Notified! => if (n != null) { n.sent = v.recorded; notice = n }
       v: Answered! => {
-        receipts = receipts.with(answering, v.text)
+        receipts = receipts.with(answering, Receipt(v.text, turn, v.question))
         drafts = drafts.without(answering)
         preview = null
       }
@@ -310,7 +333,7 @@ type Actions {
       v: Unknown! => {
         error = "Outcome unknown. Check the refreshed list before taking further action."
         if (editing) { unknown = true }
-        else { receipts = receipts.with(answering, error); preview = null }
+        else { receipts = receipts.with(answering, Receipt(error, turn)); preview = null }
       }
       else => {}
     }

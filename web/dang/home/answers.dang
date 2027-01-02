@@ -96,9 +96,9 @@ let ask(n: Need!, page: Page!): View[Msg!]! {
   let draft = state.drafts[n.key] ?? p.draft ?? Controls.Draft
   let busy = state.busy or page.stale or state.preview != null
   let send(m: Controls.Reply!): Msg! { Act(state.serial, ReplyTo(n.key, m)) }
-  if (state.receipts.has(n.key)) { return div(state.receipts[n.key]!, class: "need-sent") }
+  if (state.receipts.has(n.key)) { return div(state.receipts[n.key]!.text, class: "need-sent") }
   if (p != null) {
-    return div {[Controls.prompt(p, draft, busy, false).map { m => send(m) }, ruleBox(n, p, page)]}
+    return div {[Controls.prompt(p, draft, busy, p.chief).map { m => send(m) }, ruleBox(n, p, page)]}
   }
   if (q != null and q.kind != "opening") {
     return div(dataset: ["q": n.id]) {[

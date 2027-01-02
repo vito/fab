@@ -611,7 +611,7 @@ document.addEventListener('click', e => {
   const control = e.target.closest('model-menu button, model-menu [role=option]');
   if (control) rememberPopupClick(e, control);
   // A reader or composer appearing under a second click must not submit.
-  if (e.target.closest('.floor :is(.floor-need, .inbox-row, [data-queue], [data-shortcut], [aria-haspopup="dialog"])')) rememberPopupClick(e);
+  if (e.target.closest('.floor :is(.floor-need, .inbox-row, [data-queue], [data-shortcut], [data-floor-popup])')) rememberPopupClick(e);
 }, true);
 document.addEventListener('mousedown', e => {
   if (e.target.closest('#note-options')) e.preventDefault();
