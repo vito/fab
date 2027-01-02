@@ -506,7 +506,7 @@ test('hidden readers leave the HTTP/1.1 pool free, including the list and a dela
     release();
     await expect(transcript(tab)).toContainText('Saved');
     await expect.poll(counts).toEqual([0, 0]);
-    await tab.getByRole('link', { name: '← List' }).click();
+    await tab.getByRole('link', { name: 'All conversations' }).click();
     await byTitle(tab, 'Alpha').click();
     await expect(transcript(tab)).toContainText('Saved');
     assert.deepEqual(counts(), [0, 0]);
@@ -514,7 +514,7 @@ test('hidden readers leave the HTTP/1.1 pool free, including the list and a dela
     await expect(preview(tab)).toContainText('Streaming');
     assert.deepEqual(counts(), [1, 1]);
     assert.equal(await tab.evaluate(async () => (await fetch('/v1/conversations')).status), 200);
-    await tab.getByRole('link', { name: '← List' }).click();
+    await tab.getByRole('link', { name: 'All conversations' }).click();
     await expect.poll(counts).toEqual([1, 0]);
     await hide(tab, true);
     await expect.poll(counts).toEqual([0, 0]);
@@ -957,6 +957,10 @@ test('cards refresh without activating hostile Markdown or fetching its images',
   await expect(h.locator('script,iframe,img,[onerror],a[href^="javascript:"],a[href^="/v1/"]')).toHaveCount(0);
   await expect(h.getByRole('link', { name: 'ok', exact: true })).toHaveAttribute('rel', /noreferrer/);
   await expect(h.locator('code a')).toHaveAttribute('href', '/ws/team/task');
+  await expect(h.locator('code a svg.icon')).toBeVisible();
+  const phase = p.locator('.conversation-reader-links .phase-link');
+  await expect(phase.locator('svg.icon')).toBeVisible();
+  const build = await phase.locator('path').first().getAttribute('d');
   await expect(h.locator('pre code').first()).toHaveText('code');
   await p.evaluate(() => {
     demo.event('transition', 1, { ws: 'team/task', data: { to: 'gate' } });
@@ -964,6 +968,8 @@ test('cards refresh without activating hostile Markdown or fetching its images',
   });
   await expect(h).toContainText('Next question');
   await expect(p.locator('.conversation-reader-links')).toContainText('/team/task gate');
+  await expect(phase).toHaveAccessibleName('gate');
+  await expect(phase.locator('path').first()).not.toHaveAttribute('d', build);
   assert.deepEqual(foreign, []);
   assert.deepEqual(await p.evaluate(() => demo.writes), []);
 });
@@ -990,6 +996,6 @@ for (const engine of engines) test(`manual anchor, selection, Latest and phone i
   await p.setViewportSize({ width: 375, height: 760 });
   await expect.poll(() => gap(p)).toBeLessThanOrEqual(2);
   assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  await p.getByRole('link', { name: '← List' }).click();
+  await p.getByRole('link', { name: 'All conversations' }).click();
   await expect(byTitle(p, 'Alpha')).toBeVisible();
 });

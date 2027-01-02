@@ -117,6 +117,9 @@ type Part {
   kind: String!
   value: String!
   kids: [Part!]!
+  objectKind: String! = ""
+  label: String! = ""
+  phase: String! = ""
   start: Int = null
   # The memoized renderer can reuse a stored value, not a negation.
   markTabIndex: Int! = -1
@@ -148,7 +151,7 @@ type Proposal {
   options: [String!] = null
   recommended: String! = ""
 }
-type Card { title: String!; text: String!; turn: Int!; path: String! = ""; to: Int! = 0 }
+type Card { kind: String!; ended: String! = ""; title: String!; text: String!; turn: Int!; path: String! = ""; to: Int! = 0 }
 type Line {
   id: String!
   turn: Int!

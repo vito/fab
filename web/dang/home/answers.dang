@@ -36,7 +36,7 @@ let ruleBox(n: Need!, p: Controls.Prompt!, page: Page!): View[Msg!]! {
   let busy = state.busy or page.stale
   if (!p.ruleable) { return span() }
   if (preview == null) {
-    return button("Always allow requests like this…", class: "link-btn always", disabled: busy, onClick: Act(state.serial, PreviewRule(n.key, "")))
+    return button(class: "link-btn always", disabled: busy, onClick: Act(state.serial, PreviewRule(n.key, ""))) {[Kit.icon(Kit.wandSparkles), text("Always allow requests like this…")]}
   }
   let scopes = ["source", "function", "moduleRef", "name"].filter { s =>
     if (s == "function") { r.function != "" } else { s == "name" or r.moduleRef != "" }
@@ -58,8 +58,8 @@ let ruleBox(n: Need!, p: Controls.Prompt!, page: Page!): View[Msg!]! {
     div("Appends to " + preview.path, class: "hint"), pre(preview.toml, class: "code"),
     div(class: "options") {[
       button("Cancel", class: "btn", dataset: ["floor-popup": ""], disabled: state.busy, onClick: Act(state.serial, DismissPreview)),
-      button("Save rule and allow", key: preview.scope, class: "btn btn-primary", disabled: busy or !scopes.contains(preview.scope) or preview.toml == "",
-        onClick: Act(state.serial, SaveRule(n.key, preview.scope))),
+      button(key: preview.scope, class: "btn btn-primary", disabled: busy or !scopes.contains(preview.scope) or preview.toml == "",
+        onClick: Act(state.serial, SaveRule(n.key, preview.scope))) {[Kit.icon(Kit.check), text("Save rule and allow")]},
     ]},
   ]}
 }
@@ -96,7 +96,7 @@ let ask(n: Need!, page: Page!): View[Msg!]! {
   let draft = state.drafts[n.key] ?? p.draft ?? Controls.Draft
   let busy = state.busy or page.stale or state.preview != null
   let send(m: Controls.Reply!): Msg! { Act(state.serial, ReplyTo(n.key, m)) }
-  if (state.receipts.has(n.key)) { return div(state.receipts[n.key]!.text, class: "need-sent") }
+  if (state.receipts.has(n.key)) { return div(class: "need-sent") {[Kit.icon(Kit.check), text(state.receipts[n.key]!.text)]} }
   if (p != null) {
     if (p.chief) {
       if (!n.liveChief) { return div("Restoring request…", role: "status") }
@@ -109,6 +109,7 @@ let ask(n: Need!, page: Page!): View[Msg!]! {
   }
   if (q != null and q.kind != "opening") {
     return div(dataset: ["q": n.id]) {[
+      span(class: "need-kind tone-orange") {[Kit.icon(Kit.circleQuestionMark), text("Question")]},
       span("design", class: "pill tone-purple", hidden: !q.design),
       Controls.choices(n.key, q.options ?? [], q.recommended, draft, q.guidance, busy, "Send answer").map { m => send(m) },
       a("Change stages…", href: Kit.wsHref(n.ws) + "?stages=edit", hidden: !["gate-cap", "gate-incomplete"].contains(q.kind)),
@@ -117,6 +118,6 @@ let ask(n: Need!, page: Page!): View[Msg!]! {
   div {[
     div { (n.note.options ?? []).map { option => div(option + (if (option == n.note.recommended) { " · Recommended" } else { "" })) } },
     div("Answering in Elm can reopen completed work on this version.", class: "hint", hidden: n.note == null),
-    a(if (q.kind == "opening") { "Review and open pull request in Elm →" } else { "Review question in Elm →" }, href: "/#answer-" + escaped(n.id)),
+    a(if (q.kind == "opening") { "Review and open pull request in Elm" } else { "Review question in Elm" }, href: "/#answer-" + escaped(n.id)) {[Kit.icon(Kit.arrowRight)]},
   ]}
 }

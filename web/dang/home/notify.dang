@@ -83,7 +83,9 @@ let notify(a: Actions!, n: Notice!): View[Msg!]! {
         feedback(a),
         div(class: "row") {[
           span(class: "grow"), button("Cancel", type: ButtonType.BUTTON, class: "btn", dataset: ["floor-popup": ""], disabled: a.busy, onClick: close),
-          button(if (n.was == null) { "Notify" } else { "Replace" }, type: ButtonType.SUBMIT, class: "btn btn-primary", disabled: busy or n.blank),
+          button(type: ButtonType.SUBMIT, class: "btn btn-primary", disabled: busy or n.blank) {[
+            if (a.busy) { Kit.spinner } else { Kit.icon(Kit.bell) }, text(if (n.was == null) { "Notify" } else { "Replace" }),
+          ]},
         ]},
       ]}
     },

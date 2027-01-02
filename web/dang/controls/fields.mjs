@@ -75,7 +75,7 @@ class PrivateEntry extends HTMLElement {
       // Retire the press, not the editor. The document sees only the
       // shadow host, so cancel a retired Send's touch here as well.
       const next = document.createElement('button');
-      next.textContent = 'Send';
+      next.append(document.createElement('slot'), ' Send');
       next.type = 'button';
       const disabled = field.disabled || !field.value;
       next.disabled = disabled;
@@ -93,7 +93,7 @@ class PrivateEntry extends HTMLElement {
       if (!multiline && e.key === 'Enter' && !e.isComposing) send.click();
     };
     const style = document.createElement('style');
-    style.textContent = `:host{display:flex;gap:8px} input,textarea,button{font:inherit;color:var(--fg);background:var(--bg);padding:9px;border:1px solid var(--border);border-radius:8px}input,textarea{min-width:0;flex:1}textarea{-webkit-text-security:disc}button:disabled{opacity:.45}`;
+    style.textContent = `:host{display:flex;gap:8px} input,textarea,button{font:inherit;color:var(--fg);background:var(--bg);padding:9px;border:1px solid var(--border);border-radius:8px}input,textarea{min-width:0;flex:1}textarea{-webkit-text-security:disc}button:disabled{opacity:.45}::slotted(svg){pointer-events:none}`;
     this.attachShadow({mode:'open'}).append(style, field, send);
   }
 }

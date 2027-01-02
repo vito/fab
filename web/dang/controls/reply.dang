@@ -52,12 +52,12 @@ choices(group: String!, options: [String!]!, recommended: String!, draft: Draft!
         input(type: InputType.RADIO, name: group, value: o, checked: draft.pick == o, disabled: busy, onCheck: { b => Pick(o) }),
         span(class: "choice-copy") {
           [span(if (o == "") { other } else { o })] +
-            (if (o != "" and o == recommended) { [span("Recommended", class: "pill tone-green")] } else { [] })
+            (if (o != "" and o == recommended) { [span(class: "pill tone-purple") {[Kit.icon(Kit.sparkles), text("Recommended")]}] } else { [] })
         },
       ]}
     } } },
     div { if (field) { [textarea("\n" + draft.text, class: "input", rows: 2, aria: ["label": "Answer"], placeholder: hint, disabled: busy, onInput: Typed)] } else { [] } },
-    div(class: "row") {[button(caption, type: ButtonType.BUTTON, class: "btn btn-primary", onClick: Send, disabled: busy or draft.answer(options, guidance) == "")]},
+    div(class: "row") {[button(caption, type: ButtonType.BUTTON, class: "btn btn-primary", onClick: Send, disabled: busy or draft.answer(options, guidance) == "") {[Kit.icon(Kit.arrowRight)]}]},
   ]}
 }
 
@@ -162,12 +162,25 @@ prompt(p: Prompt!, draft: Draft!, locked: Boolean!, chief: Boolean!, stale: Bool
   let r = p.requester ?? Requester
   let question = if ((a.question ?? "") != "") { a.question! } else { p.message }
   let who = if (r.agentName != "") { r.agentName } else if (chief) { "the chief" } else if (r.agentHandle == "") { "the session" } else { r.agentHandle }
+  let glyph = case (p.type) {
+    "approval" => if (a.danger == true) { Kit.shieldAlert } else { Kit.shieldCheck }
+    "boolean" => Kit.circleQuestionMark
+    "choice" => Kit.listTodo
+    "secret" => Kit.keyRound
+    else => Kit.messageSquareText
+  }
+  let kind = if (p.type == "approval" and p.kind != "") { p.kind } else {
+    ["boolean": "Yes or no", "choice": "Choice", "secret": "Secret", "approval": "approval"][p.type] ?? "Prompt"
+  }
+  let tint = if (a.danger == true) { "red" } else if (p.type == "approval") { "yellow" } else { "orange" }
   div(key: p.key, class: if (a.danger == true) { "need need-danger" } else { "need" }, dataset: ["prompt": p.id, "type": p.type]) {[
+    span(class: "need-kind tone-" + tint) {[Kit.icon(glyph), text(kind)]},
     strong(p.title, class: "need-title"), div(question, class: "need-text"),
     if ((a.subject ?? "") != "") { div(a.subject!, class: "subject mono") } else { span() },
-    if (a.danger == true) { div("Destructive: fab never offers to remember this.", class: "need-warn") } else { span() },
+    if (a.danger == true) { div(class: "need-warn") {[Kit.icon(Kit.triangleAlert), text("Destructive: fab never offers to remember this.")]} } else { span() },
     div(class: "requester") {[
-      if (!chief and r.agentHandle != "" and p.ws != "") { HTML.a(who, href: URL(Kit.wsHref(p.ws)).withQueryParam("agent", r.agentHandle).string) } else { span(who) },
+      if (!chief and r.agentHandle != "" and p.ws != "") { HTML.a(href: URL(Kit.wsHref(p.ws)).withQueryParam("agent", r.agentHandle).string) {[Kit.icon(Kit.bot), text(who)]} }
+      else { span {[Kit.icon(if (chief or r.agentHandle != "") { Kit.bot } else { Kit.terminal }), text(who)]} },
       span(r.module + " " + r.function, title: r.moduleRef, class: "mono"),
     ]},
     case (p.type) {
@@ -178,7 +191,7 @@ prompt(p: Prompt!, draft: Draft!, locked: Boolean!, chief: Boolean!, stale: Bool
           title: if (d == "forever") { "Remember this grant and allow the same request by this module in every session from now on" } else { "" })
       } }
       "boolean" => div(class: "options") { [true, false].map { yes =>
-        button(if (yes) { "Yes" } else { "No" }, key: action + toString(yes), type: ButtonType.BUTTON, class: if (p.boolean.default == yes) { "btn btn-primary" } else { "btn" }, disabled: busy, onClick: YesNo(yes))
+        button(key: action + toString(yes), type: ButtonType.BUTTON, class: if (p.boolean.default == yes) { "btn btn-primary" } else { "btn" }, disabled: busy, onClick: YesNo(yes)) {[Kit.icon(if (yes) { Kit.check } else { Kit.x }), text(if (yes) { "Yes" } else { "No" })]}
       } }
       "string" => div(class: "reply") {[
         if (p.string.multiline == true) {
@@ -186,24 +199,28 @@ prompt(p: Prompt!, draft: Draft!, locked: Boolean!, chief: Boolean!, stale: Bool
         } else {
           input(class: "input", autocomplete: "off", value: draft.text, disabled: locked, aria: ["label": "answer"], onKeydown: ["Enter": Send], onInput: Typed)
         },
-        button("Send", key: action + "send", type: ButtonType.BUTTON, class: "btn", disabled: busy, onClick: Send),
+        button(key: action + "send", type: ButtonType.BUTTON, class: "btn", disabled: busy, onClick: Send) {[Kit.icon(Kit.send), text("Send")]},
       ]}
       "secret" => div {[
         Element("private-entry", attrs: [Attr("data-lines", toString(p.secret.multiline == true)),
           Attr("data-busy", toString(busy))],
-          on: [Handler("change") { e => Secret(e.value) }]),
-        div("Goes to the session only; fab never stores or logs it.", class: "hint"),
+          children: [Kit.icon(Kit.send)], on: [Handler("change") { e => Secret(e.value) }]),
+        div(class: "hint") {[Kit.icon(Kit.lock), text("Goes to the session only; fab never stores or logs it.")]},
       ]}
       "choice" => div(class: "choice") {[
         div(class: "choice-list") { (c.choices ?? []).map { o =>
-          let tag = if (o.id == c.recommended) { " · recommended" } else if (o.id == c.default) { " · default" } else { "" }
+          let recommended = o.id == c.recommended
           button(key: action + o.id, type: ButtonType.BUTTON, class: "choice-item", disabled: busy or o.id == "", onClick: Option(o.id)) {[
-            span((if (o.label == "") { o.id } else { o.label }) + tag, class: "choice-label"), span(o.description, class: "choice-desc"),
+            span(class: "choice-label") {[
+              text(if (o.label == "") { o.id } else { o.label }),
+              if (recommended) { span(class: "pill tone-purple") {[Kit.icon(Kit.sparkles), text("recommended")]} }
+              else { text(if (o.id == c.default) { " · default" } else { "" }) },
+            ]}, span(o.description, class: "choice-desc"),
           ]}
         } },
         div(class: "reply") { if (c.allowOther == true) { [
           input(class: "input", value: draft.text, aria: ["label": "other answer"], disabled: locked, placeholder: "Something else…", onKeydown: ["Enter": Option("")], onInput: Typed),
-          button("Answer", key: action + toString(draft.text.trimSpace == ""), type: ButtonType.BUTTON, class: "btn", onClick: Option(""), disabled: busy or draft.text.trimSpace == ""),
+          button(key: action + toString(draft.text.trimSpace == ""), type: ButtonType.BUTTON, class: "btn", onClick: Option(""), disabled: busy or draft.text.trimSpace == "") {[Kit.icon(Kit.cornerDownLeft), text("Answer")]},
         ] } else { [] } },
         div { if (c.allowNotes == true) { [input(class: "input", value: draft.notes, aria: ["label": "notes"], placeholder: "Notes for the agent (optional)", disabled: locked, onInput: Notes)] } else { [] } },
       ]}

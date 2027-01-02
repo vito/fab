@@ -21,7 +21,8 @@ async function doubleClickAcross(p, from, to, selectors) {
     ${selectors} { position:fixed; top:320px; left:800px; z-index:100; }
   `});
   const spot = {x:820, y:335};
-  const atSpot = el => el.evaluate((e, {x,y}) => e === document.elementFromPoint(x,y), spot);
+  // The hit can be the button's SVG or one of its paths.
+  const atSpot = el => el.evaluate((e, {x,y}) => e === document.elementFromPoint(x,y)?.closest('button'), spot);
   assert(await atSpot(from));
   await doubleClick(p, spot, async () => {
     await expect(to).toBeEnabled();

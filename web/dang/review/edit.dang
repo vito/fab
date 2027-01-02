@@ -1,4 +1,5 @@
 import HTML
+import Kit
 
 let editor(m: Review!, p: Proposal!, e: Local!): View[Msg!]! {
   let n = e.draft
@@ -70,7 +71,9 @@ let editor(m: Review!, p: Proposal!, e: Local!): View[Msg!]! {
       if (!p.pending) { div("Reviewed elsewhere. Copy any unsaved edits before discarding.", class: "review-needs", role: "status") }
       else if (from != p.key) {
         div(key: "latest") {[
-          div("Changed while you edited. Saving puts your changed fields on top of this version:", class: "review-needs", role: "status"),
+          div(class: "review-needs", role: "status") {[
+            Kit.icon(Kit.triangleAlert), text("Changed while you edited. Saving puts your changed fields on top of this version:"),
+          ]},
           bodyOf(p.note, p.steer.text, p.steer.images),
         ]}
       } else { div("") },

@@ -1,4 +1,18 @@
 import HTML
+import Kit
+
+let reference(p: Proposal!): View[Msg!]! {
+  span(class: "note-ref mono", title: "/" + p.path) {[
+    if (p.steer != null) { Kit.icon(Kit.send) } else { Kit.noteMark(p.note.kind) },
+    span("/" + p.path, class: "note-path"),
+  ]}
+}
+
+let stateLabel(p: Proposal!, label: String!): View[Msg!]! {
+  if (p.state == "accepted" or p.state == "sent") {
+    span(class: "review-ok") {[Kit.icon(Kit.check), text(label)]}
+  } else { span(label) }
+}
 
 let panel(m: Review!): View[Msg!]! {
   let p = m.current
@@ -10,13 +24,16 @@ let panel(m: Review!): View[Msg!]! {
   div(class: "draft", key: "draft-" + id) {[
     div(class: "draft-head") {[
       div(class: "draft-top") {[
-        button("Drafts", class: "btn btn-sm", onClick: Close),
-        strong("/" + p!.path, class: "ellipsis grow", title: p!.path),
-        button(if (m.versions == null) { "History" } else { "Latest" }, class: "btn btn-sm", disabled: m.historyRead != 0, onClick: HistoryOf(p!.key)),
+        button(class: "btn btn-sm", onClick: Close) {[Kit.icon(Kit.arrowLeft), text("Drafts")]},
+        reference(p!), span(class: "grow"),
+        button(class: "btn btn-sm", disabled: m.historyRead != 0, onClick: HistoryOf(p!.key)) {[
+          text(if (m.versions == null) { "History" } else { "Latest" }),
+          if (m.historyRead != 0) { Kit.spinner } else { Kit.icon(Kit.chevronDown) },
+        ]},
       ]},
       div(class: "draft-bar") {[
         strong(if (p!.operation == "") { p!.note.kind } else { p!.operation }),
-        span(p!.state),
+        stateLabel(p!, p!.state),
         span(if (p!.edits > 0) { "${p!.edits} edits" } else { "" }),
         if (m.historyError) { span("Couldn’t read history.", role: "alert") } else { span("") },
       ]},
@@ -28,7 +45,7 @@ let panel(m: Review!): View[Msg!]! {
       },
     ]},
     div(class: "draft-foot") {[
-      div(if (m.pending.p.slot == p!.slot) { "Saving…" } else { status }, role: "status", class: "small"),
+      div(role: "status", class: "small") { if (m.pending.p.slot == p!.slot) { [Kit.spinner, text("Saving…")] } else { [text(status)] } },
       if (m.versions != null) {
         button("Back to current draft", key: "current", class: "btn", onClick: HistoryOf(p!.key))
       } else { actions(m, p!, e) },
@@ -59,18 +76,26 @@ let listing(m: Review!): View[Msg!]! {
         } else { span("") },
         button(class: "review-open", key: "open:" + p.key, onClick: Open(p.slot, p.key)) {[
           span {[
-            span("/" + p.path),
+            reference(p),
             if (p.move != null and p.pending) {
               span((if (p.revises) { " · Move and revise" } else { " · Move" }) + " to /" + p.move!.to)
             } else { span() },
           ]},
-          span(m.rowStatus(p), class: "small muted"),
+          span(class: "small muted") {
+            let waits = if (p.pending and (p.prerequisite != "" or !(p.note.blockedBy ?? []).isEmpty)) { p.needs(m.drafts) } else { [] }
+            let status = m.rowStatus(p)
+            [if (m.notices.has(toString(p.slot))) { span(status) } else { stateLabel(p, status) }] +
+            (if (waits.isEmpty) { [] } else {
+              let label = "Waits for " + waits.map { w => w.path }.join(", ")
+              [span(class: "review-waits", title: label, aria: ["label": label]) {[Kit.icon(Kit.link2), text(toString(waits.length))]}]
+            })
+          },
         ]},
       ]}
     } },
     div(class: "draft-foot") {[
       div(m.batchError, role: "status"),
-      div(if (missing.isEmpty) { "" } else { "Also select " + missing.join(", ") }),
+      div { if (missing.isEmpty) { [] } else { [Kit.icon(Kit.link2), text("Also select " + missing.join(", "))] } },
       button("Accept selected (${chosen.length})", key: "${accept}:" + JSON.encode(chosen), class: "btn btn-primary",
         disabled: !accept, onClick: Batch(chosen)),
     ]},
@@ -82,7 +107,9 @@ let actions(m: Review!, p: Proposal!, edit: Local): View[Msg!]! {
   let token = preview.token ?? ""
   let act(a: Action!, title: String!, style: String! = ""): View[Msg!]! {
     let enabled = m.allowed(p, a)
-    button(title, class: "btn " + style, key: JSON.encode({{a, title, enabled}}), disabled: !enabled, onClick: Act(p.key, a, token))
+    button(class: "btn " + style, key: JSON.encode({{a, title, enabled}}), disabled: !enabled, onClick: Act(p.key, a, token)) {
+      (if (p.operation == "deletion" and a == ACCEPT) { [Kit.icon(Kit.trash2)] } else { [] }) + [text(title)]
+    }
   }
   let done = m.ready.targets[p.version].phase == "done"
   let key = p.key + ":" + toString(done) + ":" + token
@@ -121,7 +148,7 @@ let actions(m: Review!, p: Proposal!, edit: Local): View[Msg!]! {
 
 let earlier(v: Version!, title: String!): View[Msg!]! {
   div(class: "draft-about", key: "past:" + v.version) {[
-    strong(title), div(v.reason + " " + v.to), bodyOf(v.note, v.steer.text, v.steer.images),
+    strong { (if (v.author == "") { [] } else { [Kit.icon(if (v.author == "owner") { Kit.user } else { Kit.bot })] }) + [text(title)] }, div(v.reason + " " + v.to), bodyOf(v.note, v.steer.text, v.steer.images),
   ]}
 }
 
@@ -167,10 +194,10 @@ let content(m: Review!, p: Proposal!): View[Msg!]! {
     if (p.base != null) { div(class: "draft-about") {[strong("Before · rev ${p.base!.rev}"), bodyOf(p.base!, null, null)]} } else { div("") },
     if (saved != null) { earlier(saved!, "When you last looked") } else { div("") },
     if (p.suggested.isEmpty) { div("") } else { div("Possible duplicate: " + p.suggested.join(", "), class: "draft-duplicate") },
-    if (waits.isEmpty) { div("") } else { div("Accept first: " + waits.join(", "), class: "review-needs") },
+    if (waits.isEmpty) { div("") } else { div(class: "review-needs") {[Kit.icon(Kit.link2), text("Accept first: " + waits.join(", "))]} },
     if (p.parentTask == "") { div("") } else { div("Under /" + p.parentTask) },
     if (p.startCandidate and p.pending) { div("Accept saves only. Start launches on main · " + (if (why == "") { "Ready" } else { why }), class: "draft-about") } else { div("") },
-    if (m.failed) { button("Check readiness again", class: "btn", onClick: Check) } else { div("") },
+    if (m.failed) { button(class: "btn", onClick: Check) {[Kit.icon(Kit.refreshCw), text("Check readiness again")]} } else { div("") },
     if (preview == null) { div("") } else { deletion(preview!) },
     if (p.answerable and m.versions == null) {
       let name = URL("").withQueryParam("id", m.thread).string.trimPrefix("?id=").replace("+", "%20")
@@ -192,7 +219,12 @@ let effect(t: Target): View[Msg!]! {
     "build" => if (t!.waiting) { "The builder gets this when work resumes." } else { "Send passes this to the builder." }
     else => "Send returns the work from ${t!.phase} to Build."
   }
-  div(class: "draft-about") {[strong(t.title ?? ""), div(t.path ?? ""), div(reason)]}
+  div(class: "draft-about") {[
+    strong(t.title ?? ""), div(t.path ?? ""),
+    if ((t.phase ?? "") == "") { span() } else {
+      span(class: "pill tone-" + Kit.phaseTone(t!.phase)) {[Kit.icon(Kit.phaseIcon(t!.phase)), text(t!.phase)]}
+    }, div(reason),
+  ]}
 }
 
 let deletion(p: Preview!): View[Msg!]! {

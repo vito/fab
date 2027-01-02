@@ -1,4 +1,5 @@
 import HTML
+import Kit
 import Proposals
 import Web
 
@@ -56,7 +57,7 @@ let reviewPanel(page: Page!): View[Msg!]! {
     div(class: "review-head") {[
       strong("Review", class: "grow"),
       a("Open in Elm", class: "small", href: page.target.actions),
-      button("Close", class: "btn btn-sm", onClick: Panel(visit, false)),
+      button(class: "btn btn-sm btn-icon btn-ghost", aria: ["label": "Close"], title: "Close", onClick: Panel(visit, false)) {[Kit.icon(Kit.x)]},
     ]},
     options.watching.map { m => Setting(id, visit, m) },
     embedView(review) { m => Review(id, visit, m) },

@@ -1,4 +1,5 @@
 import HTML
+import Kit
 import Web
 
 type Through { turn: Int!; ended: String!; started: String! }
@@ -199,17 +200,21 @@ type Settings {
     let c = summary!
     let through = c.sidebar.through
     div(class: "row", key: thread) {[
-      button(if (c.pinned) { "Unpin" } else { "Pin" }, key: "pin:" + toString(c.pinned), class: "btn", disabled: busy, onClick: Save(thread, Pin(!c.pinned))),
-      button(if (c.archived) { "Unarchive" } else { "Archive" }, key: "archive:" + toString(c.archived), class: "btn", disabled: busy, onClick: Save(thread, Archive(!c.archived))),
-      if (undo != "") { button("Undo", class: "btn", key: undo, disabled: busy, onClick: Save(thread, Undo(undo))) }
+      button(key: "pin:" + toString(c.pinned), class: "btn", disabled: busy, onClick: Save(thread, Pin(!c.pinned))) {[
+        Kit.icon(Kit.pin), text(if (c.pinned) { "Unpin" } else { "Pin" }),
+      ]},
+      button(key: "archive:" + toString(c.archived), class: "btn", disabled: busy, onClick: Save(thread, Archive(!c.archived))) {[
+        Kit.icon(if (c.archived) { Kit.archiveRestore } else { Kit.archive }), text(if (c.archived) { "Restore" } else { "Archive" }),
+      ]},
+      if (undo != "") { button(class: "btn", key: undo, disabled: busy, onClick: Save(thread, Undo(undo))) {[Kit.icon(Kit.undo2), text("Undo")]} }
       else if (through != null) {
-        button("Dismiss updates", class: "btn", key: JSON.encode(through), disabled: busy, onClick: Save(thread, DismissUpdates(through!)))
+        button(class: "btn", key: JSON.encode(through), disabled: busy, onClick: Save(thread, DismissUpdates(through!))) {[Kit.icon(Kit.check), text("Dismiss updates")]}
       } else { span("") },
     ]}
   }
   heading: View[SettingMsg!]! {
     if (title == null) {
-      return div(class: "chat-title row") {[h1(summary!.title, class: "ellipsis"), button("Rename", class: "btn btn-ghost", onClick: Rename)]}
+      return div(class: "chat-title row") {[h1(summary!.title, class: "ellipsis"), button(class: "btn btn-ghost btn-icon", title: "Rename", aria: ["label": "Rename"], onClick: Rename) {[Kit.icon(Kit.pencil)]}]}
     }
     form(class: "chat-title row", method: FormMethod.DIALOG, autocomplete: OnOff.OFF, onSubmit: Save(thread, Title(title!))) {[
       input(id: "chat-title", class: "input", value: title!, aria: ["label": "Conversation title"], onInput: Typed, onKeydown: ["Escape": CancelRename]),
@@ -220,7 +225,7 @@ type Settings {
   watching: View[SettingMsg!]! {
     div(class: "watches-rows") { watches.map { w =>
       div(key: "watch-${w.id}", class: "watches-row") {[
-        strong("Watching /" + w.workstream), div(w.reason),
+        strong(class: "watches-line") {[Kit.icon(Kit.eye), text("Watching /" + w.workstream)]}, div(w.reason),
         button("Cancel", key: "cancel-${busy}", aria: ["label": "Cancel watch on /" + w.workstream], class: "btn btn-sm", disabled: busy, onClick: Save(thread, CancelWatch(w))),
       ]}
     } }

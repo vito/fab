@@ -98,7 +98,7 @@ type Paths {
         dataset: ["start": toString(t.start), "end": toString(t.end), "caret": toString(t.caret)]) {
         hits.map { note, i =>
           span(id: "note-option-${i}", role: "option", aria: ["selected": toString(index == i)], dataset: ["note": "/" + note.path]) {[
-            span("/" + note.path, class: "chat-object"), span(note.title, class: "small muted ellipsis"),
+            span(class: "chat-object note-ref mono") {[Kit.noteMark(note.kind), span("/" + note.path, class: "note-path")]}, span(note.title, class: "small muted ellipsis"),
           ]}
         }
       },
