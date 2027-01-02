@@ -89,9 +89,15 @@ type Delivery {
   """
   The delivery tools.
   """
-  agent(base: LLM!): LLM! {
+  agent(
+    base: LLM!,
+    """
+    Whether fab keeps the draft, or did, on a forge that has its own.
+    """
+    kept: Boolean! = false,
+  ): LLM! {
     let guided = base.withTools(currentNode, except: plumbing).withSystemPrompt(deliveryGuide(site.readBody))
-    if (site.drafts) { guided } else { guided.withSystemPrompt(inHouseGuide(site.name)) }
+    if (!site.drafts) { guided.withSystemPrompt(inHouseGuide(site.name)) } else if (kept) { guided.withSystemPrompt(keptGuide(repository)) } else { guided }
   }
 
   """
@@ -197,8 +203,10 @@ type Delivery {
   Edits GitHub immediately. Push commits directly with push. Keep existing
   screenshot URLs when revising a body. Omit generated footer markers, and
   any note of the owner's (ownerNote): it stays above the body you give.
-  On someone else's project, a body is refused once someone has edited the
-  description on the site.
+  If fab first kept the PR as its own draft for someone else's project, a
+  body is refused once someone has edited the description on the site. On any
+  other PR fab can't tell: read the live description before you replace it,
+  and keep what others wrote.
   """
   updatePullRequest(
     """
@@ -278,9 +286,8 @@ type Delivery {
   """
   push(branch: String!, expectedRemoteSha: String = null, ws: Workspace = null): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let inventory = loadInventory("push", branch)
-    let pushRepo = pushRepo
-    let actor = site.actor
     let target = inventory.prs.reverse.find { x => !x.retired and x.state == "OPEN" and x.branch == branch }
+    let actor = site.actor
     let tip = ws!.git.head
     let sha = tip.commitSha
     let lease = expectedRemoteSha
@@ -293,7 +300,7 @@ type Delivery {
       if (p.branch == baseBranch and p.headRepo.toLower == repository.toLower) { raise "cannot push to the base branch" }
       if (!p.head.containsMatch(`^[0-9a-f]{40}$`) or (lease != null and lease != p.head)) { raise "lease does not match tracked head" }
     }
-    let remote = if (origin != null and p.headRepo == pushRepo) { origin! } else { site.pushTo(p.headRepo) }
+    let remote = origin ?? site.pushTo(p.headRepo)
     if (target != null) {
       # Fence ordinary updates too, without implicitly allowing a rewrite.
       if (lease == null and tip.commonAncestor(remote.ref(p.head)).commitSha != p.head) {
@@ -327,11 +334,13 @@ type Delivery {
   # branches go.
   let pushRepo: String! { if (headRepo == "" or headRepo.toLower == repository.toLower) { site.headRepo } else { headRepo } }
 
-  # Where a new branch would go, once its forge has taken the credential for
-  # it: what push needs before it can write. Raises what stands in the way.
+  # Where a new branch would go, and whether fab keeps the draft of a pull
+  # request from there: {to, kept}. Raises what stands in the way. A forge that
+  # isn't asked about permission first has to take the credential.
   checkPush: String! @cache(policy: FunctionCachePolicy.NEVER) {
-    let actor = site.actor
-    pushRepo
+    if (!site.drafts) { let actor = site.actor }
+    let to = pushRepo
+    JSON.encode({{to, kept: site.keepsDraft(to)}})
   }
 
   # Project a journal entry. Only incomplete operations need a remote read.
@@ -435,11 +444,11 @@ type Delivery {
     effect(result.live)
   }
 
-  # Have a forge without drafts show the reviewed commit, on PASS or the
-  # owner's word: open the PR fab kept as a draft, or give the open one a new
-  # version. Answers as the two effects above. attempt is the assignment the
-  # opening is journaled under. The draft is read here, as it is now: nothing
-  # was queued before. footer is "" to leave the description alone.
+  # Have the forge show the reviewed commit, on PASS or the owner's word: open
+  # the PR fab kept as a draft, or on a forge without drafts, give the open one
+  # a new version. Answers as the two effects above. attempt is the assignment
+  # the opening is journaled under. The draft is read here, as it is now:
+  # nothing was queued before. footer is "" to leave the description alone.
   publish(draft: String!, footer: String!, attempt: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let p: Remote! = JSON.decode(draft)
     let actor = site.actor rescue { err: Error! => return JSON.encode({{unread: err.message}}) }
@@ -556,17 +565,16 @@ type Delivery {
     if (!imgs.isEmpty and !site.attachments) { raise `${site.name} takes no images with a pull request: link to them instead` }
     let inventory = loadInventory(kind, selector)
     let actor = site.actor
-    let pushRepo = pushRepo
     let live = inventory.prs.reverse.filter { x => !x.retired and x.state == "OPEN" }
     let target = live.find { x => if (opening) { x.branch == selector } else { matches(x, selector) } }
-    let keeping = if (target == null) { opening and !site.drafts } else { target.held }
+    let p = Remote(repo: repository, headRepo: if (target == null and opening) { pushRepo } else { "" }, branch: selector, base: base ?? "", createdBranch: true)
+    let keeping = if (target != null) { target.held } else { opening and site.keepsDraft(p.headRepo) }
     if (keeping and !imgs.isEmpty) { raise `fab keeps this draft until ${site.name} can have it, without images: link to them instead` }
-    let p = Remote(repo: repository, headRepo: pushRepo, branch: selector, base: base ?? "", createdBranch: true)
     let key = Random.string
     if (target == null) {
       if (!opening or !freshBranch(selector)) { raise "assign this PR first or use a fresh workstream branch" }
       let remote = site.branchHead(p.headRepo, p.branch)
-      if (remote == "" or !inventory.branches.any { b => b.headRepo == pushRepo and b.branch == selector and b.head == remote }) { raise "push this workstream branch first" }
+      if (remote == "" or !inventory.branches.any { b => b.headRepo == p.headRepo and b.branch == selector and b.head == remote }) { raise "push this workstream branch first" }
       p.head = remote
     } else {
       if (opening) { raise "already tracked: use updatePullRequest" }
@@ -587,7 +595,10 @@ type Delivery {
       if (opening) { p.baseOid = oid }
     }
     if (keeping) {
-      if (opening and !live.isEmpty) { raise `${live[0]!.branch} is already this workstream's pull request. ${site.name} has no stacks: deliver one, and put independent work in another workstream` }
+      if (opening and !live.isEmpty) {
+        let why = if (site.stacks) { `The owner can't push to ${repository}, so fab opens nothing there by itself. If this work really needs another pull request, ask the owner` } else { `${site.name} has no stacks: deliver one, and put independent work in another workstream` }
+        raise `${live[0]!.branch} is already this workstream's pull request. ${why}`
+      }
       let r = Receipt(kind: "draft", key: key, actor: actor, target: p)
       if (opening) {
         p.draftKey = key
@@ -795,6 +806,19 @@ let inHouseGuide(forge: String!): String! { """
   link to images that are already on the web, or describe what they show.
 """ }
 
+# Where there are drafts, but the owner can't push to the repository.
+let keptGuide(repo: String!): String! { """
+  ${repo} is someone else's project: the owner can't push there. push goes to
+  his fork, and openPullRequest records the draft in fab (its number stays
+  null), without images. Work the same way: push, describe the change, keep
+  both current, submit. After review the owner opens the pull request, or has
+  let fab do it: never open it yourself. One per workstream, no stacks.
+
+  Once it is open, each push and each edit of its title or description shows
+  there at once. Push only what you have finished and checked, and still
+  submit: fab reviews the new commits too.
+""" }
+
 let deliveryGuide(readBody: String!): String! { """
   Finish the agreed objective. Ask the owner with a blocking QUESTION before
   changing the deliverable. For an agreed result without a PR, save RESULT
@@ -815,11 +839,15 @@ let deliveryGuide(readBody: String!): String! { """
   - If revising a managed PR's body, preserve published screenshot URLs from
     ${readBody} when temporary files are absent; omit fab's
     generated footer (between fab:footer:start and fab:footer:end markers).
-  - On someone else's project the owner opens the pull request, and can put a
-    note of his own above the description. It isn't yours: don't write, change
-    or repeat it. updatePullRequest writes only what is under it, and refuses
-    a body once anyone has edited the description on the site. If he edited
-    your title or description before opening, keep his wording.
+  - A pull request on someone else's project that fab first kept as its own
+    draft is opened by the owner, who can put a note of his own above the
+    description. It isn't yours: don't write, change or repeat it.
+    updatePullRequest writes only what is under it, and refuses a body once
+    anyone has edited the description on the site. If he edited your title or
+    description before opening, keep his wording.
+  - On any other pull request nothing stops you from replacing what someone
+    wrote on the site: read the live description before you give a new body,
+    and keep what isn't yours.
 
   On a kick-back, use answerFinding for each finding in the assigned round.
   Historical reports are context, not assignments. Finish PR work with

@@ -43,6 +43,19 @@ Fab gives Dagger the command `gh auth token`, not the token. That wins over a
 `githubToken` you set with `dagger settings` for an earlier Fab, which is only
 used while `gh` is signed out. You can remove it.
 
+### Contribute from a fork
+
+If you can't push to a repository, Fab works from your fork of it, and
+[you open the pull request](workstreams.md#open-a-pr-on-someone-elses-project)
+after review. Make the fork first at `https://github.com/OWNER/NAME/fork`: Fab
+doesn't, and doesn't keep its default branch up to date either. It can have any
+name, but has to belong to the account `gh` is signed in as.
+
+Before a builder starts, Fab asks GitHub whether you can push, and looks for
+the fork. If you have none or several, or GitHub doesn't answer, the
+workstream stops there and says what to do, then **Retry**. Where you can
+push, Fab uses the repository itself, even if you also have a fork.
+
 ## Connect Tangled
 
 Fab works on public repositories on [Tangled](https://tangled.org), your own
@@ -172,7 +185,8 @@ Check the generated `[[prompts.rules]]` before starting work. By default
 Fab answers `git-push` approvals for the builder's `fab/<workstream>/*`
 branches in that workstream's repo. This doesn't cover a separate remote
 approval (`git-push-remote`) or a force-push prompt. Nor does it cover
-Tangled, where a push goes to the server that has the repository, such as
+[your fork](#contribute-from-a-fork), which is another repository, or Tangled,
+where a push goes to the server that has the repository, such as
 `https://knot1.tangled.sh/<handle>/<name>`: approve the push when Fab asks.
 To disable the rule, remove its block, not the file: a missing file restores
 defaults at startup.

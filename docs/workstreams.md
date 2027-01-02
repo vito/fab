@@ -117,12 +117,18 @@ asks you to **Reopen and steer** if the work is done by the time you send it.
   drafts. Adopt to wait for your merge. A draft can become ready after
   code review, but not from a metadata-only handoff. Adoption alone doesn't
   opt into description management or branch cleanup.
-- **Forges without draft PRs:** The builder pushes to your fork, or to the
-  repository itself if you own it and have no fork of it. Fab keeps the
-  draft: the workstream shows **Draft in fab** with its description,
-  branch and diff, and no PR link. The branch is public, but nobody is asked
-  to look at it. Fab opens the PR itself after PASS, with the reviewed commit,
-  unless [the project isn't yours](#open-a-pr-on-someone-elses-project).
+- **GitHub repositories you can't push to:** The builder pushes to
+  [your fork](configuration.md#contribute-from-a-fork), and Fab keeps the
+  draft: the workstream shows **Draft in fab** with its description, branch and
+  diff, and no PR link. The branch is public, but nothing is on the project
+  until review passes and [you open the PR](#open-a-pr-on-someone-elses-project),
+  ready for review. From then on it is an ordinary PR: a push shows there at
+  once, and Fab still reviews it. One PR per workstream, with no stacks and no
+  images in the draft. Fab adds no footer.
+- **Forges without draft PRs, such as Tangled:** The builder pushes to your
+  fork, or to the repository itself if you own it and have no fork of it. Fab
+  keeps the draft in the same way. It opens the PR itself after PASS, with the
+  reviewed commit, unless [the project isn't yours](#open-a-pr-on-someone-elses-project).
   Later commits stay in Fab until they pass too, so the PR can show an older
   version than the branch. Edits to an open PR's title or description show
   at once. The builder can't change an open PR's target, which would show
@@ -133,14 +139,16 @@ asks you to **Reopen and steer** if the work is done by the time you send it.
   explicitly finish with a private report and pinned RESULT revisions as
   evidence. An unblocked build then goes straight to Done, without review or
   a PR. Saving a RESULT alone doesn't finish the TASK or unblock dependents.
-  The builder must ask before switching deliverables.
+  The builder must ask before switching deliverables. Where you can't push,
+  a builder needs your fork before it starts, even if no PR follows.
 
 ### Open a PR on someone else's project
 
-When a draft from your fork passes review and the target repository belongs to
-another account, Fab doesn't open the PR. It asks in **Needs you**, also after
-**Open anyway**, so that you can add a few words of your own. A project
-where you're only a collaborator counts as someone else's.
+When a draft from your fork passes review and the project is someone else's,
+Fab doesn't open the PR. It asks in **Needs you**, also after **Open anyway**,
+so that you can add a few words of your own. On GitHub, a project is someone
+else's if you can't push to it. On Tangled it is if another account owns it,
+even if you're a collaborator.
 
 Your note goes at the top of the description, exactly as you write it. You can
 also edit the title and description. **Open pull request** publishes the
@@ -153,26 +161,28 @@ your note kept. If Fab stops or fails before it could act on the form, what you
 wrote is still in it when Fab asks again. If the draft changed since you loaded
 the form, nothing opens and the form shows what changed.
 
-Later versions of the open PR go out after review without asking. The note stays
-yours: builders can change only the description under it, and are told if you
-edited that or the title in the form. If you edit the description on the site,
+Later versions of the open PR go out without asking: on GitHub as soon as the
+builder pushes them, on Tangled after review. The note stays yours: builders can
+change only the description under it, and are told if you edited that or the
+title in the form. If you edit the description on the site,
 anywhere in it and with or without a note, Fab leaves it to you: builders can
 then change only the title, also from another workstream you start on the PR.
 Fab still updates its own section at the end, if the forge has one. All this
-goes for PRs opened without asking too. On your own repositories, builders can
-still replace a description you edited.
+goes for PRs opened without asking too, but not for PRs that didn't start as a
+draft in Fab, such as one you assigned. On those, and on your own repositories,
+builders can still replace a description you edited.
 
 To skip the question on a project from now on, such as one where you're a
 collaborator, tick **Next time, open pull requests on … without asking**. Later
 PRs to that repository then open after review. One that Fab has already asked
 you about still waits for you, even if it goes back to review. The box shows the
 current setting: untick it to be asked again, or use **Ask again** in
-**Settings**. Fab never turns this on itself, and a different repository created
-under the same name asks again.
+**Settings**. Fab never turns this on itself. On Tangled, a different repository
+created under the same name asks again. On GitHub the setting goes by name
+alone, so use **Ask again** if the name ever passes to another project.
 
-This applies wherever Fab holds a draft from a fork. Fab can't contribute from a
-fork on GitHub yet. A new PR stacked on an assigned PR from a fork there still
-opens as a draft during Build.
+On GitHub, the builder of an assigned PR from a fork can open another from there
+only if you can push to the project.
 
 ### Choose the stages
 

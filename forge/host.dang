@@ -20,8 +20,12 @@ interface Host {
   # The repository as a push writes to it, with the credential for that.
   pushTo(repo: String!): Dagger.GitRepository!
   # Where the branch of a new pull request to repo goes: repo itself, or the
-  # owner's fork of it.
+  # owner's fork of it. Raises if there is no one place, saying what to do.
   headRepo(repo: String!): String!
+  # Whether the owner may push to repo, asked now. Null if that isn't known, or
+  # doesn't decide anything on this forge. A failure to ask raises: it is never
+  # taken for a no.
+  canPush(repo: String!): Boolean
 
   # Who its writes are by, which decides what they need approval for.
   actor: String!
@@ -35,9 +39,10 @@ interface Host {
   # are read this way, so one request should do.
   branchHeads(repo: String!, branches: [String!]!): [String!]!
 
-  # Open a pull request, as a draft if there are drafts, and else showing
-  # content.sha. Returns "", or what the forge said if that proves it opened
-  # none. Any other failure raises: it may have followed a write.
+  # Open a pull request. Where there are drafts it is one, unless content.ready;
+  # elsewhere it shows content.sha. Returns "", or what the forge said if that
+  # proves it opened none. Any other failure raises: it may have followed a
+  # write.
   open(repo: String!, headRepo: String!, branch: String!, content: Content!): String!
   # Change only what content has.
   edit(repo: String!, number: Int!, content: Content!): Void
@@ -57,7 +62,7 @@ interface Host {
   # was done and reviewed.
   footers: Boolean!
 
-  # Whether to make sure a push could work before a builder starts. It takes
+  # Whether to ask where a push would go before a builder starts. It can take
   # what only the owner can set up there, like a fork, and is asked for once.
   pushCheck: Boolean!
 
@@ -120,6 +125,8 @@ type Content {
   body: String = null
   # The commit to open it with, where there are no drafts.
   sha: String! = ""
+  # Reviewed already, so open it ready for review.
+  ready: Boolean! = false
   # What body shows by path.
   images: Dagger.Directory = null
   paths: [String!]! = []

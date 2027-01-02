@@ -35,7 +35,7 @@ type trackedPull struct {
 	LastSyncedHead    string `json:"lastSyncedHead,omitempty"`
 	LastSyncedRound   *int   `json:"lastSyncedRound,omitempty"`
 	Images            string `json:"images,omitempty"`
-	InHouse           bool   `json:"inHouse,omitempty"`  // on a forge without drafts
+	InHouse           bool   `json:"inHouse,omitempty"`  // shown a commit only once it is reviewed
 	DraftKey          string `json:"draftKey,omitempty"` // names a draft fab keeps, and the PR it becomes
 	Shown             string `json:"shown,omitempty"`    // the commit an in-house PR shows
 	pullGuard

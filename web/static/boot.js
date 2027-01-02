@@ -814,7 +814,7 @@ document.addEventListener('keydown', e => {
     catch (e) { return []; }
   }
 
-  // What the owner has typed to open pull requests with, by workstream
+  // What the owner has typed and ticked to open pull requests with, by workstream
   // (Opening.elm). Outlives the tab, for the next time fab asks.
   const OPENINGS = 'fab-openings', KEPT_OPENINGS = 30;
   function openings() {
@@ -931,7 +931,8 @@ document.addEventListener('keydown', e => {
         if (!ws) return;
         const fields = openings()[ws] || {}, was = fields[field];
         const earlier = !was ? [] : was.base === base || was.text === base ? was.earlier : [was.text, ...was.earlier];
-        saveOpening(ws, { ...fields, [field]: { base, text: edited.value, earlier } });
+        const text = edited.type === 'checkbox' ? (edited.checked ? 'on' : 'off') : edited.value;
+        saveOpening(ws, { ...fields, [field]: { base, text, earlier } });
       });
       app.ports.saveOpening.subscribe(([ws, fields]) => {
         edited = null;

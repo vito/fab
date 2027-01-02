@@ -238,11 +238,12 @@ type Machine struct {
 
 // stateVersion is the state this runner stores. 1 added stages, 2 a model per
 // stage, 3 drafts fab keeps for a forge without any, 4 the owner's note on one
-// and his word to open it, 5 that he was asked about it.
+// and his word to open it, 5 that he was asked about it, 6 such drafts on
+// GitHub.
 //
 // A session held from before the newest may still step a state that has
 // nothing its factory would drop: see stateNeeds.
-const stateVersion = 5
+const stateVersion = 6
 
 // stateNeeds is the lowest version of a factory that keeps all of s. Whoever
 // adds a version decides here which states need it. One that can't be read
@@ -257,6 +258,9 @@ const stateVersion = 5
 //
 // 5 added a pull request's ownerAsked. A factory from before it always asks, so
 // it may step any state without one.
+//
+// 6 added the state's ownerFork, and drafts fab keeps on GitHub. An older
+// factory would tell a builder to open them there, or open them as drafts.
 func stateNeeds(s State) int {
 	var f struct {
 		Workstream struct{ Repo string }
@@ -265,11 +269,14 @@ func stateNeeds(s State) int {
 	if json.Unmarshal(s, &f) != nil || json.Unmarshal(s, &all) != nil {
 		return stateVersion
 	}
+	onGitHub := f.Workstream.Repo != "" && forgeOf(f.Workstream.Repo) == githubRefs{}
+	if onGitHub && sets(all, "ownerFork", "inHouse", "draftKey") {
+		return 6
+	}
 	if sets(all, "ownerAsked") {
 		return 5
 	}
-	onGitHub := f.Workstream.Repo != "" && forgeOf(f.Workstream.Repo) == githubRefs{}
-	if !onGitHub || sets(all, "inHouse", "draftKey", "shown", "repoId", "ownerNote", "written", "ownerEdited", "openAt") {
+	if !onGitHub || sets(all, "shown", "repoId", "ownerNote", "written", "ownerEdited", "openAt") {
 		return 4
 	}
 	return 2

@@ -48,7 +48,27 @@ type GitHub implements Host & Drafts & Stacks & Attachments {
     git(url(repo) + ".git", httpAuthUsername: auth.username, httpAuthToken: auth.token)
   }
 
-  headRepo(repo: String!): String! { repo }
+  # Without a login there is no one to ask about, and every write says so.
+  canPush(repo: String!): Boolean {
+    if (token == null) { return null }
+    let said = run(cli(repo), permissionScript) rescue { err: Error! =>
+      raise `can't tell whether you can push to ${repo}. Retry. ${err.message}`
+    }
+    if (said == "unset") { return null }
+    if (said != "true" and said != "false") { raise `can't tell whether you can push to ${repo}: GitHub didn't say. Retry.` }
+    said == "true"
+  }
+
+  # A repository he can't push to takes a pull request from his fork, whatever
+  # that is called by now.
+  headRepo(repo: String!): String! {
+    let may = canPush(repo)
+    if (may != false) { return repo }
+    let found: {{login: String!, forks: [String!]!}}! = JSON.decode(run(cli(repo), forksScript))
+    if (found.forks.isEmpty) { raise `${found.login} can't push to ${repo} and has no fork of it: make one at ${url(repo)}/fork, then Retry` }
+    if (found.forks.length > 1) { raise `${found.login} has more than one fork of ${repo}: ${found.forks.join(", ")}. fab can't tell which to push to: keep one, then Retry` }
+    found.forks[0]!
+  }
 
   # gh on one repository.
   let cli(repo: String!, number: Int = null): Container! {
@@ -141,7 +161,7 @@ type GitHub implements Host & Drafts & Stacks & Attachments {
   }
 
   footers: Boolean! { true }
-  pushCheck: Boolean! { false }
+  pushCheck: Boolean! { true }
 
   # contributor's read-only role, with this token. Composed directly rather
   # than found in the agents' tools workspace: that one is synthetic, with no

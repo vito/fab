@@ -64,6 +64,7 @@ type Tangled implements Host {
     if (handle == "") { raise unset }
     said(reader("fork", repo))
   }
+  canPush(repo: String!): Boolean { null }
 
   let unset: String! { "Connect your Tangled account in Settings, then Retry." }
 

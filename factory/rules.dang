@@ -1136,7 +1136,7 @@ let migrateState(s: State!): State! {
     if (p.repo == "") { p.repo = repoSlug(s.workstream.repo) }
     if (p.headRepo == "") { p.headRepo = p.repo }
     if (p.ownership == "") { p.ownership = "owned" }
-    if (p.descriptionPolicy == "") { p.descriptionPolicy = if (isOwnedPull(p) and forgeFooters(s)) { "managed" } else { "preserve" } }
+    if (p.descriptionPolicy == "") { p.descriptionPolicy = if (isOwnedPull(p) and forgeFooters(s) and !(p.held and forgeDrafts(s))) { "managed" } else { "preserve" } }
     p.pid = if (p.number == null) { "draft:" + p.draftKey } else { `pr:${p.repo}#${p.number!}` }
     if (p.pinnedHead == "") { p.pinnedHead = p.head }
     if (p.priorBase == "") { p.priorBase = p.base }
@@ -1574,6 +1574,19 @@ let forgeDrafts(s: State!): Boolean! { abilitiesOf(s).drafts rescue true }
 let forgeImages(s: State!): Boolean! { abilitiesOf(s).attachments rescue true }
 let forgeFooters(s: State!): Boolean! { abilitiesOf(s).footers rescue true }
 
+# Whether what the builder works on is a draft fab keeps, or will be: nothing
+# of it is on the forge. On one without drafts a later version isn't either.
+let keepsDraft(s: State!): Boolean! {
+  let open = activeOpenPulls(s)
+  !forgeDrafts(s) or (if (open.isEmpty) { (s.ownerFork ?? "") != "" } else { open.any { p => p.held } })
+}
+
+# Whether that is, or was, a draft for someone else's project on a forge which
+# has its own.
+let onOthersProject(s: State!): Boolean! {
+  forgeDrafts(s) and (keepsDraft(s) or activeOpenPulls(s).any { p => p.draftKey != "" })
+}
+
 # forge/'s tangledRepo: the repository by the name fab has for it, and what
 # finds it even if that name has changed.
 let knownRepo(s: State!): String! {
@@ -1669,7 +1682,8 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
   let topActive = activeOrdered.takeLast[0]
   let topPin = if (topActive != null) { topActive!.head } else { "" }
   let checkedOutPinned = topActive != null and topPin != "" and (s.round.build == 0 or !resuming)
-  let drafts = forgeDrafts(s)
+  let kept = keepsDraft(s)
+  let others = onOthersProject(s)
   let start = if (checkedOutPinned) {
     `Your workspace is ${checkoutRepoSlug} at pinned commit ${short(topPin)} (${topPin}) from ${pullLabel(topActive!)} (${topActive!.branch}, detached HEAD). Read its commits (log against ${Dagger.forge.url(w.repo)}#${w.base}) before making changes.`
   } else if (resumeWork) {
@@ -1711,11 +1725,11 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
     "- For behavior changes, identify the main observable guarantee the owner relies on and try to disprove it before handoff. Exercise the most plausible nearby case that could break it, not just the supplied example. Verify the result where the caller or user consumes it.",
     "  Would this check fail if the specific fault you're guarding against were still present? If so, an existing check is enough. A preview, mock or intermediate success alone doesn't prove the final result. For bug fixes, show failure before and success after where feasible.",
     if (continuing) { "- Never push to " + w.base + "." } else { "- Commit in focused commits, and push your branches; push nowhere else, never to " + w.base + "." },
-    if (continuing) { remainingWork(s) } else if (!drafts) { "- A workstream delivers one PR, no stacks. " + (if (activeSeeded.isEmpty) { "Push it with push(branch: \"" + defaultBranch(s) + "\")." } else { "Follow the push rule listed for the one tracked above." }) } else if (!activeSeeded.isEmpty) { "- Follow the push rule listed for each tracked PR above. A workstream delivers one PR or one linear stack (no parallel PRs or branching trees — put independent PRs in separate workstreams). To extend or insert a prerequisite PR into the stack, push a new branch (e.g. fab/" + w.wsid + "/<slug>) to " + checkoutRepoSlug + " and call openPullRequest(branch, base, title, body) (plus updatePullRequest(pr, base:) in the same turn when inserting below an existing PR)." } else { "- A workstream delivers one PR or one linear stack (never parallel PRs off " + w.base + " or branching trees — independent PRs belong in separate workstreams). By default it is one pull request, on " + defaultBranch(s) + ". When the brief asks for a stack of pull requests, build one linear chain bottom first (e.g. fab/" + w.wsid + "/<slug> for each layer), each based on the one below (layer 1 on " + w.base + "), each a coherent change that builds and passes its tests on its own. Push every layer with push(branch: ...). If the brief is unclear about the shape, make one pull request." },
-    if (drafts) { "- Push and open a real draft with openPullRequest as soon as a coherent change is worth sharing, even if you are still testing. Keep testing and repairing on that PR. No placeholders or push per commit." } else { inHouseRule(s) },
-    if (drafts) { "- PR tools act immediately. Only update or close when requested; omission preserves PRs. Only the owner merges." } else { "- Only update or close when requested; omission preserves the draft. fab never merges." },
+    if (continuing) { remainingWork(s) } else if (kept or others) { "- A workstream delivers one PR, no stacks. " + (if (activeSeeded.isEmpty) { "Push it with push(branch: \"" + defaultBranch(s) + "\")." } else { "Follow the push rule listed for the one tracked above." }) } else if (!activeSeeded.isEmpty) { "- Follow the push rule listed for each tracked PR above. A workstream delivers one PR or one linear stack (no parallel PRs or branching trees — put independent PRs in separate workstreams). To extend or insert a prerequisite PR into the stack, push a new branch (e.g. fab/" + w.wsid + "/<slug>) to " + checkoutRepoSlug + " and call openPullRequest(branch, base, title, body) (plus updatePullRequest(pr, base:) in the same turn when inserting below an existing PR)." } else { "- A workstream delivers one PR or one linear stack (never parallel PRs off " + w.base + " or branching trees — independent PRs belong in separate workstreams). By default it is one pull request, on " + defaultBranch(s) + ". When the brief asks for a stack of pull requests, build one linear chain bottom first (e.g. fab/" + w.wsid + "/<slug> for each layer), each based on the one below (layer 1 on " + w.base + "), each a coherent change that builds and passes its tests on its own. Push every layer with push(branch: ...). If the brief is unclear about the shape, make one pull request." },
+    if (kept) { inHouseRule(s) } else if (others) { `- The pull request is open on ${repoSlug(w.repo)}, someone else's project, and ready for review: a push shows there at once. Push only what you have finished and checked, not each commit.` } else { "- Push and open a real draft with openPullRequest as soon as a coherent change is worth sharing, even if you are still testing. Keep testing and repairing on that PR. No placeholders or push per commit." },
+    if (kept) { "- Only update or close when requested; omission preserves the draft. fab never merges." } else { "- PR tools act immediately. Only update or close when requested; omission preserves PRs. " + (if (others) { "Only its maintainers merge." } else { "Only the owner merges." }) },
     "- Describe the work itself in titles and bodies (what changes and why, how verified, what to look at); never quote the brief or mention fab. If revising a managed PR's body, keep published image URLs from " + Dagger.forge.readBody(w.repo) + " when temporary files are missing, and omit the footer between fab:footer:start and fab:footer:end markers.",
-    if (forgeImages(s)) { "- If you took screenshots during your dev/QA loop, include the relevant ones in the pull request: reference each in its body as a Markdown image by its path in your workspace (e.g. ![after](tmp/after.png)), and fab attaches it scoped to that PR." } else { `- ${forgeName(s)} takes no images with a pull request. Never embed one by its workspace path: link to images that are already on the web, or describe what your screenshots show.` },
+    if (forgeImages(s) and !kept) { "- If you took screenshots during your dev/QA loop, include the relevant ones in the pull request: reference each in its body as a Markdown image by its path in your workspace (e.g. ![after](tmp/after.png)), and fab attaches it scoped to that PR." } else { "- " + (if (forgeImages(s)) { "A draft fab keeps has no images" } else { forgeName(s) + " takes no images with a pull request" }) + `. Never embed one by its workspace path: link to images that are already on the web, or describe what your screenshots show.` },
   ] + (if (repairing) { [] } else { [submitGuide(s)] }) + [
     "Use writeNote() for lasting knowledge and work. Decisions guide you; they aren't assignments. For distinct intended work record or update a TASK in its own product/repo's home scope (not this workstream's own TASK, which fab keeps). Keep context strictly opt-in: omit by default, and use it only for non-blocking cross-scope paths whose direct decisions or results the work genuinely needs. File each QUESTION under the TASK it concerns, e.g. a relative slug here. Use blocking: true only if the task waits for it. Give each useful output its own RESULT path under the TASK; revise it for corrections.",
     "Before writing or revising a TASK, could a fresh builder follow its text literally and miss a decision? Preserve owner edits, findings, why, agreed design and exclusions, exact wording, examples and checks that matter. Label recommendations and open choices; replace stale guidance.",
@@ -1739,7 +1753,8 @@ let builderTask(s: State!, resuming: Boolean!, guidance: String!, decided: Strin
 }
 
 let inHouseRule(s: State!): String! {
-  `- ${forgeName(s)} has no drafts, so don't show unfinished work there. Push as soon as a coherent change is worth sharing, even if you are still testing, and record its draft in fab with openPullRequest. Keep testing and repairing on it. No placeholders or push per commit.`
+  let why = if (onOthersProject(s)) { `${repoSlug(s.workstream.repo)} is someone else's project, so nothing of this work appears there before its review. A push goes to the owner's fork.` } else { `${forgeName(s)} has no drafts, so don't show unfinished work there.` }
+  `- ${why} Push as soon as a coherent change is worth sharing, even if you are still testing, and record its draft in fab with openPullRequest. Keep testing and repairing on it. No placeholders or push per commit.`
 }
 
 let kickBackHeading(s: State!, round: String!): String! {
@@ -1796,8 +1811,10 @@ let assignmentID(s: State!): String! {
 # What follows the build, so the builder doesn't count on a review that
 # won't happen. The owner can change it meanwhile without a message.
 let routeGuide(s: State!): String! {
-  let next = if (!forgeDrafts(s)) {
-    if (runs(s, "deliver")) {
+  let next = if (keepsDraft(s)) {
+    if (runs(s, "deliver") and forgeDrafts(s)) {
+      `Next: Gate reviews the pushed branch. Only after it passes does ${repoSlug(s.workstream.repo)} see anything: the owner opens the pull request, or has let fab do it, with that exact commit and the title and description current then.`
+    } else if (runs(s, "deliver")) {
       `Next: Gate reviews the pushed branch. Only after it passes does fab show ${forgeName(s)} that exact commit: it opens the pull request with the title and description current then, or gives the open one a new version.`
     } else if (runs(s, "gate")) {
       `Next: Gate reviews the pushed branch. After it passes the workstream is done; fab shows ${forgeName(s)} nothing of it.`

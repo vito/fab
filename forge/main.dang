@@ -175,6 +175,15 @@ type Forge {
   }
 
   """
+  Whether the owner may push to the repository. Null if that isn't known, or
+  decides nothing on its forge.
+  """
+  canPush(repo: String!): Boolean @cache(policy: FunctionCachePolicy.NEVER) {
+    let host = at(repo)
+    host.canPush(host.repo(repo)!)
+  }
+
+  """
   Who fab's writes to the repository's forge are by.
   """
   actor(repo: String!): String! @cache(policy: FunctionCachePolicy.NEVER) {
@@ -216,8 +225,8 @@ type Forge {
   }
 
   """
-  Open a pull request, as a draft if the forge has them. Returns "", or what
-  the forge said if that proves it opened none.
+  Open a pull request, as a draft if the forge has them and it isn't ready.
+  Returns "", or what the forge said if that proves it opened none.
   """
   open(
     repo: String!, headRepo: String!, branch: String!, base: String!, title: String!, body: String!,
@@ -229,9 +238,13 @@ type Forge {
     The commit it must show, on a forge without drafts.
     """
     sha: String! = "",
+    """
+    Whether it was reviewed already.
+    """
+    ready: Boolean! = false,
   ): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let host = at(repo)
-    host.open(host.repo(repo)!, headRepo, branch, Content(base: base, title: title, body: body, sha: sha, images: images, paths: paths))
+    host.open(host.repo(repo)!, headRepo, branch, Content(base: base, title: title, body: body, sha: sha, ready: ready, images: images, paths: paths))
   }
 
   """

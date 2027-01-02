@@ -53,6 +53,8 @@ it. Before you start Fab, let Git use that login too:
 gh auth setup-git --hostname github.com
 ```
 
+To contribute where you can't push, [fork the repository](docs/configuration.md#contribute-from-a-fork).
+
 **Tangled:** once [Fab is running](#start-fab), open **Settings**, enter your
 handle and an [app password](docs/configuration.md#make-an-app-password), and
 choose **Connect**. Fork repositories you don't own; Fab pushes to your fork.

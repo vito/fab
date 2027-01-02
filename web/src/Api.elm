@@ -570,7 +570,7 @@ type alias Pull =
     }
 
 
-{-| InHouse is what a forge without drafts leaves to fab: the commit under
+{-| InHouse is what fab keeps from the project until review: the commit under
 review and its description, and the commit the pull request shows ("" until
 fab opens it).
 -}

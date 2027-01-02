@@ -2573,7 +2573,7 @@ delivery d st =
         )
 
 
-{-| What the forge doesn't show yet, on one without drafts.
+{-| What the project isn't shown yet: see Page.Draft.
 -}
 inFab : Model -> WorkstreamDetail -> State -> Html Msg
 inFab model d st =

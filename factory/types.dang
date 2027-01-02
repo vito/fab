@@ -90,8 +90,9 @@ type AgentRef {
 }
 
 """
-A pull request as its forge has it, or on a forge without drafts, the draft
-fab keeps until its review passes and it can be opened.
+A pull request as its forge has it, or the draft fab keeps until its review
+passes and it can be opened: on a forge without drafts, and on someone else's
+project.
 """
 type Pull {
   """
@@ -154,7 +155,8 @@ type Pull {
   How fab handles the PR description: "managed" (writes body on create or
   explicit text revision, manages footer) or "preserve" (never injects a
   footer or edits title/body during routine sync). Always "preserve" on a
-  forge fab gives no footers.
+  forge fab gives no footers, and for a draft fab keeps on one with drafts:
+  that is for someone else's project.
   """
   descriptionPolicy: String! = ""
   """
@@ -187,8 +189,9 @@ type Pull {
   """
   lastSyncedRound: Int = null
   """
-  On a forge without drafts. It shows a commit only once its review passes,
-  so until then there is no pull request, or one behind its branch.
+  The forge is shown a commit only once its review passes, so until then there
+  is no pull request, or on a forge without drafts, one behind its branch.
+  Where there are drafts it ends with the opening: from then on a push shows.
   """
   inHouse: Boolean! = false
   """
@@ -512,6 +515,10 @@ type State {
   # What still finds the repository after a rename (forge/'s repoId).
   # Unknown until the first build, and "" where its name always does.
   repoId: String = null
+  # On a forge with drafts, the owner's fork if he can't push to the repository
+  # itself, so that fab keeps the draft. "" if he can. Unknown until a builder
+  # is about to start with no pull request.
+  ownerFork: String = null
   agents: [AgentRef!]! = []
   prs: [Pull!]! = []
   """
@@ -912,8 +919,8 @@ type Machine {
   # The runner's stateVersion (factory.go). It refuses to step a held
   # factory which would drop newer fields. 1 added stages, 2 a
   # model per stage, 3 drafts fab keeps, 4 the owner's word and note on one,
-  # 5 that he was asked about it.
-  stateVersion: Int! = 5
+  # 5 that he was asked about it, 6 such drafts on GitHub.
+  stateVersion: Int! = 6
   phases: [String!]!
   transitions: [Edge!]!
 }

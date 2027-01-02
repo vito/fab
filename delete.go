@@ -721,7 +721,8 @@ func (r *Runner) onForge(ctx context.Context, wss []Workstream) DeleteGitHub {
 			continue
 		}
 		var st struct {
-			PRs []trackedPull `json:"prs"`
+			PRs       []trackedPull `json:"prs"`
+			OwnerFork string        `json:"ownerFork"`
 		}
 		json.Unmarshal(raw, &st)
 		type key struct{ repo, headRepo, branch string }
@@ -769,7 +770,12 @@ func (r *Runner) onForge(ctx context.Context, wss []Workstream) DeleteGitHub {
 			ownedTracked = append(ownedTracked, key{rp, hr, pr.Branch})
 		}
 		scanRepos := []string{}
-		if repo != "" {
+		if fork := repoName(st.OwnerFork); fork != "" {
+			// He can't push to the repository, so a branch there isn't his.
+			if !slices.Contains(forkHeadRepos, fork) {
+				scanRepos = append(scanRepos, fork)
+			}
+		} else if repo != "" {
 			scanRepos = append(scanRepos, repo)
 		}
 		scanRepos = append(scanRepos, forkHeadRepos...)
