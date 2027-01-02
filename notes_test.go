@@ -1,6 +1,7 @@
 package fab
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func noteURL(id string) string { return "/v1/notes/" + url.PathEscape(id) }
@@ -510,6 +512,147 @@ func TestAnswerCompletedWork(t *testing.T) {
 	}
 	if n, err := f.r.Store.count(ctx, `SELECT count(*) FROM events WHERE ws=? AND kind='steer'`, ws); err != nil || n != 0 {
 		t.Fatal(n, err)
+	}
+}
+
+type relayMailbox struct {
+	Agents
+	sent []string
+	hold func()
+}
+
+func (m *relayMailbox) Send(_ context.Context, handle, text string) (MessageReceipt, error) {
+	if m.hold != nil {
+		m.hold()
+	}
+	m.sent = append(m.sent, handle)
+	return MessageReceipt{Ref: "1"}, nil
+}
+
+// An outside question addresses the builder directly, not via a steer.
+// Only committing the step, not running it, must exclude that send.
+func TestAnswerDirectRelay(t *testing.T) {
+	for _, order := range []string{"pending prompt", "finish first", "send first"} {
+		t.Run(order, func(t *testing.T) {
+			ctx := t.Context()
+			st := openTestStore(t)
+			mail := &relayMailbox{}
+			r := &Runner{Store: st, Agents: mail, Prompts: DemoPrompts{}}
+			const ws = "ship"
+			_, created, err := st.CreateWorkstream(ctx, Workstream{ID: ws, Title: "Ship"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			deliver := State(`{"schema":1,"workstream":{"id":"ship","phase":"deliver"},"agents":[{"role":"builder","handle":"B1"}]}`)
+			if err := st.ApplyStep(ctx, created, nil, StepResult{State: deliver}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.PutNote(ctx, NoteInput{ID: "other", Kind: "TASK", Text: "Other"}); err != nil {
+				t.Fatal(err)
+			}
+			q, err := st.PutNote(ctx, NoteInput{ID: "other/format", Kind: "QUESTION", Text: "Which?", Agent: "B1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tick, err := st.AppendEvent(ctx, ws, map[string]any{"kind": "tick"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			finish := StepResult{State: State(`{"schema":1,"workstream":{"id":"ship","phase":"done"}}`), Transitions: []Transition{{From: "deliver", To: "done"}}}
+			running, approved := make(chan struct{}), make(chan struct{})
+			r.Factory = scriptFactory{"tick": func(map[string]any) StepResult {
+				close(running)
+				if order == "pending prompt" {
+					select {
+					case <-approved:
+					case <-ctx.Done():
+					}
+				}
+				return finish
+			}}
+			wait := func(what string, ch <-chan struct{}) {
+				t.Helper()
+				select {
+				case <-ch:
+				case <-time.After(5 * time.Second):
+					t.Fatal("timed out waiting for", what)
+				}
+			}
+			var relay NoteRelay
+			var stepErr, answerErr error
+			stepped, answered := make(chan struct{}), make(chan struct{})
+			step := func() { stepErr = r.step(ctx, tick); close(stepped) }
+			answer := func() { _, relay, answerErr = r.AnswerNote(ctx, q.ID, "CSV"); close(answered) }
+			want := []string{"B1"}
+			switch order {
+			case "pending prompt":
+				go step()
+				wait("Deliver", running)
+				p := pushApproval("origin", "")
+				p.ID = "approval"
+				if _, err := st.AddPrompt(ctx, ws, p); err != nil {
+					t.Fatal(err)
+				}
+				go answer()
+				wait("direct answer during Deliver", answered)
+				var approval PromptRecord
+				go func() {
+					approval, err = r.AnswerPrompt(ctx, ws, p.ID, PromptAnswer{Approval: ptr("once")})
+					close(approved)
+				}()
+				wait("approval", approved)
+				if err != nil || approval.Resolution != "answered" || approval.Answer != "once" {
+					t.Fatal(approval, err)
+				}
+				wait("Deliver completion", stepped)
+			case "finish first":
+				// Pause the commit before ApplyStep. The answer can save its
+				// decision, but must recheck the phase once the commit lands.
+				use := r.sessionLock(ws)
+				use.RLock()
+				defer use.RUnlock()
+				use.commit.Lock()
+				go answer()
+				eventually(t, "decision", func() bool {
+					n, _, err := st.Note(ctx, q.ID)
+					return err == nil && n.Kind == "DECISION"
+				})
+				stepErr = st.ApplyStep(ctx, tick, nil, finish, nil)
+				use.commit.Unlock()
+				wait("answer after completion", answered)
+				want = nil
+			case "send first":
+				sending, release := make(chan struct{}), make(chan struct{})
+				mail.hold = func() {
+					close(sending)
+					select {
+					case <-release:
+					case <-ctx.Done():
+					}
+				}
+				go answer()
+				wait("send", sending)
+				go step()
+				wait("Deliver during send", running)
+				select {
+				case <-stepped:
+					t.Fatalf("finished during send: %v", stepErr)
+				case <-time.After(50 * time.Millisecond):
+				}
+				close(release)
+				wait("answer", answered)
+				wait("completion after send", stepped)
+			}
+			if stepErr != nil || answerErr != nil || phaseOf(t, r, ws) != "done" {
+				t.Fatalf("step: %v, answer: %v, phase: %s", stepErr, answerErr, phaseOf(t, r, ws))
+			}
+			if !slices.Equal(mail.sent, want) || !slices.Equal(relay.SentTo, want) || len(relay.Steered) != 0 {
+				t.Fatalf("sent %v, relay %+v, want %v", mail.sent, relay, want)
+			}
+			if n, _, err := st.Note(ctx, q.ID); err != nil || n.Kind != "DECISION" || n.Text != "CSV" {
+				t.Fatal(n, err)
+			}
+		})
 	}
 }
 

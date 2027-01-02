@@ -10,12 +10,20 @@ import (
 	"time"
 )
 
-// Steps, ordinary releases and direct agent operations share access.
-// Upgrades and model changes need exclusive use without waiting. A
-// later event is durable as usual; its step uses the replacement session.
-func (r *Runner) sessionLock(ws string) *sync.RWMutex {
-	v, _ := r.sessionUse.LoadOrStore(ws, new(sync.RWMutex))
-	return v.(*sync.RWMutex)
+type sessionLocks struct {
+	// Steps, ordinary releases and direct agent operations share access.
+	// Upgrades and model changes need exclusive use without waiting. A
+	// later event is durable as usual; its step uses the replacement session.
+	sync.RWMutex
+
+	// Under the read lock, serialize direct answer relays with step commits.
+	// Never hold this across Factory.Step: it can wait for a prompt answer.
+	commit sync.Mutex
+}
+
+func (r *Runner) sessionLock(ws string) *sessionLocks {
+	v, _ := r.sessionUse.LoadOrStore(ws, new(sessionLocks))
+	return v.(*sessionLocks)
 }
 
 var errUpgrading = errors.New("session change in progress")

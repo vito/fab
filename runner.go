@@ -112,7 +112,7 @@ type Runner struct {
 	deleting   map[string]bool
 	deleteMu   sync.RWMutex // moves and deletions exclude each other and answer relays
 	controls   sync.Map     // handle -> in-flight owner control; don't race Resume with Stop
-	sessionUse sync.Map     // workstream -> *sync.RWMutex; see sessionLock
+	sessionUse sync.Map     // workstream -> *sessionLocks
 
 	notifyMu  sync.Mutex
 	notifying map[string]*notifyAgent // by handle (notify.go)
@@ -532,7 +532,10 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 			}
 		}
 	}
-	if err := r.Store.ApplyStep(ctx, ev, raw, res, nil); errors.Is(err, errForeignAgent) {
+	use.commit.Lock()
+	err = r.Store.ApplyStep(ctx, ev, raw, res, nil)
+	use.commit.Unlock()
+	if errors.Is(err, errForeignAgent) {
 		return r.refuse(ctx, ev, raw, "refused: "+err.Error())
 	} else if err != nil {
 		return err
@@ -1430,14 +1433,17 @@ func (r *Runner) answerNote(ctx context.Context, id, answer string, expected *qu
 	// Skipping a workstream must never redirect its answer to a mailbox.
 	if len(targets) == 0 && q.Agent != "" {
 		// Even outside the tree a note can name a workstream agent.
-		// Exclude steps between the phase check and the direct send.
 		if a, lookup := r.Store.Agent(ctx, q.Agent); lookup == nil {
 			if x.WS[a.WS].finished() {
 				return d, relay, nil
 			}
+			// Exclude completion between the phase check and send, without
+			// queuing a writer ahead of a prompt answer the step needs.
 			use := r.sessionLock(a.WS)
-			use.Lock()
-			defer use.Unlock()
+			use.RLock()
+			defer use.RUnlock()
+			use.commit.Lock()
+			defer use.commit.Unlock()
 			var w Workstream
 			w, _, err = r.Store.Workstream(ctx, a.WS)
 			if w.finished() {
