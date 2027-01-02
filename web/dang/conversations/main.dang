@@ -6,6 +6,7 @@ import Web
 
 union Msg {
   Writing { msg: Compose.Msg! }
+  Received { sent: Compose.Attempt!; result: Result[Detail!]! }
   Visit { target: Target!; returning: Boolean! }
   Leave
   Restored
@@ -100,7 +101,43 @@ type Page implements Subscribing[Msg!] {
 
   update(msg: Msg!): Page! {
     case (msg) {
-      w: Writing! => return compose(w.msg)
+      w: Writing! => {
+        # A successful POST returns the same detail as a read. Decode it
+        # before settling so a lost subsequent GET can't hide a queued send.
+        case (w.msg) {
+          r: Compose.Receipt! => {
+            if (r.result.body != "") {
+              let sent = r.sent
+              emit hostCommand("./read.mjs", "receipt", {{body: r.result.body, message: target.message,
+                followup: target.followup, block: target.block, match}}, rendered: false) { x => x :: Detail! }
+                .result { x => Received(sent, x) }
+              return self
+            }
+          }
+          else => {}
+        }
+        return compose(w.msg)
+      }
+      r: Received! => {
+        let sent = r.sent
+        if (editor.sending[sent.key] != sent) { return self }
+        case (r.result) {
+          e: Err! => return compose(Compose.Receipt(sent, Compose.Outcome(why: "Could not read the receipt.", unknown: true)))
+          ok: Ok[Detail!]! => {
+            let d = ok.value
+            let reply = Compose.Receipt(sent, Compose.Outcome(name: d.thread.id))
+            if (mounted and sent.id != "" and sent.id == target.name and d.base >= (detail.base ?? 0) and
+                d.omitted.committed <= (detail.omitted.committed ?? d.omitted.committed)) {
+              # Preserve a rename and any earlier history opened while waiting.
+              d.thread.title = detail.thread.title ?? d.thread.title
+              serial += 1
+              reading = false
+              return accept(d).compose(reply)
+            }
+            return compose(reply)
+          }
+        }
+      }
       r: Restored! => {
         if (editor.documentId != "") { editor = compose(Compose.Shown).editor }
         if (!mounted) { return self }

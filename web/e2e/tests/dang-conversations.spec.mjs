@@ -89,6 +89,7 @@ async function openReader(open, options = {}, start = alpha, cursor = 0) {
         } }), { headers: { 'Content-Type': 'text/event-stream' } });
       }
       switch (u.pathname) {
+        case '/v1/models': return Response.json({ models: [] });
         case '/v1/conversations':
           d.lists++;
           return Response.json({ conversations: [a, b, { ...b, id: 'C', title: 'Gamma', archived: true }] });
@@ -177,6 +178,28 @@ test('a stalled handshake cannot prevent reading or suppress a late resume', asy
   await expect(p.getByText('Reconnecting…')).toBeVisible();
   await p.evaluate(() => { demo.messages[0] = demo.row('late resume', 0); demo.event('resume', 89); });
   await expect(rows(p).first()).toContainText('late resume');
+});
+
+test('typing through live replacements keeps the selection and the thread key', async ({ open }) => {
+  const p = await openReader(open);
+  const box = p.getByRole('textbox', { name: 'Message to chief' });
+  await box.fill('abcdef');
+  await box.evaluate(el => el.setSelectionRange(2, 4));
+  for (let i = 0; i < 12; i++) {
+    await p.evaluate(i => demo.frame(101, `Streaming step ${i}.`), i);
+    await p.keyboard.press(i % 2 ? 'Backspace' : 'x');
+    await expect(preview(p)).toContainText(`Streaming step ${i}.`);
+    await expect(box).toBeFocused();
+    const caret = i % 2 ? 2 : 3;
+    assert.deepEqual(await box.evaluate(el => [el.selectionStart, el.selectionEnd]), [caret, caret]);
+  }
+  await expect(box).toHaveValue('abef');
+  await byTitle(p, 'Beta').click();
+  await expect(box).toHaveValue('');
+  await p.goBack();
+  await expect(box).toHaveValue('abef');
+  assert.deepEqual(await p.evaluate(() => Object.keys(JSON.parse(sessionStorage.getItem('fab-conversation-drafts')))), ['/conversations/A%2F1']);
+  assert.deepEqual(await p.evaluate(() => demo.writes), []);
 });
 
 test('old reads and late frames cannot re-enter a new visit, even to the same name', async ({ open }) => {

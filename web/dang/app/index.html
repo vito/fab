@@ -52,9 +52,12 @@
 .conversation-reader-row { padding:12px; border-radius:var(--radius); border-bottom:1px solid var(--border-soft) }
 .conversation-reader-row.current, .conversation-reader .current, .conversation-reader-filters button[aria-pressed=true] { background:color-mix(in srgb,var(--accent) 14%,transparent) }
 .conversation-reader-need { color:var(--impact) }
-.conversation-reader-filters, .conversation-reader-links, .conversation-reader-actions { display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px }
+.conversation-reader-filters, .conversation-reader-links { display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px }
 .conversation-reader-filters { margin-bottom:10px }
-.conversation-reader-actions { padding:10px 0; justify-content:space-between; border-top:1px solid var(--border) }
+/* With inline-size containment here WebKit keeps desktop media rules
+   after a phone resize. Size the top-layer menu to the viewport instead. */
+.conversation-reader .chat-settings { container-type:normal }
+.conversation-reader model-menu { width:min(380px, 100vw - 40px) }
 .conversation-reader-links { max-height:12dvh; overflow:auto }
 .conversation-reader-turn { margin-left:12px; font-weight:400 }
 .conversation-reader .private-gallery:empty, .conversation-reader .chat-preview:empty { display:none }

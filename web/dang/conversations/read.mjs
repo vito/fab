@@ -141,6 +141,15 @@ export async function detail({name, omit, turn, message, followup, block: select
   if (followup > 0) q.set('followup', followup);
   const d = await get('conversations/' + segment(name) + (q.size ? '?' + q : ''));
   if (d.conversation.id !== name) throw Error('Received a different conversation');
+  return project(d, message, followup, selected, match);
+}
+
+export function receipt({body, message, followup, block, match}) {
+  return project(JSON.parse(body), message, followup, block, match);
+}
+
+function project(d, message, followup, selected, match) {
+  const name = d.conversation.id;
   const o = d.omitted || {}, refs = new Map();
   for (const r of d.related || []) for (const token of r.mentions || []) refs.set(token, r);
   let number = o.turns || 0, sends = o.followups || 0, base = o.committed || 0;
