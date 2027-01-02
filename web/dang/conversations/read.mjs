@@ -36,7 +36,7 @@ function mentioned(text, refs) {
     if (start < m.index) out.push(node('text', text.slice(start, m.index)));
     const href = ref.phase ? '/ws/' + ref.path.split('/').map(encode).join('/') :
       (ref.kind === 'scope' ? '/notes?scope=' : '/notes#note=') + encode(ref.path);
-    out.push(node('inside', destination(href) || '/notes', [node('text', token)]));
+    out.push({...node('mention', destination(href) || '/notes', [node('text', token)]), objectKind: ref.kind, phase: ref.phase});
     start = m.index + token.length;
   }
   if (start < text.length) out.push(node('text', text.slice(start)));
@@ -186,11 +186,11 @@ function project(d, message, followup, selected, match) {
   });
   const cards = [];
   for (const w of d.watches || []) {
-    cards.push({turn: w.turn, title: 'Watch · ' + (w.ended || 'active'), path: w.workstream, text: w.reason, to: w.delivered});
-    for (const r of w.returns || []) cards.push({turn: r.turn, title: r.phase, path: w.workstream, text: r.label, to: w.turn});
+    cards.push({kind: 'watch', ended: w.ended, turn: w.turn, title: 'Watch · ' + (w.ended || 'active'), path: w.workstream, text: w.reason, to: w.delivered});
+    for (const r of w.returns || []) cards.push({kind: 'phase', turn: r.turn, title: r.phase, path: w.workstream, text: r.label, to: w.turn});
   }
   for (const g of d.grants || []) for (const a of g.actions || []) {
-    cards.push({turn: a.turn, title: `Keep going · ${a.verb} ${a.target || ''}`, path: a.workstream, text: a.reason || ''});
+    cards.push({kind: 'grant', turn: a.turn, title: `Keep going · ${a.verb} ${a.target || ''}`, path: a.workstream, text: a.reason || ''});
   }
   // Older replies without a durable slot can still be read, not acted on.
   const drafts = (d.proposals || []).filter(p => Number.isSafeInteger(p.slot) && p.slot >= 0);

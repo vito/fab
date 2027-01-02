@@ -6,17 +6,34 @@ import Web
 
 let warning(why: String!): View[Msg!]! {
   div { if (why == "") { [] } else {
-    [span(why, class: "chat-warning", role: "alert"), button("Retry", class: "btn", onClick: Refresh)]
+    [span(class: "chat-warning", role: "alert") {[Kit.icon(Kit.circleAlert), text(why)]}, button("Retry", class: "btn", onClick: Refresh)]
   } }
 }
 let when(at: String!): String! { at.truncate(16).replace("T", " ") + (if (at.hasSuffix("Z")) { " UTC" } else { "" }) }
+let marks(need: Need, keep: Boolean!, state: String!, draft: Boolean!): View[Msg!]! {
+  let mark(label: String!, glyph: String!, style: String! = ""): View[Msg!]! {
+    span(role: "img", class: style, aria: ["label": label], title: label) {[Kit.icon(glyph)]}
+  }
+  let icons: [View[Msg!]!]! = []
+  if (need != null) {
+    if (["failed", "interrupted"].contains(need.kind)) { icons += [mark("Stopped", Kit.circleAlert, "for-help")] }
+    else { icons += [mark(if (need.kind == "permission") { "Needs your permission" } else { "Needs your answer" }, Kit.circleQuestionMark, "for-answer")] }
+  }
+  if (keep) { icons += [mark("Keep going is on", Kit.zap, "keep-on")] }
+  if (state == "paused") { icons += [mark("Paused", Kit.pause)] }
+  if (draft) { icons += [mark("Unsent draft", Kit.pencil)] }
+  span(class: "thread-marks") { if (icons.isEmpty) { [span(class: "plain") {[Kit.icon(Kit.messageCircle)]}] } else { icons.takeFirst(2) } }
+}
+
 let threadRow(t: Thread!, page: Page!): View[Msg!]! {
   let current = page.target.name == t.id
   let key = Target(t.id).elm
   let draft = page.editor.drafts[key]
-  let badge = if (page.editor.sending[key] != null) { "Sending…" }
+  let unsent = (draft.body ?? "") != "" or (page.editor.uploads[key].length ?? 0) > 0
+  let sending = page.editor.sending[key] != null
+  let badge = if (sending) { "Sending…" }
     else if (draft.uncertain == true or page.editor.errors[key] != null) { "Check send" }
-    else if ((draft.body ?? "") != "" or (page.editor.uploads[key].length ?? 0) > 0) { "Draft" } else { "" }
+    else if (unsent) { "Draft" } else { "" }
   let options = page.desk.options(t.id)
   let e = t.sidebar
   let need = e.need
@@ -26,12 +43,16 @@ let threadRow(t: Thread!, page: Page!): View[Msg!]! {
   let status = [badge, state, if (t.automatic) { "Fab started" } else { "" }, if (latest.keepGoing ?? t.keepGoing) { "Keep going" } else { "" },
     if (t.pending > 0) { "${t.pending} pending" } else { "" }, if (t.watching > 0) { "Watching ${t.watching}" } else { "" }]
   div(key: "thread-" + t.id, class: "conversation-reader-row" + (if (current) { " current" } else { "" }), dataset: ["thread": t.id]) {
-    [a(t.title, href: link(t.id), class: "chat-subject", aria: ["current": toString(current)]),
+    [div(class: "thread-title") {[
+       marks(need, latest.keepGoing ?? t.keepGoing, state, unsent and !sending),
+       a(t.title, href: link(t.id), class: "chat-subject grow", aria: ["current": toString(current)]),
+       if (state == "running") { span(class: "thread-live", aria: ["hidden": "true"]) } else { span() },
+     ]},
      div(status.filter { s => s != "" }.join(" · "), class: "small muted"),
      div(when(latest.revision ?? t.updatedAt), class: "small muted"),
      if (options.summary == null) { span() } else {
        details(class: "thread-menu small") {[
-         summary("Organize", aria: ["label": "Organize " + t.title]),
+         summary(aria: ["label": "Organize " + t.title], title: "Organize") {[Kit.icon(Kit.ellipsis)]},
          options.organization.map { m => Setting(t.id, page.visit, m) },
        ]}
      },
@@ -50,7 +71,7 @@ let threadRow(t: Thread!, page: Page!): View[Msg!]! {
       div(class: "small") { if (w.state == "deleted") { [span(w.workstream + " · deleted")] }
         else { [a(w.workstream + " · " + w.state, href: Kit.wsHref(w.workstream))] } }
     } + (e.proposals ?? []).map { p =>
-      div(class: "small") {[a(p.path + " · review in Elm", href: Target(t.id).elm)]}
+      div(class: "small thread-proposal") {[span {[Kit.icon(Kit.listChecks)]}, a(p.path + " · review in Elm", href: Target(t.id).elm)]}
     }
   }
 }
@@ -64,14 +85,20 @@ let listing(page: Page!): View[Msg!]! {
   let pill(filter: String!, label: String!): [View[Msg!]!]! {
     let n = page.threads.filter { t => t.matches(filter) }.length
     if (n == 0) { return [] }
-    [button("${n} " + label, class: "btn", aria: ["pressed": toString(page.only == filter)], onClick: Filter(filter))]
+    [button(class: "btn", aria: ["pressed": toString(page.only == filter)], onClick: Filter(filter)) {
+      (if (filter == "needs") { [span(class: "for-answer") {[Kit.icon(Kit.circleQuestionMark)]}] } else { [] }) +
+      [text("${n} " + label)] + (if (page.only == filter) { [Kit.icon(Kit.x)] } else { [] })
+    }]
   }
   div(class: "chat-list", key: "list") {
     [div(class: "conversation-reader-filters") {
-      [button(if (page.archived) { "Back to conversations" } else { "Archived · ${filed.length}" }, class: "btn",
-        aria: ["pressed": toString(page.archived)], onClick: Archive)] +
+      [button(class: "btn",
+        aria: ["pressed": toString(page.archived)], onClick: Archive) {[
+          Kit.icon(if (page.archived) { Kit.arrowLeft } else { Kit.archive }),
+          text(if (page.archived) { "Back to conversations" } else { "Archived · ${filed.length}" }),
+        ]}] +
       (if (page.archived) { [] } else { pill("needs", "need you") + pill("updated", "updated") })
-    }] + (if (!page.listed) { [span("Loading…")] }
+    }] + (if (!page.listed) { [Kit.loading] }
     else if (page.archived and filed.length == 0) { [span("No archived conversations.")] }
     else if (page.archived) { grouped("Archived", filed, page) }
     else if (shown.length == 0) { [span("No conversations here.")] }
@@ -99,10 +126,11 @@ let results(page: Page!): View[Msg!]! {
 let sidebar(page: Page!): View[Msg!]! {
   let s = page.search
   aside(class: "chat-index") {[
-    div(class: "row") {[h2("Conversations", class: "grow"), a("New", href: "?page=conversations", class: "btn")]},
+    div(class: "row") {[h2("Conversations", class: "grow"), a(href: "?page=conversations", class: "btn") {[Kit.icon(Kit.plus), text("New")]}]},
     div(class: "chat-search") {[
       div(class: "chat-query") {[
-        input(type: InputType.SEARCH, class: "input-bare", aria: ["label": "Search conversations"], placeholder: "Search conversations",
+        Kit.icon(Kit.search),
+        input(type: InputType.SEARCH, class: "input-bare", aria: ["label": "Search conversations"], placeholder: "Search titles and messages",
           value: if (s.path == "") { s.query } else { "/" + s.path }, onKeydown: ["Enter": Fetch(s.version, reset: true)]) { q => Edit(q, s.activity) },
       ]},
       if (s.path != "") { button("Clear related turns", class: "btn", onClick: Edit("", false)) }
@@ -115,10 +143,15 @@ let sidebar(page: Page!): View[Msg!]! {
     a("Organize and dismiss in Elm", href: "/conversations", class: "small"),
   ]}
 }
+let objectMark(kind: String!, phase: String!): View[Msg!]! {
+  if (phase != "") {
+    span(role: "img", aria: ["label": phase], class: "phase-link tone-" + Kit.phaseTone(phase)) {[Kit.icon(Kit.phaseIcon(phase))]}
+  } else if (kind == "scope") { Kit.icon(Kit.folder) } else { Kit.noteMark(kind) }
+}
 let related(r: Related!, name: String!, phase: String!): View[Msg!]! {
   let href = if (phase != "") { Kit.wsHref(r.path) } else if (r.kind == "scope") { "/notes?scope=" + escape(r.path) } else { "/notes#note=" + escape(r.path) }
   span(class: "small") {
-    [a("/" + r.path + " " + phase, title: r.relation, href: href)] +
+    [a(title: r.relation, href: href, class: "note-ref mono") {[objectMark(r.kind, phase), span("/" + r.path + " " + phase, class: "note-path")]}] +
     (if (r.turn > 0) { [a(" · Turn ${r.turn}", href: link(name, r.turn))] } else { [] }) +
     [a(" · related turns", href: "?page=conversations&path=" + escape(r.path))]
   }
@@ -134,10 +167,16 @@ let lastConfirmed(page: Page!): View[Msg!]! {
   if (status == null) { return span() }
   div(confirmedLabel(status), class: "chat-heading", role: "status")
 }
+let back: View[Msg!]! {
+  a(href: "?page=conversations", class: "btn btn-ghost btn-icon", title: "All conversations", aria: ["label": "All conversations"]) {[Kit.icon(Kit.arrowLeft)]}
+}
 let thread(page: Page!, d: Detail!): View[Msg!]! {
   let superseded = page.editor.thread.superseded
-  let counts = if (superseded) { confirmedLabel(page.observed[page.target.name]!) }
-    else { d.thread.state + " · Turn ${d.turn}" + (if (d.thread.model == "") { "" } else { " · " + d.thread.model }) }
+  let status = page.observed[page.target.name]
+  let state = if (superseded) { status!.state } else { d.thread.state }
+  let tone = ["running": "green", "idle": "muted", "failed": "red"][state] ?? "orange"
+  let counts = if (superseded) { if (status!.turn == 0) { "" } else { " · Turn ${status!.turn}" } }
+    else { " · Turn ${d.turn}" + (if (d.thread.model == "") { "" } else { " · " + d.thread.model }) }
   let id = d.thread.id
   let options = page.desk.options(id)
   let grant = page.observed[id].keepGoing ?? d.thread.keepGoing
@@ -146,16 +185,23 @@ let thread(page: Page!, d: Detail!): View[Msg!]! {
   let active = review.drafts.filter { p => p.pending }.length
   div(class: "chat-thread") {[
     div(class: "chat-heading") {[
-      div(class: "row") {[a("← List", href: "?page=conversations"),
+      div(class: "row") {[back,
         options.heading.map { m => Setting(id, visit, m) },
         button(if (page.unread) { "New · Latest ↓" } else { "Latest ↓" }, class: "btn", onClick: Latest)]},
       div(class: "row") {[
         if (!review.drafts.isEmpty or options.watches.any { w => w.ended == "" }) {
-          button("Review · ${active} pending", class: "btn btn-sm", dataset: ["chat-action": "review"], onClick: Panel(visit, true))
+          button(id: "review-toggle", dataset: ["chat-action": "review"], onClick: Panel(visit, true)) {[
+            Kit.icon(if (review.drafts.isEmpty) { Kit.eye } else { Kit.listChecks }), text("Review · ${active} pending"),
+            span(class: "phone-only") {[Kit.icon(Kit.chevronRight)]},
+          ]}
         } else { span() },
         span(options.status, class: "small", role: "status"),
       ]},
-      div(class: "chat-counts") {[span(counts),
+      div(class: "chat-counts") {[
+        span(class: "pill tone-" + tone) {[
+          span(class: if (state == "running") { "dot pulse" } else { "dot" }),
+          text(if (superseded) { "Last confirmed: " + state } else { state }),
+        ]}, text(counts),
         span(if (page.connected) { "" } else { "Reconnecting…" }, role: "status")]},
       div(class: "conversation-reader-links") {
         (page.links ?? d.related).map { r => related(r, page.target.name, page.phases[r.path] ?? r.phase) } +
@@ -202,8 +248,8 @@ let reader(page: Page!): View[Msg!]! {
           p("Ask a question, investigate a problem or work through a design. Each conversation starts with a fresh chief.", class: "muted"),
           embedView(page.editor) { m => Writing(m) }, a("Open in Elm", href: page.target.elm, class: "small")]}]
       } else if (page.detail == null) {
-        [a("← List", href: "?page=conversations"), lastConfirmed(page), confirmation(page), warning(page.problem),
-          p(if (page.problem == "") { "Loading…" } else { "" }), a("Open in Elm", href: page.target.actions)]
+        [back, lastConfirmed(page), confirmation(page), warning(page.problem),
+          if (page.problem == "") { Kit.loading } else { span() }, a("Open in Elm", href: page.target.actions)]
       } else { [thread(page, page.detail!)] }
     },
     if (open) { reviewPanel(page) } else { text("") },

@@ -342,7 +342,7 @@ type Actions {
 }
 
 let feedback(state: Actions!): View[Msg!]! {
-  if (state.busy) { div(if (state.checking) { "Checking…" } else { "Sending…" }, role: "status") }
-  else if (state.error != "") { div(state.error, class: "floor-alert", role: "alert") }
+  if (state.busy) { div(role: "status", class: "need-status") {[Kit.spinner, text(if (state.checking) { "Checking…" } else { "Sending…" })]} }
+  else if (state.error != "") { div(class: "floor-alert need-status", role: "alert") {[Kit.icon(Kit.circleAlert), text(state.error)]} }
   else { span() }
 }

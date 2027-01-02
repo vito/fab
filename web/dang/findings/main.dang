@@ -517,7 +517,7 @@ type Page implements Component[Msg!] {
       # fab may suggest one twice, by its former path too.
       let again = if (ids.takeFirst(i).contains(id)) { " ${i}" } else { "" }
       a(prefix, key: "TASK ${id}${again}", href: noteHref(id, over: applied)) {[
-        span(class: "note-ref mono", title: "TASK ${id}") {[raw(taskMark), span(id, class: "note-path")]},
+        span(class: "note-ref mono", title: "TASK ${id}") {[Kit.noteMark("TASK"), span(id, class: "note-path")]},
       ]}
     }
   }
@@ -538,7 +538,3 @@ let fold(
 ): View[Msg!]! {
   details(key: key, class: class, dataset: ["fold": key], open: folds.contains(key)) { [summary { title }] + body }
 }
-
-# The icon NoteRef.mark draws. Phosphor Icons, whose notice is in
-# web/static/style.css.
-let taskMark = '<svg class="note-mark" viewBox="0 0 256 256" fill="currentColor" role="img" aria-label="TASK"><path d="M232,104a8,8,0,0,0,8-8V64a16,16,0,0,0-16-16H32A16,16,0,0,0,16,64V96a8,8,0,0,0,8,8,24,24,0,0,1,0,48,8,8,0,0,0-8,8v32a16,16,0,0,0,16,16H224a16,16,0,0,0,16-16V160a8,8,0,0,0-8-8,24,24,0,0,1,0-48ZM32,167.2a40,40,0,0,0,0-78.4V64H88V192H32Z"/></svg>'

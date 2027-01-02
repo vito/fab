@@ -39,7 +39,7 @@ let composer(e: Editor!): View[Msg!]! {
       e.paths.field(d.body, fresh, e.busy),
       div(key: "actions", class: "row chat-actions") {[
         label(class: "private-upload") {[
-          Kit.icon('<path d="M5 12h14M12 5v14"/>'),
+          Kit.icon(Kit.plus),
           input(type: InputType.FILE, multiple: true, accept: "image/png,image/jpeg", disabled: e.busy,
             title: attachment, aria: ["label": attachment], dataset: ["draft": key, "blob-preview": ""]),
         ]},
@@ -73,13 +73,13 @@ let action(e: Editor!): View[Msg!]! {
   let key = actionKey(e, act)
   if (act == "pause") {
     return button(key: key, dataset: ["chat-action": act], class: "btn btn-primary btn-icon", type: ButtonType.BUTTON, aria: ["label": "Interrupt"], title: "Interrupt",
-      disabled: !e.canSubmit, onClick: Submit(n, act, "")) {[Kit.icon('<rect width="16" height="16" x="4" y="4" rx="2"/>')]}
+      disabled: !e.canSubmit, onClick: Submit(n, act, "")) {[Kit.icon(Kit.square)]}
   }
   if (act == "resume") {
-    return button("Resume", key: key, dataset: ["chat-action": act], type: ButtonType.BUTTON, class: "btn btn-primary", disabled: !e.canSubmit, onClick: Submit(n, act, ""))
+    return button(key: key, dataset: ["chat-action": act], type: ButtonType.BUTTON, class: "btn btn-primary", disabled: !e.canSubmit, onClick: Submit(n, act, "")) {[Kit.icon(Kit.play), text("Resume")]}
   }
-  button("Send", key: key, dataset: ["chat-action": "send"], class: "btn btn-primary", type: ButtonType.SUBMIT, disabled: !e.canSend,
-    title: "Send (Ctrl+Enter)", aria: ["keyshortcuts": "Control+Enter"])
+  button(key: key, dataset: ["chat-action": "send"], class: "btn btn-primary", type: ButtonType.SUBMIT, disabled: !e.canSend,
+    title: "Send (Ctrl+Enter)", aria: ["keyshortcuts": "Control+Enter"]) {[if (e.busy) { Kit.spinner } else { Kit.icon(Kit.send) }, text("Send")]}
 }
 
 retry(e: Editor!): View[Msg!]! {

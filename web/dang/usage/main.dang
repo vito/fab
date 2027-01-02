@@ -196,7 +196,7 @@ type Page implements Component[Msg!] {
         if (problem != "") {
           div(class: "banner banner-error") {[Kit.icon(Kit.circleAlert), div(problem, class: "prose")]}
         } else if (shown == null) {
-          div(class: "empty") {[span(class: "spin") {[Kit.icon(Kit.loaderCircle)]}, span("Loading…")]}
+          Kit.loading
         } else {
           dashboard(shown)
         },

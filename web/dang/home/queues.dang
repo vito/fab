@@ -29,6 +29,12 @@ let rows(f: Floor!, q: String!): [Row!]! {
   }
 }
 
+let identity(r: Row!): View[Msg!]! {
+  let kind = if (r.task != null) { "TASK" } else { r.need.note.kind ?? "" }
+  if (kind == "") { return span(r.id, class: "mono ellipsis") }
+  span(class: "note-ref mono") {[Kit.noteMark(kind), span(r.id, class: "note-path")]}
+}
+
 let queues(page: Page!): View[Msg!]! {
   let q = page.queue
   let entries = rows(page.floor, q)
@@ -61,7 +67,7 @@ let queues(page: Page!): View[Msg!]! {
         div { if (entries.isEmpty) { [empty(page, if (q == "needs") { "Nothing needs you." } else { "Nothing here yet." })] } else {
           entries.map { r =>
             button(key: r.key, class: "inbox-row", dataset: ["item": r.id], aria: ["pressed": toString(visible == r.key)], onClick: Inspect(r.key)) {[
-              span(r.id, class: "inbox-line mono ellipsis"), strong(r.title), span(r.hint, class: "inbox-line"),
+              span(class: "inbox-line") {[identity(r)]}, strong(r.title), span(r.hint, class: "inbox-line"),
             ]}
           }
         } },
@@ -70,7 +76,7 @@ let queues(page: Page!): View[Msg!]! {
         div(page.problem, hidden: page.problem == "", class: "floor-alert"),
         if (!page.actions.editing and page.actions.answering == page.selected) { feedback(page.actions) } else { span() },
         div(receipt, class: "hint", hidden: (selected != null and restoration == null and warning == null) or receipt == ""),
-        button("← Back to list", class: "link-btn back-list", onClick: Inspect("")),
+        button(class: "link-btn back-list", onClick: Inspect("")) {[Kit.icon(Kit.arrowLeft), text("Back to list")]},
         if (selected != null) { reader(selected, page) } else if (page.selected != "") { div("No longer in this queue. Select another item.", class: "muted") } else { span() },
       ]},
     ]},
@@ -83,15 +89,15 @@ let reader(r: Row!, page: Page!): View[Msg!]! {
     let c = r.change!
     let href = if (c.question != "") { "/#answer-" + escaped(c.id) }
       else if (c.state != "") { "/conversations/" + escaped(c.id) } else { Kit.wsHref(c.id) }
-    return div {[h2(c.title), div(r.hint), a("Open →", href: href)]}
+    return div {[h2(c.title), div(r.hint), a("Open", href: href) {[Kit.icon(Kit.arrowRight)]}]}
   }
   let direct = (r.task.unblocks ?? r.need.blocks) ?? []
   let n = r.need
   div(class: "need inbox-question") {[
-    div(r.id, class: "mono"), div(r.hint, class: "muted"),
+    div {[identity(r)]}, div(r.hint, class: "muted"),
     div(r.title, class: "need-text", hidden: n.prompt != null),
     div(class: "need-holds", hidden: direct.isEmpty) { direct.map { id => a(id, key: id, href: "/notes#note=" + escaped(id)) } },
-    div(if ((n.idle ?? []).isEmpty) { "" } else { "Agent waiting · " + n.idle!.join(", ") }),
+    div { if ((n.idle ?? []).isEmpty) { [] } else { [span(class: "pill tone-orange") {[Kit.icon(Kit.clockIcon), text("Agent waiting · " + n.idle!.join(", "))]}] } },
     if (r.task != null) {
       div(class: "ready-card") {[
         div(r.task!.brief, class: "prose"), div((r.task!.repos ?? []).join(" or ")), startTask(r.task!, page),
@@ -99,11 +105,11 @@ let reader(r: Row!, page: Page!): View[Msg!]! {
     } else { ask(n!, page) },
     embedded(page, r),
     div(class: "inbox-destination") {[
-      a("History, evidence and waits →", href: "/notes#note=" + escaped(r.id), hidden: r.task == null and n.note == null),
+      a("History, evidence and waits", href: "/notes#note=" + escaped(r.id), hidden: r.task == null and n.note == null) {[Kit.icon(Kit.externalLink)]},
       if (n.prompt.chief == true) {
         let id = n.prompt!.conversation
         if (id == "") { span() } else { a("Open conversation", href: "/conversations/" + escaped(id)) }
-      } else { a("Open workstream", href: Kit.wsHref(n.ws ?? ""), hidden: (n.ws ?? "") == "") },
+      } else { a(href: Kit.wsHref(n.ws ?? ""), hidden: (n.ws ?? "") == "") {[Kit.icon(Kit.factory), text("Open workstream")]} },
     ]},
   ]}
 }

@@ -407,7 +407,7 @@ for (const mode of ['double tap', 'wrapped title', 'separate taps']) test(`openi
   const x = Math.round(r.x + r.width / 2), y = Math.round(r.y + r.height / 2);
   const title = mode === 'wrapped title' ? 'Can we run the integration suite today, or should we wait until next week instead?' : 'Alpha';
   f.a.conversation.title = title;
-  await p.getByRole('link', {name: '← List'}).click();
+  await p.getByRole('link', {name: 'All conversations'}).click();
   const link = p.getByRole('link', {name: title, exact: true});
   await expect(link).toBeVisible();
   const separate = mode === 'separate taps';

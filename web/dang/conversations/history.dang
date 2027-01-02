@@ -60,6 +60,7 @@ let showPart(x: Part!): View[Msg!]! {
     "tr" => tr { children(x.kids) }
     "th" => th { children(x.kids) }
     "td" => td { children(x.kids) }
+    "mention" => a(href: x.value, class: "chat-object", title: x.phase) {[raw(Kit.noteSvg(x.objectKind)), span { children(x.kids) }]}
     "inside" => a(href: x.value) { children(x.kids) }
     "a" => a(href: x.value, target: "_blank", rel: "noreferrer noopener") { children(x.kids) }
     else => span { children(x.kids) }
@@ -106,7 +107,7 @@ let recordedView(record: Recorded, original: Int! = 0): View[Msg!]! {
 }
 let question(b: Block!, recorded: Recorded, actions: String!): View[Msg!]! {
   section(class: "chat-document card", dataset: ["question": b.path]) {[
-    a("Question · /" + b.path, href: "/notes#note=" + escape(b.path)),
+    a(class: "note-ref mono", href: "/notes#note=" + escape(b.path)) {[Kit.noteMark("QUESTION"), text("Question · /" + b.path)]},
     if (b.later) { div("Presented later") } else { recordedView(recorded) },
     a("Review in Elm", href: actions),
   ]}
@@ -123,7 +124,10 @@ let proposalCard(page: Page!, p: Proposal!, turn: Int!): View[Msg!]! {
   let id = page.target.name
   let draft = page.desk.review(id).drafts.find { x => x.slot == p.slot and x.version == p.version }
   section(class: "chat-document card", key: "proposal-${p.slot}") {[
-    strong(p.kind + " · /" + p.path),
+    strong(class: "note-ref mono") {[
+      if (p.kind == "steer") { Kit.icon(Kit.send) } else { Kit.noteMark(draft.note.kind ?? p.kind) },
+      span(p.kind + " · /" + p.path, class: "note-path"),
+    ]},
     span(" · " + p.state + (if (p.unread) { " · unread" } else { "" }), class: "small muted"),
     prose(p.parts), gallery(p.images), div((p.options ?? []).join(" · ")),
     if (p.recommended == "") { div() } else { div("Recommended: " + p.recommended) },
@@ -141,7 +145,13 @@ let proposalCard(page: Page!, p: Proposal!, turn: Int!): View[Msg!]! {
 let turnCards(cards: [Card!]!, name: String!): [View[Msg!]!]! {
   cards.map { c =>
     section(class: "chat-document card") {
-      [strong(c.title)] + (if (c.path == "") { [] } else { [a(" /" + c.path, href: Kit.wsHref(c.path))] }) + [div(c.text)] +
+      [strong(class: "chat-watch") {[
+        case (c.kind) {
+          "watch" => Kit.icon(if (c.ended == "") { Kit.eye } else if (c.ended == "met") { Kit.check } else { Kit.x })
+          "phase" => span(class: "phase-link tone-" + Kit.phaseTone(c.title)) {[Kit.icon(Kit.phaseIcon(c.title))]}
+          else => Kit.icon(Kit.zap)
+        }, text(c.title),
+      ]}] + (if (c.path == "") { [] } else { [a(" /" + c.path, href: Kit.wsHref(c.path))] }) + [div(c.text)] +
       (if (c.to > 0) { [a("Turn ${c.to}", href: link(name, c.to))] } else { [] })
     }
   }

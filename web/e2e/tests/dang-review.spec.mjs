@@ -83,6 +83,25 @@ async function fixture(p, proposal = task, state = 'idle', url = thread) {
   return f;
 }
 
+test('the marks open their own proposal and controls on a phone', async ({chat: {page: p}}) => {
+  await p.setViewportSize({width: 390, height: 844});
+  const f = await fixture(p);
+  const send = button(p, 'Send');
+  await expect(send).toBeDisabled();
+  await expect(send.locator('svg[aria-hidden=true] path').first()).toBeVisible();
+  await button(p, 'Review · 1 pending').locator('svg').first().click();
+  await p.locator('.review-open').getByRole('img', {name: 'TASK'}).click();
+  await expect(p.locator('.draft-top .note-ref')).toHaveText('/team/export');
+  await button(p, 'Close').locator('svg').click();
+  await button(p, 'Rename').locator('svg').click();
+  await p.getByRole('textbox', {name: 'Conversation title'}).press('Escape');
+  await message(p).fill('Pending');
+  await expect(send).toBeEnabled();
+  await p.getByRole('link', {name: 'All conversations'}).locator('svg').click();
+  await expect(p.getByRole('img', {name: 'Unsent draft'}).locator('svg')).toBeVisible();
+  assert.deepEqual(f.writes, []);
+});
+
 // Keep the periodic clock from racing the deliberately reordered reads.
 const noPoll = p => p.addInitScript(() => {
   const later = window.setTimeout;

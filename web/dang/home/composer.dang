@@ -157,7 +157,9 @@ let compose(page: Page!, c: Composer!): View[Msg!]! {
       feedback(a),
       div(class: "row") {[
         span(class: "grow"), button("Cancel", type: ButtonType.BUTTON, class: "btn", dataset: ["floor-popup": ""], onClick: close, disabled: a.busy),
-        button("Start", type: ButtonType.SUBMIT, id: "composer-start", class: "btn btn-primary", title: why, disabled: busy or stale or why != "", autofocus: c.source != null and repos.length == 1),
+        button(type: ButtonType.SUBMIT, id: "composer-start", class: "btn btn-primary", title: why, disabled: busy or stale or why != "", autofocus: c.source != null and repos.length == 1) {[
+          if (a.busy) { Kit.spinner } else { Kit.icon(Kit.play) }, text("Start"),
+        ]},
       ]},
     ]},
   ]}

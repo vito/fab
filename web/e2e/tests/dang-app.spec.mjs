@@ -641,6 +641,9 @@ for (const engine of engines) test(`the scheme menu by keyboard, then Back to a 
   await draft.fill('Keep drafts');
   await draft.evaluate(el => el.setSelectionRange(2, 6));
   const trigger = page.getByLabel('colour scheme'), filter = page.getByLabel('search schemes');
+  const palette = trigger.locator('svg[aria-hidden=true]');
+  await expect(palette).toBeVisible();
+  const stroke = await palette.evaluate(el => getComputedStyle(el).stroke);
   await trigger.press('Enter');
   await expect(filter).toBeFocused();
   await filter.fill('dracula');
@@ -650,6 +653,8 @@ for (const engine of engines) test(`the scheme menu by keyboard, then Back to a 
   await expect(dracula).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(dracula).toHaveAttribute('aria-pressed', 'true');
+  await expect(dracula.locator('svg.icon')).toBeVisible();
+  await expect(palette).not.toHaveCSS('stroke', stroke);
   await expect(dracula).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(filter).toBeHidden();
@@ -668,6 +673,8 @@ for (const engine of engines) test(`the scheme menu by keyboard, then Back to a 
   await expect(filter).toBeFocused();
   await page.goBack();
   await expect(draft).toHaveValue('Keep drafts');
+  await expect(palette).toBeVisible();
+  await expect(palette).not.toHaveCSS('stroke', stroke);
   await expect(filter).toBeHidden();
   assert.ok(await kept(page));
 });

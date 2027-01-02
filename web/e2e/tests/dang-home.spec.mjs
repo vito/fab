@@ -73,6 +73,18 @@ async function enter(p) {
   await expect(first(p)).toContainText('Job 1');
 }
 
+test('the floor paints SVG paths and live dots, including inside cards', async ({ open }) => {
+  const p = await floor(open);
+  await enter(p);
+  await expect(first(p).locator('.dot.pulse')).toBeVisible();
+  // A broad :empty rule hid even non-empty icons by hiding each path.
+  const path = first(p).locator('button svg path');
+  await expect(path).toBeVisible();
+  await first(p).locator('button svg').click();
+  await expect(first(p).locator('.work-detail')).toBeVisible();
+  await expect(p.locator('.floor-ready-main').getByRole('img', {name: 'TASK'})).toBeVisible();
+});
+
 test('a connected stream is not a count of outstanding needs', async ({ open }) => {
   const p = await floor(open, { initial: { hold: true } });
   await p.goto(home + '&queue=needs');

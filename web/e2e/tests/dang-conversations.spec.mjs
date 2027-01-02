@@ -506,7 +506,7 @@ test('hidden readers leave the HTTP/1.1 pool free, including the list and a dela
     release();
     await expect(transcript(tab)).toContainText('Saved');
     await expect.poll(counts).toEqual([0, 0]);
-    await tab.getByRole('link', { name: '← List' }).click();
+    await tab.getByRole('link', { name: 'All conversations' }).click();
     await byTitle(tab, 'Alpha').click();
     await expect(transcript(tab)).toContainText('Saved');
     assert.deepEqual(counts(), [0, 0]);
@@ -514,7 +514,7 @@ test('hidden readers leave the HTTP/1.1 pool free, including the list and a dela
     await expect(preview(tab)).toContainText('Streaming');
     assert.deepEqual(counts(), [1, 1]);
     assert.equal(await tab.evaluate(async () => (await fetch('/v1/conversations')).status), 200);
-    await tab.getByRole('link', { name: '← List' }).click();
+    await tab.getByRole('link', { name: 'All conversations' }).click();
     await expect.poll(counts).toEqual([1, 0]);
     await hide(tab, true);
     await expect.poll(counts).toEqual([0, 0]);
@@ -990,6 +990,6 @@ for (const engine of engines) test(`manual anchor, selection, Latest and phone i
   await p.setViewportSize({ width: 375, height: 760 });
   await expect.poll(() => gap(p)).toBeLessThanOrEqual(2);
   assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  await p.getByRole('link', { name: '← List' }).click();
+  await p.getByRole('link', { name: 'All conversations' }).click();
   await expect(byTitle(p, 'Alpha')).toBeVisible();
 });
