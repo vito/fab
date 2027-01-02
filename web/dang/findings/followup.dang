@@ -126,7 +126,7 @@ type FollowUp {
   }
 }
 
-let posting(s: Submission!): Cmd[Response!]! {
+let posting(s: Submission!): Task[Response!]! {
   HTTP.post(
     "/v1/findings",
     bodyJson: JSON.encode({{
@@ -139,7 +139,7 @@ let posting(s: Submission!): Cmd[Response!]! {
   )
 }
 
-let checkingOn(ref: String!): Cmd[Response!]! {
+let checkingOn(ref: String!): Task[Response!]! {
   HTTP.get("/v1/findings", query: ["ref": [ref]])
 }
 

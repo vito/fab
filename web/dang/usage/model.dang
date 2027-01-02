@@ -189,7 +189,7 @@ type Summary {
 # What fab was asked.
 type Asked { window: String!; ws: String! }
 
-let asking(a: Asked!): Cmd[Response!]! {
+let asking(a: Asked!): Task[Response!]! {
   let query: Map[[String!]!]! = ["window": [a.window]]
   HTTP.get("/v1/token-usage/summary", query: if (a.ws == "") { query } else { query.with("ws", [a.ws]) })
 }
