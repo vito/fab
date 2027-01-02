@@ -40,10 +40,10 @@ type Prompts implements Component[PromptMsg!] {
 
   update(msg: PromptMsg!): Prompts! {
     case (msg) {
-      c: Clear! => return Prompts(visit: visit + 1, serial: serial)
+      c: Clear! => return Prompts(visit: visit + 1, serial: serial, sent: sent)
       o: Observe! => {
         if (o.thread != thread or o.turn != turn) {
-          return Prompts(thread: o.thread, turn: o.turn, visit: visit + 1, serial: serial).fetch
+          return Prompts(thread: o.thread, turn: o.turn, visit: visit + 1, serial: serial, sent: sent).fetch
         }
         if (o.waiting or restoring or failed or !rows.isEmpty) { return fetch }
       }

@@ -273,6 +273,60 @@ test('completion cannot convert a steer into reopening; a lost send is not repea
   assert.deepEqual(f.writes, [[base + 'steers/send', {version: 'v1', workstream: 'team/watch', reopen: true}]]);
 });
 
+test('a delayed reveal and a compacted wake preserve the open slot, focus and original turn', async ({chat: {page: p}}) => {
+  await noPoll(p);
+  const f = await fixture(p, {...task, seen: 'v1'});
+  const reveal = Promise.withResolvers(), wake = Promise.withResolvers();
+  const reads = [];
+  await p.route(detailPath, async r => {
+    reads.push(new URL(r.request().url()).searchParams);
+    if (reads.length === 1) await reveal.promise;
+    if (reads.length === 2) await wake.promise;
+    return r.fallback();
+  });
+  await p.locator('#turn-1').click();
+  await expect.poll(() => reads.length).toBe(1);
+  await open(p);
+  await button(p, 'Edit').click();
+  const field = p.getByLabel('Note text');
+  await field.fill('My own text');
+  f.detail.messages[0].text = 'Revealed';
+  reveal.resolve();
+  await expect(p.locator('#row-0')).toContainText('Revealed');
+  await expect(field).toBeFocused();
+  await p.evaluate(() => {
+    for (const value of [true, false]) {
+      Object.defineProperty(document, 'hidden', {configurable: true, value});
+      document.dispatchEvent(new Event('visibilitychange'));
+    }
+  });
+  await expect.poll(() => reads.length).toBe(2);
+  assert.equal(reads[1].get('slots'), '7');
+  await expect(button(p, 'Save draft')).toBeDisabled();
+  await p.keyboard.type(' continues');
+  f.detail.omitted = {messages: 1, turns: 1, committed: 1};
+  f.detail.messages = [{role: 'USER', text: 'Latest', turnState: 'complete'}];
+  f.detail.proposals = [
+    {...task, slot: 2, version: 'other', turns: [2], note: {...task.note, id: 'team/other'}},
+    {...task, earlier: true, version: 'v2', note: {...task.note, text: 'New proposal text'}},
+  ];
+  wake.resolve();
+  await expect(p.locator('.chat-heading')).toContainText('Turn 2');
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue('My own text continues');
+  await expect(p.locator('.draft-body')).toContainText('New proposal text');
+  const card = p.locator('.chat-document').filter({hasText: 'New proposal text'});
+  await expect(card.getByRole('link', {name: 'Review proposal in Elm'})).toHaveAttribute('href', '/conversations/A%2F1?turn=1');
+  await button(p, 'Close').click();
+  await button(card, 'Review proposal').click();
+  await expect(field).toHaveValue('My own text continues');
+  await button(p, 'Save mine on top').click();
+  await expect(p.locator('.draft-foot')).toContainText('403: Not allowed');
+  assert.deepEqual(f.writes.map(([path, b]) => [path, b.version, b.note.id, b.note.text]),
+    [[base + 'proposals/edit', 'v2', 'team/export', 'My own text continues']]);
+  assert.deepEqual(f.seen, []);
+});
+
 test('a recorded question changes elsewhere without authorizing another action', async ({chat: {page: p}}) => {
   const f = await fixture(p, null);
   const q = {kind: 'QUESTION', id: 'team/q', text: 'Which route?', status: 'OPEN', rev: 1, createdAt: at};
@@ -281,7 +335,7 @@ test('a recorded question changes elsewhere without authorizing another action',
   await update(p);
   await expect(p.locator('.chat-document')).toContainText('OPEN · r1');
   await expect(button(p, 'Save answer')).toHaveCount(0);
-  f.history = {note: {...q, kind: 'DECISION', text: 'North', rev: 2}, history: [q]};
+  f.history = {note: {...q, kind: 'DECISION', text: 'North', answeredQuestion: q.text, rev: 2}, history: [q]};
   await update(p, 'note.answered');
   await expect(p.locator('.chat-document')).toContainText('Answered · r2');
   await expect(p.locator('.chat-document')).toContainText('North');
@@ -311,6 +365,29 @@ test('a disappearing chief prompt cannot transfer approval or private input', as
   assert.deepEqual(f.writes, [['/v1/prompts/chief%40A%2F1-1/second', {secret: 'synthetic-input'}]]);
   assert.equal(await p.evaluate(() => [document.body.innerHTML, location.href, JSON.stringify(history.state),
     JSON.stringify(localStorage), JSON.stringify(sessionStorage)].some(s => s.includes('synthetic-input'))), false);
+});
+
+test('a chief approval in flight cannot be offered again on return', async ({chat: {page: p}}) => {
+  const f = await fixture(p, null, 'waiting');
+  const hold = Promise.withResolvers();
+  f.write = async r => { await hold.promise; await r.fulfill({status: 200}); };
+  f.prompts = [{ws: 'chief@A/1-1', id: '1', type: 'approval', requester: {module: 'sample'},
+    approval: {danger: false, decisions: ['once', 'session', 'forever']}}];
+  await update(p, 'prompt.requested');
+  await expect(button(p, 'Allow for session')).toBeVisible();
+  await expect(button(p, 'Always allow')).toHaveCount(0);
+  await button(p, 'Allow once').click();
+  await expect.poll(() => f.writes.length).toBe(1);
+  await p.getByRole('link', {name: 'Beta', exact: true}).click();
+  await expect(p.locator('.chat-title')).toContainText('Beta');
+  await p.goBack();
+  await expect(p.locator('.chief-prompts')).toContainText('Check this request in Elm');
+  await expect(button(p, 'Allow once')).toHaveCount(0);
+  f.prompts = [];
+  hold.resolve();
+  await update(p, 'prompt.answered');
+  await expect(p.locator('.chief-prompts')).toHaveCount(0);
+  assert.deepEqual(f.writes, [['/v1/prompts/chief%40A%2F1-1/1', {approval: 'once'}]]);
 });
 
 test('a held chief gets just its own approval and leaves the chat draft intact', async ({chat, clock}) => {

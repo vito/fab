@@ -178,7 +178,7 @@ function project(d, message, followup, selected, match) {
   }).filter(Boolean);
   const proposals = (d.proposals || []).map((p, slot) => {
     const content = p.steer || p.note;
-    return {slot: p.slot ?? slot, version: p.version, state: p.state, turns: p.turns || [], earlier: p.earlier,
+    return {slot: Number.isSafeInteger(p.slot) && p.slot >= 0 ? p.slot : -1 - slot, version: p.version, state: p.state, turns: p.turns || [], earlier: p.earlier,
       kind: p.operation || p.note.kind, path: p.steer?.workstream || p.note.id,
       createdAt: p.note.createdAt, rev: p.note.rev, options: p.note.options, recommended: p.note.recommended,
       parts: parse([content.text, p.move?.to, p.reason].filter(Boolean).join('\n\n'), refs),
@@ -194,8 +194,9 @@ function project(d, message, followup, selected, match) {
   }
   // Older replies without a durable slot can still be read, not acted on.
   const drafts = (d.proposals || []).filter(p => Number.isSafeInteger(p.slot) && p.slot >= 0);
+  const watches = (d.watches || []).filter(w => Number.isSafeInteger(w.id) && w.id > 0);
   return {thread: d.conversation, lines, turn: number, base, sends, omitted: o, related: [...d.related || [], ...d.workstreams || []],
-    proposals, drafts, watches: d.watches || [], cards, error: d.error};
+    proposals, drafts, watches, cards, error: d.error};
 }
 
 // One attempt, no Last-Event-ID. Every frame is a complete replacement.

@@ -132,10 +132,10 @@ let proposalCard(page: Page!, p: Proposal!, turn: Int!): View[Msg!]! {
       if (r != null and p.createdAt != "" and p.createdAt != r.createdAt) { div("Original question no longer available.") }
       else { recordedView(r, p.rev) }
     } else { div() },
-    if (p.kind == "QUESTION") { a("Review in Elm", href: Target(page.target.name, turn).actions) } else { span() },
     if (draft != null) {
       button("Review proposal", class: "btn", key: draft!.key, onClick: Review(id, page.visit, Proposals.Open(p.slot, draft!.key)))
-    } else { a("Review proposal in Elm", href: Target(page.target.name, turn).actions) },
+    } else { span() },
+    a("Review proposal in Elm", class: "small", key: "elm-${turn}", href: Target(id, turn).actions),
   ]}
 }
 let turnCards(cards: [Card!]!, name: String!): [View[Msg!]!]! {

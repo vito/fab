@@ -4,7 +4,7 @@ import Kit
 
 keepGoing[m](key: String!, on: Boolean!, busy: Boolean!, msg: m): View[m]! {
   let means = "The chief can make decisions, answer questions, and start or steer work across Fab without asking you first. Only you can merge."
-  button(key: key + toString(on), type: ButtonType.BUTTON, class: "switch", role: "switch",
+  button(key: key + toString(on), type: ButtonType.BUTTON, class: "switch", role: "switch", dataset: ["chat-action": "keep-going"],
     title: (if (on) { "On: " } else { "Off: the chief checks back and recommends what to do. If switched on: " }) + means,
     aria: ["checked": toString(on), "disabled": toString(busy), "label": "Keep going"], onClick: msg) {[
     span("", class: "switch-track"), text("Keep going"),

@@ -204,7 +204,7 @@ type Page implements Subscribing[Msg!] {
             reading = false
             if (detail == null) { return compose(reply) }
             d.thread.title = detail!.thread.title
-            return accept(d, statusOnly: !sameWindow).compose(reply)
+            return accept(d, receipt: true, statusOnly: !sameWindow).compose(reply)
           }
         }
       }
@@ -509,7 +509,10 @@ type Page implements Subscribing[Msg!] {
   }
   let restored: Page! emits Cmd[Msg!]! {
     if (target.name != "") {
-      desk = desk.reviewing(target.name, Proposals.Away).setting(target.name, Proposals.Invalidate).prompting(Proposals.Clear)
+      # The user can keep typing while the waking tab revalidates. Retire
+      # pre-sleep reads even while waiting for the feed's cursor.
+      reading = false
+      desk = desk.stale(target.name)
     }
     phases = [:]
     listing = false
@@ -611,7 +614,7 @@ type Page implements Subscribing[Msg!] {
 
   # A preview belongs to exactly the next committed position. While a GET
   # catches up keep the outgoing reply and the newest ahead frame separately.
-  let accept(d: Detail!, statusOnly: Boolean! = false): Page! emits Cmd[Msg!]! {
+  let accept(d: Detail!, receipt: Boolean! = false, statusOnly: Boolean! = false): Page! emits Cmd[Msg!]! {
     let latest = observed[target.name]
     if (d.thread.id != target.name or d.olderThan(detail.status) or d.olderThan(controls[target.name]) or
         (latest != null and latest.newerThan(d.thread))) {
@@ -645,6 +648,8 @@ type Page implements Subscribing[Msg!] {
       current.turn = d.turn
       current.error = d.error
       detail = current
+      # A status receipt has no rights over the old window's controls.
+      desk = desk.stale(target.name)
       editor.thread = contextFor(d, editor.thread.query)
       return self
     }
@@ -685,7 +690,10 @@ type Page implements Subscribing[Msg!] {
       }
     }
     checkAgain = false
-    desk = desk.opened(d, threads.find { row => row.id == d.thread.id }.sidebar.through)
+    # A composer receipt doesn't request held slots. Keep the open edit
+    # until the follow-up GET, even when the reply compacted its turn.
+    if (receipt) { desk = desk.stale(target.name) }
+    else { desk = desk.opened(d, threads.find { row => row.id == d.thread.id }.sidebar.through) }
     d.drafts = []
     d.watches = []
     d.lines = []

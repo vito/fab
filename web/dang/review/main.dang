@@ -101,18 +101,20 @@ type Review implements Component[Msg!] {
     case (msg) {
       a: Away! => {
         active = false
-        fresh = false
         let held = heldSlots
         drafts = drafts.filter { p => held.contains(p.slot) }
         versions = null
-        if (pending.action == PREVIEW) { pending = null }
+        historyRead = 0
+        return update(Stale)
+      }
+      s: Stale! => {
+        fresh = false
         polling = 0
         again = false
         ready = Ready
         previews = [:]
-        historyRead = 0
+        if (pending.action == PREVIEW) { pending = null }
       }
-      s: Stale! => { fresh = false }
       s: Show! => {
         active = true
         fresh = true
