@@ -115,6 +115,16 @@ let related(r: Related!, name: String!, phase: String!): View[Msg!]! {
 let confirmation(page: Page!): View[Msg!]! {
   div(if (page.accepted[page.target.name] != null) { "Message accepted. Delivery status not yet shown in this history." } else { "" }, role: "status", class: "small")
 }
+let lastConfirmed(page: Page!): View[Msg!]! {
+  let status = page.controls[page.target.name]
+  if (status == null) { return span() }
+  # The index may have seen a later turn, but it has no turn number.
+  let summary = page.threads.find { t => t.id == page.target.name }
+  let label = if (summary != null and summary.updatedAt.trimSuffix("Z") > status.revision.trimSuffix("Z")) {
+    summary.state
+  } else { "${status.state} · Turn ${status.turn}" }
+  div("Last confirmed: " + label, class: "chat-heading", role: "status")
+}
 let thread(page: Page!, d: Detail!): View[Msg!]! {
   div(class: "chat-thread") {[
     div(class: "chat-heading") {[
@@ -158,10 +168,7 @@ let reader(page: Page!): View[Msg!]! {
           p("Ask a question, investigate a problem or work through a design. Each conversation starts with a fresh chief.", class: "muted"),
           embedView(page.editor) { m => Writing(m) }, a("Open in Elm", href: page.target.elm, class: "small")]}]
       } else if (page.detail == null) {
-        let status = page.controls[page.target.name]
-        [a("← List", href: "?page=conversations"),
-          if (status != null) { div("Last confirmed: ${status.state} · Turn ${status.turn}", class: "chat-heading", role: "status") } else { span() },
-          confirmation(page), warning(page.problem),
+        [a("← List", href: "?page=conversations"), lastConfirmed(page), confirmation(page), warning(page.problem),
           p(if (page.problem == "") { "Loading…" } else { "" }), a("Open in Elm", href: page.target.actions)]
       } else { [thread(page, page.detail!)] }
     },

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { expect } from '@playwright/test';
+import { expect, webkit } from '@playwright/test';
 import { test } from '../chat.mjs';
 import { dang, shown } from '../dang.mjs';
 import { doubleClick } from '../fixtures.mjs';
@@ -393,9 +393,35 @@ for (const origin of ['model failure', 'watch turn', 'detail failure']) {
   });
 }
 
-for (const opener of ['draft', 'paused', 'search']) {
-  test(`a phone double-tap opening a thread cannot activate ${opener === 'paused' ? 'Resume' : 'Send'} (${opener})`, async ({browser, fab}) => {
-    const p = await browser.newPage({baseURL: fab, viewport: {width: 360, height: 800}, hasTouch: true, isMobile: true});
+// WebKit has no CDP touch timestamps. Fix the interval seen by the click
+// guard, leaving both taps, their hit testing and click counts native.
+async function driftTap(p, first, second, between) {
+  await p.evaluate(() => {
+    window.taps = [];
+    const start = performance.now() + 1000;
+    for (const type of ['mousedown', 'click']) window.addEventListener(type, e => {
+      Object.defineProperty(e, 'timeStamp', {value: start + 180 * window.taps.length});
+      if (type === 'click') window.taps.push(e);
+    }, true);
+  });
+  await p.touchscreen.tap(first.x, first.y);
+  await between();
+  await p.touchscreen.tap(second.x, second.y);
+  await p.waitForFunction(() => window.taps.length >= 2);
+  const taps = await p.evaluate(() => window.taps.map(e => [e.detail, e.clientX, e.defaultPrevented]));
+  assert.deepEqual(taps.map(t => t[0]), [1, 1]);
+  assert.equal(taps[1][1] - taps[0][1], 14);
+  assert(taps[1][2]);
+}
+
+for (const drift of [false, true]) test.describe(drift ? 'WebKit touch drift' : 'Chromium touch', () => {
+  let webkitBrowser;
+  if (drift) {
+    test.beforeAll(async () => { webkitBrowser = await webkit.launch({channel: undefined}); });
+    test.afterAll(async () => { await webkitBrowser?.close(); });
+  }
+  for (const opener of ['draft', 'paused', 'search']) test(`a phone double-tap opening a thread cannot activate ${opener === 'paused' ? 'Resume' : 'Send'} (${opener})`, async ({browser, fab}) => {
+    const p = await (webkitBrowser ?? browser).newPage({baseURL: fab, viewport: {width: 360, height: 800}, hasTouch: true, isMobile: true});
     const f = await fake(p, url('A'), opener === 'paused' ? 'paused' : 'idle');
     const draft = opener === 'paused' ? '' : 'Please hold off until I';
     if (draft) await box(p).fill(draft);
@@ -419,18 +445,22 @@ for (const opener of ['draft', 'paused', 'search']) {
       const r = el.getBoundingClientRect();
       window.scrollBy(0, r.top + r.height / 2 - y);
     }, spot);
-    const covers = el => el.evaluate((node, {x, y}) => node.contains(document.elementFromPoint(x, y)), spot);
+    const first = {...spot, x: spot.x - (drift ? 7 : 0)};
+    const second = {...spot, x: spot.x + (drift ? 7 : 0)};
+    const covers = el => el.evaluate((node, points) => points.every(({x, y}) => node.contains(document.elementFromPoint(x, y))), [first, second]);
     assert(await covers(link), JSON.stringify({spot, rect: await link.boundingBox()}));
-    await doubleClick(p, spot, async () => {
+    const opened = async () => {
       await expect(action).toBeEnabled();
       assert(await covers(action), JSON.stringify({spot, rect: await action.boundingBox()}));
-    }, {touch: true});
+    };
+    if (drift) await driftTap(p, first, second, opened);
+    else await doubleClick(p, spot, opened, {touch: true});
     assert.deepEqual(f.writes, []);
     await expect(box(p)).toHaveValue(draft);
     if (draft) assert.equal((await stored(p))[key('A')].body, draft);
     await p.close();
   });
-}
+});
 
 for (const state of ['paused', 'waiting', 'lost']) {
   test(`a double-click on Send never activates the next action (${state})`, async ({chat: {page: p}}) => {
@@ -714,6 +744,46 @@ for (const away of [false, true]) {
     await expect(button(p, 'Interrupt')).toBeEnabled();
     await switchTo(p, 'B');
     await expect(box(p)).toHaveValue('For B only');
+    assert.deepEqual(f.writes.map(w => w.path), ['/v1/conversations/A/resume']);
+  });
+}
+
+for (const early of [false, true]) {
+  test(`a newer list status arriving ${early ? 'before' : 'after'} return supersedes the control fallback`, async ({chat: {page: p}}) => {
+    await noPoll(p);
+    const f = await fake(p, url('A'), 'paused');
+    const hold = Promise.withResolvers();
+    const resumed = {...f.a, conversation: {...f.a.conversation, state: 'running', updatedAt: '2026-12-20T12:00:01.000000001Z'}};
+    f.write = async r => { await hold.promise; await r.fulfill({json: resumed}); };
+    await button(p, 'Resume').click();
+    await expect.poll(() => f.writes.length).toBe(1);
+    await switchTo(p, 'B');
+    hold.resolve();
+    const row = p.locator('[data-thread="A"]');
+    await expect(row).not.toContainText('Sending');
+    let unavailable = true;
+    await p.route(/\/v1\/conversations\/A(?:\?.*)?$/, r => unavailable ? r.fulfill({status: 503}) : r.fallback());
+    const finish = async () => {
+      const idle = {...resumed.conversation, state: 'idle', updatedAt: '2026-12-20T12:00:01.000000002Z'};
+      await p.route('**/v1/conversations', r => r.fulfill({json: {conversations: [idle, f.b.conversation]}}));
+      await shown(p);
+      await expect(row).toContainText('idle');
+    };
+    if (early) await finish();
+    await p.getByRole('link', {name: 'Alpha', exact: true}).click();
+    await expect(p.getByText(/Read failed/)).toBeVisible();
+    const heading = p.locator('.chat-heading');
+    if (!early) {
+      await expect(heading).toContainText('running · Turn 1');
+      await finish();
+    }
+    await expect(heading).toHaveText('Last confirmed: idle');
+    // A newer list status is not permission to accept pre-Resume rows.
+    unavailable = false;
+    await shown(p);
+    await expect(p.getByText('Stale conversation')).toBeVisible();
+    await expect(heading).toHaveText('Last confirmed: idle');
+    await expect(button(p, 'Resume')).toHaveCount(0);
     assert.deepEqual(f.writes.map(w => w.path), ['/v1/conversations/A/resume']);
   });
 }

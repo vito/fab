@@ -620,13 +620,13 @@ function insertNotePath(event, option) {
 document.addEventListener('click', e => {
   // A fast receipt can replace Send with Interrupt or Resume (or offer
   // the same Send again) under the second click of a double-click.
-  const control = e.target.closest('model-menu button, model-menu [role=option], .conversation-reader [data-chat-action]');
+  // Keep the opener's whole hit area too: a second tap can drift along
+  // the title or search result and still land on the incoming action.
+  const control = e.target.closest('model-menu button, model-menu [role=option], ' +
+    '.conversation-reader :is([data-chat-action], a[href^="?page=conversations"])');
   if (control) rememberPopupClick(e, control);
   // A reader or composer appearing under a second click must not submit.
-  if (e.target.closest('.floor :is(.floor-need, .inbox-row, [data-queue], [data-shortcut], [data-floor-popup])') ||
-      e.target.closest('.conversation-reader a[href^="?page=conversations"]')) {
-    rememberPopupClick(e);
-  }
+  if (e.target.closest('.floor :is(.floor-need, .inbox-row, [data-queue], [data-shortcut], [data-floor-popup])')) rememberPopupClick(e);
 }, true);
 document.addEventListener('mousedown', e => {
   if (e.target.closest('#note-options')) e.preventDefault();
