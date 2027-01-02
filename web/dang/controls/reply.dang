@@ -50,10 +50,10 @@ choices(group: String!, options: [String!]!, recommended: String!, draft: Draft!
     div(class: "inbox-choices") { if (options == [""]) { [] } else { options.map { o =>
       label(key: "option:" + o) {[
         input(type: InputType.RADIO, name: group, value: o, checked: draft.pick == o, disabled: busy, onCheck: { b => Pick(o) }),
-        span(class: "choice-copy") {[
-          span(if (o == "") { other } else { o }),
-          span("Recommended", hidden: o == "" or o != recommended, class: "pill tone-green"),
-        ]},
+        span(class: "choice-copy") {
+          [span(if (o == "") { other } else { o })] +
+            (if (o != "" and o == recommended) { [span("Recommended", class: "pill tone-green")] } else { [] })
+        },
       ]}
     } } },
     div { if (field) { [textarea("\n" + draft.text, class: "input", rows: 2, aria: ["label": "Answer"], placeholder: hint, disabled: busy, onInput: Typed)] } else { [] } },
@@ -143,8 +143,8 @@ prompt(p: Prompt!, draft: Draft!, busy: Boolean!, chief: Boolean!): View[Reply!]
   let who = if (r.agentName != "") { r.agentName } else if (chief) { "the chief" } else if (r.agentHandle == "") { "the session" } else { r.agentHandle }
   div(key: p.key, class: if (a.danger == true) { "need need-danger" } else { "need" }, dataset: ["prompt": p.id, "type": p.type]) {[
     strong(p.title, class: "need-title"), div(question, class: "need-text"),
-    div(a.subject ?? "", class: "subject mono", hidden: (a.subject ?? "") == ""),
-    div("Destructive: fab never offers to remember this.", class: "need-warn", hidden: a.danger != true),
+    if ((a.subject ?? "") != "") { div(a.subject!, class: "subject mono") } else { span() },
+    if (a.danger == true) { div("Destructive: fab never offers to remember this.", class: "need-warn") } else { span() },
     div(class: "requester") {[
       if (!chief and r.agentHandle != "" and p.ws != "") { HTML.a(who, href: URL(Kit.wsHref(p.ws)).withQueryParam("agent", r.agentHandle).string) } else { span(who) },
       span(r.module + " " + r.function, title: r.moduleRef, class: "mono"),

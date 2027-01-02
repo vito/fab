@@ -66,6 +66,40 @@ test('a factory recommendation is inert, and retirement needs the matching previ
   assert.deepEqual(writes,[{token:'preview',closeDraftPRs:false,question:q.key,expected:q.instance,answer:'Abandon'}]);
 });
 
+test('only the recommended option says so; a live change preserves the selected draft', async ({browser,fab}) => {
+  const p = await browser.newPage({baseURL:fab});
+  await quiet(p);
+  const q = {id:'shop/task:Q1',ws:'shop/task',instance:4,key:'Q1',kind:'gate-cap',text:'Try again?',options:['Yes','No','Other'],recommended:'Yes'};
+  const writes = [];
+  await p.route('**/v1/needs', r => r.fulfill({json:{needs:[{id:q.id,ws:q.ws,kind:'question',question:q}]}}));
+  p.on('request', r => { if (r.method()==='POST') writes.push(r.url()); });
+  await p.goto(home+'&queue=needs');
+  const choices = p.locator('.inbox-choices');
+  const labels = async () => {
+    const expected = q.options.map(s => s === q.recommended ? s + ' Recommended' : s);
+    await expect.poll(() => choices.locator('label').evaluateAll(nodes => nodes.map(n => n.innerText.trim().replace(/\s+/g,' ')))).toEqual(expected);
+    for (const name of expected) await expect(choices.getByRole('radio',{name,exact:true})).toBeVisible();
+    // Shared controls are also used outside .floor, where hidden pills can display flex.
+    await expect(choices.locator('.pill')).toHaveCount(q.recommended ? 1 : 0);
+  };
+  await labels();
+  await expect(button(p,'Send answer')).toBeDisabled();
+  const yes = choices.getByRole('radio').first();
+  await yes.check();
+  const draft = p.getByLabel('Answer',{exact:true});
+  await draft.fill('Once only');
+  for (const recommended of ['No','']) {
+    q.recommended = recommended;
+    const changed = await p.request.post('/v1/notes',{data:{id:'test/recommendation',kind:'TASK',text:'Update: '+recommended}});
+    assert.equal(changed.ok(),true);
+    await labels();
+    await expect(draft).toBeFocused();
+    await expect(draft).toHaveValue('Once only');
+    await expect(yes).toBeChecked();
+  }
+  assert.deepEqual(writes,[]);
+});
+
 test('a replacement question cannot inherit consent, even when it reuses the path', async ({browser,fab}) => {
   const p = await browser.newPage({baseURL:fab});
   await quiet(p);

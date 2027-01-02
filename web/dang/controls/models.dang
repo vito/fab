@@ -167,8 +167,9 @@ let menu(caption: String!, current: ModelChoice!, catalog: [CatalogModel!]!, pic
             }
           },
         ]},
-        button("Reset", type: ButtonType.BUTTON, class: "link-btn", hidden: !canReset or current.fields.keys.isEmpty,
-          aria: ["label": "Reset model and effort"], onClick: Choose(setting, ModelChoice)),
+        if (canReset and !current.fields.keys.isEmpty) {
+          button("Reset", type: ButtonType.BUTTON, class: "link-btn", aria: ["label": "Reset model and effort"], onClick: Choose(setting, ModelChoice))
+        } else { span() },
       ]},
     ])
 }

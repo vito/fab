@@ -1,6 +1,8 @@
 import Controls
 
 let options = ["Retry", "Abandon"]
+let free = Controls.choices("test", ["Yes", "No", ""], "", Controls.Draft, false, false, "Send").render
+assert { free.contains("Other") and !free.contains("Recommended") }
 assert { Controls.Draft.answer(options, true) == "" }
 assert { Controls.Draft("Retry", "  Instructions ").answer(options, true) == "Retry\n\nInstructions" }
 assert { Controls.Draft("Abandon", "Instructions").answer(options, true) == "Abandon" }
