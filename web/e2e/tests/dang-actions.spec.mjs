@@ -198,6 +198,35 @@ test('review-only stage dependencies, keyboard model selection, default base and
   assert.equal(writes[1].base, '');
 });
 
+test('a failed settings read retains the draft; a cloud engine requires an explicit choice', async ({browser,fab}) => {
+  const p = await enter(browser,fab);
+  let failing = true;
+  await p.route('**/v1/settings', r => failing ? r.fulfill({status:503,body:''}) : r.fulfill({json:{
+    models:{build:{}, gate:{}, report:{}},cloudEngine:{version:'demo'}
+  }}));
+  const writes = [];
+  await p.route('**/v1/workstreams', r => {
+    if (r.request().method() !== 'POST') return r.continue();
+    writes.push(r.request().postDataJSON());
+    return r.fulfill({status:400,json:{error:'Fixture only'}});
+  });
+  await button(p,'New workstream').click();
+  await p.getByLabel('Title').fill('Keep me');
+  await expect(p.locator('dialog')).toContainText('Could not load settings');
+  await expect(button(p,'Start')).toBeDisabled();
+  failing = false;
+  await button(p,'Retry settings and models').click();
+  await expect(button(p,'Start')).toBeEnabled();
+  await expect(p.getByLabel('Title')).toHaveValue('Keep me');
+  await expect(p.getByRole('radio',{name:'Default'})).toBeChecked();
+  await p.getByRole('radio',{name:/Dagger Cloud/}).check();
+  await expect(p.locator('dialog')).toContainText('same model keys and Git access');
+  assert.deepEqual(writes,[]);
+  await button(p,'Start').click();
+  await expect(p.locator('dialog')).toContainText('Fixture only');
+  assert.equal(writes[0].engine,'cloud');
+});
+
 test('ready prefill is not consent; even before the next feed a changed revision fails closed', async ({browser, fab}) => {
   const p = await browser.newPage({baseURL:fab});
   await quiet(p);
@@ -321,8 +350,13 @@ test('a secret goes only to the selected session, never to HTML or history', asy
   const logs = [];
   p.on('console', m => logs.push(m.text()));
   await p.locator('[data-need*=demo06]').press('Enter');
+  await expect(p.locator('.inbox-pane')).toBeFocused();
   const field = p.getByLabel('secret');
   await expect(button(p,'Send')).toBeDisabled();
+  await field.fill('unsent-fixture');
+  await p.evaluate(() => dispatchEvent(new PageTransitionEvent('pagehide', {persisted:true})));
+  await expect(field).toHaveValue('');
+  await p.evaluate(() => dispatchEvent(new PageTransitionEvent('pageshow', {persisted:true})));
   const fixture = 'generated-test-input';
   await field.fill(fixture);
   const privateState = () => p.evaluate(() => [location.href, JSON.stringify(history.state), document.documentElement.outerHTML, JSON.stringify(localStorage), JSON.stringify(sessionStorage)].join(' '));

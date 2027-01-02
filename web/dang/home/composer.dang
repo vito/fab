@@ -151,6 +151,7 @@ let compose(page: Page!, c: Composer!): View[Msg!]! {
         HTML.a("Review TASK", href: "/notes#note=" + escaped(c.source!.id), target: "_blank", rel: "noopener"),
       ] } },
       div(if (stale and page.stale) { "Waiting for the current floor. " + page.problem } else if (stale) { why } else { c.loadingError }, class: "floor-alert", hidden: !stale and c.loadingError == ""),
+      button("Retry settings and models", type: ButtonType.BUTTON, class: "btn", hidden: c.loadingError == "", onClick: Act(a.serial, ReloadOptions)),
       feedback(a),
       div(class: "row") {[
         span(class: "grow"), button("Cancel", type: ButtonType.BUTTON, class: "btn", onClick: close, disabled: a.busy),

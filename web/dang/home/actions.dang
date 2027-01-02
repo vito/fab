@@ -6,6 +6,7 @@ import Web
 
 union Action {
   NewWork { key: String! = "" }
+  ReloadOptions
   Edit { what: Editing! }
   Launch
   OpenNotify
@@ -104,9 +105,9 @@ type Actions {
     started = ""
     error = ""
     emit HTTP.get("/v1/settings").map { r => JSON.decode(Kit.bodyOf(r)) :: Settings! }.attempt(
-      onSuccess: { s => Finished(tag, Defaults(s)) }, onError: { e => Finished(tag, Unavailable("Could not load settings. Close and try again.")) })
+      onSuccess: { s => Finished(tag, Defaults(s)) }, onError: { e => Finished(tag, Unavailable("Could not load settings.")) })
     emit HTTP.get("/v1/models").map { r => JSON.decode(Kit.bodyOf(r)) :: Catalog! }.attempt(
-      onSuccess: { c => Finished(tag, Options(c)) }, onError: { e => Finished(tag, Unavailable("Could not load models. Close and try again.")) })
+      onSuccess: { c => Finished(tag, Options(c)) }, onError: { e => Finished(tag, Unavailable("Could not load models.")) })
     self
   }
 
@@ -157,6 +158,13 @@ type Actions {
         if (w.key == "") { return open(Composer) }
         let task = f.ready.find { t => t.key == w.key }
         if (task != null and !stale) { return open(prefill(task)) }
+      }
+      r: ReloadOptions! => if (c != null and c.loadingError != "") {
+        c.loadingError = ""
+        c.settings = null
+        c.cloud = false
+        c.catalog = null
+        return open(c)
       }
       e: Edit! => if (c != null) { composer = c.edit(e.what) }
       l: Launch! => if (c != null and c.missing(f) == "" and (c.source == null or !stale)) { return launch(c) }

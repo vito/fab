@@ -29,6 +29,9 @@ export function begin() {
     }
   }, true);
   customElements.define('private-entry', PrivateEntry);
+  addEventListener('pagehide', () => {
+    for (const entry of document.querySelectorAll('private-entry')) entry.clear();
+  });
   // Dang owns the open attribute, including on later patches. Let
   // app-dialog open it modally (not as a second, nonmodal window).
   customElements.define('floor-dialog', class extends customElements.get('app-dialog') {
@@ -42,6 +45,8 @@ export function begin() {
 // Never reflect a secret into HTML, a view or a draft. The one change
 // event is an explicit submission; the host forgets it synchronously.
 class PrivateEntry extends HTMLElement {
+  static observedAttributes = ['data-busy'];
+  attributeChangedCallback() { this.sync?.(); }
   connectedCallback() {
     if (this.shadowRoot) return;
     const multiline = this.dataset.lines === 'true';
@@ -54,16 +59,20 @@ class PrivateEntry extends HTMLElement {
     const send = document.createElement('button');
     send.textContent = 'Send';
     send.type = 'button';
-    send.disabled = true;
-    field.oninput = () => { send.disabled = !field.value; };
+    this.sync = () => {
+      field.disabled = this.dataset.busy === 'true';
+      send.disabled = field.disabled || !field.value;
+    };
+    this.clear = () => { field.value = ''; this.sync(); };
+    this.sync();
+    field.oninput = this.sync;
     field.onkeydown = e => {
       if (!multiline && e.key === 'Enter' && !e.isComposing) send.click();
     };
     send.onclick = () => {
       if (!field.value) return;
       this.value = field.value;
-      field.value = '';
-      send.disabled = true;
+      this.clear();
       try { this.dispatchEvent(new Event('change', {bubbles:true})); }
       finally { this.value = ''; }
     };

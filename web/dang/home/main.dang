@@ -97,6 +97,7 @@ type Page implements Subscribing[Msg!] {
         query = null
         pending = ""
         if (selected == "" and loaded) { selected = rows(floor, queue)[0].key ?? "" }
+        if (inspecting and !v.returning) { emit focus("#inbox-pane").discard }
         historyOpen = false
         if (v.returning) { emit Kit.toPlace } else if (queue == "" and !loaded) { emit Kit.toTop }
         dirty = true
@@ -120,8 +121,10 @@ type Page implements Subscribing[Msg!] {
         if (inspecting) {
           if (selected != i.key) { historyOpen = false }
           selected = i.key
+          emit focus("#inbox-pane").discard
           return review
         }
+        emit focus('.inbox-row[aria-pressed="true"]').discard
       }
       s: ShowHistory! => if (s.key == selected) { historyOpen = !historyOpen }
       r: RetryHistory! => return review

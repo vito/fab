@@ -168,7 +168,8 @@ prompt(p: Prompt!, draft: Draft!, busy: Boolean!, chief: Boolean!): View[Reply!]
         button("Send", type: ButtonType.BUTTON, class: "btn", disabled: busy, onClick: Send),
       ]}
       "secret" => div {[
-        if (busy) { span("Sending…") } else { Element("private-entry", attrs: [Attr("data-lines", toString(p.secret.multiline == true))], on: [Handler("change") { e => Secret(e.value) }]) },
+        Element("private-entry", attrs: [Attr("data-lines", toString(p.secret.multiline == true)), Attr("data-busy", toString(busy))],
+          on: [Handler("change") { e => Secret(e.value) }]),
         div("Goes to the session only; fab never stores or logs it.", class: "hint"),
       ]}
       "choice" => div(class: "choice") {[

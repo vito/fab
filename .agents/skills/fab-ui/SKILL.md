@@ -51,7 +51,11 @@ and Usage also have a [version in Dang](#the-app-in-dang).
 `web/dang/app` lives at `/static/dang/findings/`: one document, one header,
 the same endpoints. `?page=home` is the live floor (`queue` selects a queue),
 `?page=usage` is Usage, with the same query as `/usage` after it; anything
-else is Findings. Elm stays the default and handles Home actions.
+else is Findings. Elm stays the default. Dang Home has the floor, queues,
+Start, Notify, factory answers and session prompts. It links out for note
+answers and owner-only PR opening. A note answer must not restart finished
+work: don't wire that POST until the server enforces this even if a queued
+steer races completion.
 A change to what `Page/Findings.elm` or `Page/Usage.elm`
 shows needs the same change in `web/dang/findings` or `web/dang/usage`, and one to
 `Main.elm`'s header in `web/dang/app/header.dang`, or the `dang-*` specs fail.
