@@ -41,6 +41,9 @@ union Msg {
 type Page implements Subscribing[Msg!] {
   showing(answers: Controls.Answers!): Page! {
     desk.prompts.answers = answers
+    # A turn may have finished before the reply was lost. The warning
+    # still belongs here, without reopening that turn's queue.
+    desk.prompts.receiptTurn = detail.turn ?? 0
     self
   }
   intent(msg: Msg!): Controls.Intent {

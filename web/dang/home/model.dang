@@ -119,6 +119,17 @@ type Need {
   waiting: Int! = 0
   idle: [String!] = null
   key: String! { "${kind}:${id}@${question.instance ?? 0}:${note.createdAt ?? ""}:${note.rev ?? 0}:${prompt.key ?? ""}" }
+  chiefCard: Boolean! {
+    kind == "prompt" and prompt.chief == true and prompt.ws == ws and id == ws + ":" + prompt!.id
+  }
+  # /needs can include the pending ledger record before the live queue
+  # repopulates it. A missing requester alone is normal even on live cards.
+  restoring: Boolean! {
+    let p = prompt
+    chiefCard and p.resolution == "" and p.message == "Private chief prompt" and p.title == "" and p.kind == "" and
+      p.requester == null and p.approval == null and p.choice == null and p.string == null and p.boolean == null and p.secret == null
+  }
+  liveChief: Boolean! { chiefCard and !restoring }
   summary: String! {
     question.text ?? note.text ?? ([prompt.approval.question, prompt.title, prompt.message].compact.find { t => t != "" } ?? id)
   }

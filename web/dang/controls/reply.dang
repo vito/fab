@@ -151,6 +151,9 @@ type Prompt {
 prompt(p: Prompt!, draft: Draft!, locked: Boolean!, chief: Boolean!, stale: Boolean! = false): View[Reply!]! {
   # A refresh can fence a submit without blurring an ordinary editor.
   let busy = locked or stale
+  # A touch belongs to the control as it was at press, not to a newly
+  # available decision at release. Keep ordinary inputs out of this key.
+  let action = if (chief) { "${busy}:" } else { "" }
   let a = p.approval
   let c = p.choice
   let r = p.requester ?? Requester
@@ -168,11 +171,11 @@ prompt(p: Prompt!, draft: Draft!, locked: Boolean!, chief: Boolean!, stale: Bool
       "approval" => div(class: "options") { p.decisions(chief).map { d =>
         let wording = ["deny": "Deny", "once": "Allow once", "session": "Allow for session", "forever": "Always allow"]
         let tone = if (d == "deny") { "ghost" } else if (a.danger == true) { "danger" } else if (d == "session") { "primary" } else { "" }
-        button(wording[d]!, key: d, type: ButtonType.BUTTON, class: "btn btn-" + tone, dataset: ["decision": d], disabled: busy, onClick: Decide(d),
+        button(wording[d]!, key: action + d, type: ButtonType.BUTTON, class: "btn btn-" + tone, dataset: ["decision": d], disabled: busy, onClick: Decide(d),
           title: if (d == "forever") { "Remember this grant and allow the same request by this module in every session from now on" } else { "" })
       } }
       "boolean" => div(class: "options") { [true, false].map { yes =>
-        button(if (yes) { "Yes" } else { "No" }, type: ButtonType.BUTTON, class: if (p.boolean.default == yes) { "btn btn-primary" } else { "btn" }, disabled: busy, onClick: YesNo(yes))
+        button(if (yes) { "Yes" } else { "No" }, key: action + toString(yes), type: ButtonType.BUTTON, class: if (p.boolean.default == yes) { "btn btn-primary" } else { "btn" }, disabled: busy, onClick: YesNo(yes))
       } }
       "string" => div(class: "reply") {[
         if (p.string.multiline == true) {
@@ -180,23 +183,23 @@ prompt(p: Prompt!, draft: Draft!, locked: Boolean!, chief: Boolean!, stale: Bool
         } else {
           input(class: "input", autocomplete: "off", value: draft.text, disabled: locked, aria: ["label": "answer"], onKeydown: ["Enter": Send], onInput: Typed)
         },
-        button("Send", type: ButtonType.BUTTON, class: "btn", disabled: busy, onClick: Send),
+        button("Send", key: action + "send", type: ButtonType.BUTTON, class: "btn", disabled: busy, onClick: Send),
       ]}
       "secret" => div {[
-        Element("private-entry", attrs: [Attr("data-lines", toString(p.secret.multiline == true)), Attr("data-busy", toString(busy))],
+        Element("private-entry", key: action + "private", attrs: [Attr("data-lines", toString(p.secret.multiline == true)), Attr("data-busy", toString(busy))],
           on: [Handler("change") { e => Secret(e.value) }]),
         div("Goes to the session only; fab never stores or logs it.", class: "hint"),
       ]}
       "choice" => div(class: "choice") {[
         div(class: "choice-list") { (c.choices ?? []).map { o =>
           let tag = if (o.id == c.recommended) { " · recommended" } else if (o.id == c.default) { " · default" } else { "" }
-          button(key: o.id, type: ButtonType.BUTTON, class: "choice-item", disabled: busy or o.id == "", onClick: Option(o.id)) {[
+          button(key: action + o.id, type: ButtonType.BUTTON, class: "choice-item", disabled: busy or o.id == "", onClick: Option(o.id)) {[
             span((if (o.label == "") { o.id } else { o.label }) + tag, class: "choice-label"), span(o.description, class: "choice-desc"),
           ]}
         } },
         div(class: "reply") { if (c.allowOther == true) { [
           input(class: "input", value: draft.text, aria: ["label": "other answer"], disabled: locked, placeholder: "Something else…", onKeydown: ["Enter": Option("")], onInput: Typed),
-          button("Answer", type: ButtonType.BUTTON, class: "btn", onClick: Option(""), disabled: busy or draft.text.trimSpace == ""),
+          button("Answer", key: action + toString(draft.text.trimSpace == ""), type: ButtonType.BUTTON, class: "btn", onClick: Option(""), disabled: busy or draft.text.trimSpace == ""),
         ] } else { [] } },
         div { if (c.allowNotes == true) { [input(class: "input", value: draft.notes, aria: ["label": "notes"], placeholder: "Notes for the agent (optional)", disabled: locked, onInput: Notes)] } else { [] } },
       ]}

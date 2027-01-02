@@ -200,7 +200,7 @@ async function heldPress(p, control, touch, repaint, {disabled = false} = {}) {
   if (disabled) await expect(control).toBeDisabled();
   else await expect(control).toBeEnabled();
   const {x, y} = await center(control);
-  assert(await control.evaluate((el, {x, y}) => el.contains(document.elementFromPoint(x, y)), {x, y}));
+  assert(await control.evaluate((el, {x, y}) => el.contains(el.getRootNode().elementFromPoint(x, y)), {x, y}));
   if (touch) {
     const cdp = await p.context().newCDPSession(p);
     const timestamp = Date.now() / 1000;
@@ -1248,6 +1248,50 @@ for (const home of [true, false]) test(`a held touch cannot retry a refused chie
   assert.deepEqual(f.writes, [posted, [posted[0], {approval: 'deny'}]]);
 });
 
+const identity = {ws: grant.ws, id: grant.id, createdAt: at, seenAt: at};
+const multiline = {...identity, type: 'string', string: {multiline: true}};
+const choices = {...identity, type: 'choice', choice: {choices: [{id: 'a'}], allowOther: true, allowNotes: true}};
+
+for (const [where, disabled, prompt, name, answer] of [
+  ['Needs', true, grant, 'Allow once', {approval: 'once'}],
+  ['Needs', false, grant, 'Allow once', {approval: 'once'}],
+  ['chat', false, grant, 'Allow once', {approval: 'once'}],
+  ['Needs', true, {...identity, type: 'boolean', boolean: {default: false}}, 'Yes', {boolean: true}],
+  ['Needs', true, choices, 'a', {choice: {id: 'a'}}],
+  ['Needs', true, choices, 'Answer', {choice: {other: 'Another'}}],
+  ['Needs', true, multiline, 'Send', {string: ''}],
+  ['Needs', true, {...identity, type: 'secret', secret: {}}, 'Send', {onlySyntheticInput: true}],
+]) {
+  test(`chief revalidation retires a held ${disabled ? 'disabled' : 'active'} ${prompt.type} ${name} in ${where}`, async ({browser, fab}) => {
+    const p = await phone(browser, fab);
+    const f = await waiting(p, prompt);
+    if (where === 'Needs') await needs(p);
+    if (name === 'Answer') await p.getByLabel('other answer').fill('Another');
+    const allow = button(p.locator('[data-prompt]'), name);
+    await allow.scrollIntoViewIfNeeded();
+    const hold = Promise.withResolvers();
+    await p.route(where === 'Needs' ? '**/v1/needs' : detailPath, async r => { await hold.promise; await r.fallback(); });
+    const pause = async () => {
+      await shown(p);
+      if (where === 'chat') await expect(allow).not.toBeVisible();
+      else if (prompt.type === 'secret') await expect(p.getByLabel('secret')).toBeDisabled();
+      else await expect(allow).toBeDisabled();
+    };
+    if (disabled) await pause();
+    await heldPress(p, allow, true, async () => {
+      if (!disabled) await pause();
+      hold.resolve();
+      if (prompt.type === 'secret') await p.getByLabel('secret').fill('synthetic-input');
+      await expect(allow).toBeVisible();
+      await expect(allow).toBeEnabled();
+    }, {disabled});
+    assert.deepEqual(f.writes, []);
+    await allow.tap();
+    await expect(p.locator(where === 'Needs' ? '.inbox-pane' : '.chief-prompts')).toContainText('Answer refused');
+    assert.deepEqual(f.writes, [[posted[0], answer]]);
+  });
+}
+
 test('a pending chief answer does not freeze a normal session or own its receipt', async ({chat: {page: p}}) => {
   const f = await waiting(p);
   const held = Promise.withResolvers();
@@ -1267,6 +1311,149 @@ test('a pending chief answer does not freeze a normal session or own its receipt
   await p.locator('[data-item="chief@A/1-1:1"]').click();
   await expect(pane).toContainText('Answer received.');
   assert.deepEqual(f.writes, [posted, ['/v1/prompts/other%2Fws/1', {approval: 'deny'}]]);
+});
+
+for (const prompt of [multiline, choices]) test(`Home accepts chief ${prompt.type} edits during an unrelated write`, async ({chat: {page: p}}) => {
+  const f = await waiting(p, prompt);
+  const hold = Promise.withResolvers();
+  f.needs = [prompt, {...grant, ws: 'other/ws'}];
+  f.write = async r => { await hold.promise; await r.fulfill({status: 400, json: {error: 'Refused'}}); };
+  await needs(p);
+  await p.locator('[data-item="other/ws:1"]').click();
+  await decision(p).click();
+  await expect(decision(p)).toBeDisabled();
+  await p.locator('[data-item="chief@A/1-1:1"]').click();
+  const card = p.locator('[data-prompt]');
+  const field = prompt === choices ? card.getByLabel('other answer') : card.locator('textarea');
+  const submit = button(card, prompt === choices ? 'Answer' : 'Send');
+  if (prompt === choices) await card.getByLabel('notes').fill('context');
+  await field.fill('Go ahead');
+  await field.evaluate(el => el.setSelectionRange(1, 3, 'backward'));
+  await expect(submit).toBeDisabled();
+  const ime = await p.context().newCDPSession(p);
+  await ime.send('Input.imeSetComposition', {text: 'かな', selectionStart: 2, selectionEnd: 2});
+  f.needs.push({...grant, id: 'marker'});
+  await shown(p);
+  await expect(p.locator('[data-item="chief@A/1-1:marker"]')).toBeVisible();
+  await expect(submit).toBeDisabled();
+  await submit.dispatchEvent('click');
+  hold.resolve();
+  await expect(submit).toBeEnabled();
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue('Gかなahead');
+  await field.dispatchEvent('keydown', {key: 'Enter', isComposing: true});
+  await ime.send('Input.insertText', {text: 'o '});
+  await ime.detach();
+  await expect(field).toHaveValue('Go ahead');
+  assert.deepEqual(await field.evaluate(el => [el.selectionStart, el.selectionEnd]), [3, 3]);
+  assert.equal(f.writes.length, 1);
+  await submit.press('Enter');
+  await expect(card.locator('..')).toContainText('Answer refused');
+  assert.deepEqual(f.writes, [['/v1/prompts/other%2Fws/1', {approval: 'once'}], [posted[0],
+    prompt === choices ? {choice: {other: 'Go ahead', notes: 'context'}} : {string: 'Go ahead'}]]);
+});
+
+for (const removeFirst of [true, false]) test(`departed chief answer remains checkable, removal first=${removeFirst}`, async ({chat: {page: p}}) => {
+  const f = await waiting(p);
+  const second = {...multiline, id: '2'};
+  f.prompts.push(second);
+  await update(p, 'prompt.requested');
+  const hold = Promise.withResolvers();
+  f.write = async r => { await hold.promise; return removeFirst ? r.fulfill({status: 502, json: {error: 'Lost'}}) : r.abort(); };
+  await decision(p).click();
+  await expect(decision(p)).toBeDisabled();
+  await button(p, 'Request 2').click();
+  const field = p.locator('[data-prompt="2"] textarea');
+  await field.fill('Keep this');
+  const remove = async () => {
+    f.prompts = [second];
+    await update(p, 'prompt.answered');
+    await expect(button(p, 'Request 2')).toHaveCount(0);
+  };
+  if (removeFirst) await remove();
+  const refreshed = p.waitForRequest('**/conversations/A%2F1/prompts');
+  hold.resolve();
+  await refreshed;
+  if (!removeFirst) await remove();
+  const warning = p.locator('.chief-prompts [role=alert]');
+  await expect(warning).toContainText('Answer not confirmed');
+  await expect(warning).toContainText('Check this request in Elm');
+  await expect(field).toHaveValue('Keep this');
+  await expect(field).toBeFocused();
+  await expect(button(p.locator('[data-prompt="2"]'), 'Send')).toBeEnabled();
+  f.prompts = [];
+  await update(p, 'prompt.answered');
+  await expect(field).toHaveCount(0);
+  await expect(warning).toBeVisible();
+  await p.getByRole('link', {name: 'Beta', exact: true}).click();
+  await expect(p.locator('.chat-title')).toContainText('Beta');
+  await expect(warning).toHaveCount(0);
+  if (removeFirst) f.detail.conversation.state = 'idle';
+  await p.goBack();
+  await expect(warning).toContainText('Earlier request · turn 1, attempt 1');
+  await expect(warning).toContainText('Answer not confirmed');
+  f.detail.messages.push({role: 'USER', turnState: 'waiting', text: 'Next turn'});
+  Object.assign(f.detail.conversation, {state: 'waiting', updatedAt: '2026-12-20T10:00:02Z'});
+  await p.route('**/conversations/A%2F1/prompts', r => r.fulfill({json: {turn: 2, prompts: [{...grant, ws: 'chief@A/1-2'}]}}));
+  await shown(p);
+  await expect(decision(p)).toBeEnabled();
+  await expect(warning).toHaveCount(0);
+  assert.deepEqual(f.writes, [posted]);
+});
+
+const tombstone = {...identity, type: 'string', message: 'Private chief prompt'};
+test('Home keeps the exact chief draft through repeated restart records', async ({chat: {page: p}}) => {
+  const f = await waiting(p, multiline);
+  await needs(p);
+  const field = p.locator('[data-prompt="1"] textarea');
+  await field.fill('Go ahead');
+  for (const n of [1, 2]) {
+    f.needs = [tombstone, {...grant, id: 'marker' + n}];
+    await shown(p);
+    await expect(p.locator(`[data-item="chief@A/1-1:marker${n}"]`)).toBeVisible();
+    await expect(p.locator('.inbox-pane')).toContainText('Restoring request');
+    await expect(p.locator('.inbox-pane [data-prompt]')).toHaveCount(0);
+  }
+  f.needs = [multiline];
+  await shown(p);
+  await expect(field).toHaveValue('Go ahead');
+  assert.deepEqual(f.writes, []);
+});
+
+for (const change of ['offer', 'instance', 'removal', 'leave']) test(`Home restart draft does not survive ${change}`, async ({chat: {page: p}}) => {
+  const f = await waiting(p, choices);
+  await needs(p);
+  const field = p.getByLabel('other answer');
+  await field.fill('Only my original request');
+  f.needs = [{...tombstone, type: 'choice'}];
+  await shown(p);
+  const row = p.locator('[data-item="chief@A/1-1:1"]');
+  await expect(row).toContainText('Private chief prompt');
+  await row.click();
+  await expect(p.locator('.inbox-pane')).toContainText('Restoring request');
+  await expect(p.locator('[data-prompt]')).toHaveCount(0);
+  if (change === 'leave') {
+    await backToThread(p);
+    f.needs = [choices];
+    await needs(p);
+  } else {
+    if (change === 'removal') {
+      f.needs = [];
+      await shown(p);
+      await expect(row).toHaveCount(0);
+    }
+    const next = {...choices};
+    if (change === 'instance') next.createdAt = '2026-12-20T10:00:01Z';
+    if (change === 'offer') next.choice = {...choices.choice, choices: [{id: 'b'}]};
+    f.needs = [change === 'removal' ? choices : next];
+    await shown(p);
+    await expect(row).toBeVisible();
+    await expect(row).not.toContainText('Private chief prompt');
+    // A second pointer click at the old row's position is deliberately guarded.
+    await row.press('Enter');
+  }
+  await expect(field).toHaveValue('');
+  assert.deepEqual(f.writes, []);
 });
 
 test('ordinary chief drafts stay with their respective visits', async ({chat: {page: p}}) => {

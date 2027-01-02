@@ -41,18 +41,23 @@ type Page implements Subscribing[Msg!] {
   answers: Controls.Answers! = Controls.Answers
   showing(state: Controls.Answers!): Page! { answers = state; self }
 
+  # Edits follow the mounted card. Only submitting also depends on the
+  # other Home actions: one of those may finish while the owner types.
   let card(c: Chief!): Controls.Intent {
-    if (!mounted or queue != "needs" or queueDeferred or c.visit != visit or c.serial != actions.serial or
-        c.key != selected or actions.editing or actions.busy or actions.unknown or actions.preview != null) { return null }
+    if (!mounted or queue != "needs" or queueDeferred or c.visit != visit or c.key != selected) { return null }
     let n = floor.needs.find { item => item.key == selected }
     let p = n.prompt
-    if (n.kind != "prompt" or p == null or !p.chief or n.ws != p.ws or n.id != p.ws + ":" + p.id) { return null }
+    if (n.liveChief != true or p == null) { return null }
     Controls.Intent(p!, c.reply, actions.drafts[selected] ?? p!.draft, c.generation)
+  }
+
+  chiefBlocked: Boolean! {
+    stale or recheckAfter != null or actions.editing or actions.busy or actions.unknown or actions.preview != null
   }
 
   intent(msg: Msg!): Controls.Intent {
     case (msg) {
-      c: Chief! => if (stale or recheckAfter != null) { null } else { card(c) }
+      c: Chief! => if (chiefBlocked or c.serial != actions.serial) { null } else { card(c) }
       else => null
     }
   }
@@ -64,7 +69,21 @@ type Page implements Subscribing[Msg!] {
   detailTag: Int! = 0
   detailPending: Boolean! = false
   detailAgain: Boolean! = false
+  # Keep an ordinary draft under the full live key, never the tombstone's.
+  # Only a consecutive run of the same pending record bridges the gap.
+  restoring: Map[String!]! = [:]
+  let suspended(next: Floor!): Map[String!]! {
+    let keep: Map[String!]! = [:]
+    next.needs.filter { n => n.restoring }.each { n =>
+      let before = floor.needs.find { old => old.liveChief and old.prompt.instance == n.prompt.instance and
+        old.prompt.seenAt == n.prompt.seenAt and old.prompt.type == n.prompt.type }
+      if (before != null) { keep = keep.with(before.key, n.key) }
+      restoring.keys.each { k => if (restoring[k] == n.key) { keep = keep.with(k, n.key) } }
+    }
+    keep
+  }
   leaving: Page! {
+    restoring.keys.each { k => actions.drafts = actions.drafts.without(k) }
     Page(turn: turn + 1, visit: visit, actions: actions.interrupted, detailTag: detailTag + 1,
       queue: queue, selected: selected, inspecting: inspecting, folds: folds, lastQuery: lastQuery)
   }
@@ -219,8 +238,9 @@ type Page implements Subscribing[Msg!] {
           let was = floor.needs.find { n => n.key == selected }
           if (was.prompt.chief == true) { departedPrompt = was.prompt!.key }
         }
+        restoring = suspended(l.floor)
         floor = l.floor
-        actions = actions.refreshed(floor, selected, turn)
+        actions = actions.refreshed(floor, selected, turn, restoring)
         if (selected == "") { selected = rows(floor, queue)[0].key ?? "" }
         cursor = l.through
         problem = ""

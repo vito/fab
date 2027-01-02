@@ -32,7 +32,8 @@ let rows(f: Floor!, q: String!): [Row!]! {
 let queues(page: Page!): View[Msg!]! {
   let q = page.queue
   let entries = rows(page.floor, q)
-  let selected = entries.find { r => r.key == page.selected }
+  let visible = page.restoring[page.selected] ?? page.selected
+  let selected = entries.find { r => r.key == visible }
   let receipt = page.answers.outcomes[page.departedPrompt].text ?? page.actions.receipts[page.selected].text ?? (if (page.actions.departed == page.selected) { page.actions.departure } else { "" })
   let tab(k: String!): View[Msg!]! {
     button(key: k, dataset: ["tab": name(k)], aria: ["pressed": toString(k == q)], onClick: Browse(k)) {[
@@ -54,7 +55,7 @@ let queues(page: Page!): View[Msg!]! {
         ]},
         div { if (entries.isEmpty) { [empty(page, if (q == "needs") { "Nothing needs you." } else { "Nothing here yet." })] } else {
           entries.map { r =>
-            button(key: r.key, class: "inbox-row", dataset: ["item": r.id], aria: ["pressed": toString(page.selected == r.key)], onClick: Inspect(r.key)) {[
+            button(key: r.key, class: "inbox-row", dataset: ["item": r.id], aria: ["pressed": toString(visible == r.key)], onClick: Inspect(r.key)) {[
               span(r.id, class: "inbox-line mono ellipsis"), strong(r.title), span(r.hint, class: "inbox-line"),
             ]}
           }

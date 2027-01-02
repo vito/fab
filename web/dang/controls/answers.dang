@@ -17,6 +17,8 @@ type Outcome {
   message: String!
   retry: Boolean! = false
   check: Boolean! = false
+  session: String! = ""
+  attempt: Int! = 0
   text: String! { if (check) { message + " Check this request in Elm before answering again." } else { message } }
 }
 
@@ -74,6 +76,8 @@ type Answers {
         else { Outcome("Answer not confirmed.", check: true) }
     }
     if (!result.retry) { closed = closed.with(a.instance, true) }
+    result.session = a.session
+    result.attempt = a.serial
     outcomes = outcomes.with(a.key, result)
     self
   }

@@ -37,6 +37,7 @@ type Prompts implements Component[PromptMsg!] {
 
   # Supplied only when rendering, never updated by the visit.
   answers: Controls.Answers! = Controls.Answers
+  receiptTurn: Int! = 0
 
   intent(msg: PromptMsg!): Controls.Intent {
     case (msg) {
@@ -110,9 +111,20 @@ type Prompts implements Component[PromptMsg!] {
 
   view: View[PromptMsg!]! {
     let p = current
-    let status = if (p == null) { answers.outcomes[shown].text ?? "" } else { "" }
-    if (rows.isEmpty and !failed and !restoring and status == "") { return div("", key: "chief-${visit}") }
+    # Once a request leaves the queue there is no card to select to check
+    # its outcome. Keep that warning separate from the remaining editor.
+    let departed = answers.outcomes.keys.filter { k =>
+      let outcome = answers.outcomes[k]!
+      outcome.check and outcome.session == "chief@${thread}-${receiptTurn}" and !rows.any { row => row.key == k }
+    }
+    let status = if (p == null and !departed.contains(shown)) { answers.outcomes[shown].text ?? "" } else { "" }
+    if (rows.isEmpty and !failed and !restoring and status == "" and departed.isEmpty) { return div("", key: "chief-${visit}") }
     div(key: "chief-${visit}", class: "chief-prompts", role: "region", dataset: ["stale": toString(stale)], aria: ["label": "Requests from the chief"]) {[
+      div { departed.map { k =>
+        let outcome = answers.outcomes[k]!
+        div("Earlier request · turn ${receiptTurn}, attempt ${outcome.attempt}: " + outcome.text,
+          key: "attempt-${outcome.attempt}", role: "alert", class: "need-warn")
+      } },
       div(status, role: "status"),
       if (failed and !awaitingDetail) { button("Retry reading requests", class: "btn", onClick: Refresh) }
       else if (restoring) { div("Restoring requests…") }

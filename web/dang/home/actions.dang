@@ -271,12 +271,12 @@ type Actions {
     self
   }
 
-  refreshed(f: Floor!, selected: String!, turn: Int!): Actions! {
+  refreshed(f: Floor!, selected: String!, turn: Int!, restoring: Map[String!]!): Actions! {
     if (notice != null) { notice = notice!.verified(f.created) }
     let open = (f.needs + f.otherQuestions).map { n => n.key }
     if (preview != null and !open.contains(preview!.key)) { preview = null }
     if (departed != selected or open.contains(departed)) { departed = ""; departure = "" }
-    drafts.keys.each { k => if (!open.contains(k)) { drafts = drafts.without(k) } }
+    drafts.keys.each { k => if (!open.contains(k) and !restoring.has(k)) { drafts = drafts.without(k) } }
     receipts.keys.each { k =>
       let receipt = receipts[k]!
       # Ignore a read already underway at confirmation. An accepted factory

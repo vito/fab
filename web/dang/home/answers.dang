@@ -99,7 +99,8 @@ let ask(n: Need!, page: Page!): View[Msg!]! {
   if (state.receipts.has(n.key)) { return div(state.receipts[n.key]!.text, class: "need-sent") }
   if (p != null) {
     if (p.chief) {
-      let stale = busy or page.recheckAfter != null or state.editing or state.unknown
+      if (!n.liveChief) { return div("Restoring request…", role: "status") }
+      let stale = page.chiefBlocked
       return page.answers.card(p, draft, stale).map { m =>
         Chief(page.visit, state.serial, n.key, if (stale) { -1 } else { page.answers.generation(p) }, m)
       }
