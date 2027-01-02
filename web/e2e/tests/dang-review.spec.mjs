@@ -89,7 +89,7 @@ test('the marks open their own proposal and controls on a phone', async ({chat: 
   const send = button(p, 'Send');
   await expect(send).toBeDisabled();
   await expect(send.locator('svg[aria-hidden=true] path').first()).toBeVisible();
-  await button(p, 'Review · 1 pending').locator('svg').first().click();
+  await button(p, '1 proposal').locator('svg').first().click();
   await p.locator('.review-open').getByRole('img', {name: 'TASK'}).click();
   await expect(p.locator('.draft-top .note-ref')).toHaveText('/team/export');
   await button(p, 'Close').locator('svg').click();
@@ -513,7 +513,7 @@ test('a focused proposal opener survives selection revalidation on a newer list'
   const f = await fixture(p, null, 'running');
   f.detail.proposals = [{...task, slot: 2, version: 'other', note: {...task.note, id: 'team/other', text: 'Other task'}}, task];
   await update(p);
-  await button(p, 'Review · 2 pending').click();
+  await button(p, '2 proposals').click();
   const opener = p.locator('.review-open').filter({hasText: '/team/export'});
   const selection = p.getByLabel('Select /team/export');
   await expect(selection).toBeEnabled();
@@ -542,7 +542,7 @@ test('a scrolled selection stays focused through streaming and watch changes', a
   f.detail.proposals = Array.from({length: 36}, (_, slot) => ({...task, slot, startCandidate: false,
     version: `draft-${slot}`, note: {...task.note, id: `team/item-${slot}`}}));
   await update(p);
-  await button(p, 'Review · 36 pending').click();
+  await button(p, '36 proposals').click();
   const box = p.getByLabel('Select /team/item-30', {exact: true});
   await expect(box).toBeEnabled();
   await box.scrollIntoViewIfNeeded();
@@ -574,7 +574,7 @@ for (const all of [true, false]) test(`touch selection cannot transfer to a reta
   const original = {...task, startCandidate: false, operation: 'move', move, base: {...task.note, text: 'Original'}, note: {...task.note, id: path}};
   const f = await fixture(p, original, 'running');
   // The fresh tap after the cancelled touch mustn't repeat a panel click.
-  await button(p, 'Review · 1 pending').press('Enter');
+  await button(p, '1 proposal').press('Enter');
   const checkbox = p.getByLabel(all ? 'Select all eligible' : `Select /${path}`);
   const hold = Promise.withResolvers();
   await p.route(detailPath, async r => { await hold.promise; await r.fallback(); });
@@ -604,7 +604,7 @@ for (const all of [true, false]) test(`touch selection cannot transfer to a reta
 
 for (const keyboard of [false, true]) test(`select all cannot transfer to a replacement move (${keyboard ? 'Space' : 'mouse'})`, async ({chat: {page: p}}) => {
   const f = await fixture(p, {...task, seen: task.version}, 'running');
-  await button(p, 'Review · 1 pending').click();
+  await button(p, '1 proposal').click();
   const all = p.getByLabel('Select all eligible');
   if (keyboard) {
     await all.focus();
@@ -642,7 +642,7 @@ for (const touch of [true, false]) test(`one cancellation cannot cancel the next
     return r.fulfill({json: {cancelled}});
   };
   await update(p);
-  await button(p, 'Review · 0 pending').click();
+  await button(p, '2 watching').click();
   const cancel = id => button(p, `Cancel watch on /team/w${id}`);
   await doubleClick(p, await center(cancel(10)), async () => {
     await expect(cancel(10)).toHaveCount(0);
@@ -1643,7 +1643,7 @@ test('a held demo records the edit, then starts exactly the accepted task', asyn
   await postJSON(path + '/pause', {});
   await postJSON(path + '/proposals', {turn: 1, note: task.note});
   await chat.visit(root + '&thread=' + conversation.id);
-  await p.getByRole('button', {name: /Review · 1 pending/}).click();
+  await p.getByRole('button', {name: /1 proposal/}).click();
   await p.locator('.review-open').click();
   await button(p, 'Edit').click();
   await p.getByLabel('Note text').fill('Export a project\n\nPreserve quotes.');
@@ -1664,7 +1664,7 @@ test('watch cancellation is not authorization, nor is a denied switch', async ({
   const f = await fixture(p, null);
   f.detail.watches = [{id: 13, turn: 1, workstream: 'team/watch', reason: 'Report back'}];
   await update(p);
-  await button(p, 'Review · 0 pending').click();
+  await button(p, '1 watching').click();
   await button(p, 'Cancel watch on /team/watch').click();
   await expect(p.getByText('403: Not allowed')).toBeVisible();
   await button(p, 'Close').click();
@@ -1774,7 +1774,7 @@ test('bulk accept orders dependencies and excludes steers', async ({chat: {page:
   const parent = {...task, slot: 9, version: 'parent', note: {...task.note, id: 'team/parent'}};
   f.detail.proposals = [{...task, note: {...task.note, blockedBy: [parent.note.id]}}, parent, {...steer, slot: 13, version: 'steer'}];
   await update(p);
-  await button(p, 'Review · 3 pending').click();
+  await button(p, '3 proposals').click();
   await p.getByLabel('Select /team/export').check();
   await expect(button(p, 'Accept selected (1)')).toBeDisabled();
   await p.getByLabel('Select all eligible').check();
@@ -1785,7 +1785,7 @@ test('bulk accept orders dependencies and excludes steers', async ({chat: {page:
     return r.fulfill({json: next});
   };
   await button(p, 'Accept selected (2)').click();
-  await expect(button(p, 'Review · 1 pending')).toBeVisible();
+  await expect(button(p, '1 proposal')).toBeVisible();
   assert.deepEqual(f.writes, [[accept[0], {...accept[1], version: 'parent', note: {id: parent.note.id}}], accept]);
 });
 

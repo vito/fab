@@ -60,7 +60,12 @@ let showPart(x: Part!): View[Msg!]! {
     "tr" => tr { children(x.kids) }
     "th" => th { children(x.kids) }
     "td" => td { children(x.kids) }
-    "mention" => a(href: x.value, class: "chat-object", title: x.phase) {[raw(Kit.noteSvg(x.objectKind)), span { children(x.kids) }]}
+    "mention" => a(href: x.value, class: "inline-note chat-object", title: x.label) {[
+      span(class: "note-ref mono") {[
+        raw(if (x.phase == "") { Kit.noteSvg(x.objectKind) } else { Kit.phaseIcon(x.phase) }),
+        span(class: "note-path") { children(x.kids) },
+      ]},
+    ]}
     "inside" => a(href: x.value) { children(x.kids) }
     "a" => a(href: x.value, target: "_blank", rel: "noreferrer noopener") { children(x.kids) }
     else => span { children(x.kids) }

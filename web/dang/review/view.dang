@@ -8,6 +8,12 @@ let reference(p: Proposal!): View[Msg!]! {
   ]}
 }
 
+let stateLabel(p: Proposal!, label: String!): View[Msg!]! {
+  if (p.state == "accepted" or p.state == "sent") {
+    span(class: "review-ok") {[Kit.icon(Kit.check), text(label)]}
+  } else { span(label) }
+}
+
 let panel(m: Review!): View[Msg!]! {
   let p = m.current
   if (p == null) { return listing(m) }
@@ -27,7 +33,7 @@ let panel(m: Review!): View[Msg!]! {
       ]},
       div(class: "draft-bar") {[
         strong(if (p!.operation == "") { p!.note.kind } else { p!.operation }),
-        span { (if (["accepted", "sent"].contains(p!.state)) { [Kit.icon(Kit.check)] } else { [] }) + [text(p!.state)] },
+        stateLabel(p!, p!.state),
         span(if (p!.edits > 0) { "${p!.edits} edits" } else { "" }),
         if (m.historyError) { span("Couldn’t read history.", role: "alert") } else { span("") },
       ]},
@@ -75,13 +81,21 @@ let listing(m: Review!): View[Msg!]! {
               span((if (p.revises) { " · Move and revise" } else { " · Move" }) + " to /" + p.move!.to)
             } else { span() },
           ]},
-          span(m.rowStatus(p), class: "small muted"),
+          span(class: "small muted") {
+            let waits = if (p.pending and (p.prerequisite != "" or !(p.note.blockedBy ?? []).isEmpty)) { p.needs(m.drafts) } else { [] }
+            let status = m.rowStatus(p)
+            [if (m.notices.has(toString(p.slot))) { span(status) } else { stateLabel(p, status) }] +
+            (if (waits.isEmpty) { [] } else {
+              let label = "Waits for " + waits.map { w => w.path }.join(", ")
+              [span(class: "review-waits", title: label, aria: ["label": label]) {[Kit.icon(Kit.link2), text(toString(waits.length))]}]
+            })
+          },
         ]},
       ]}
     } },
     div(class: "draft-foot") {[
       div(m.batchError, role: "status"),
-      div(if (missing.isEmpty) { "" } else { "Also select " + missing.join(", ") }),
+      div { if (missing.isEmpty) { [] } else { [Kit.icon(Kit.link2), text("Also select " + missing.join(", "))] } },
       button("Accept selected (${chosen.length})", key: "${accept}:" + JSON.encode(chosen), class: "btn btn-primary",
         disabled: !accept, onClick: Batch(chosen)),
     ]},
@@ -179,7 +193,7 @@ let content(m: Review!, p: Proposal!): View[Msg!]! {
     bodyOf(p.note, p.steer.text, p.steer.images),
     if (p.base != null) { div(class: "draft-about") {[strong("Before · rev ${p.base!.rev}"), bodyOf(p.base!, null, null)]} } else { div("") },
     if (saved != null) { earlier(saved!, "When you last looked") } else { div("") },
-    if (p.suggested.isEmpty) { div("") } else { div(class: "draft-duplicate") {[Kit.icon(Kit.triangleAlert), text("Possible duplicate: " + p.suggested.join(", "))]} },
+    if (p.suggested.isEmpty) { div("") } else { div("Possible duplicate: " + p.suggested.join(", "), class: "draft-duplicate") },
     if (waits.isEmpty) { div("") } else { div(class: "review-needs") {[Kit.icon(Kit.link2), text("Accept first: " + waits.join(", "))]} },
     if (p.parentTask == "") { div("") } else { div("Under /" + p.parentTask) },
     if (p.startCandidate and p.pending) { div("Accept saves only. Start launches on main · " + (if (why == "") { "Ready" } else { why }), class: "draft-about") } else { div("") },

@@ -1,4 +1,5 @@
 import HTML
+import Kit
 import Web
 
 # Only an event, never a field of Answers: even an ordinary draft belongs
@@ -97,11 +98,16 @@ type Answers {
     let result = outcomes[p.key]
     if (sending == null and !available(p)) {
       let status = if (result == null or result.retry) { Outcome("Request changed.", check: true) } else { result! }
-      return div(status.text, class: "need-sent", role: "status")
+      return div(class: if (status.check) { "need-status need-error" } else { "need-sent" }, role: "status") {[
+        Kit.icon(if (status.check) { Kit.circleAlert } else { Kit.check }), text(status.text),
+      ]}
     }
     let waiting = sending != null and sending.key != p.key
     div(key: "${generation(p)}:" + p.key) {[
-      div(if (waiting) { "Waiting for the previous answer…" } else { result.text ?? "" }, role: "status"),
+      div(role: "status") {
+        if (sending != null) { [Kit.spinner, text(if (waiting) { "Waiting for the previous answer…" } else { "Sending…" })] }
+        else if (result != null) { [Kit.icon(Kit.circleAlert), text(result.text)] } else { [] }
+      },
       prompt(p, draft, sending != null, true, stale),
     ]}
   }

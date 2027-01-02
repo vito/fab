@@ -957,6 +957,10 @@ test('cards refresh without activating hostile Markdown or fetching its images',
   await expect(h.locator('script,iframe,img,[onerror],a[href^="javascript:"],a[href^="/v1/"]')).toHaveCount(0);
   await expect(h.getByRole('link', { name: 'ok', exact: true })).toHaveAttribute('rel', /noreferrer/);
   await expect(h.locator('code a')).toHaveAttribute('href', '/ws/team/task');
+  await expect(h.locator('code a svg.icon')).toBeVisible();
+  const phase = p.locator('.conversation-reader-links .phase-link');
+  await expect(phase.locator('svg.icon')).toBeVisible();
+  const build = await phase.locator('path').first().getAttribute('d');
   await expect(h.locator('pre code').first()).toHaveText('code');
   await p.evaluate(() => {
     demo.event('transition', 1, { ws: 'team/task', data: { to: 'gate' } });
@@ -964,6 +968,8 @@ test('cards refresh without activating hostile Markdown or fetching its images',
   });
   await expect(h).toContainText('Next question');
   await expect(p.locator('.conversation-reader-links')).toContainText('/team/task gate');
+  await expect(phase).toHaveAccessibleName('gate');
+  await expect(phase.locator('path').first()).not.toHaveAttribute('d', build);
   assert.deepEqual(foreign, []);
   assert.deepEqual(await p.evaluate(() => demo.writes), []);
 });

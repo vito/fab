@@ -149,7 +149,10 @@ let needsRail(page: Page!): View[Msg!]! {
   let questions = rows(page.floor, "questions").length
   section(class: "floor-needs", aria: ["label": "Needs you"]) {[
     heading(page, "needs", "Needs you", needs.length),
-    div(class: "floor-cards") { if (needs.isEmpty) { [div(class: "floor-empty") {[Kit.icon(Kit.sparkles), text(if (page.loaded) { " Nothing needs you." } else { " Loading…" })]}] } else {
+    div(class: "floor-cards") { if (needs.isEmpty) {
+      if (page.loaded) { [div(class: "floor-empty") {[Kit.icon(Kit.sparkles), text(" Nothing needs you.")]}] }
+      else { [empty(page, "Nothing needs you.")] }
+    } else {
       needs.filter { n => n.question.kind != "failed" }.map { n =>
         let hint = if (!(n.idle ?? []).isEmpty) { "Agent waiting" } else if (n.question.kind == "opening") { "Yours to open" } else { n.prompt.type ?? n.kind }
         button(key: n.key, class: "floor-need", dataset: ["need": n.id], title: n.id, onClick: Browse("needs", n.key)) {[
@@ -195,7 +198,10 @@ let card(w: Work!, expanded: Boolean!): View[Msg!]! {
         else if (working) { [span(class: "dot pulse")] } else { [] }) + [text(state)]
       },
     ]},
-    div(class: "floor-states", hidden: w.phase != "deliver") { w.pulls.map { p => span(class: "pill floor-pr tone-" + (if (w.verdict == "PASS") { "cyan" } else { "orange" })) {[Kit.icon(Kit.gitPullRequest), text(p.label + " · " + w.verdict)]} } },
+    div(class: "floor-states", hidden: w.phase != "deliver") { w.pulls.map { p =>
+      let verdict = ["PASS": "cyan", "BLOCK": "red"][w.verdict] ?? "orange"
+      span(class: "pill floor-pr tone-" + verdict) {[Kit.icon(Kit.gitPullRequest), text(p.label + " · " + w.verdict)]}
+    } },
     span(if ((w.stages ?? []) == Controls.allStages) { "" } else { (w.stages ?? []).map { s => name(s) }.join(" → ") }, class: "floor-route"),
     div { if (expanded) { [detail(w)] } else { [] } },
   ]}

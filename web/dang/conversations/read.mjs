@@ -36,7 +36,9 @@ function mentioned(text, refs) {
     if (start < m.index) out.push(node('text', text.slice(start, m.index)));
     const href = ref.phase ? '/ws/' + ref.path.split('/').map(encode).join('/') :
       (ref.kind === 'scope' ? '/notes?scope=' : '/notes#note=') + encode(ref.path);
-    out.push({...node('mention', destination(href) || '/notes', [node('text', token)]), objectKind: ref.kind, phase: ref.phase});
+    out.push({...node('mention', destination(href) || '/notes', [node('text', token)]),
+      objectKind: ref.kind || '', phase: ref.phase || '',
+      label: ref.phase ? `Workstream /${ref.path} · ${ref.phase} at last read` : `${ref.kind || 'Note'} /${ref.path}`});
     start = m.index + token.length;
   }
   if (start < text.length) out.push(node('text', text.slice(start)));

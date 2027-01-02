@@ -46,7 +46,7 @@ let threadRow(t: Thread!, page: Page!): View[Msg!]! {
     [div(class: "thread-title") {[
        marks(need, latest.keepGoing ?? t.keepGoing, state, unsent and !sending),
        a(t.title, href: link(t.id), class: "chat-subject grow", aria: ["current": toString(current)]),
-       if (state == "running") { span(class: "thread-live", aria: ["hidden": "true"]) } else { span() },
+       if (state == "running") { span(class: "thread-live", role: "img", title: "Working now", aria: ["label": "Working now"]) } else { span() },
      ]},
      div(status.filter { s => s != "" }.join(" · "), class: "small muted"),
      div(when(latest.revision ?? t.updatedAt), class: "small muted"),
@@ -63,13 +63,16 @@ let threadRow(t: Thread!, page: Page!): View[Msg!]! {
     (if (t.updated) { [strong("${updates.length} updated", class: "small")] } else { [] }) +
     (if (e.since == null) { [] } else { [div("Since you " + e!.since!.why + " · " + when(e!.since!.at), class: "small muted")] }) +
     updates.map { u =>
-      div(class: "small") {
+      div(class: if (u.state == "idle") { "small thread-update" } else { "small thread-update stopped" }) {
         [a("Turn ${u.turn} · " + u.state, href: link(t.id, u.turn), title: when(u.at))] +
         (u.items ?? []).map { w => div(w.workstream + " · " + w.outcome) }
       }
     } + (e.work ?? []).map { w =>
-      div(class: "small") { if (w.state == "deleted") { [span(w.workstream + " · deleted")] }
-        else { [a(w.workstream + " · " + w.state, href: Kit.wsHref(w.workstream))] } }
+      let running = w.state == "running" or w.state == "review"
+      div(class: if (running) { "small thread-work running" } else { "small thread-work" }) {
+        if (w.state == "deleted") { [span(w.workstream + " · deleted")] }
+        else { [a(w.workstream + " · " + w.state, href: Kit.wsHref(w.workstream))] }
+      }
     } + (e.proposals ?? []).map { p =>
       div(class: "small thread-proposal") {[span {[Kit.icon(Kit.listChecks)]}, a(p.path + " · review in Elm", href: Target(t.id).elm)]}
     }
@@ -87,7 +90,8 @@ let listing(page: Page!): View[Msg!]! {
     if (n == 0) { return [] }
     [button(class: "btn", aria: ["pressed": toString(page.only == filter)], onClick: Filter(filter)) {
       (if (filter == "needs") { [span(class: "for-answer") {[Kit.icon(Kit.circleQuestionMark)]}] } else { [] }) +
-      [text("${n} " + label)] + (if (page.only == filter) { [Kit.icon(Kit.x)] } else { [] })
+      [text(if (filter == "needs" and n == 1) { "1 needs you" } else { "${n} " + label })] +
+      (if (page.only == filter) { [Kit.icon(Kit.x)] } else { [] })
     }]
   }
   div(class: "chat-list", key: "list") {
@@ -146,7 +150,7 @@ let sidebar(page: Page!): View[Msg!]! {
 let objectMark(kind: String!, phase: String!): View[Msg!]! {
   if (phase != "") {
     span(role: "img", aria: ["label": phase], class: "phase-link tone-" + Kit.phaseTone(phase)) {[Kit.icon(Kit.phaseIcon(phase))]}
-  } else if (kind == "scope") { Kit.icon(Kit.folder) } else { Kit.noteMark(kind) }
+  } else { Kit.noteMark(kind) }
 }
 let related(r: Related!, name: String!, phase: String!): View[Msg!]! {
   let href = if (phase != "") { Kit.wsHref(r.path) } else if (r.kind == "scope") { "/notes?scope=" + escape(r.path) } else { "/notes#note=" + escape(r.path) }
@@ -183,15 +187,20 @@ let thread(page: Page!, d: Detail!): View[Msg!]! {
   let visit = page.visit
   let review = page.desk.review(id)
   let active = review.drafts.filter { p => p.pending }.length
+  let watching = options.watches.length
+  let panelLabel = [
+    if (active > 0) { Kit.plural(toString(active), "proposal") } else if (!review.drafts.isEmpty) { "${review.drafts.length} reviewed" } else { "" },
+    if (watching > 0) { "${watching} watching" } else { "" },
+  ].filter { s => s != "" }.join(" · ")
   div(class: "chat-thread") {[
     div(class: "chat-heading") {[
       div(class: "row") {[back,
         options.heading.map { m => Setting(id, visit, m) },
         button(if (page.unread) { "New · Latest ↓" } else { "Latest ↓" }, class: "btn", onClick: Latest)]},
       div(class: "row") {[
-        if (!review.drafts.isEmpty or options.watches.any { w => w.ended == "" }) {
-          button(id: "review-toggle", dataset: ["chat-action": "review"], onClick: Panel(visit, true)) {[
-            Kit.icon(if (review.drafts.isEmpty) { Kit.eye } else { Kit.listChecks }), text("Review · ${active} pending"),
+        if (panelLabel != "") {
+          button(id: "review-toggle", aria: ["expanded": toString(page.desk.panel)], dataset: ["chat-action": "review"], onClick: Panel(visit, true)) {[
+            Kit.icon(if (review.drafts.isEmpty) { Kit.eye } else { Kit.listChecks }), text(panelLabel),
             span(class: "phone-only") {[Kit.icon(Kit.chevronRight)]},
           ]}
         } else { span() },

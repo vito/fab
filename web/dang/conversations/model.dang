@@ -118,6 +118,7 @@ type Part {
   value: String!
   kids: [Part!]!
   objectKind: String! = ""
+  label: String! = ""
   phase: String! = ""
   start: Int = null
   # The memoized renderer can reuse a stored value, not a negation.

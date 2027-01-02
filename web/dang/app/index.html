@@ -118,7 +118,8 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
   .chats.conversation-reader { --index:clamp(240px,27vw,320px) }
 }
 .conversation-reader .chat-heading a.btn-ghost { background:none; border:0; box-shadow:none; padding:0 }
-.conversation-reader .chat-object .note-mark { vertical-align:middle; margin-right:.25em }
+.conversation-reader .draft-top .note-path { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.conversation-reader .review-waits { margin-left:5px }
 /* Notices take space from the history, never from the active reply. */
 .conversation-reading { flex:1; min-height:100px; display:flex; flex-direction:column }
 .conversation-reader .chat-history { overflow-anchor:none; min-height:0 }
@@ -128,7 +129,13 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 .conversation-turn-activity:empty { display:none }
 .conversation-reader .thread-menu summary { cursor:pointer; color:var(--fg-muted); font-size:16px; width:fit-content; line-height:1; padding:4px; list-style:none }
 .thread-title, .thread-proposal { display:flex; gap:10px; align-items:flex-start }
-.thread-title .chat-subject { font-size:14px; font-weight:600 }
+.conversation-reader .thread-title .chat-subject { font-size:14px; font-weight:600 }
+.thread-update, .thread-work { position:relative; padding-left:26px }
+.thread-update::before, .thread-work::before { content:''; position:absolute; top:5px; left:4px; width:9px; height:9px; border-radius:50% }
+.thread-update::before { background:var(--accent) }
+.thread-update.stopped::before { background:var(--red) }
+.thread-work::before { border:2px solid var(--fg-muted) }
+.thread-work.running::before { border-color:var(--green) }
 .thread-marks { display:grid; gap:6px; padding-top:2px; font-size:16px; line-height:1; color:var(--fg-muted) }
 .thread-marks .plain { opacity:.72 }
 .thread-marks .keep-on { color:var(--accent) }
