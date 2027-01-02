@@ -247,7 +247,7 @@ export function place({visit, action}) {
         // A same-thread reveal can finish after the user has moved on to
         // editing. Still show the match, but don't end an IME session
         // or redirect the next keystroke away from the focused editor.
-        if (!document.activeElement?.closest('.conversation-reader :is(.chat-foot, .review, .chat-title)')) {
+        if (!document.activeElement?.closest('.conversation-reader :is(.chat-foot, .chief-notices, .review, .chat-title)')) {
           target.focus({preventScroll: true});
         }
         if (target.matches('mark')) target.scrollIntoView({block: 'center', inline: 'nearest'});

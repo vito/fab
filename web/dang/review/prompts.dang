@@ -109,36 +109,49 @@ type Prompts implements Component[PromptMsg!] {
     self
   }
 
-  view: View[PromptMsg!]! {
-    let p = current
-    # Once a request leaves the queue there is no card to select to check
-    # its outcome. Keep that warning separate from the remaining editor.
-    let departed = answers.outcomes.keys.filter { k =>
+  let departed: [String!]! {
+    answers.outcomes.keys.filter { k =>
       let outcome = answers.outcomes[k]!
       outcome.check and outcome.session == "chief@${thread}-${receiptTurn}" and !rows.any { row => row.key == k }
     }
-    let status = if (p == null and !departed.contains(shown)) { answers.outcomes[shown].text ?? "" } else { "" }
-    if (rows.isEmpty and !failed and !restoring and status == "" and departed.isEmpty) { return div("", key: "chief-${visit}") }
-    # Warnings above and the pager below can move a different decision
-    # under a held touch, even on a completely unchanged request.
-    let layout = JSON.encode({{warnings: departed.map { k => answers.outcomes[k]!.attempt }, count: rows.length}})
-    div(key: "chief-${visit}", class: "chief-prompts", role: "region", dataset: ["stale": toString(stale)], aria: ["label": "Requests from the chief"]) {[
+  }
+  let layout: String! {
+    JSON.encode({{warnings: departed.map { k => answers.outcomes[k]!.attempt }, count: rows.length}})
+  }
+
+  # These have their own space above the footer. Neither a warning nor
+  # losing the pager should scroll a choice under a tap on a live editor.
+  notices: View[PromptMsg!]! {
+    let p = current
+    div(class: "chief-notices") {[
       div { departed.map { k =>
         let outcome = answers.outcomes[k]!
         div("Earlier request · turn ${receiptTurn}, attempt ${outcome.attempt}: " + outcome.text,
           key: "attempt-${outcome.attempt}", role: "alert", class: "need-warn")
       } },
-      div(status, role: "status"),
-      if (failed and !awaitingDetail) { button("Retry reading requests", class: "btn", onClick: Refresh) }
+      if (failed and !awaitingDetail) { button("Retry reading requests", key: layout, class: "btn", onClick: Refresh) }
       else if (restoring) { div("Restoring requests…") }
-      else if (stale) { div("Reply unavailable until requests refresh.", role: "status") } else { div() },
+      else if (stale and !rows.isEmpty) { div("Reply unavailable until requests refresh.", role: "status") } else { div() },
+      div(class: "row") { if (rows.length > 1 or (p == null and !rows.isEmpty)) {
+        let prefix = "${layout}:${stale}:"
+        rows.map { row, index =>
+          button("Request ${index + 1}", key: prefix + "${index}:" + row.key, class: "btn btn-sm", disabled: row.key == shown, onClick: Reveal(row.key))
+        }
+      } else { [] } },
+    ]}
+  }
+
+  view: View[PromptMsg!]! {
+    let p = current
+    let result = answers.outcomes[shown]
+    let status = if (p == null and result.check != true) { result.text ?? "" } else { "" }
+    if (rows.isEmpty and status == "") { return div("", key: "chief-${visit}") }
+    div(key: "chief-${visit}", class: "chief-prompts", role: "region", dataset: ["stale": toString(stale)], aria: ["label": "Requests from the chief"]) {[
+      div(status, role: "status"),
       if (stale and p.type == "secret") { div() }
       else if (p == null and !rows.isEmpty) { div("That request went away. Choose another.") }
       else if (p == null) { div("") }
       else { answers.card(p!, drafts[shown] ?? p!.draft, stale, layout).map { m => Card(visit, p!.key, if (stale) { -1 } else { answers.generation(p!) }, m) } },
-      div(class: "row") { if (rows.length > 1 or p == null) { rows.map { row, index =>
-        button("Request ${index + 1}", key: "${layout}:${stale}:${index}:" + row.key, class: "btn btn-sm", disabled: row.key == shown, onClick: Reveal(row.key))
-      } } else { [] } },
     ]}
   }
 }

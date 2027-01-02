@@ -166,7 +166,10 @@ let thread(page: Page!, d: Detail!): View[Msg!]! {
       confirmation(page),
       warning(page.problem), div(if (superseded) { "" } else { d.error }, class: "conversation-reader-need"),
     ]},
-    transcript(page, d),
+    div(class: "conversation-reading") {[
+      transcript(page, d),
+      page.desk.prompts.notices.map { m => Prompt(m) },
+    ]},
     div(class: "chat-foot") {[
       embedView(page.desk.prompts) { m => Prompt(m) },
       div(class: "row small muted") {[

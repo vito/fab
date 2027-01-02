@@ -34,11 +34,12 @@ let activity: Task[[Change!]!]! {
 }
 
 type Restoration { placeholder: String!; livePrompt: String! }
+type DepartedPrompt { key: String!; record: String! }
 
 type Page implements Subscribing[Msg!] {
   actions: Actions! = Actions
   visit: Int! = 0
-  departedPrompt: String! = ""
+  departedPrompt: DepartedPrompt = null
   recheckAfter: Int = null
   answers: Controls.Answers! = Controls.Answers
   showing(state: Controls.Answers!): Page! { answers = state; self }
@@ -82,8 +83,7 @@ type Page implements Subscribing[Msg!] {
   let suspended(next: Floor!): Map[Restoration!]! {
     let keep: Map[Restoration!]! = [:]
     next.needs.filter { n => n.restoring }.each { n =>
-      let before = floor.needs.find { old => old.liveChief and old.prompt.instance == n.prompt.instance and
-        old.prompt.seenAt == n.prompt.seenAt and old.prompt.type == n.prompt.type }
+      let before = floor.needs.find { old => old.liveChief and old.prompt.record == n.prompt.record }
       if (before != null) { keep = keep.with(before.key, Restoration(n.key, before.prompt!.key)) }
       restoring.keys.each { k => if (restoring[k].placeholder == n.key) { keep = keep.with(k, restoring[k]!) } }
     }
@@ -92,7 +92,7 @@ type Page implements Subscribing[Msg!] {
   leaving: Page! {
     restoring.keys.each { k => actions.drafts = actions.drafts.without(k) }
     Page(turn: turn + 1, visit: visit, actions: actions.interrupted, detailTag: detailTag + 1,
-      queue: queue, selected: selected, inspecting: inspecting, folds: folds, lastQuery: lastQuery)
+      queue: queue, selected: restoration.placeholder ?? selected, inspecting: inspecting, folds: folds, lastQuery: lastQuery)
   }
   turn: Int! = 0
   cursor: String! = "0"
@@ -146,7 +146,7 @@ type Page implements Subscribing[Msg!] {
       }
       v: Visit! => {
         visit += 1
-        departedPrompt = ""
+        departedPrompt = null
         if (!mounted or queue != v.queue) { queueDeferred = actions.editing }
         mounted = true
         actions = actions.interrupted
@@ -180,7 +180,7 @@ type Page implements Subscribing[Msg!] {
       }
       i: Inspect! => {
         visit += 1
-        departedPrompt = ""
+        departedPrompt = null
         actions = actions.interrupted
         inspecting = i.key != ""
         if (inspecting) {
@@ -242,9 +242,12 @@ type Page implements Subscribing[Msg!] {
         loaded = true
         if (recheckAfter != null and turn > recheckAfter!) { recheckAfter = null }
         if (queue == "needs" and selected != "") {
-          let was = floor.needs.find { n => n.key == selected }
-          if (restoration != null) { departedPrompt = restoration!.livePrompt }
-          else if (was.prompt.chief == true) { departedPrompt = was.prompt!.key }
+          let visible = restoration.placeholder ?? selected
+          let was = floor.needs.find { n => n.key == visible }
+          if (was.chiefCard == true) {
+            let p = was!.prompt!
+            departedPrompt = DepartedPrompt(restoration.livePrompt ?? p.key, if (was!.restoring) { p.record } else { "" })
+          }
         }
         restoring = suspended(l.floor)
         floor = l.floor

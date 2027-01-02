@@ -1183,7 +1183,7 @@ for (const [status, expected] of [[400, 'refused'], [404, 'not found'], [409, 'n
       return r.fulfill({status, json: status === 200 ? {prompt: {...receipt.prompt, id: 'other'}} : {error: 'test'}});
     };
     await decision(p).click();
-    await expect(p.locator('.chief-prompts')).toContainText(expected);
+    await expect(p.locator(status ? '.chief-prompts' : '.chief-notices [role=alert]')).toContainText(expected);
     await needs(p);
     const pane = p.locator('.inbox-pane');
     await expect(pane).toContainText(expected);
@@ -1260,6 +1260,7 @@ for (const [where, disabled, prompt, name, answer] of [
   ['chat', true, grant, 'Allow once', {approval: 'once'}],
   ['Needs', true, {...identity, type: 'boolean', boolean: {default: false}}, 'Yes', {boolean: true}],
   ['Needs', true, choices, 'a', {choice: {id: 'a'}}],
+  ['chat', true, choices, 'a', {choice: {id: 'a'}}],
   ['Needs', true, choices, 'Answer', {choice: {other: 'Another'}}],
   ['Needs', true, multiline, 'Send', {string: ''}],
   ['Needs', true, {...identity, type: 'secret', secret: {}}, 'Send', {onlySyntheticInput: true}],
@@ -1278,6 +1279,10 @@ for (const [where, disabled, prompt, name, answer] of [
       if (prompt.type === 'secret') await expect(p.getByLabel('secret')).toBeDisabled();
       await expect(allow).toBeDisabled();
       await expect(allow).toBeVisible();
+      if (where === 'chat' && prompt === choices) {
+        await expect(allow).toHaveCSS('cursor', 'default');
+        await expect(allow).toHaveCSS('opacity', '0.45');
+      }
     };
     if (disabled) await pause();
     await heldPress(p, allow, true, async () => {
@@ -1355,14 +1360,22 @@ for (const prompt of [multiline, choices]) test(`Home accepts chief ${prompt.typ
     prompt === choices ? {choice: {other: 'Go ahead', notes: 'context'}} : {string: 'Go ahead'}]]);
 });
 
-for (const removeFirst of [true, false]) test(`a departed warning retires a held choice, removal first=${removeFirst}`, async ({browser, fab}) => {
+for (const [removeFirst, editor, width] of [
+  [true], [false], [true, 'other answer', 393], [false, 'other answer', 430],
+  [true, 'notes', 430], [false, 'notes', 393],
+]) test(`a departed warning during a tap on ${editor ?? 'Wait'}, removal first=${removeFirst}`, async ({browser, fab}) => {
   const p = await phone(browser, fab);
+  if (editor) await p.setViewportSize({width, height: 932});
   const f = await waiting(p);
-  const second = {...identity, id: '2', type: 'choice', choice: {choices: [
-    {id: 'go', label: 'Proceed'}, {id: 'wait', label: 'Wait'},
-  ]}};
+  const second = {...identity, id: '2', type: 'choice', choice: {
+    allowOther: editor === 'other answer' || (editor === 'notes' && !removeFirst),
+    allowNotes: editor === 'notes',
+    choices: [{id: 'go', label: 'Proceed'}, {id: 'wait', label: 'Wait'}],
+  }};
   f.prompts.push(second);
   await update(p, 'prompt.requested');
+  // The two-row layout replaces Request 1's decision buttons.
+  await expect(button(p, 'Request 2')).toBeEnabled();
   const hold = Promise.withResolvers();
   f.write = async r => { await hold.promise; await r.fulfill({status: 502, json: {error: 'Lost'}}); };
   await decision(p).press('Enter');
@@ -1380,19 +1393,37 @@ for (const removeFirst of [true, false]) test(`a departed warning retires a held
   };
   await (removeFirst ? remove() : fail());
   const wait = button(p, 'Wait');
-  await heldPress(p, wait, true, async () => {
+  const target = editor ? p.getByLabel(editor, {exact: true}) : wait;
+  if (editor) {
+    await target.fill('Something different');
+    await target.blur();
+  }
+  const before = await center(target);
+  const stillUnderFinger = () => target.evaluate((el, {x, y}) => document.elementFromPoint(x, y) === el, before);
+  await heldPress(p, target, true, async () => {
     await (removeFirst ? fail() : remove());
-    await expect(p.locator('.chief-prompts [role=alert]')).toContainText('Answer not confirmed');
+    await expect(p.locator('.chief-notices [role=alert]')).toContainText('Answer not confirmed');
   });
   assert.deepEqual(f.writes, [posted]);
+  if (editor) {
+    await expect(target).toBeFocused();
+    await expect(target).toHaveValue('Something different');
+    assert(await stillUnderFinger());
+  }
   // The reverse shift matters too: a stale queue can show 1 again.
-  await heldPress(p, wait, true, async () => {
+  await heldPress(p, target, true, async () => {
     f.prompts = [grant, second];
     await update(p, 'prompt.requested');
     await expect(button(p, 'Request 2')).toBeDisabled();
-    await expect(p.locator('.chief-prompts [role=alert]')).toHaveCount(0);
+    await expect(p.locator('.chief-notices [role=alert]')).toHaveCount(0);
   });
   assert.deepEqual(f.writes, [posted]);
+  if (editor) {
+    await expect(target).toBeFocused();
+    await expect(target).toHaveValue('Something different');
+    assert(await stillUnderFinger());
+    return;
+  }
   await wait.tap();
   await expect.poll(() => f.writes.length).toBeGreaterThan(1);
   assert.deepEqual(f.writes, [posted, ['/v1/prompts/chief%40A%2F1-1/2', {choice: {id: 'wait'}}]]);
@@ -1403,6 +1434,8 @@ for (const removeFirst of [true, false]) test(`departed chief answer remains che
   const second = {...multiline, id: '2'};
   f.prompts.push(second);
   await update(p, 'prompt.requested');
+  // The two-row layout replaces Request 1's decision buttons.
+  await expect(button(p, 'Request 2')).toBeEnabled();
   const hold = Promise.withResolvers();
   f.write = async r => { await hold.promise; return removeFirst ? r.fulfill({status: 502, json: {error: 'Lost'}}) : r.abort(); };
   await decision(p).click();
@@ -1420,7 +1453,7 @@ for (const removeFirst of [true, false]) test(`departed chief answer remains che
   hold.resolve();
   await refreshed;
   if (!removeFirst) await remove();
-  const warning = p.locator('.chief-prompts [role=alert]');
+  const warning = p.locator('.chief-notices [role=alert]');
   await expect(warning).toContainText('Answer not confirmed');
   await expect(warning).toContainText('Check this request in Elm');
   await expect(field).toHaveValue('Keep this');
@@ -1467,6 +1500,20 @@ for (const restoreFirst of [true, false]) test(`a chief tombstone keeps the visi
   await expect(warning).not.toBeVisible();
   await p.locator('[data-item="chief@A/1-1:1"]').press('Enter');
   await expect(warning).toBeVisible();
+  await backToThread(p);
+  await needs(p);
+  await expect(pane).toContainText('Restoring request');
+  await expect(warning).toBeVisible();
+  await expect(pane.locator('[data-decision]')).toHaveCount(0);
+  f.needs = [];
+  await shown(p);
+  await expect(pane).toContainText('No longer in this queue');
+  await expect(warning).toBeVisible();
+  await backToThread(p);
+  f.needs = [{...tombstone, type: 'approval', seenAt: '2026-12-20T11:00:00Z'}];
+  await needs(p);
+  await expect(pane).toContainText('Restoring request');
+  await expect(warning).not.toBeVisible();
   assert.deepEqual(f.writes, [posted]);
 });
 

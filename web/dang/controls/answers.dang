@@ -35,6 +35,15 @@ type Answers {
   generations: Map[Int!]! = [:]
   closed: Map[Boolean!]! = [:]
   outcomes: Map[Outcome!]! = [:]
+  byRecord: Map[String!]! = [:]
+
+  # A restart can outlast the Home visit. A tombstone alone can recover
+  # a warning, never a draft, a grant or confirmation of a live card.
+  warning(record: String!): String {
+    let key = byRecord[record]
+    if (key == null or outcomes[key!].check != true) { return null }
+    outcomes[key!]!.text
+  }
 
   generation(p: Prompt!): Int! {
     if (pending.has(p.endpoint)) { -1 } else { generations[p.endpoint] ?? 0 }
@@ -56,6 +65,7 @@ type Answers {
     serial += 1
     let a = Attempt(serial, p.endpoint, p.instance, p.key, p.ws, p.type == "secret")
     pending = pending.with(p.endpoint, a)
+    byRecord = byRecord.with(p.record, p.key)
     outcomes = outcomes.with(p.key, Outcome("Sending…"))
     emit answer(p, body!).attempt(onSuccess: { code => Completed(a, code) }, onError: { e => Completed(a, 0) })
     self

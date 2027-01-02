@@ -633,7 +633,7 @@ document.addEventListener('click', e => {
   // A fast receipt can replace Send with Interrupt or Resume (or offer
   // the same Send again) under the second click of a double-click.
   // A chief reply can also remove the prompt and expose a writer.
-  const writer = '.conversation-reader :is([data-chat-action], .chief-prompts button)';
+  const writer = '.conversation-reader :is([data-chat-action], .chief-prompts button, .chief-notices button)';
   const control = e.target.closest('model-menu button, model-menu [role=option], ' + writer);
   if (control) rememberPopupClick(e, control);
   // Only a navigation → writer transition uses the whole visible list

@@ -47,7 +47,11 @@
 }
 .floor-alert { color:var(--impact); font-weight:600 }
 .conversation-reader { overflow-wrap:anywhere }
-.conversation-reader .chat-history { overflow-anchor:none }
+/* Notices take space from the history, never from the active reply. */
+.conversation-reading { flex:1; min-height:100px; display:flex; flex-direction:column }
+.conversation-reader .chat-history { overflow-anchor:none; min-height:0 }
+.conversation-reader .chief-notices { flex:none; max-height:min(50%, 16dvh); overflow:auto }
+.conversation-reader .choice-item:disabled { opacity:.45; cursor:default }
 .conversation-turn-activity { max-height:32%; overflow:auto }
 .conversation-turn-activity:empty { display:none }
 .conversation-reader .thread-menu summary { cursor:pointer; color:var(--fg-muted) }

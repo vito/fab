@@ -103,6 +103,9 @@ type Prompt {
   resolution: String! = ""
   endpoint: String! { JSON.encode([ws, id]) }
   instance: String! { JSON.encode([ws, id, createdAt]) }
+  # The identity still available on a redacted restart record. Not a
+  # substitute for the full card key when editing or answering.
+  record: String! { JSON.encode([ws, id, createdAt, seenAt, type]) }
   key: String! {
     if (!chief) { return JSON.encode({{ws, id, createdAt, type, approval, choice, requester}}) }
     JSON.encode({{ws, id, createdAt, seenAt, type, kind, title, message, approval, choice, requester, boolean, string, multiline: secret.multiline}})
