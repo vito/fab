@@ -23,6 +23,8 @@ type Work {
   base: String! = ""
   phase: String!
   when: String!
+  started: String! = ""
+  changed: String! = ""
   error: String! = ""
   stages: [String!] = null
   blocked: Boolean! = false
@@ -99,6 +101,11 @@ type Note {
   id: String! = ""
   kind: String! = ""
   status: String! = ""
+  updatedAt: String! = ""
+  by: String! = ""
+  evidence: [String!] = null
+  blocks: [String!] = null
+  ready: Boolean! = false
 }
 type Need {
   id: String!

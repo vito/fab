@@ -114,7 +114,7 @@ let compose(page: Page!, c: Composer!): View[Msg!]! {
   let builds = c.stages.contains("build")
   let repos = c.source.repos ?? []
   let adoption = if (repos.length == 1) { "" } else if (repos.isEmpty) { "Pick its repo." } else { "Pick its repo: " + repos.join(" or ") }
-  let stale = c.source != null and !c.current(page.floor.ready)
+  let stale = c.source != null and (!c.current(page.floor.ready) or page.stale)
   modal("New workstream", "", close, a.busy) {[
     form(class: "composer", method: FormMethod.DIALOG, autocomplete: OnOff.OFF, onSubmit: Act(a.serial, Launch)) {[
       label("Title", class: "field") {[input(class: "input", value: c.title, disabled: busy, autofocus: c.source == null, placeholder: "What should the factory do?") { v => change(Title(v)) }]},
@@ -150,11 +150,11 @@ let compose(page: Page!, c: Composer!): View[Msg!]! {
         span("Starting at ${c.source!.id} adopts its TASK note (r${c.source!.rev}). " + adoption),
         HTML.a("Review TASK", href: "/notes#note=" + escaped(c.source!.id), target: "_blank", rel: "noopener"),
       ] } },
-      div(if (stale) { why } else { c.loadingError }, class: "floor-alert", hidden: !stale and c.loadingError == ""),
+      div(if (stale and page.stale) { "Waiting for the current floor. " + page.problem } else if (stale) { why } else { c.loadingError }, class: "floor-alert", hidden: !stale and c.loadingError == ""),
       feedback(a),
       div(class: "row") {[
         span(class: "grow"), button("Cancel", type: ButtonType.BUTTON, class: "btn", onClick: close, disabled: a.busy),
-        button("Start", type: ButtonType.SUBMIT, id: "composer-start", class: "btn btn-primary", title: why, disabled: busy or why != "", autofocus: c.source != null and repos.length == 1),
+        button("Start", type: ButtonType.SUBMIT, id: "composer-start", class: "btn btn-primary", title: why, disabled: busy or stale or why != "", autofocus: c.source != null and repos.length == 1),
       ]},
     ]},
   ]}

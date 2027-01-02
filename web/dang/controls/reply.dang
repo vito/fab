@@ -99,7 +99,7 @@ type Prompt {
   string: TextPrompt = null
   secret: TextPrompt = null
 
-  key: String! { JSON.encode([ws, id, createdAt, type]) }
+  key: String! { JSON.encode({{ws, id, createdAt, type, approval, choice, requester}}) }
   draft: Draft! { Draft(text: string.default ?? "") }
   decisions(chief: Boolean!): [String!]! {
     (approval.decisions ?? []).filter { d =>

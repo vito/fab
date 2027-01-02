@@ -14,6 +14,108 @@ const enter = async (browser, fab, path = home) => {
   return p;
 };
 
+test('a Ready task shows only matching history; Start adopts its exact path', async ({browser,fab}) => {
+  const p = await enter(browser,fab);
+  const row = p.locator('.floor-ready-row').filter({hasText:'dagger/engine/agent-events'});
+  await row.locator('.floor-ready-main').click();
+  const pane = p.locator('.inbox-pane');
+  await expect(pane).toContainText('Revision 1');
+  await expect(pane).toContainText('Waiting · 1');
+  await button(pane,'Start…').click();
+  await expect(p.getByLabel('Path')).toHaveValue('dagger/engine/agent-events');
+  await expect(p.getByLabel('Repo', {exact:true})).toHaveValue('dagger/dagger');
+  await p.getByLabel('Brief').fill('A revised brief');
+  const post = p.waitForRequest(r => r.method() === 'POST');
+  await button(p,'Start').click();
+  const body = (await post).postDataJSON();
+  assert.equal(body.path,'dagger/engine/agent-events');
+  assert.equal(body.unique,false);
+  assert.equal(body.brief,'A revised brief');
+  assert.deepEqual(body.models,{});
+  await expect(p.locator('dialog')).toHaveCount(0);
+  await expect(p.locator('.composer-status')).toContainText(body.path);
+  await expect(row).toHaveCount(0);
+  await expect(p.locator(`[data-card="${body.path}"]`)).toBeVisible();
+});
+
+test('a factory recommendation is inert, and retirement needs the matching preview', async ({browser,fab}) => {
+  const p = await browser.newPage({baseURL:fab});
+  await quiet(p);
+  const q = {id:'shop/task:Q1',ws:'shop/task',instance:73,key:'Q1',kind:'gate-cap',text:'Gate cap reached',options:['Retry','Abandon'],recommended:'Retry'};
+  const writes = [];
+  await p.route('**/v1/needs', r => r.fulfill({json:{needs:[{id:q.id,ws:q.ws,kind:'question',question:q}]}}));
+  await p.route('**/v1/workstreams/shop%2Ftask/abandon', r => {
+    if (r.request().method() === 'GET') return r.fulfill({json:{token:'preview',pulls:[{number:1,repo:'test/shop',branch:'work',state:'OPEN',closable:true}],questions:['drop'],shared:['keep']}});
+    return r.fulfill({json:{abandoned:true}});
+  });
+  p.on('request', r => { if (r.method()==='POST') writes.push(r.postDataJSON()); });
+  await p.goto(home+'&queue=needs');
+  const send = button(p,'Send answer');
+  await expect(send).toBeDisabled();
+  await p.getByRole('radio',{name:/Retry/}).check();
+  await p.getByLabel('Answer',{exact:true}).fill('Only for a retry');
+  await p.getByRole('radio',{name:'Abandon'}).check();
+  await send.click();
+  const preview = p.getByRole('dialog',{name:'Abandon workstream'});
+  await expect(preview).toContainText('Drop without answering: drop');
+  await expect(preview).toContainText('Keep open for other work: keep');
+  await preview.getByRole('checkbox').uncheck();
+  assert.deepEqual(writes,[]);
+  await button(preview,'Abandon').click();
+  await expect(p.locator('.need-sent')).toHaveText('Workstream abandoned.');
+  assert.deepEqual(writes,[{token:'preview',closeDraftPRs:false,question:q.key,expected:q.instance,answer:'Abandon'}]);
+});
+
+test('a replacement question cannot inherit consent, even when it reuses the path', async ({browser,fab}) => {
+  const p = await browser.newPage({baseURL:fab});
+  await quiet(p);
+  const question = {id:'shop/task:Q1',ws:'shop/task',instance:4,key:'Q1',kind:'gate-cap',text:'Gate cap reached',options:['Retry','Abandon'],recommended:'Retry'};
+  const writes = [];
+  await p.route('**/v1/needs', r => r.fulfill({json:{needs:[{id:question.id,ws:question.ws,kind:'question',question}]}}));
+  await p.route('**/v1/questions/**/answer', r => {
+    writes.push(r.request().postDataJSON());
+    return r.fulfill({json:{question}});
+  });
+  await p.goto(home+'&queue=needs');
+  const send = button(p,'Send answer');
+  await p.getByRole('radio',{name:/Retry/}).check();
+  await p.getByLabel('Answer',{exact:true}).fill('Old guidance');
+  await send.hover();
+  await p.mouse.down();
+  question.instance++;
+  await p.request.post('/v1/notes',{data:{id:'test/changed',kind:'TASK',text:'Refresh'}});
+  await expect(p.locator('.inbox-pane')).toContainText('No longer');
+  await p.mouse.up();
+  await p.locator('.inbox-row').click();
+  await expect(send).toBeDisabled();
+  assert.deepEqual(writes,[]);
+  await p.getByRole('radio',{name:/Retry/}).check();
+  await expect(p.getByLabel('Answer',{exact:true})).toHaveValue('');
+  await p.getByLabel('Answer',{exact:true}).fill(' New guidance ');
+  await send.click();
+  await expect(p.locator('.need-sent')).toContainText('Answer sent');
+  assert.deepEqual(writes,[{answer:'Retry\n\nNew guidance',expected:5}]);
+});
+
+test('rules require a preview and explicit save; cancel grants nothing', async ({browser,fab}) => {
+  const p = await enter(browser,fab);
+  const writes = [];
+  p.on('request', r => { if (r.method()==='POST') writes.push(r.postDataJSON()); });
+  await p.locator('[data-need*=demo01]').click();
+  await p.locator('.always').click();
+  await expect(p.locator('.rulebox pre')).toContainText('[[prompts.rules]]');
+  await p.locator('.rulebox').getByRole('radio',{name:/exact version/}).check();
+  await expect(p.locator('.rulebox').getByRole('radio',{name:/exact version/})).toBeChecked();
+  await button(p,'Cancel').click();
+  assert.deepEqual(writes,[{scope:'',save:false},{scope:'moduleRef',save:false}]);
+  await p.locator('[data-item*=demo03]').click();
+  await p.getByLabel('notes',{exact:true}).fill('  context ');
+  await p.getByLabel('other answer').fill(' Selected ');
+  await button(p,'Answer').click();
+  await expect(p.locator('[data-item*=demo03]')).toHaveCount(0);
+  assert.deepEqual(writes[2],{choice:{other:'Selected',notes:'context'}});
+});
+
 // Use Elm against the same catalogue and ledger as the request oracle.
 test('review-only stage dependencies, keyboard model selection, default base and refusal match Elm', async ({browser, fab}) => {
   const writes = [];

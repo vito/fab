@@ -42,6 +42,7 @@ union Result {
 type ListReady { ready: [ReadyTask!]! }
 type Started { workstream: Identity! }
 type Identity { id: String! }
+type Confirmed { question: Identity = null; prompt: Identity = null; abandoned: Boolean! = false }
 
 let result(kind: String!, r: Response!): Result! {
   if (r.status >= 400 and r.status < 500 and Kit.refusalOf(r) != "") {
@@ -56,15 +57,16 @@ let result(kind: String!, r: Response!): Result! {
     if (!(recorded.notifications ?? []).isEmpty) { return Notified(recorded) }
   }
   if (r.status != 200) { return Unknown }
+  let confirmed: Confirmed! = JSON.decode(r.body)
   case (kind) {
     "rule" => {
       let saved: Rule! = JSON.decode(r.body)
       if (!saved.saved) { return Unknown }
       Answered(if (saved.error != "") { "Rule saved, but: " + saved.error } else { "Rule saved; allowed for the session." })
     }
-    "secret" => Answered("Sent, not kept")
-    "abandon" => Answered("Workstream abandoned.")
-    "answer" => Answered("Answer sent.")
+    "secret" => if (confirmed.prompt != null) { Answered("Sent, not kept") } else { Unknown }
+    "abandon" => if (confirmed.abandoned) { Answered("Workstream abandoned.") } else { Unknown }
+    "answer" => if (confirmed.question != null or confirmed.prompt != null) { Answered("Answer sent.") } else { Unknown }
     else => Unknown
   }
 }
@@ -190,6 +192,7 @@ type Actions {
     let q = n.question
     let d = drafts[n.key] ?? p.draft ?? Controls.Draft
     let showing = preview
+    if (answering != n.key) { error = "" }
     answering = n.key
     case (m) {
       e: ReplyTo! => {

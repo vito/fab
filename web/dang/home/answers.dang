@@ -108,7 +108,8 @@ let ask(n: Need!, page: Page!): View[Msg!]! {
     ]}
   }
   div {[
-    div(n.note.recommended ?? "", class: "hint"),
+    div { (n.note.options ?? []).map { option => div(option + (if (option == n.note.recommended) { " · Recommended" } else { "" })) } },
+    div("Answering in Elm can reopen completed work on this version.", class: "hint", hidden: n.note == null),
     a(if (q.kind == "opening") { "Review and open pull request in Elm →" } else { "Review question in Elm →" }, href: "/#answer-" + escaped(n.id)),
   ]}
 }

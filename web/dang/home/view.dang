@@ -189,7 +189,7 @@ let card(w: Work!, expanded: Boolean!): View[Msg!]! {
   ]}
 }
 let detail(w: Work!): View[Msg!]! {
-  div(class: "work-detail", dataset: ["ws": w.id]) {[
+  div(class: "work-detail", dataset: ["ws": w.id], title: w.id + "\nupdated " + w.changed + "\nstarted " + w.started) {[
     div(w.stage + " · " + w.when), div(w.id, class: "mono"), h2(w.title), div(w.repo + " · " + w.base),
     div((w.stages ?? []).join(" → ")), div(w.status), div(w.error, class: "tone-red"),
     div((w.blockedOn ?? []).join(", ")), div { w.waitingOn.map { id => a(id, key: id, href: "/#answer-" + escaped(id)) } },

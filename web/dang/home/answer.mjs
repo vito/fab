@@ -1,6 +1,6 @@
 // HTTP's portable path contract rejects encoded slashes. These endpoints
 // specifically require a whole id, slashes and all, in one path segment.
-export async function request({segments, body}) {
+export async function request({segments, body = null}) {
   const path = segments.map(s => {
     if (!s || s === '.' || s === '..') throw Error('Invalid segment');
     return encodeURIComponent(s);

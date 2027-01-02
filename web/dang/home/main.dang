@@ -10,6 +10,9 @@ union Msg {
   Search { q: String }
   Browse { queue: String!; key: String! = "" }
   Inspect { key: String! }
+  ShowHistory { key: String! }
+  RetryHistory
+  Details { tag: Int!; key: String!; value: History; error: String! = "" }
   Toggle { id: String! }
   Heard { signal: Signal! }
   Tick { signal: Signal! }
@@ -32,7 +35,16 @@ type Page implements Subscribing[Msg!] {
   actions: Actions! = Actions
   mounted: Boolean! = false
   stale: Boolean! { !loaded or problem != "" or !mounted }
-  leaving: Page! { Page(turn: turn + 1, actions: actions.interrupted) }
+  history: History = null
+  historyOpen: Boolean! = false
+  detailError: String! = ""
+  detailTag: Int! = 0
+  detailPending: Boolean! = false
+  detailAgain: Boolean! = false
+  leaving: Page! {
+    Page(turn: turn + 1, actions: actions.interrupted, detailTag: detailTag + 1,
+      queue: queue, selected: selected, inspecting: inspecting, folds: folds, lastQuery: lastQuery)
+  }
   turn: Int! = 0
   cursor: String! = "0"
   received: String! = "0"
@@ -77,14 +89,18 @@ type Page implements Subscribing[Msg!] {
       v: Visit! => {
         mounted = true
         actions = actions.interrupted
+        if (!v.returning or queue != v.queue) {
+          selected = if (v.returning) { "" } else { pending }
+          inspecting = selected != ""
+        }
         queue = v.queue
         query = null
-        selected = if (v.returning) { "" } else { pending }
         pending = ""
-        inspecting = selected != ""
         if (selected == "" and loaded) { selected = rows(floor, queue)[0].key ?? "" }
-        if (v.returning) { emit Kit.toPlace } else { emit Kit.toTop }
-        return refresh
+        historyOpen = false
+        if (v.returning) { emit Kit.toPlace } else if (queue == "" and !loaded) { emit Kit.toTop }
+        dirty = true
+        return review
       }
       r: Restored! => {
         live = "Reconnecting"
@@ -101,7 +117,22 @@ type Page implements Subscribing[Msg!] {
       i: Inspect! => {
         actions = actions.interrupted
         inspecting = i.key != ""
-        if (inspecting) { selected = i.key }
+        if (inspecting) {
+          if (selected != i.key) { historyOpen = false }
+          selected = i.key
+          return review
+        }
+      }
+      s: ShowHistory! => if (s.key == selected) { historyOpen = !historyOpen }
+      r: RetryHistory! => return review
+      d: Details! => {
+        if (d.tag != detailTag or !detailPending) { return self }
+        detailPending = false
+        if (d.key == selected) {
+          history = d.value
+          detailError = d.error
+        }
+        if (detailAgain) { return review }
       }
       t: Toggle! => { folds = folds.with(t.id, !(folds[t.id] ?? false)) }
       r: Refresh! => return refresh
@@ -142,10 +173,12 @@ type Page implements Subscribing[Msg!] {
         reading = false
         loaded = true
         floor = l.floor
+        if (actions.preview != null and !floor.needs.any { n => n.key == actions.preview.key }) { actions.preview = null }
         if (selected == "") { selected = rows(floor, queue)[0].key ?? "" }
         cursor = l.through
         problem = ""
         emit Kit.toPlace
+        return review
       }
       f: Failed! => {
         if (f.turn != turn or !reading) { return self }
@@ -153,6 +186,21 @@ type Page implements Subscribing[Msg!] {
         problem = (if (loaded) { "Stale: " } else { "Unavailable: " }) + f.why
       }
     }
+    pump
+  }
+
+  # One detail read at a time; changes of selection coalesce behind it.
+  let review: Page! emits Cmd[Msg!]! {
+    let key = selected
+    let item = rows(floor, queue).find { r => r.key == key }
+    if (item.task == null and item.need.note == null) { return pump }
+    if (detailPending) { detailAgain = true; return pump }
+    detailAgain = false
+    detailPending = true
+    detailTag += 1
+    let tag = detailTag
+    emit request(["notes", item!.id], null).map { r => JSON.decode(Kit.bodyOf(r)) :: History! }.attempt(
+      onSuccess: { v => Details(tag, key, v) }, onError: { e => Details(tag, key, null, Kit.why(e)) })
     pump
   }
 

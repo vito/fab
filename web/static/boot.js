@@ -610,6 +610,8 @@ function insertNotePath(event, option) {
 document.addEventListener('click', e => {
   const control = e.target.closest('model-menu button, model-menu [role=option]');
   if (control) rememberPopupClick(e, control);
+  // A reader appearing under a second click must not answer a prompt.
+  if (e.target.closest('.floor .floor-need, .floor .inbox-row, .floor [data-queue], .floor [data-shortcut]')) rememberPopupClick(e);
 }, true);
 document.addEventListener('mousedown', e => {
   if (e.target.closest('#note-options')) e.preventDefault();
