@@ -86,9 +86,11 @@
 @media (max-width:800px) {
   .conversation-reader.chats { display:block; height:auto; min-height:0 }
   .conversation-reader:not(.listing) > .chat-index { display:none }
-  .conversation-reader.listing { display:flex; flex-direction:column-reverse }
-  .conversation-reader.listing > .chat-main { height:auto }
-  .conversation-reader .chat-index { border:none; height:calc(100dvh - 84px) }
+  /* This list also hosts New and Discuss, unlike the Elm phone sidebar. */
+  .conversation-reader.listing { display:flex; flex-direction:column-reverse; gap:18px }
+  .conversation-reader.listing > .chat-main { display:block; height:auto }
+  .conversation-reader .chat-index { border:none; height:calc(100dvh - 84px); gap:12px }
+  .conversation-reader .chat-group { padding:8px 12px 5px }
   .conversation-reader .chat-main, .conversation-reader .chat-thread { height:calc(100dvh - 84px); min-height:0 }
 }
 </style>

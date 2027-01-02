@@ -465,7 +465,9 @@ test('a repeated click turning Keep going off cannot switch it back on', async (
 });
 
 test('a new conversation delegates only on explicit Send, never on toggle', async ({chat: {page: p}}) => {
+  await p.setViewportSize({width: 375, height: 812});
   const f = await fixture(p, null, 'idle', root);
+  await expect(message(p)).toBeInViewport();
   await message(p).fill('Consider the next changes');
   await p.getByRole('switch', {name: 'Keep going'}).click();
   await expect(p.getByText(/Keep going is on/)).toBeVisible();
