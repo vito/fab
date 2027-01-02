@@ -158,7 +158,7 @@ type Review implements Component[Msg!] {
         versions = null
         historyError = false
         previews = [:]
-        if (p!.seen != p!.version and !locals.has(toString(slot))) {
+        if (!busy and p!.seen != p!.version and !locals.has(toString(slot))) {
           emit request(thread, "proposals/seen", JSON.encode({{slot, version: p!.version}})).attempt(onSuccess: { r => Seen }, onError: { e => Seen })
         }
         return settling

@@ -27,6 +27,9 @@ type Desk {
     prompts = prompts.update(msg) handle { c: Cmd! => emit c.map { m => Prompt(m) } }
     self
   }
+  stale(name: String!): Desk! emits Cmd[Msg!]! {
+    reviewing(name, Proposals.Stale).setting(name, Proposals.Invalidate).prompting(Proposals.Clear)
+  }
   leaving(name: String!): Desk! emits Cmd[Msg!]! {
     panel = false
     if (name != "") { return reviewing(name, Proposals.Away).setting(name, Proposals.Invalidate).prompting(Proposals.Clear) }

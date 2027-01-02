@@ -74,6 +74,111 @@ async function fixture(p, proposal = task, state = 'idle', url = thread) {
   return f;
 }
 
+// Keep the periodic clock from racing the deliberately reordered reads.
+const noPoll = p => p.addInitScript(() => {
+  const later = window.setTimeout;
+  window.setTimeout = (fn, ms, ...args) => ms === 3000 ? 0 : later(fn, ms, ...args);
+});
+const detailPath = /\/v1\/conversations\/A%2F1(?:\?.*)?$/;
+
+test('a first interruption retires follow-up and review actions before any prior control', async ({chat: {page: p}}) => {
+  await p.setViewportSize({width: 375, height: 812});
+  await noPoll(p);
+  const f = await fixture(p, task, 'running');
+  const old = structuredClone(f.detail);
+  const heading = p.locator('.chat-heading');
+  const toggle = p.getByRole('switch', {name: 'Keep going'});
+  const held = Promise.withResolvers();
+  let reads = 0;
+  await p.route(detailPath, async r => {
+    if (++reads === 1) { await held.promise; return r.fulfill({json: old}); }
+    if (reads === 2) return r.fulfill({status: 503});
+    return r.fallback();
+  });
+  await message(p).fill('A follow-up only');
+  await expect(button(p, 'Send')).toBeEnabled();
+  Object.assign(f.detail.conversation, {updatedAt: '2026-12-20T10:00:00.000000001Z', state: 'interrupted'});
+  await update(p, 'transition');
+  await expect(heading).toContainText('Last confirmed: interrupted');
+  await expect(p.locator('.chat-foot')).not.toContainText('Send a follow-up');
+  await expect(toggle).toHaveAttribute('aria-disabled', 'true');
+  await message(p).press('Control+Enter');
+  await expect(button(p, 'Send')).toBeDisabled();
+  await open(p);
+  await expect(button(p, 'Accept')).toBeDisabled();
+  await button(p, 'Close').click();
+  held.resolve();
+  await expect(heading).toContainText('Stale conversation');
+  await message(p).press('Control+Enter');
+  await button(p, 'Retry').click();
+  await expect(heading).toContainText('Read failed');
+  await message(p).press('Control+Enter');
+  await expect(button(p, 'Send')).toBeDisabled();
+  await button(p, 'Retry').click();
+  await expect(heading).toContainText('interrupted · Turn 1');
+  await expect(message(p)).toHaveValue('A follow-up only');
+  assert.equal(reads, 3);
+  assert.deepEqual([f.writes, f.seen], [[], []]);
+  f.write = r => r.fulfill({status: 202, json: f.detail});
+  await message(p).press('Control+Enter');
+  await expect(message(p)).toHaveValue('');
+  assert.deepEqual(f.writes, [[base + 'messages', {text: 'A follow-up only'}]]);
+});
+
+for (const order of ['detail first', 'list first']) test(`returning via Usage: reconcile a newer first list once (${order})`, async ({chat: {page: p}}) => {
+  await noPoll(p);
+  const f = await fixture(p, task);
+  await message(p).fill('Check first');
+  await p.locator('.topbar').getByRole('link', {name: 'Usage'}).click();
+  await expect(p).toHaveURL(/page=usage/);
+  const heading = p.locator('.chat-heading');
+  const old = structuredClone(f.detail);
+  const current = {...old.conversation, updatedAt: '2026-12-20T10:00:01Z', state: 'waiting'};
+  const list = Promise.withResolvers(), first = Promise.withResolvers(), second = Promise.withResolvers();
+  let reads = 0;
+  await p.route('**/v1/conversations', async r => {
+    await list.promise;
+    await r.fulfill({json: {conversations: [current, {...old.conversation, title: 'Beta', id: 'B'}]}});
+  });
+  await p.route(detailPath, async r => {
+    if (++reads === 1) { await first.promise; return r.fulfill({json: old}); }
+    if (reads === 2) { await second.promise; return r.fulfill({json: {...old, conversation: current}}); }
+    return r.fulfill({status: 503});
+  });
+  await p.goBack();
+  await expect.poll(() => reads).toBe(1);
+  if (order === 'detail first') {
+    first.resolve();
+    await expect(heading).toContainText('idle · Turn 1');
+    list.resolve();
+    await expect(button(p, 'Send')).toBeDisabled();
+    await message(p).press('Control+Enter');
+  } else {
+    list.resolve();
+    await expect(heading).toContainText('Last confirmed: waiting');
+    assert.equal(reads, 1);
+    first.resolve();
+  }
+  await expect.poll(() => reads).toBe(2);
+  await expect(heading).toContainText('Last confirmed: waiting');
+  second.resolve();
+  await expect(heading).toContainText('waiting · Turn 1');
+  await expect(message(p)).toHaveValue('Check first');
+  await expect(button(p, 'Send')).toBeEnabled();
+  assert.equal(reads, 2);
+  await p.getByRole('link', {name: 'Beta', exact: true}).click();
+  await expect(heading).toContainText('Beta');
+  Object.assign(current, {updatedAt: '2026-12-20T10:00:02Z', state: 'interrupted'});
+  await update(p, 'transition');
+  await expect(p.locator('[data-thread="A/1"]')).toContainText('interrupted');
+  Object.assign(current, old.conversation);
+  await p.getByRole('link', {name: 'Alpha', exact: true}).click();
+  await expect(p.locator('.chat-main')).toContainText('Read failed');
+  await expect(heading).toContainText('Last confirmed: interrupted');
+  await expect(message(p)).toHaveCount(0);
+  assert.deepEqual(f.writes, []);
+});
+
 test('a revision under a press accepts nothing; keyboard acceptance does not launch', async ({chat: {page: p}}) => {
   const f = await fixture(p);
   await open(p);

@@ -80,6 +80,7 @@ type Page implements Subscribing[Msg!] {
   desk: Desk! = Desk
   serial: Int! = 0
   reading: Boolean! = false
+  advancedDuringRead: Boolean! = false
   problem: String! = ""
   omit: Int! = -1
   expanded: Boolean! = false
@@ -112,13 +113,6 @@ type Page implements Subscribing[Msg!] {
       let sent = editor.sending[editor.key]
       # Pending Latest keeps the previous omit bound until its GET lands.
       windowPost = if (!latestPending and reveal == "" and omit == detail.omitted.committed) { sent } else { null }
-      # Start observing before the receipt: the list may report completion
-      # while the control response is still in flight on another page.
-      if (sent != null and sent.action != "send") {
-        let current = threads.find { t => t.id == sent.id }
-        let status = (observed[sent.id] ?? DisplayStatus).observing(current).observing(detail.thread, detail.turn ?? 0)
-        observed = observed.with(sent.id, status)
-      }
     }
     if (editor.created != "") { emit Kit.follow(link(editor.created)); return self }
     if (editor.refresh) {
@@ -154,8 +148,9 @@ type Page implements Subscribing[Msg!] {
     # A newer observation can retire actions, not authorize new ones.
     # Only a matching detail replaces the editor's thread context.
     let latest = next.observed[next.target.name]
-    if (latest != null and next.detail != null and latest.newerThan(next.detail!.thread)) {
+    if (latest != null and next.detail != null and latest.newerThan(next.detail!.thread) and !next.editor.thread.superseded) {
       next.editor.thread.superseded = true
+      next.desk = next.desk.stale(next.target.name)
     }
     # The menu takes focus on mount. A read, receipt or editor event that
     # hides it must close it, not reopen it when choosing becomes possible.
@@ -403,8 +398,9 @@ type Page implements Subscribing[Msg!] {
             listError = ""
             let previous = threads.filter { t => t.id == target.name }[0]
             threads = ok.value
-            if (!observed.keys.isEmpty) { threads.each { t => observed = observing(t) } }
+            let prior = observed[target.name]
             threads.each { t =>
+              observed = observing(t)
               if (t.id != target.name) {
                 desk = desk.summary(t, [], t.sidebar.through)
               } else {
@@ -424,7 +420,13 @@ type Page implements Subscribing[Msg!] {
             let current = threads.filter { t => t.id == target.name }[0]
             let changed = listed and current != previous
             listed = true
-            if (target.name != "" and changed) { return readDetail }
+            # The first list after returning can already supersede detail.
+            # If a read is pending, give it a chance to cover the new stamp.
+            let advanced = observed[target.name] != prior
+            if (target.name != "" and (advanced or changed)) {
+              if (!reading) { return readDetail }
+              if (advanced) { advancedDuringRead = true }
+            }
           }
         }
         emit Kit.toPlace
@@ -437,13 +439,15 @@ type Page implements Subscribing[Msg!] {
             # A default read can race a manual scroll. Pin before retiring
             # any live frame or accepting a newly compacted window.
             if (d.following and below and omit >= 0 and ok.value.omitted.committed > omit) { return readDetail }
+            let latest = observed[target.name]
+            if (advancedDuringRead and latest != null and latest.newerThan(ok.value.thread)) { return readDetail }
             if (dirty and !queued) { return accept(ok.value).readDetail }
             return accept(ok.value)
           }
           e: Err! => {
             problem = Kit.why(e.error)
             editor.thread.failedRead = true
-            desk = desk.reviewing(target.name, Proposals.Stale).setting(target.name, Proposals.Invalidate).prompting(Proposals.Clear)
+            desk = desk.stale(target.name)
           }
         }
         if (dirty and !queued) { return readDetail }
@@ -523,6 +527,8 @@ type Page implements Subscribing[Msg!] {
   let arrive(v: Visit!): Page! emits Cmd[Msg!]! {
     windowPost = null
     target = v.target
+    let row = threads.find { t => t.id == target.name }
+    if (row != null) { observed = observing(row) }
     emit hostNotify("./scroll.mjs", "visibility", {{visit, restored: false}})
     if (v.returning) { emit Kit.toPlace } else { emit Kit.toTop }
     if (target.path != "" and target.name == "") {
@@ -577,6 +583,7 @@ type Page implements Subscribing[Msg!] {
     dirty = false
     if (target.name == "") { return self }
     reading = true
+    advancedDuringRead = false
     serial += 1
     let n = visit
     let k = serial
@@ -588,12 +595,12 @@ type Page implements Subscribing[Msg!] {
     self
   }
 
-  # Only track threads that have had controls dispatched in this document.
-  # The sidebar and the receipt need not catch up in the same order.
+  # Follow visited threads even before the first write. A list can report
+  # the end of a running turn while its detail is still in flight.
   let observing(t: Thread!, turn: Int! = 0): Map[DisplayStatus!]! {
     let prior = observed[t.id]
-    if (prior == null) { return observed }
-    let next = prior.observing(t, turn)
+    if (prior == null and t.id != target.name) { return observed }
+    let next = (prior ?? DisplayStatus).observing(t, turn)
     if (next == prior) { observed } else { observed.with(t.id, next) }
   }
 
@@ -610,7 +617,7 @@ type Page implements Subscribing[Msg!] {
         (latest != null and latest.newerThan(d.thread))) {
       problem = "Stale conversation"
       editor.thread.failedRead = true
-      desk = desk.reviewing(target.name, Proposals.Stale).setting(target.name, Proposals.Invalidate).prompting(Proposals.Clear)
+      desk = desk.stale(target.name)
       return self
     }
     if (stopped or d.turn != detail.turn or d.thread.state != "running" or detail.thread.state != "running") {
