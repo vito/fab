@@ -160,6 +160,7 @@ type Change {
 }
 type Floor {
   workstreams: [Work!]! = []
+  created: Map[String!]! = [:]
   needs: [Need!]! = []
   otherQuestions: [Need!]! = []
   ready: [ReadyTask!]! = []

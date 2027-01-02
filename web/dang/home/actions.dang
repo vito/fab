@@ -31,6 +31,7 @@ union Result {
   Options { catalog: Catalog! }
   Unavailable { why: String! }
   Checked { tasks: [ReadyTask!]! }
+  Recipients { created: Map[String!]! }
   RuleRead { rule: Rule! }
   PreviewRead { preview: Abandon! }
   NotRead { why: String! }
@@ -178,12 +179,15 @@ type Actions {
         n.text = t.text
         notice = n
       }
-      s: Notify! => if (n != null and n.sent == null and !n.blank) { return post("notify", HTTP.post("/v1/notifications", n.body)) }
+      s: Notify! => if (n != null and n.sent == null and !n.blank) {
+        let task = hostCommand("./snapshot.mjs", "recipients", {{}}, rendered: false) { r => Recipients(r :: Map[String!]!) }
+        return check(task, "Could not verify recipients. Nothing sent.")
+      }
       r: Replace! => {
         let was = (n.sent.notifications ?? []).find { item => item.id == r.id }
-        if (was != null) {
+        if (n != null and was != null and n.chosen.has(was.ws)) {
           serial += 1
-          notice = Notice([], chosen: [was.ws: true], text: was.text, was: was)
+          notice = Notice(n.choices, chosen: [was.ws: true], text: was.text, was: was, gone: n.gone)
         }
       }
       d: DismissPreview! => { preview = null; serial += 1; error = "" }
@@ -252,14 +256,14 @@ type Actions {
     self
   }
 
-  let check(task: Task[Result!]!): Actions! emits Cmd[Msg!]! {
+  let check(task: Task[Result!]!, failure: String! = "Preview unavailable."): Actions! emits Cmd[Msg!]! {
     serial += 1
     let tag = serial
     preview = null
     busy = true
     checking = true
     error = ""
-    emit task.attempt(onSuccess: { r => Finished(tag, r) }, onError: { e => Finished(tag, NotRead("Preview unavailable. " + Kit.why(e))) })
+    emit task.attempt(onSuccess: { r => Finished(tag, r) }, onError: { e => Finished(tag, NotRead(failure + " " + Kit.why(e))) })
     self
   }
 
@@ -280,6 +284,11 @@ type Actions {
       v: Checked! => {
         if (c != null and !stale and c.missing(f) == "" and c.current(v.tasks)) { return post("start", HTTP.post("/v1/workstreams", c.body)) }
         error = "TASK changed or is no longer ready. Review the current revision."
+      }
+      v: Recipients! => if (n != null and n.sent == null) {
+        n = n.verified(v.created)
+        notice = n
+        if (!n.blank) { return post("notify", HTTP.post("/v1/notifications", n.body)) }
       }
       v: PreviewRead! => {
         if (answering == selected and !stale) { preview = Preview(selected, abandon: v.preview, close: v.preview.pulls.any { p => p.closable }) }

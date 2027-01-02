@@ -27,6 +27,12 @@ export async function activity() {
   return rows.map(e => ({...e, when: stamp(e.at)}));
 }
 
+// Preserve raw creation times, including work that finished after selection.
+const identities = rows => Object.fromEntries(rows.map(w => [w.id, w.createdAt ?? '']));
+export async function recipients() {
+  return identities((await get('workstreams')).workstreams);
+}
+
 // One answer per refresh. A failed GET must not leave three siblings running
 // past completion. There is no common database version across the answers.
 export async function read() {
@@ -49,5 +55,5 @@ export async function read() {
     w.updated = Date.parse(w.updatedAt);
   }
   work.sort((a, b) => b.updated - a.updated);
-  return {workstreams: work, needs, otherQuestions, ready, activity: changes};
+  return {workstreams: work, created: identities(workstreams), needs, otherQuestions, ready, activity: changes};
 }

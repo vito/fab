@@ -350,6 +350,73 @@ test('a committed unique start with lost response is not repeated on return', as
   assert.deepEqual(workstreams.filter(w => w.title === 'Only once').map(w => w.id), ['shop/only-once']);
 });
 
+test('a frozen notification cannot follow a reused workstream path on refresh', async ({browser, fab}) => {
+  const p = await enter(browser, fab);
+  const path = 'probe/reused';
+  const create = async title => {
+    const res = await p.request.post('/v1/workstreams',{data:{path,title,repo:'test/probe'}});
+    assert.equal(res.status(),201);
+  };
+  await create('Original work');
+  const card = p.locator(`[data-card="${path}"]`);
+  await expect(card).toContainText('Original work');
+  await button(p,'Notify…').click();
+  const choice = p.locator(`[data-choice="${path}"] input`);
+  await choice.check();
+  await p.locator('dialog textarea').fill('Just for the original');
+  await expect(button(p,'Notify')).toBeEnabled();
+  const endpoint = '/v1/workstreams/' + encodeURIComponent(path);
+  const {preview} = await (await p.request.delete(endpoint + '?preview=1',{data:{}})).json();
+  const deleted = await p.request.delete(endpoint,{data:{token:preview.token}});
+  assert(deleted.ok(),await deleted.text());
+  await create('Other work');
+  await expect(card).toContainText('Other work');
+  await expect(button(p,'Notify')).toBeDisabled();
+  await expect(p.locator('[role=alert]:visible')).toContainText('deleted or replaced');
+  await expect(choice).toBeChecked();
+  await choice.uncheck();
+  await button(p,'Select all').click();
+  await expect(choice).toBeDisabled();
+  await expect(choice).not.toBeChecked();
+  await expect(button(p,'Notify')).toBeEnabled();
+});
+
+test('Notify rechecks frozen identities even before a refresh; finished work still goes to the server', async ({browser, fab}) => {
+  const p = await enter(browser, fab);
+  const writes = [];
+  await p.route('**/v1/notifications', r => {
+    const body = r.request().postDataJSON();
+    writes.push(body);
+    return r.fulfill({status:409,json:{error:'Already finished'}});
+  });
+  await button(p,'Notify…').click();
+  await p.locator('dialog textarea').fill('Keep me');
+  const choices = p.locator('[data-choice]');
+  const [old, done] = await choices.evaluateAll(nodes => nodes.slice(0,2).map(n => n.dataset.choice));
+  const first = choices.nth(0).locator('input');
+  await first.check();
+  await choices.nth(1).locator('input').check();
+  const {workstreams} = await (await p.request.get('/v1/workstreams')).json();
+  workstreams.find(w => w.id === old).createdAt = '2022-01-01T00:00:00Z';
+  workstreams.find(w => w.id === done).phase = 'abandoned';
+  // Change the GET answer at submit, never on an earlier SSE refresh.
+  await p.evaluate(workstreams => {
+    document.addEventListener('submit', () => {
+      const fetch = window.fetch;
+      window.fetch = (url, opts) => url === '/v1/workstreams'
+        ? Promise.resolve(Response.json({workstreams})) : fetch(url, opts);
+    }, {capture:true,once:true});
+  }, workstreams);
+  await button(p,'Notify').click();
+  await expect(p.locator('dialog [role=alert]:visible')).toContainText('deleted or replaced');
+  await expect(button(p,'Notify')).toBeDisabled();
+  assert.deepEqual(writes,[]);
+  await first.uncheck();
+  await button(p,'Notify').click();
+  await expect(p.locator('dialog')).toContainText('Already finished');
+  assert.deepEqual(writes,[{workstreams:[done],text:'Keep me',replaces:0}]);
+});
+
 test('notification selection is frozen; replacement is only for one receipt', async ({browser, fab}) => {
   const p = await enter(browser, fab);
   const writes = [];

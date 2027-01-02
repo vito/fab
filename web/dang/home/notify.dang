@@ -2,7 +2,7 @@ import HTML
 import Kit
 import Web
 
-type Target { id: String!; title: String!; phase: String! }
+type Target { id: String!; title: String!; phase: String!; createdAt: String! }
 type Notification { id: Int!; ws: String!; text: String! }
 type Skipped { ws: String!; reason: String! }
 type Recorded { notifications: [Notification!] = null; skipped: [Skipped!] = null }
@@ -13,23 +13,35 @@ type Notice {
   text: String! = ""
   was: Notification = null
   sent: Recorded = null
-  blank: Boolean! { chosen.keys.isEmpty or text.trimSpace == "" or text.trimSpace == was.text.trimSpace }
+  gone: Map[Boolean!]! = [:]
+  # Keep invalid selections visible. Never silently send a subset, nor
+  # re-enable a path on a late snapshot after seeing its replacement.
+  verified(created: Map[String!]!): Notice! {
+    choices.each { t =>
+      if (t.createdAt == "" or created[t.id] != t.createdAt) { gone = gone.with(t.id, true) }
+    }
+    self
+  }
+  invalid: Boolean! { chosen.keys.any { id => gone.has(id) } }
+  blank: Boolean! { invalid or chosen.keys.isEmpty or text.trimSpace == "" or text.trimSpace == was.text.trimSpace }
   body: String! { JSON.encode({{workstreams: chosen.keys.sort, text: text.trimSpace, replaces: was.id ?? 0}}) }
   choosing(id: String!, on: Boolean!): Notice! {
     if (was != null) { return self }
     choices.each { t =>
-      if (id == "" or id == t.id) { chosen = if (on) { chosen.with(t.id, true) } else { chosen.without(t.id) } }
+      if ((id == "" or id == t.id) and (!on or !gone.has(t.id))) {
+        chosen = if (on) { chosen.with(t.id, true) } else { chosen.without(t.id) }
+      }
     }
     self
   }
 }
 let targets(f: Floor!): [Target!]! {
-  f.workstreams.filter { w => w.phase != "done" and w.phase != "abandoned" }.map { w => Target(w.id, w.title, w.phase) }
+  f.workstreams.filter { w => w.phase != "done" and w.phase != "abandoned" }.map { w => Target(w.id, w.title, w.phase, f.created[w.id] ?? "") }
 }
 let notify(a: Actions!, n: Notice!): View[Msg!]! {
   let busy = a.busy or a.unknown
   let close = Act(a.serial, Cancel)
-  let all = n.chosen.keys.length == n.choices.length
+  let all = n.choices.all { t => n.chosen.has(t.id) or n.gone.has(t.id) }
   let sent = n.sent.notifications ?? []
   let skipped = n.sent.skipped ?? []
   modal("Notify workstreams", "", close, a.busy) {[
@@ -60,12 +72,14 @@ let notify(a: Actions!, n: Notice!): View[Msg!]! {
             ]},
             div(class: "notify-choices") { n.choices.map { t =>
               label(key: t.id, class: "notify-choice", dataset: ["choice": t.id]) {[
-                input(type: InputType.CHECKBOX, checked: n.chosen.has(t.id), disabled: busy, onCheck: { on => Act(a.serial, SelectTarget(t.id, on)) }),
-                span(t.title, class: "grow") {[span(t.id, class: "mono muted")]}, span(name(t.phase), class: "pill tone-" + tone(t.phase)),
+                input(type: InputType.CHECKBOX, checked: n.chosen.has(t.id), disabled: busy or (n.gone.has(t.id) and !n.chosen.has(t.id)), onCheck: { on => Act(a.serial, SelectTarget(t.id, on)) }),
+                span(t.title, class: "grow") {[span(t.id, class: "mono muted")]},
+                if (n.gone.has(t.id)) { span("Deleted or replaced", class: "floor-alert") } else { span(name(t.phase), class: "pill tone-" + tone(t.phase)) },
               ]}
             } },
           ]}
         },
+        div("A selected workstream was deleted or replaced. Review recipients before sending.", hidden: !n.invalid, class: "floor-alert", role: "alert"),
         feedback(a),
         div(class: "row") {[
           span(class: "grow"), button("Cancel", type: ButtonType.BUTTON, class: "btn", disabled: a.busy, onClick: close),

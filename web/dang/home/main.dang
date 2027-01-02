@@ -176,6 +176,7 @@ type Page implements Subscribing[Msg!] {
         reading = false
         loaded = true
         floor = l.floor
+        if (actions.notice != null) { actions.notice = actions.notice!.verified(floor.created) }
         if (actions.preview != null and !floor.needs.any { n => n.key == actions.preview.key }) { actions.preview = null }
         if (selected == "") { selected = rows(floor, queue)[0].key ?? "" }
         cursor = l.through
