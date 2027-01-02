@@ -154,22 +154,28 @@ type Line {
   blocks: [Block!]!
   images: [Image!]!
   receipt: Boolean!
+  # The turn-local mailbox index is stable even if a later follow-up
+  # commits first and the reader's positional send-N links shift.
+  sendIndex: Int! = 0
+  deliveryKey: String! { if (sendIndex > 0) { "${turn}:${sendIndex}" } else { id } }
 }
 type Group { rows: [Line!]! = []; interactive: Line; proposals: [Proposal!]! = []; cards: [Card!]! = [] }
 type Omitted { messages: Int! = 0; committed: Int! = 0; related: Int! = 0 }
 # Both counts include omitted history. A follow-up can be accepted without
 # advancing the committed base, and can later move into that base.
 type Accepted { base: Int!; sends: Int! }
+type TurnStatus { state: String!; turn: Int!; base: Int!; revision: String! }
 type Detail {
+  status: TurnStatus! { TurnStatus(thread.state, turn, base, thread.updatedAt) }
   sends: Int! = 0
   includes(a: Accepted!): Boolean! { base >= a.base and sends >= a.sends }
   # Mailbox and control changes needn't advance the committed base. The
   # ledger uses fixed-width UTC nanoseconds (store.go); don't round-trip
   # through a JS Date and lose the last six digits.
-  olderThan(current: Detail): Boolean! {
+  olderThan(current: TurnStatus): Boolean! {
     if (current == null) { return false }
     if (base != current.base) { return base < current.base }
-    thread.updatedAt.trimSuffix("Z") < current.thread.updatedAt.trimSuffix("Z")
+    thread.updatedAt.trimSuffix("Z") < current.revision.trimSuffix("Z")
   }
   thread: Thread!
   lines: [Line!]!

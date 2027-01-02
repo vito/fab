@@ -61,8 +61,10 @@ type Page implements Subscribing[Msg!] {
   # A write outlives a visit; its snapshot only belongs to the window
   # that requested it. A new Page or a window change retires this claim.
   windowPost: Compose.Attempt
-  # Confirmation belongs to the thread even if its detail is unavailable.
+  latestPending: Boolean! = false
+  # Keep receipt evidence, not old transcript windows, across visits.
   accepted: Map[Accepted!]! = [:]
+  controls: Map[TurnStatus!]! = [:]
   records: Map[Recorded!]! = [:]
   checking: Map[Int!]! = [:]
   checkAgain: Boolean! = false
@@ -101,7 +103,7 @@ type Page implements Subscribing[Msg!] {
     if (!mounted) { return self }
     # Pending Latest keeps the previous omit bound until its GET lands.
     if (!wasBusy and editor.busy) {
-      windowPost = if (!reading and reveal == "" and omit == detail.omitted.committed) { editor.sending[editor.key] } else { null }
+      windowPost = if (!latestPending and reveal == "" and omit == detail.omitted.committed) { editor.sending[editor.key] } else { null }
     }
     if (editor.created != "") { emit Kit.follow(link(editor.created)); return self }
     if (editor.refresh) {
@@ -133,6 +135,14 @@ type Page implements Subscribing[Msg!] {
   }
 
   update(msg: Msg!): Page! {
+    let next = advance(msg)
+    # The menu takes focus on mount. A read, receipt or editor event that
+    # hides it must close it, not reopen it when choosing becomes possible.
+    if (next.editor.picker.setting != "" and !next.editor.canChoose) { next.editor.picker = Controls.Picker }
+    next
+  }
+
+  let advance(msg: Msg!): Page! emits Cmd[Msg!]! {
     case (msg) {
       w: Writing! => {
         # A successful POST returns the same detail as a read. Decode it
@@ -164,14 +174,19 @@ type Page implements Subscribing[Msg!] {
             if (sent.id != "" and sent.action == "send" and (!here or detail == null or !detail!.includes(received))) {
               accepted = accepted.with(sent.id, received)
             }
-            if (!here or detail == null or d.olderThan(detail)) { return compose(reply) }
+            if (d.olderThan(controls[sent.id]) or (here and d.olderThan(detail.status))) { return compose(reply) }
+            if (sent.action != "send") { controls = controls.with(sent.id, d.status) }
+            if (!here) { return compose(reply) }
             # A control changes the turn even if the owner has moved the
             # window. Don't replace the rows or consume a pending reveal.
             let sameWindow = windowPost == sent and d.omitted.committed == detail.omitted.committed
             if (!sameWindow and sent.action == "send") { return compose(reply) }
-            d.thread.title = detail!.thread.title
+            # Fence even a returning visit's first GET. The control status
+            # can be shown without enabling actions on an obsolete window.
             serial += 1
             reading = false
+            if (detail == null) { return compose(reply) }
+            d.thread.title = detail!.thread.title
             return accept(d, statusOnly: !sameWindow).compose(reply)
           }
         }
@@ -182,13 +197,13 @@ type Page implements Subscribing[Msg!] {
       }
       v: Visit! => {
         if (!mounted or target.elm != v.target.elm) {
-          return Page(editor: editor, accepted: accepted, mounted: true, visit: visit + 1, threads: threads, listed: listed, search: search,
+          return Page(editor: editor, accepted: accepted, controls: controls, mounted: true, visit: visit + 1, threads: threads, listed: listed, search: search,
             only: only, archived: archived, cursor: cursor, connected: connected, visibility: visibility, lost: lost)
             .compose(Compose.Visit(v.target.composing)).arrive(v)
         }
         return arrive(v)
       }
-      l: Leave! => return Page(editor: editor, accepted: accepted, visit: visit + 1, search: Search(version: search.version + 1)).compose(Compose.Leave)
+      l: Leave! => return Page(editor: editor, accepted: accepted, controls: controls, visit: visit + 1, search: Search(version: search.version + 1)).compose(Compose.Leave)
       else => { if (!mounted) { return self } }
     }
     case (msg) {
@@ -260,6 +275,7 @@ type Page implements Subscribing[Msg!] {
         unread = false
         reveal = ""
         if (pinned) {
+          latestPending = true
           windowPost = null
           expanded = false
           match = ""
@@ -496,7 +512,7 @@ type Page implements Subscribing[Msg!] {
   # A preview belongs to exactly the next committed position. While a GET
   # catches up keep the outgoing reply and the newest ahead frame separately.
   let accept(d: Detail!, statusOnly: Boolean! = false): Page! emits Cmd[Msg!]! {
-    if (d.thread.id != target.name or d.olderThan(detail)) {
+    if (d.thread.id != target.name or d.olderThan(detail.status) or d.olderThan(controls[target.name])) {
       problem = "Stale conversation"
       editor.thread.failedRead = true
       return self
@@ -511,6 +527,16 @@ type Page implements Subscribing[Msg!] {
       if (d.base >= (ahead.base ?? 0)) { ahead = null }
     }
     if (statusOnly) {
+      # Keep the visible rows, including any search marks. A previously
+      # queued send can now be interrupted or part of committed history.
+      if (!receipts.isEmpty) {
+        let authors: Map[String!]! = [:]
+        d.lines.each { l => if (l.id.hasPrefix("send-")) { authors = authors.with(l.deliveryKey, l.author) } }
+        receipts = receipts.map { l =>
+          l.author = authors[l.deliveryKey] ?? "You · check delivery after refresh"
+          l
+        }
+      }
       let current = detail!
       current.thread = d.thread
       current.turn = d.turn
@@ -520,6 +546,8 @@ type Page implements Subscribing[Msg!] {
       return self
     }
     if (below and d.base > (detail.base ?? d.base)) { unread = true }
+    latestPending = false
+    if (controls[target.name] != null) { controls = controls.without(target.name) }
     let confirmation = accepted[target.name]
     if (confirmation != null and d.includes(confirmation)) { accepted = accepted.without(target.name) }
     problem = ""

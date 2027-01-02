@@ -350,6 +350,88 @@ test('thread model changes serialize and block sending until the last effort set
     .map(fields => ({path: '/v1/conversations/A/model', fields, types: undefined})));
 });
 
+// Keep the periodic refresh from overtaking a read held by the test.
+const noPoll = p => p.addInitScript(() => {
+  const later = window.setTimeout;
+  window.setTimeout = (fn, ms, ...args) => ms === 3000 ? 0 : later(fn, ms, ...args);
+});
+
+for (const origin of ['model failure', 'watch turn', 'detail failure']) {
+  test(`an open picker stays closed after ${origin} while typing`, async ({chat: {page: p}}) => {
+    await noPoll(p);
+    const f = await fake(p);
+    const trigger = p.locator('.chat-composer .model-trigger');
+    await trigger.click();
+    await expect(p.getByRole('combobox', {name: 'Chief model'})).toBeFocused();
+    const recovery = Promise.withResolvers();
+    if (origin === 'model failure') {
+      await p.route(/\/v1\/conversations\/A(?:\?.*)?$/, async r => { await recovery.promise; await r.fallback(); });
+      f.write = r => r.fulfill({status: 503});
+      await p.getByLabel('Effort', {exact: true}).selectOption('high');
+    } else {
+      if (origin === 'watch turn') {
+        f.a.conversation.state = 'running';
+        await p.route('**/v1/conversations/A/live', r => r.fulfill({status: 204}));
+      } else {
+        await p.route(/\/v1\/conversations\/A(?:\?.*)?$/, r => r.fulfill({status: 503}), {times: 1});
+      }
+      await shown(p);
+    }
+    await expect(trigger).toBeDisabled();
+    await box(p).fill('Start the task');
+    f.write = null;
+    if (origin === 'model failure') recovery.resolve();
+    else { f.a.conversation.state = 'idle'; await shown(p); }
+    await expect(trigger).toBeEnabled();
+    await expect(box(p)).toBeFocused();
+    await p.keyboard.press('Enter');
+    await p.keyboard.type('only after I approve');
+    await p.keyboard.press('Control+Enter');
+    await expect(box(p)).toHaveValue('');
+    assert.deepEqual(f.writes.map(w => w.path.split('/').at(-1)), origin === 'model failure' ? ['model', 'messages'] : ['messages']);
+    assert.deepEqual(f.writes.at(-1), {path: '/v1/conversations/A/messages', fields: {text: 'Start the task\nonly after I approve'}, types: undefined});
+  });
+}
+
+for (const opener of ['draft', 'paused', 'search']) {
+  test(`a phone double-tap opening a thread cannot activate ${opener === 'paused' ? 'Resume' : 'Send'} (${opener})`, async ({browser, fab}) => {
+    const p = await browser.newPage({baseURL: fab, viewport: {width: 360, height: 800}, hasTouch: true, isMobile: true});
+    const f = await fake(p, url('A'), opener === 'paused' ? 'paused' : 'idle');
+    const draft = opener === 'paused' ? '' : 'Please hold off until I';
+    if (draft) await box(p).fill(draft);
+    const action = button(p, draft ? 'Send' : 'Resume');
+    await expect(action).toBeEnabled();
+    await p.evaluate(() => document.fonts.ready);
+    const dest = await action.boundingBox();
+    await p.getByRole('link', {name: '← List'}).click();
+    const search = opener === 'search';
+    if (search) {
+      await p.route('**/v1/conversations/search?*', r => r.fulfill({json: {hits: [
+        {id: 'A', title: 'Alpha', message: 0, block: 0, kind: 'user', match: 'Read', before: '', after: ' A'},
+      ], more: false}}));
+      await p.getByRole('searchbox').fill('Read');
+    }
+    const link = search ? p.locator('.chat-results a') : p.getByRole('link', {name: 'Alpha', exact: true});
+    await expect(link).toBeVisible();
+    // Scroll the list so the opener covers a point inside the incoming action.
+    const spot = {x: Math.round(dest.x + dest.width / 2), y: Math.round(dest.y + dest.height / 2)};
+    await link.evaluate((el, {y}) => {
+      const r = el.getBoundingClientRect();
+      window.scrollBy(0, r.top + r.height / 2 - y);
+    }, spot);
+    const covers = el => el.evaluate((node, {x, y}) => node.contains(document.elementFromPoint(x, y)), spot);
+    assert(await covers(link), JSON.stringify({spot, rect: await link.boundingBox()}));
+    await doubleClick(p, spot, async () => {
+      await expect(action).toBeEnabled();
+      assert(await covers(action), JSON.stringify({spot, rect: await action.boundingBox()}));
+    }, {touch: true});
+    assert.deepEqual(f.writes, []);
+    await expect(box(p)).toHaveValue(draft);
+    if (draft) assert.equal((await stored(p))[key('A')].body, draft);
+    await p.close();
+  });
+}
+
 for (const state of ['paused', 'waiting', 'lost']) {
   test(`a double-click on Send never activates the next action (${state})`, async ({chat: {page: p}}) => {
     const f = await fake(p, url('A'), state === 'lost' ? 'idle' : state);
@@ -466,12 +548,7 @@ test('a delayed receipt cannot undo a later interruption at the same committed b
 // Two earlier messages are outside the default window. The reply reflects
 // the window at submit, not any changes made while the request was held.
 async function compacted(p, state = 'waiting', choice = {}) {
-  // Only the requested window changes should initiate a detail read here,
-  // not the reader's periodic running-turn poll.
-  await p.addInitScript(() => {
-    const later = window.setTimeout;
-    window.setTimeout = (fn, ms, ...args) => ms === 3000 ? 0 : later(fn, ms, ...args);
-  });
+  await noPoll(p);
   const f = await fake(p, url('A'), state);
   Object.assign(f.a.conversation, choice);
   const compact = {conversation: f.a.conversation, omitted: {committed: 2, messages: 2, gap: 2},
@@ -540,6 +617,104 @@ for (const reselect of [false, true]) {
     const model = fields => ({path: '/v1/conversations/A/model', fields, types: undefined});
     assert.deepEqual(f.writes, [model(high), ...(reselect ? [model(low)] : []),
       {path: '/v1/conversations/A/messages', fields: {text: 'Use the chosen effort'}, types: undefined}]);
+  });
+}
+
+for (const window of ['poll', 'earlier', 'latest']) {
+  test(`Interrupt reconciles outstanding rows across ${window} before Resume`, async ({chat: {page: p}}) => {
+    const {f, compact, full, earlier, old, reads} = await compacted(p);
+    const sent = (i, state) => ({role: 'USER', sendState: state, ref: '#' + i, sendIndex: i, text: `Correction ${i}`});
+    for (const d of [compact, full]) d.messages.push(sent(1, 'pending'), sent(2, 'pending'));
+    await shown(p);
+    const history = p.locator('.chat-history');
+    await expect(history).toContainText('#2 · pending');
+    if (window === 'latest') {
+      await earlier.click();
+      await expect(old).toBeVisible();
+    }
+    const gate = Promise.withResolvers();
+    if (window === 'poll') {
+      const start = reads.length;
+      f.gate = gate.promise;
+      await shown(p);
+      await expect.poll(() => reads.length).toBeGreaterThan(start);
+    }
+    const before = window === 'latest' ? full : compact;
+    const paused = {...before, conversation: {...before.conversation, state: 'paused', updatedAt: '2026-12-20T12:00:01Z'},
+      messages: [...before.messages.slice(0, -2), sent(2, 'confirmed'), sent(1, 'interrupted')]};
+    const receipt = Promise.withResolvers();
+    f.write = async r => { await receipt.promise; await r.fulfill({json: paused}); };
+    await button(p, 'Interrupt').click();
+    await expect.poll(() => f.writes.length).toBe(1);
+    if (window === 'latest') {
+      await p.getByRole('button', {name: /Latest/}).click();
+      await expect(earlier).toBeVisible();
+    } else if (window === 'earlier') {
+      await earlier.click();
+      await expect(old).toBeVisible();
+    }
+    const refresh = Promise.withResolvers();
+    f.gate = refresh.promise;
+    receipt.resolve();
+    await expect(button(p, 'Resume')).toBeEnabled();
+    await expect(history.locator('article').filter({hasText: 'Correction 1'})).toContainText('#1 · interrupted');
+    await expect(history.locator('article').filter({hasText: 'Correction 2'})).toContainText('#2 · confirmed');
+    if (window === 'poll') await expect(history.locator('article.committed-4')).toContainText('Correction 2');
+    await expect(history).not.toContainText('pending');
+    if (window === 'earlier') await expect(old).toBeVisible();
+    else await expect(old).toHaveCount(0);
+    gate.resolve();
+    refresh.resolve();
+    await expect(p.getByText('Stale conversation')).toBeVisible();
+    await expect(history).not.toContainText('pending');
+    assert.deepEqual(f.writes.map(w => w.path), ['/v1/conversations/A/pause']);
+  });
+}
+
+for (const away of [false, true]) {
+  test(`Resume arriving on ${away ? 'B' : 'A'} before returning detail prevents stale actions`, async ({chat: {page: p}}) => {
+    await noPoll(p);
+    const f = await fake(p, url('A'), 'paused');
+    const hold = Promise.withResolvers(), stale = Promise.withResolvers();
+    const resumed = {...f.a, conversation: {...f.a.conversation, state: 'waiting', updatedAt: '2026-12-20T12:00:01Z'}};
+    f.write = async r => { await hold.promise; await r.fulfill({json: resumed}); };
+    await button(p, 'Resume').click();
+    await expect.poll(() => f.writes.length).toBe(1);
+    await switchTo(p, 'B');
+    await box(p).fill('For B only');
+    let reads = 0, recovered = false;
+    await p.route(/\/v1\/conversations\/A(?:\?.*)?$/, async r => {
+      if (recovered) return r.fulfill({json: resumed});
+      if (++reads > 1) return r.fulfill({status: 503});
+      await stale.promise;
+      await r.fulfill({json: f.a});
+    });
+    if (away) {
+      hold.resolve();
+      await expect(p.locator('[data-thread="A"]')).not.toContainText('Sending');
+      await expect(box(p)).toHaveValue('For B only');
+      await expect(p.locator('.chat-heading')).toContainText('idle');
+    }
+    await p.getByRole('link', {name: 'Alpha', exact: true}).click();
+    await expect.poll(() => reads).toBeGreaterThan(0);
+    if (!away) hold.resolve();
+    await expect(p.locator('[data-thread="A"]')).not.toContainText('Sending');
+    stale.resolve();
+    // On B the receipt predates this read, so only the saved revision
+    // can reject it. On A the receipt fences it and requests a fresh GET.
+    if (away) await expect(p.getByText('Stale conversation')).toBeVisible();
+    else await expect(p.getByText(/Read failed/)).toBeVisible();
+    await expect(p.locator('.chat-heading')).toContainText('waiting');
+    await expect(button(p, 'Resume')).toHaveCount(0);
+    if (away) await shown(p);
+    await expect(p.getByText(/Read failed/)).toBeVisible();
+    await expect(p.locator('.chat-heading')).toContainText('waiting');
+    recovered = true;
+    await shown(p);
+    await expect(button(p, 'Interrupt')).toBeEnabled();
+    await switchTo(p, 'B');
+    await expect(box(p)).toHaveValue('For B only');
+    assert.deepEqual(f.writes.map(w => w.path), ['/v1/conversations/A/resume']);
   });
 }
 

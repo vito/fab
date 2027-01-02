@@ -158,7 +158,10 @@ let reader(page: Page!): View[Msg!]! {
           p("Ask a question, investigate a problem or work through a design. Each conversation starts with a fresh chief.", class: "muted"),
           embedView(page.editor) { m => Writing(m) }, a("Open in Elm", href: page.target.elm, class: "small")]}]
       } else if (page.detail == null) {
-        [a("← List", href: "?page=conversations"), confirmation(page), warning(page.problem),
+        let status = page.controls[page.target.name]
+        [a("← List", href: "?page=conversations"),
+          if (status != null) { div("Last confirmed: ${status.state} · Turn ${status.turn}", class: "chat-heading", role: "status") } else { span() },
+          confirmation(page), warning(page.problem),
           p(if (page.problem == "") { "Loading…" } else { "" }), a("Open in Elm", href: page.target.actions)]
       } else { [thread(page, page.detail!)] }
     },

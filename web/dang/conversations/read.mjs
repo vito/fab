@@ -170,7 +170,7 @@ function project(d, message, followup, selected, match) {
     if (m.sendState) author += ' · ' + m.sendState;
     if (['failed','interrupted'].includes(m.turnState)) author += ' · ' + m.turnState;
     const blocks = summary ? [] : m.blocks?.length ? m.blocks : [{kind: 'TEXT', text: m.text}];
-    return {id, turn: number, turnLabel: `Turn ${number}`, turnId: `turn-${number}`, opener, author, receipt, images: images(m.images),
+    return {id, turn: number, turnLabel: `Turn ${number}`, turnId: `turn-${number}`, opener, author, receipt, sendIndex: m.sendIndex, images: images(m.images),
       href: opener ? `?page=conversations&thread=${encode(name)}&turn=${number}` : '',
       style: 'chat-message' + (receipt ? '' : ` committed-${base - 1}`) + (m.event ? ' fab-event' : mine ? ' mine' : summary ? ' muted' : ''),
       blocks: blocks.map((b, j) => block(b, refs, hit && j === selected && match))};
