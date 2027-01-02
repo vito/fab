@@ -35,6 +35,19 @@ async function at(page, name, query) {
 
 const snapshots = async page => page.route(summary, route => route.fulfill({ json: activity() }));
 
+test('a failed history push loads the requested document instead', async ({ open }) => {
+  const page = await open();
+  await snapshots(page);
+  await begin(page, dang);
+  await page.evaluate(() => {
+    history.pushState = () => { throw new DOMException('History unavailable', 'SecurityError'); };
+  });
+  await nav(page, 'Usage').click();
+  await expect(page).toHaveURL(new URL(dang + '?page=usage', page.url()).href);
+  await expect(page.locator('.usage')).toBeVisible();
+  assert.equal(await kept(page), false);
+});
+
 test('a follow-up begun, Usage and its filters, and back to it', async ({ open }) => {
   const page = await open();
   await snapshots(page);

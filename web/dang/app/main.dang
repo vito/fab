@@ -85,7 +85,7 @@ type App implements Subscribing[Msg!] {
       f: Follow! => {
         let there = URL(bare(f.to)) == URL(bare(address.text ?? ""))
         let going = if (there) { History.replace(f.to) } else { History.push(f.to) }
-        emit going.map { a => Went(a) }.rescuing { e => Stayed(f.to) }
+        emit going.attempt(onSuccess: Went, onError: { e => Stayed(f.to) })
       }
       w: Went! => return arriving(w.address, returning: false)
       s: Stayed! => { emit load(s.to) }

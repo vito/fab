@@ -38,7 +38,16 @@ let sending = shown.dispatch(Findings.Edit("a", creating: false)).dispatch(Findi
 assert { sending.sent.map { s => s.cmd.name } == ["post"] }
 assert { sending.dispatch(Findings.Submit(0)).sent.isEmpty }
 assert { sending.dispatch(Findings.Submit(1)).sent.isEmpty }
-let saved = sending.answer(sending.sent[0]!.id, answered(200, '"sample/a"'))
+# Losing the reply, including failing to decode a 200, can mean the write
+# succeeded. Read the list and the finding, but never send the draft again.
+let post = sending.sent[0]!.id
+[hostFailure("cut", name: "NetworkError"), answered(200, "{")].each { reply =>
+  let unsure = sending.answer(post, reply)
+  assert { unsure.html.contains("Save outcome unknown.") }
+  assert { unsure.sent.map { s => s.cmd.name } == ["get", "get"] }
+  assert { unsure.dispatch(Findings.Submit(1)).sent.isEmpty }
+}
+let saved = sending.answer(post, answered(200, '"sample/a"'))
 assert { saved.sent.map { s => s.cmd.name } == ["get"] }
 let read = saved.sent[0]!.id
 

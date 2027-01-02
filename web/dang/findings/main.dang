@@ -153,7 +153,11 @@ type Page implements Component[Msg!] {
         w.known = false
         w.unread = ""
         followUp = w
-        emit posting(sent).map { res => outcome(sent, res) }.rescuing { e => noOutcome(sent.turn, e) }
+        # Decoding the receipt can fail even after the write succeeded.
+        emit posting(sent).map { res => outcome(sent, res) }.attempt(
+          onSuccess: { msg => msg },
+          onError: { e => noOutcome(sent.turn, e) },
+        )
       }
       # Whatever becomes of the read that follows, what was saved is.
       s: Saved! => {
@@ -279,7 +283,10 @@ type Page implements Component[Msg!] {
     loading = true
     again = false
     let n = clock
-    emit fetching(applied).map { res => Loaded(n, foundIn(res)) }.rescuing { e => Failed(n, Kit.why(e)) }
+    emit fetching(applied).map { res => foundIn(res) }.attempt(
+      onSuccess: { list => Loaded(n, list) },
+      onError: { e => Failed(n, Kit.why(e)) },
+    )
     self
   }
 
@@ -298,7 +305,10 @@ type Page implements Component[Msg!] {
       w.unread = ""
       followUp = w
     }
-    emit checkingOn(ref).map { res => Checked(n, foundIn(res).findings[0]) }.rescuing { e => Unchecked(n, Kit.why(e)) }
+    emit checkingOn(ref).map { res => foundIn(res).findings[0] }.attempt(
+      onSuccess: { finding => Checked(n, finding) },
+      onError: { e => Unchecked(n, Kit.why(e)) },
+    )
     self
   }
 

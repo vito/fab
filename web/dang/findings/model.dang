@@ -98,7 +98,7 @@ filtersOf(search: String!): Filters! {
 }
 
 # The list's request. Its path is fixed: the filters only fill in the query.
-let fetching(f: Filters!): Cmd[Response!]! {
+let fetching(f: Filters!): Task[Response!]! {
   let query: Map[[String!]!]! = ["scope": [f.scope], "q": [f.words]]
   HTTP.get("/v1/findings", query: if (f.all) { query.with("all", ["1"]) } else { query })
 }

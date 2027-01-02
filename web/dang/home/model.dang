@@ -93,7 +93,7 @@ type Need {
     question.text ?? note.text ?? (if (message == "") { prompt.approval.question ?? id } else { message })
   }
 }
-type Task {
+type ReadyTask {
   id: String!
   title: String!
   brief: String! = ""
@@ -127,6 +127,6 @@ type Floor {
   workstreams: [Work!]! = []
   needs: [Need!]! = []
   otherQuestions: [Need!]! = []
-  ready: [Task!]! = []
+  ready: [ReadyTask!]! = []
   activity: [Change!]! = []
 }

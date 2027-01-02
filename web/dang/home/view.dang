@@ -110,7 +110,7 @@ let need(n: Need!): View[Msg!]! {
   ]}
 }
 
-let ready(t: Task!): View[Msg!]! {
+let ready(t: ReadyTask!): View[Msg!]! {
   let start = URL("/").withQueryParam("start", t.id).withQueryParam("title", t.title)
     .withQueryParam("brief", t.brief).withQueryParam("repos", (t.repos ?? []).join(",")).string
   div(class: "floor-ready-row", key: t.id) {[

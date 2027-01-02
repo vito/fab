@@ -16,11 +16,11 @@ union Msg {
   Failed { turn: Int!; why: String! }
 }
 
-let read: Cmd[Floor!]! {
+let read: Task[Floor!]! {
   hostCommand("./snapshot.mjs", "read", {{}}, rendered: false) { r => r :: Floor! }
 }
 
-let activity: Cmd[[Change!]!]! {
+let activity: Task[[Change!]!]! {
   hostCommand("./snapshot.mjs", "activity", {{}}, rendered: false) { r => r :: [Change!]! }
 }
 
@@ -81,7 +81,7 @@ type Page implements Subscribing[Msg!] {
           reading = true
           turn += 1
           let n = turn
-          emit activity.map { rows => Polled(n, rows) }.rescuing { e => Failed(n, Kit.why(e)) }
+          emit activity.attempt(onSuccess: { rows => Polled(n, rows) }, onError: { e => Failed(n, Kit.why(e)) })
         }
         else => {}
       }
@@ -125,7 +125,7 @@ type Page implements Subscribing[Msg!] {
     let n = turn
     let through = received
     emit after(250, Cooled(n))
-    emit read.map { f => Loaded(n, through, f) }.rescuing { e => Failed(n, Kit.why(e)) }
+    emit read.attempt(onSuccess: { f => Loaded(n, through, f) }, onError: { e => Failed(n, Kit.why(e)) })
     self
   }
 
