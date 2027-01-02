@@ -137,10 +137,3 @@ type Reference {
   id: String!
   rev: Int! = 0
 }
-
-type Answer {
-  pick: String = null
-  context: String! = ""
-  body: String! { ((pick ?? "") + "\n\n" + context.trimSpace).trimSpace }
-}
-type Reply { question: Note!; answer: Answer!; key: String! }

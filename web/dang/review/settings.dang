@@ -32,6 +32,7 @@ union SettingMsg {
   Save { thread: String!; change: Setting! }
   Keyed { attempt: Int!; key: String }
   Changed { attempt: Int!; problem: String! }
+  SwitchReady { attempt: Int! }
 }
 
 let apply(thread: String!, change: Setting!, key: String!): Task[Response!]! {
@@ -77,13 +78,14 @@ let problemOf(r: Response!, change: Setting!, thread: String!, key: String!): St
   "Change not confirmed. Check the latest."
 }
 
-type Settings implements Component[SettingMsg!] {
+type Settings {
   thread: String!
   summary: Thread = null
   watches: [Watch!]! = []
   title: String = null
   serial: Int! = 0
   pending: Setting = null
+  switching: Int! = 0
   dismissal: String! = ""
   undo: String! = ""
   retry: Through = null
@@ -98,14 +100,14 @@ type Settings implements Component[SettingMsg!] {
       t: Title! => t.text == title and t.text.trimSpace != ""
       p: Pin! => p.on != summary.pinned
       a: Archive! => a.on != summary.archived
-      d: Delegate! => d.on != summary.keepGoing
+      d: Delegate! => switching == 0 and d.on != summary.keepGoing
       c: CancelWatch! => c.watch.ended == "" and watches.contains(c.watch)
       d: DismissUpdates! => d.through == summary.sidebar.through and undo == ""
       u: Undo! => undo != "" and undo == u.key
     }
   }
 
-  update(msg: SettingMsg!): Settings! {
+  update(msg: SettingMsg!): Settings! emits Cmd[SettingMsg!]! {
     case (msg) {
       r: Read! => {
         if (r.summary.id != thread) { return self }
@@ -127,6 +129,12 @@ type Settings implements Component[SettingMsg!] {
         pending = s.change
         let n = serial
         case (s.change) {
+          d: Delegate! => {
+            # A fast Off receipt must not let a second click grant authority.
+            switching = n
+            emit after(600, SwitchReady(n))
+            return send
+          }
           d: DismissUpdates! => {
             if (retry == d.through and dismissal != "") { return send }
             let key: Task[String!]! = hostCommand("./request.mjs", "newKey", {{}}, rendered: false) { x => x :: String! }
@@ -135,6 +143,7 @@ type Settings implements Component[SettingMsg!] {
           else => return send
         }
       }
+      r: SwitchReady! => { if (switching == r.attempt) { switching = 0 } }
       k: Keyed! => {
         if (serial != k.attempt) { return self }
         case (pending) {
@@ -180,15 +189,6 @@ type Settings implements Component[SettingMsg!] {
     self
   }
 
-  toggle: View[SettingMsg!]! {
-    let on = summary.keepGoing ?? false
-    let means = "The chief can make decisions, answer questions, and start or steer work across Fab without asking you first. Only you can merge."
-    button("Keep going", key: thread + toString(on), type: BUTTON, class: "switch", role: "switch",
-      title: (if (on) { "On: " } else { "Off: the chief checks back and recommends what to do. If switched on: " }) + means,
-      aria: ["checked": toString(on), "disabled": toString(busy)], onClick: Save(thread, Delegate(!on))) {[
-      span("", class: "switch-track"),
-    ]}
-  }
   organization: View[SettingMsg!]! {
     let c = summary!
     let through = c.sidebar.through
@@ -218,9 +218,5 @@ type Settings implements Component[SettingMsg!] {
         button("Cancel", aria: ["label": "Cancel watch on /" + w.workstream], class: "btn btn-sm", disabled: busy, onClick: Save(thread, CancelWatch(w))),
       ]}
     } }
-  }
-  view: View[SettingMsg!]! {
-    if (summary == null) { return div("") }
-    div { [heading, organization, toggle, watching, div(status, role: "status")] }
   }
 }

@@ -13,13 +13,12 @@ let request(thread: String!, action: String!, body: String! = "{}", preview: Str
 
 let nonblank(items: [String!]): [String!]! { (items ?? []).reject { x => x.trimSpace == "" } }
 
-# A receipt authorizes a second request only for these two explicit gestures.
-enum Action { ACCEPT LAUNCH ANSWER DISMISS EDIT PREVIEW SEND REOPEN START }
+# LAUNCH is the only acceptance that authorizes a second request.
+enum Action { ACCEPT LAUNCH DISMISS EDIT PREVIEW SEND REOPEN START }
 type Submission {
   action: Action!
   p: Proposal!
   edit: Note = null
-  answer: Answer = null
   token: String! = ""
 
   post(thread: String!): Task[Response!]! {

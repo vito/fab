@@ -70,7 +70,8 @@ union Msg {
   Remove { visit: Int!; url: String! }
   Models { visit: Int!; catalog: Catalog }
   Pick { visit: Int!; event: Controls.ModelMsg! }
-  Submit { visit: Int!; action: String!; revision: String! }
+  KeepGoing { visit: Int!; on: Boolean! }
+  Submit { visit: Int!; action: String!; revision: String!; keepGoing: Boolean! = false }
   Receipt { sent: Attempt!; result: Outcome! }
   Settled { sent: Attempt!; result: Outcome!; stored: Storage }
 }
@@ -127,7 +128,7 @@ type Editor implements Component[Msg!] {
   choice: Controls.ModelChoice! { if (target.fresh) { draft.choice } else { choosing[key].next ?? thread.choice } }
   canSend: Boolean! {
     ready and choosing[key] == null and (draft.body.trimSpace != "" or !images.isEmpty) and
-      (if (target.fresh) { !unsupported and !draft.keepGoing } else { images.isEmpty or !thread.inTurn })
+      (if (target.fresh) { !unsupported } else { images.isEmpty or !thread.inTurn })
   }
   control: String! {
     if (target.fresh or !current or (draft.body.trimSpace != "" and images.isEmpty)) { return "" }
@@ -212,8 +213,15 @@ type Editor implements Component[Msg!] {
           }
         }
       }
+      k: KeepGoing! => {
+        if (!mounted or !target.fresh or busy or k.visit != visit or draft.keepGoing == k.on) { return self }
+        let next = draft
+        next.keepGoing = k.on
+        return edit(next)
+      }
       s: Submit! => {
         if (!ready or visit != s.visit or choosing[key] != null) { return self }
+        if (target.fresh and s.keepGoing != draft.keepGoing) { return self }
         if (s.action == "send") {
           if (!canSend) { return self }
         } else if (s.action == "retry") {
@@ -275,7 +283,7 @@ type Editor implements Component[Msg!] {
     let suffix = if (message) { "messages" } else { action }
     let path = if (target.fresh) { "" } else { "/" + escaped(target.name) + "/" + suffix + thread.query }
     if (message and target.fresh) {
-      emit writing(sent, path, d.choice.fields.with("text", d.body), images)
+      emit writing(sent, path, d.choice.fields.with("text", d.body), images, keepGoing: d.keepGoing)
     } else if (message and thread.state == "paused") {
       emit writing(sent, path, {{text: d.body, pausedTurn: thread.turn}}, images)
     } else if (message) {

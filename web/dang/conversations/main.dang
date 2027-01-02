@@ -405,7 +405,20 @@ type Page implements Subscribing[Msg!] {
             threads = ok.value
             if (!observed.keys.isEmpty) { threads.each { t => observed = observing(t) } }
             threads.each { t =>
-              if (t.id != target.name) { desk = desk.summary(t, [], t.sidebar.through) }
+              if (t.id != target.name) {
+                desk = desk.summary(t, [], t.sidebar.through)
+              } else {
+                # Only the index has the exact update boundary. It may
+                # arrive after the detail, even on the initial visit.
+                let options = desk.options(t.id)
+                let summary = options.summary
+                if (summary != null) {
+                  let s = summary!
+                  s.sidebar = Proposals.Sidebar(t.sidebar.through)
+                  options.summary = s
+                  desk.settings = desk.settings.with(t.id, options)
+                }
+              }
             }
             if (!threads.any { t => t.matches(only) }) { only = "" }
             let current = threads.filter { t => t.id == target.name }[0]
@@ -491,6 +504,9 @@ type Page implements Subscribing[Msg!] {
     readList.readDetail
   }
   let restored: Page! emits Cmd[Msg!]! {
+    if (target.name != "") {
+      desk = desk.reviewing(target.name, Proposals.Away).setting(target.name, Proposals.Invalidate).prompting(Proposals.Clear)
+    }
     phases = [:]
     listing = false
     checkAgain = true

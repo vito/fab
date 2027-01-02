@@ -100,6 +100,7 @@ let recordedView(record: Recorded, original: Int! = 0): View[Msg!]! {
     }
   }
   div { [strong(r.status + " · r${r.rev}"),
+    if (r.status == "OPEN") { div("Answering in Elm can steer or reopen work.", class: "small") } else { span() },
     prose(r.parts), gallery(r.images), div((r.options ?? []).join(" · "))] +
     (if (r.recommended == "") { [] } else { [div("Recommended: " + r.recommended)] }) }
 }
@@ -133,7 +134,7 @@ let proposalCard(page: Page!, p: Proposal!, turn: Int!): View[Msg!]! {
     } else { div() },
     if (p.kind == "QUESTION") { a("Review in Elm", href: Target(page.target.name, turn).actions) } else { span() },
     if (draft != null) {
-      button("Review proposal", class: "btn", key: draft!.key, onClick: Review(id, page.visit, Proposals.Open(p.slot)))
+      button("Review proposal", class: "btn", key: draft!.key, onClick: Review(id, page.visit, Proposals.Open(p.slot, draft!.key)))
     } else { a("Review proposal in Elm", href: Target(page.target.name, turn).actions) },
   ]}
 }

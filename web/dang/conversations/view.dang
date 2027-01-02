@@ -1,6 +1,7 @@
 import Compose
 import HTML
 import Kit
+import Proposals
 import Web
 
 let warning(why: String!): View[Msg!]! {
@@ -147,7 +148,7 @@ let thread(page: Page!, d: Detail!): View[Msg!]! {
       div(class: "row") {[a("← List", href: "?page=conversations"),
         options.heading.map { m => Setting(id, visit, m) },
         button(if (page.unread) { "New · Latest ↓" } else { "Latest ↓" }, class: "btn", onClick: Latest)]},
-      div(class: "conversation-reader-links") {[
+      div(class: "row") {[
         if (!review.drafts.isEmpty or options.watches.any { w => w.ended == "" }) {
           button("Review · ${active} pending", class: "btn btn-sm", onClick: Panel(visit, true))
         } else { span() },
@@ -168,7 +169,7 @@ let thread(page: Page!, d: Detail!): View[Msg!]! {
     div(class: "chat-foot") {[
       embedView(page.desk.prompts) { m => Prompt(m) },
       div(class: "row small muted") {[
-        options.toggle.map { m => Setting(id, visit, m) },
+        Compose.keepGoing(id, d.thread.keepGoing, options.busy or options.switching != 0, Setting(id, visit, Proposals.Save(id, Proposals.Delegate(!d.thread.keepGoing)))),
         if (superseded) { span("Waiting for current conversation details.") }
         else if (d.thread.state == "failed") { Compose.retry(page.editor).map { m => Writing(m) } }
         else { span(case (d.thread.state) {

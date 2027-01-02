@@ -3,12 +3,12 @@ import Web
 
 union Msg {
   # Only from the reader, after its own visit/read checks.
-  Show { drafts: [Proposal!]!; answersEnabled: Boolean! = false }
+  Show { drafts: [Proposal!]! }
   Away
   Stale
   Check
   Polled { serial: Int!; ready: Ready }
-  Open { slot: Int! }
+  Open { slot: Int!; key: String! }
   Close
   HistoryOf { key: String! }
   Loaded { serial: Int!; versions: History }
@@ -17,8 +17,6 @@ union Msg {
   Begin { key: String! }
   Change { slot: Int!; from: String!; draft: Note! }
   Discard { slot: Int! }
-  Respond { key: String!; answer: Answer! }
-  Forget { key: String! }
   Reviewed { key: String! }
   Choose { key: String!; checked: Boolean! }
   All { keys: [String!]!; checked: Boolean! }
@@ -38,10 +36,6 @@ type Review implements Component[Msg!] {
   slot: Int! = -1
   current: Proposal { drafts.find { p => p.slot == slot } }
   locals: Map[Local!]! = [:]
-  answers: Map[Answer!]! = [:]
-  answersEnabled: Boolean! = false
-  # Taken once by the shared answer component, never on Show.
-  reply: Reply = null
   versions: History = null
   historyRead: Int! = 0
   historyError: Boolean! = false
@@ -62,17 +56,16 @@ type Review implements Component[Msg!] {
   # A read started before the receipt can't bring its actions back.
   settled: Map[Boolean!]! = [:]
   changing: Int! = 0
-  answeredSlots: Map[Int!]! = [:]
   batchError: String! = ""
 
   heldSlots: [Int!]! {
-    drafts.filter { p => p.slot == slot or locals.has(toString(p.slot)) or answers.has(p.key) or
-      selected.contains(p.key) or notices.has(toString(p.slot)) or pending.p.slot == p.slot }.map { p => p.slot }
+    let held = drafts.filter { p => p.slot == slot or selected.contains(p.key) or notices.has(toString(p.slot)) }.map { p => p.slot }
+    (held + locals.values.map { e => e.from.slot } + queue.map { p => p.slot } + [pending.p.slot].compact).uniq
   }
   busy: Boolean! { !active or !fresh or pending != null or reload }
   eligible: [Proposal!]! {
     drafts.filter { p => p.pending and (p.operation == "" or p.operation == "move") and p.suggested.isEmpty and
-      !settled.has(p.version) and !locals.has(toString(p.slot)) and !answeredSlots.values.contains(p.slot) }
+      !settled.has(p.version) and !locals.has(toString(p.slot)) }
   }
   chosen: [Proposal!]! { eligible.filter { p => selected.contains(p.key) } }
   missing: [Proposal!]! {
@@ -94,14 +87,24 @@ type Review implements Component[Msg!] {
     out
   }
 
+  # Changing panes, discarding edits or getting a fast reply can expose
+  # Accept under the second click of a double-click. Fence the action,
+  # without trying to infer which control the pointer was heading for.
+  let settling: Review! emits Cmd[Msg!]! {
+    serial += 1
+    changing = serial
+    emit after(600, Settled(serial))
+    self
+  }
+
   update(msg: Msg!): Review! {
-    reply = null
     case (msg) {
       a: Away! => {
         active = false
         fresh = false
-        # An acceptance can still settle, but a parked answer stays unsent.
-        if (pending != null and pending!.action == ANSWER) { pending = Submission(ANSWER, pending!.p) }
+        let held = heldSlots
+        drafts = drafts.filter { p => held.contains(p.slot) }
+        versions = null
         if (pending.action == PREVIEW) { pending = null }
         polling = 0
         again = false
@@ -114,7 +117,6 @@ type Review implements Component[Msg!] {
         active = true
         fresh = true
         reload = false
-        answersEnabled = s.answersEnabled
         let before = current.key
         drafts = s.drafts
         if (before != current.key) {
@@ -149,17 +151,19 @@ type Review implements Component[Msg!] {
       }
       o: Open! => {
         let p = drafts.find { x => x.slot == o.slot }
-        if (!active or p == null) { return self }
+        if (!active or p == null or p.key != o.key) { return self }
         slot = o.slot
+        emit focus(".review .draft-scroll").discard
         historyRead = 0
         versions = null
         historyError = false
         previews = [:]
-        if (p!.seen != p!.version) {
+        if (p!.seen != p!.version and !locals.has(toString(slot))) {
           emit request(thread, "proposals/seen", JSON.encode({{slot, version: p!.version}})).attempt(onSuccess: { r => Seen }, onError: { e => Seen })
         }
+        return settling
       }
-      c: Close! => { slot = -1; historyRead = 0; versions = null; previews = [:] }
+      c: Close! => { slot = -1; historyRead = 0; versions = null; previews = [:]; return settling }
       h: HistoryOf! => {
         if (!active or h.key != current.key or historyRead != 0) { return self }
         if (versions != null) { versions = null; return self }
@@ -192,22 +196,9 @@ type Review implements Component[Msg!] {
         }
       }
       d: Discard! => {
-        if (d.slot == slot and pending == null) { locals = locals.without(toString(slot)) }
+        if (d.slot == slot and pending == null) { locals = locals.without(toString(slot)); return settling }
       }
-      a: Respond! => {
-        if (current.key == a.key and pending == null and answersEnabled and active) {
-          answers = answers.with(a.key, a.answer)
-          answeredSlots = answeredSlots.with(a.key, slot)
-          selected = selected.reject { k => k == a.key }
-        }
-      }
-      f: Forget! => {
-        if (pending == null) {
-          answers = answers.without(f.key)
-          answeredSlots = answeredSlots.without(f.key)
-        }
-      }
-      r: Reviewed! => { if (current.key == r.key) { finished = finished.with(r.key, true) } }
+      r: Reviewed! => { if (current.key == r.key) { finished = finished.with(r.key, true); return settling } }
       c: Choose! => {
         if (busy or !eligible.any { p => p.key == c.key }) { return self }
         selected = selected.reject { k => k == c.key }
@@ -217,7 +208,7 @@ type Review implements Component[Msg!] {
         if (!busy and eligible.map { p => p.key } == a.keys) { selected = if (a.checked) { a.keys } else { [] } }
       }
       b: Batch! => {
-        if (busy or !missing.isEmpty or chosen.map { p => p.key } != b.keys or ordered.isEmpty) { return self }
+        if (busy or changing != 0 or !missing.isEmpty or chosen.map { p => p.key } != b.keys or ordered.isEmpty) { return self }
         batchError = ""
         queue = ordered
         selected = []
@@ -229,13 +220,13 @@ type Review implements Component[Msg!] {
         if (p!.operation == "deletion" and a.action == ACCEPT and previews[a.key].token != a.token) { return self }
         let edit = locals[toString(slot)]
         let change = if (a.action == EDIT) { edit!.over(p!) } else { null }
-        return submit(Submission(a.action, p!, change, answers[a.key], a.token))
+        return submit(Submission(a.action, p!, change, a.token))
       }
       r: Received! => {
         if (pending == null or attempt != r.serial) { return self }
         let s = pending!
         pending = null
-        return settle(s, r.result)
+        return settle(s, r.result).settling
       }
     }
     self
@@ -262,7 +253,6 @@ type Review implements Component[Msg!] {
     case (a) {
       ACCEPT => true
       LAUNCH => p.startCandidate and p.note.kind == "TASK" and ready.reasons[p.version] == ""
-      ANSWER => answersEnabled and p.answerable and locals.keys.isEmpty and (answers[p.key].body ?? "") != ""
       else => false
     }
   }
@@ -315,7 +305,6 @@ type Review implements Component[Msg!] {
       if (s.action == LAUNCH and r.unsure) { starts = starts.with(p.version, "retry") }
       if (s.action == START) { starts = starts.with(p.acceptedFrom, "retry") }
       let extra = case (s.action) {
-        ANSWER => " Your answer was not sent."
         LAUNCH => " No start was sent."
         START => " The task was accepted."
         else => ""
@@ -334,14 +323,6 @@ type Review implements Component[Msg!] {
       settled = settled.with(p.version, true)
       if (s.action == LAUNCH and saved.note.kind == "TASK") {
         return submit(Submission(START, saved))
-      }
-      if (s.action == ANSWER) {
-        if (active and answersEnabled and s.answer != null and saved.note.openQuestion and saved.note.rev > 0 and saved.note.createdAt != "") {
-          reply = Reply(saved.note, s.answer!, p.key)
-        } else {
-          notices = notices.with(id, "Question saved. Your answer was not sent.")
-          return next
-        }
       }
       if (s.action == EDIT and locals[id].over(p) == s.edit) { locals = locals.without(id) }
       notices = notices.with(id, if (saved.pending) { "Draft saved." } else { saved.state })

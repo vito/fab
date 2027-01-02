@@ -208,7 +208,6 @@ type Detail {
 }
 type Frame { base: Int!; blocks: [Block!]!; tools: Int! = 0; compacting: String! = "" }
 type Recorded {
-  record: Proposals.Record!
   id: String!
   answerRev: Int! = 0
   answer: String! = ""

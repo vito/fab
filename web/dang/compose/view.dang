@@ -2,6 +2,15 @@ import Controls
 import HTML
 import Kit
 
+keepGoing[m](key: String!, on: Boolean!, busy: Boolean!, msg: m): View[m]! {
+  let means = "The chief can make decisions, answer questions, and start or steer work across Fab without asking you first. Only you can merge."
+  button(key: key + toString(on), type: ButtonType.BUTTON, class: "switch", role: "switch",
+    title: (if (on) { "On: " } else { "Off: the chief checks back and recommends what to do. If switched on: " }) + means,
+    aria: ["checked": toString(on), "disabled": toString(busy), "label": "Keep going"], onClick: msg) {[
+    span("", class: "switch-track"), text("Keep going"),
+  ]}
+}
+
 let composer(e: Editor!): View[Msg!]! {
   let key = e.key
   let n = e.visit
@@ -9,12 +18,13 @@ let composer(e: Editor!): View[Msg!]! {
   let fresh = e.target.fresh
   let attachment = "Attach or paste PNG/JPEG"
   let handle(value: String!): Msg! { Edit(n, JSON.decode(value) :: Input!) }
-  form(key: key, class: "chat-composer", method: FormMethod.DIALOG, autocomplete: OnOff.OFF, onSubmit: Submit(n, "send", "")) {[
+  form(key: key, class: "chat-composer", method: FormMethod.DIALOG, autocomplete: OnOff.OFF, onSubmit: Submit(n, "send", "", d.keepGoing)) {[
     Element("fab-edit", on: [Handler("change") { event => handle(event.value) }]),
     div(class: "chat-box card") {[
       div(key: "warnings", role: "status") {
         [
           e.errors[key] ?? "",
+          if (fresh and d.keepGoing) { "Keep going is on. Sending lets this chief make decisions, answer questions and start or steer work without asking first." } else { "" },
           if (e.interrupted) { "You left before the previews were ready. Select or paste those images again." } else { "" },
           if (d.uncertain and !e.busy) { "Outcome unknown. Check the conversation list and messages before trying again." } else { "" },
           if (e.storageFailed) { "Can’t save drafts in this tab. Copy your text before reloading." } else { "" },
@@ -33,7 +43,7 @@ let composer(e: Editor!): View[Msg!]! {
           input(type: InputType.FILE, multiple: true, accept: "image/png,image/jpeg", disabled: e.busy,
             title: attachment, aria: ["label": attachment], dataset: ["draft": key, "blob-preview": ""]),
         ]},
-        if (fresh and d.keepGoing) { a("Keep going enabled · Review before sending in Elm", href: key) } else { span() },
+        if (fresh) { keepGoing(key, d.keepGoing, e.busy, KeepGoing(n, !d.keepGoing)) } else { span() },
         span(class: "grow"),
         action(e),
       ]},

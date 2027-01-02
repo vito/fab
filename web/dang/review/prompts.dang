@@ -108,7 +108,8 @@ type Prompts implements Component[PromptMsg!] {
   view: View[PromptMsg!]! {
     let p = current
     let disabled = sending != 0 or sent.has(shown)
-    div(key: "chief-${visit}", class: "chief-prompts") {[
+    if (rows.isEmpty and !failed and !restoring and status == "") { return div("", key: "chief-${visit}") }
+    div(key: "chief-${visit}", class: "chief-prompts", role: "region", aria: ["label": "Requests from the chief"]) {[
       div(status, role: "status"),
       if (failed) { button("Retry reading requests", class: "btn", onClick: Refresh) }
       else if (restoring) { div("Restoring requests…") }

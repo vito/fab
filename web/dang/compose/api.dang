@@ -25,8 +25,8 @@ let outcome(sent: Attempt!, r: Response!): Outcome! {
   Outcome(name: id, body: r.body)
 }
 
-let writing[a](sent: Attempt!, path: String!, fields: a, urls: [String!]!): Cmd[Msg!]! {
-  hostCommand("./editor.mjs", "post", {{key: sent.key, path, body: JSON.encode(fields), urls}}, rendered: false) { x => x :: Response! }
+let writing[a](sent: Attempt!, path: String!, fields: a, urls: [String!]!, keepGoing: Boolean! = false): Cmd[Msg!]! {
+  hostCommand("./editor.mjs", "post", {{key: sent.key, path, body: JSON.encode(fields), urls, keepGoing}}, rendered: false) { x => x :: Response! }
     .map { r => outcome(sent, r) }.attempt(
       onSuccess: { result => Receipt(sent, result) },
       onError: { e => Receipt(sent, Outcome(why: "No valid receipt. Check the conversation.", unknown: true)) })

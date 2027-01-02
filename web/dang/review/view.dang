@@ -1,4 +1,3 @@
-import Controls
 import HTML
 
 let panel(m: Review!): View[Msg!]! {
@@ -25,14 +24,7 @@ let panel(m: Review!): View[Msg!]! {
     div(class: "draft-scroll", tabindex: 0) {[
       div(class: "draft-body") {
         [div(key: "history") { history.map { v => earlier(v, v.author + " · " + v.at) } }] +
-        [if (e != null) { editor(m, p!, e!) } else { content(m, p!) }] +
-        m.answers.keys.filter { k => m.answeredSlots[k] == p!.slot and k != p!.key }.map { k =>
-          div(key: "recover:" + k) {[
-            strong("Your answer to an earlier draft"),
-            div(m.answers[k]!.body, style: "white-space:pre-wrap"),
-            button("Discard answer", class: "btn", disabled: m.pending != null, onClick: Forget(k)),
-          ]}
-        }
+        [if (e != null) { editor(m, p!, e!) } else { content(m, p!) }]
       },
     ]},
     div(class: "draft-foot") {[
@@ -62,7 +54,7 @@ let listing(m: Review!): View[Msg!]! {
         if (all.contains(p.key)) {
           input(type: CHECKBOX, key: p.key, checked: chosen.contains(p.key), disabled: m.busy, aria: ["label": "Select /" + p.path], onCheck: { c => Choose(p.key, c) })
         } else { span("") },
-        button(class: "review-open", onClick: Open(p.slot)) {[
+        button(class: "review-open", key: "open:" + p.key, onClick: Open(p.slot, p.key)) {[
           span("/" + p.path),
           span(m.notices[toString(p.slot)] ?? p.state, class: "small muted"),
         ]},
@@ -71,7 +63,7 @@ let listing(m: Review!): View[Msg!]! {
     div(class: "draft-foot") {[
       div(m.batchError, role: "status"),
       div(if (missing.isEmpty) { "" } else { "Also select " + missing.join(", ") }),
-      button("Accept selected (${chosen.length})", key: JSON.encode(chosen), class: "btn btn-primary", disabled: m.busy or chosen.isEmpty or !missing.isEmpty or m.ordered.isEmpty, onClick: Batch(chosen)),
+      button("Accept selected (${chosen.length})", key: JSON.encode(chosen), class: "btn btn-primary", disabled: m.busy or m.changing != 0 or chosen.isEmpty or !missing.isEmpty or m.ordered.isEmpty, onClick: Batch(chosen)),
     ]},
   ]}
 }
@@ -171,13 +163,11 @@ let content(m: Review!, p: Proposal!): View[Msg!]! {
     if (m.failed) { button("Check readiness again", class: "btn", onClick: Check) } else { div("") },
     if (preview == null) { div("") } else { deletion(preview!) },
     if (p.answerable and m.versions == null) {
-      if (m.answersEnabled) { answerForm(m, p) } else {
-        let name = URL("").withQueryParam("id", m.thread).string.trimPrefix("?id=").replace("+", "%20")
-        div {[
-          div("Answering can steer or reopen work.", class: "small"),
-          a("Review the question in Elm", href: "/conversations/" + name),
-        ]}
-      }
+      let name = URL("").withQueryParam("id", m.thread).string.trimPrefix("?id=").replace("+", "%20")
+      div {[
+        div("Answering can steer or reopen work.", class: "small"),
+        a("Review the question in Elm", href: "/conversations/" + name),
+      ]}
     } else { div("") },
   ]}
 }
@@ -202,23 +192,4 @@ let deletion(p: Preview!): View[Msg!]! {
     (p.context ?? []).map { r => div("Removes context from /" + r.id) } +
     (p.citations ?? []).map { r => div("Breaks citation in /${r.id} rev ${r.rev}") }
   }
-}
-
-let answerForm(m: Review!, p: Proposal!): View[Msg!]! {
-  let a = m.answers[p.key] ?? Answer
-  let draft = Controls.Draft(pick: a.pick, text: a.context)
-  let options = (p.note.options ?? []) + [""]
-  let busy = m.busy or !m.locals.keys.isEmpty or m.settled.has(p.version)
-  fieldset {[
-    div("Save answer records this question under /${p.parentTask} and then answers it. This can steer active work. No chat message."),
-    Controls.choices("draft-${p.slot}", options, p.note.recommended, draft, false, busy, "Save answer").map { msg =>
-      case (msg) {
-        s: Controls.Send! => Act(p.key, ANSWER)
-        else => {
-          let next = draft.editing(msg)
-          Respond(p.key, Answer(next.pick, next.text))
-        }
-      }
-    },
-  ]}
 }
