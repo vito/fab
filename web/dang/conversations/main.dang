@@ -2,6 +2,7 @@ import Compose
 import Controls
 import HTML
 import Kit
+import Proposals
 import Web
 
 union Msg {
@@ -25,7 +26,11 @@ union Msg {
   Found { version: Int!; result: Result[Results!]! }
   Listed { visit: Int!; serial: Int!; result: Result[[Thread!]!]! }
   Loaded { visit: Int!; serial: Int!; following: Boolean!; result: Result[Detail!]! }
+  Review { id: String!; visit: Int!; msg: Proposals.Msg! }
+  Panel { visit: Int!; show: Boolean! }
+  Setting { id: String!; visit: Int!; msg: Proposals.SettingMsg! }
   Answer { visit: Int!; serial: Int!; path: String!; result: Result[Recorded!]! }
+  Prompt { msg: Proposals.PromptMsg! }
   Pulse { signal: Signal! }
   Tick { signal: Signal! }
   CatchUp { visit: Int! }
@@ -72,6 +77,7 @@ type Page implements Subscribing[Msg!] {
   # A null frame can precede the final checkpoint; only poll until
   # the clock lets another same-turn connection try.
   ending: Boolean! = false
+  desk: Desk! = Desk
   serial: Int! = 0
   reading: Boolean! = false
   problem: String! = ""
@@ -207,19 +213,37 @@ type Page implements Subscribing[Msg!] {
           }
         }
       }
+      r: Review! => {
+        if (r.visit != -1 and (!mounted or r.visit != visit or r.id != target.name)) { return self }
+        let before = desk.review(r.id).reload
+        desk = desk.reviewing(r.id, r.msg)
+        case (r.msg) {
+          o: Proposals.Open! => { desk.panel = true }
+          else => {}
+        }
+        if (mounted and !before and desk.review(r.id).reload) { return changed(r.id) }
+        return self
+      }
+      s: Setting! => {
+        if (s.visit != -1 and (!mounted or s.visit != visit)) { return self }
+        let before = desk.options(s.id).reload
+        desk = desk.setting(s.id, s.msg)
+        if (mounted and !before and desk.options(s.id).reload) { return changed(s.id) }
+        return self
+      }
       r: Restored! => {
         if (editor.documentId != "") { editor = compose(Compose.Shown).editor }
         if (!mounted) { return self }
       }
       v: Visit! => {
         if (!mounted or target.elm != v.target.elm) {
-          return Page(editor: editor, accepted: accepted, controls: controls, observed: observed, mounted: true, visit: visit + 1, threads: threads, listed: listed, search: search,
+          return Page(editor: editor, desk: desk.leaving(target.name), accepted: accepted, controls: controls, observed: observed, mounted: true, visit: visit + 1, threads: threads, listed: listed, search: search,
             only: only, archived: archived, cursor: cursor, connected: connected, visibility: visibility, lost: lost)
             .compose(Compose.Visit(v.target.composing)).arrive(v)
         }
         return arrive(v)
       }
-      l: Leave! => return Page(editor: editor, accepted: accepted, controls: controls, observed: observed, visit: visit + 1, search: Search(version: search.version + 1)).compose(Compose.Leave)
+      l: Leave! => return Page(editor: editor, desk: desk.leaving(target.name), accepted: accepted, controls: controls, observed: observed, visit: visit + 1, search: Search(version: search.version + 1)).compose(Compose.Leave)
       else => { if (!mounted) { return self } }
     }
     case (msg) {
@@ -241,6 +265,16 @@ type Page implements Subscribing[Msg!] {
         }
       }
       f: Fallback! => { if (f.visit == visit and waiting) { return snapshot } }
+      p: Panel! => {
+        if (p.visit != visit) { return self }
+        desk.panel = p.show
+        if (!p.show and target.name != "") { desk = desk.reviewing(target.name, Proposals.Close) }
+      }
+      p: Prompt! => {
+        let sending = desk.prompts.sending
+        desk = desk.prompting(p.msg)
+        if (sending != 0 and desk.prompts.sending == 0) { return readDetail }
+      }
       r: Refresh! => { return readList.readDetail }
       a: Archive! => { archived = !archived }
       f: Filter! => { only = if (only == f.only) { "" } else { f.only } }
@@ -343,6 +377,10 @@ type Page implements Subscribing[Msg!] {
                 if (kind == "workstream.created" or change.phase == "") { dirty = true }
               }
             }
+            if (kind.hasPrefix("prompt")) { desk = desk.prompting(Proposals.Refresh) }
+            if (desk.panel and (kind == "transition" or kind == "workstream.created")) {
+              desk = desk.reviewing(target.name, Proposals.Check)
+            }
             if (!queued) { queued = true; emit after(250, CatchUp(visit)) }
           }
         }
@@ -366,6 +404,9 @@ type Page implements Subscribing[Msg!] {
             let previous = threads.filter { t => t.id == target.name }[0]
             threads = ok.value
             if (!observed.keys.isEmpty) { threads.each { t => observed = observing(t) } }
+            threads.each { t =>
+              if (t.id != target.name) { desk = desk.summary(t, [], t.sidebar.through) }
+            }
             if (!threads.any { t => t.matches(only) }) { only = "" }
             let current = threads.filter { t => t.id == target.name }[0]
             let changed = listed and current != previous
@@ -386,7 +427,11 @@ type Page implements Subscribing[Msg!] {
             if (dirty and !queued) { return accept(ok.value).readDetail }
             return accept(ok.value)
           }
-          e: Err! => { problem = Kit.why(e.error); editor.thread.failedRead = true }
+          e: Err! => {
+            problem = Kit.why(e.error)
+            editor.thread.failedRead = true
+            desk = desk.reviewing(target.name, Proposals.Stale).setting(target.name, Proposals.Invalidate).prompting(Proposals.Clear)
+          }
         }
         if (dirty and !queued) { return readDetail }
       }
@@ -487,6 +532,12 @@ type Page implements Subscribing[Msg!] {
     self
   }
 
+  let changed(id: String!): Page! emits Cmd[Msg!]! {
+    listing = false
+    if (id == target.name) { return readList.readDetail }
+    readList
+  }
+
   let readList: Page! emits Cmd[Msg!]! {
     if (listing) { return self }
     listing = true
@@ -517,7 +568,7 @@ type Page implements Subscribing[Msg!] {
     let following = !expanded and !below
     let bound = if (following) { -1 } else { omit }
     emit hostCommand("./read.mjs", "detail", {{name: target.name, omit: bound, turn: show.turn, message: show.message,
-      followup: show.followup, block: show.block, match}}, rendered: false) { x => x :: Detail! }.result { r => Loaded(n, k, following, r) }
+      followup: show.followup, block: show.block, match, slots: desk.review(target.name).heldSlots}}, rendered: false) { x => x :: Detail! }.result { r => Loaded(n, k, following, r) }
     self
   }
 
@@ -543,6 +594,7 @@ type Page implements Subscribing[Msg!] {
         (latest != null and latest.newerThan(d.thread))) {
       problem = "Stale conversation"
       editor.thread.failedRead = true
+      desk = desk.reviewing(target.name, Proposals.Stale).setting(target.name, Proposals.Invalidate).prompting(Proposals.Clear)
       return self
     }
     if (stopped or d.turn != detail.turn or d.thread.state != "running" or detail.thread.state != "running") {
@@ -610,6 +662,9 @@ type Page implements Subscribing[Msg!] {
       }
     }
     checkAgain = false
+    desk = desk.opened(d, threads.find { row => row.id == d.thread.id }.sidebar.through)
+    d.drafts = []
+    d.watches = []
     d.lines = []
     detail = d
     if (reveal != "") { emit place(reveal); reveal = "" }

@@ -46,6 +46,19 @@
 .conversation-reader .chat-history { overflow-anchor:none }
 .conversation-turn-activity { max-height:32%; overflow:auto }
 .conversation-turn-activity:empty { display:none }
+.conversation-reader .thread-menu summary { cursor:pointer; color:var(--fg-muted) }
+.conversation-reader .thread-menu .row { flex-wrap:wrap; margin-top:4px }
+.conversation-reader .thread-menu .btn { font-size:12px; padding:4px 8px }
+.conversation-reader .chat-title { flex:1; min-width:0 }
+.conversation-reader .chat-title .input { min-width:0 }
+.conversation-reader .review-list { flex:1; max-height:none }
+.conversation-reader .review-open { display:flex; justify-content:space-between; gap:6px; align-items:center; text-align:left; min-width:0; padding:10px; background:none; color:var(--fg); border:0; cursor:pointer; overflow-wrap:anywhere }
+.conversation-reader .review-open:hover { background:var(--hover) }
+.conversation-reader .watches-rows { max-height:25%; overflow:auto }
+.conversation-reader .review .draft-foot { max-height:40%; overflow:auto }
+.conversation-reader .chief-prompts { max-height:25dvh; overflow:auto }
+.conversation-reader .chat-foot > .row { flex-wrap:wrap }
+@media (max-width:760px) { .conversation-reader.over > .review { height:calc(100dvh - 84px) } }
 .conversation-reader .chat-index, .conversation-reader .chat-main { min-width:0 }
 .conversation-reader .chat-list { flex:1; min-height:0; overflow:auto }
 .conversation-reader .chat-subject { color:var(--fg); font-size:15px; min-width:0 }

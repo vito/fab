@@ -1,4 +1,5 @@
 import HTML
+import Proposals
 import Kit
 import Web
 
@@ -118,6 +119,8 @@ let cards(g: Group!, page: Page!): View[Msg!]! {
   }
 }
 let proposalCard(page: Page!, p: Proposal!, turn: Int!): View[Msg!]! {
+  let id = page.target.name
+  let draft = page.desk.review(id).drafts.find { x => x.slot == p.slot and x.version == p.version }
   section(class: "chat-document card", key: "proposal-${p.slot}") {[
     strong(p.kind + " · /" + p.path),
     span(" · " + p.state + (if (p.unread) { " · unread" } else { "" }), class: "small muted"),
@@ -128,7 +131,10 @@ let proposalCard(page: Page!, p: Proposal!, turn: Int!): View[Msg!]! {
       if (r != null and p.createdAt != "" and p.createdAt != r.createdAt) { div("Original question no longer available.") }
       else { recordedView(r, p.rev) }
     } else { div() },
-    a("Review proposal in Elm", href: Target(page.target.name, turn).actions),
+    if (p.kind == "QUESTION") { a("Review in Elm", href: Target(page.target.name, turn).actions) } else { span() },
+    if (draft != null) {
+      button("Review proposal", class: "btn", key: draft!.key, onClick: Review(id, page.visit, Proposals.Open(p.slot)))
+    } else { a("Review proposal in Elm", href: Target(page.target.name, turn).actions) },
   ]}
 }
 let turnCards(cards: [Card!]!, name: String!): [View[Msg!]!]! {

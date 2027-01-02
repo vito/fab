@@ -11,12 +11,6 @@ const send = (path, method, body) => fetch(path, {
   cache: 'no-store', signal: AbortSignal.timeout(30000), body,
 });
 
-export async function history({path}) {
-  const res = await send(`/v1/notes/${segment(path)}`, 'GET');
-  if (!res.ok) throw new Error('Could not read question');
-  return res.json();
-}
-
 export async function prompts({thread}) {
   const res = await send(`/v1/conversations/${segment(thread)}/prompts`, 'GET');
   if (!res.ok) throw new Error('Could not read requests');
