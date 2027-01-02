@@ -67,7 +67,9 @@
 .conversation-reader .chat-results span { display:block }
 @media (max-width:800px) {
   .conversation-reader.chats { display:block; height:auto; min-height:0 }
-  .conversation-reader.listing > .chat-main, .conversation-reader:not(.listing) > .chat-index { display:none }
+  .conversation-reader:not(.listing) > .chat-index { display:none }
+  .conversation-reader.listing { display:flex; flex-direction:column-reverse }
+  .conversation-reader.listing > .chat-main { height:auto }
   .conversation-reader .chat-index { border:none; height:calc(100dvh - 84px) }
   .conversation-reader .chat-main, .conversation-reader .chat-thread { height:calc(100dvh - 84px); min-height:0 }
 }
