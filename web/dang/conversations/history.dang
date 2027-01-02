@@ -84,15 +84,19 @@ let line(l: Line!): View[Msg!]! {
 }
 let savedRun(rows: [Line!]!): View[Msg!]! { div { rows.map { l => line(l) } } }
 
+let recordedView(record: Recorded): View[Msg!]! {
+  if (record == null) { return div("Check the current question in Elm.", class: "small muted") }
+  let r = record!
+  div { [strong((if (r.kind == "DECISION") { "Decision" } else { r.status }) + " · r${r.rev}"),
+    prose(r.parts), gallery(r.images), div((r.options ?? []).join(" · "))] +
+    (if (r.recommended == "") { [] } else { [div("Recommended: " + r.recommended)] }) }
+}
 let question(b: Block!, recorded: Recorded, actions: String!): View[Msg!]! {
-  section(class: "chat-document card", dataset: ["question": b.path]) {
-    [a("Question · /" + b.path, href: "/notes#note=" + escape(b.path))] +
-    (if (b.later) { [span(" · presented later")] }
-    else if (recorded == null) { [span(" · check current answer in Elm")] }
-    else {
-      [strong(" · " + recorded!.status), prose(recorded!.parts), gallery(recorded!.images), div(recorded!.answer)]
-    }) + [a("Review in Elm", href: actions)]
-  }
+  section(class: "chat-document card", dataset: ["question": b.path]) {[
+    a("Question · /" + b.path, href: "/notes#note=" + escape(b.path)),
+    if (b.later) { div("Presented later") } else { recordedView(recorded) },
+    a("Review in Elm", href: actions),
+  ]}
 }
 let cards(g: Group!, page: Page!): View[Msg!]! {
   let l = g.interactive!
@@ -103,7 +107,14 @@ let cards(g: Group!, page: Page!): View[Msg!]! {
       section(class: "chat-document card", key: "proposal-${p.slot}") {[
         strong(p.kind + " · /" + p.path),
         span(" · " + p.state + (if (p.unread) { " · unread" } else { "" }), class: "small muted"),
-        prose(p.parts), gallery(p.images), a("Review proposal in Elm", href: actions),
+        prose(p.parts), gallery(p.images), div((p.options ?? []).join(" · ")),
+        if (p.recommended == "") { div() } else { div("Recommended: " + p.recommended) },
+        if (p.kind == "QUESTION" and p.state == "accepted") {
+          let r = page.records[p.path]
+          if (r != null and p.createdAt != "" and p.createdAt != r.createdAt) { div("Original question no longer available.") }
+          else { recordedView(r) }
+        } else { div() },
+        a("Review proposal in Elm", href: actions),
       ]}
     } + g.cards.map { c =>
       section(class: "chat-document card") {
@@ -114,7 +125,7 @@ let cards(g: Group!, page: Page!): View[Msg!]! {
   }
 }
 let tail(frame: Frame): View[Msg!]! {
-  div(class: "chat-preview chat-message") {
+  div(class: "chat-preview chat-message", dataset: ["base": toString(frame.base ?? -1)]) {
     if (frame == null or (frame!.blocks.length == 0 and frame!.tools == 0 and frame!.compacting == "")) { [] }
     else {
       [strong("Chief")] + frame!.blocks.map { b => body(b) } +
@@ -127,7 +138,7 @@ let transcript(page: Page!, d: Detail!): View[Msg!]! {
   div(class: "chat-history", key: "visit-${page.visit}", role: "region", tabindex: 0, aria: ["label": "Transcript"]) {[
     div(class: "chat-transcript") {[
       div { if (d.omitted.messages == 0) { [] } else {
-        [button("Show earlier messages · ${d.omitted.messages}", class: "btn", onClick: Earlier,
+        [button("Show earlier messages · ${d.omitted.messages}", class: "btn", id: "earlier", onClick: Earlier,
           aria: ["disabled": toString(page.reading)])]
       } },
       div { page.groups.map { g =>
@@ -136,6 +147,7 @@ let transcript(page: Page!, d: Detail!): View[Msg!]! {
       tail(page.preview),
       div { page.receipts.map { l => line(l) } },
     ]},
-    Element("chat-position", attrs: [Attr("id", "position-${page.visit}")]),
+    Element("chat-position", attrs: [Attr("id", "position-${page.visit}")],
+      on: [Handler("change") { e => Reading(page.visit, e.value) }]),
   ]}
 }

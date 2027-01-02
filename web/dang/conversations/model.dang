@@ -108,6 +108,7 @@ type Thread {
   }
 }
 
+type Change { kind: String!; ws: String!; phase: String! }
 type Related { turn: Int! = 0; path: String!; relation: String! = ""; kind: String! = ""; phase: String! = "" }
 type Part { kind: String!; value: String!; kids: [Part!]! }
 type Image { src: String!; caption: String!; label: String! }
@@ -131,6 +132,9 @@ type Proposal {
   parts: [Part!]!
   images: [Image!]! = []
   unread: Boolean! = false
+  createdAt: String! = ""
+  options: [String!] = null
+  recommended: String! = ""
 }
 type Card { title: String!; text: String!; turn: Int!; path: String! = ""; to: Int! = 0 }
 type Line {
@@ -160,4 +164,14 @@ type Detail {
   error: String! = ""
 }
 type Frame { base: Int!; blocks: [Block!]!; tools: Int! = 0; compacting: String! = "" }
-type Recorded { id: String!; status: String!; parts: [Part!]!; answer: String! = ""; images: [Image!]! = [] }
+type Recorded {
+  id: String!
+  createdAt: String! = ""
+  rev: Int! = 0
+  kind: String!
+  status: String! = ""
+  parts: [Part!]!
+  options: [String!] = null
+  recommended: String! = ""
+  images: [Image!]! = []
+}

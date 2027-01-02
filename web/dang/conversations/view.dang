@@ -22,6 +22,7 @@ let threadRow(t: Thread!, current: Boolean!): View[Msg!]! {
       [div(need!.kind + " · " + need!.text + (if (need!.more > 0) { " +${need!.more}" } else { "" }), class: "conversation-reader-need")]
     }) +
     (if (t.updated) { [strong("${updates.length} updated", class: "small")] } else { [] }) +
+    (if (e.since == null) { [] } else { [div("Since you " + e!.since!.why + " · " + when(e!.since!.at), class: "small muted")] }) +
     updates.map { u =>
       div(class: "small") {
         [a("Turn ${u.turn} · " + u.state, href: link(t.id, u.turn), title: when(u.at))] +
@@ -83,8 +84,8 @@ let sidebar(page: Page!): View[Msg!]! {
     div(class: "row") {[h2("Conversations", class: "grow"), a("New in Elm", href: "/conversations")]},
     div(class: "chat-search") {[
       div(class: "chat-query") {[
-        input(type: InputType.SEARCH, class: "input-bare", aria: ["label": "Search conversations"], placeholder: "Search titles and messages",
-          value: if (s.path == "") { s.query } else { "/" + s.path }, onKeydown: ["Enter": Fetch(s.version)]) { q => Edit(q, s.activity) },
+        input(type: InputType.SEARCH, class: "input-bare", aria: ["label": "Search conversations"], placeholder: "Search conversations",
+          value: if (s.path == "") { s.query } else { "/" + s.path }, onKeydown: ["Enter": Fetch(s.version, reset: true)]) { q => Edit(q, s.activity) },
       ]},
       if (s.path != "") { button("Clear related turns", class: "btn", onClick: Edit("", false)) }
       else { label(class: "row small muted") {[
@@ -96,10 +97,10 @@ let sidebar(page: Page!): View[Msg!]! {
     a("Organize and dismiss in Elm", href: "/conversations", class: "small"),
   ]}
 }
-let related(r: Related!, name: String!): View[Msg!]! {
-  let href = if (r.phase != "") { Kit.wsHref(r.path) } else if (r.kind == "scope") { "/notes?scope=" + escape(r.path) } else { "/notes#note=" + escape(r.path) }
+let related(r: Related!, name: String!, phase: String!): View[Msg!]! {
+  let href = if (phase != "") { Kit.wsHref(r.path) } else if (r.kind == "scope") { "/notes?scope=" + escape(r.path) } else { "/notes#note=" + escape(r.path) }
   span(class: "small") {
-    [a("/" + r.path + " " + r.phase, title: r.relation, href: href)] +
+    [a("/" + r.path + " " + phase, title: r.relation, href: href)] +
     (if (r.turn > 0) { [a(" · Turn ${r.turn}", href: link(name, r.turn))] } else { [] }) +
     [a(" · related turns", href: "?page=conversations&path=" + escape(r.path))]
   }
@@ -108,10 +109,15 @@ let thread(page: Page!, d: Detail!): View[Msg!]! {
   div(class: "chat-thread") {[
     div(class: "chat-heading") {[
       div(class: "row") {[a("← List", href: "?page=conversations"), strong(d.thread.title, class: "grow chat-subject"),
-        button("Latest ↓", class: "btn", onClick: Latest)]},
-      div(class: "chat-counts") {[span(d.thread.state + " · Turn ${d.turn} · " + d.thread.model),
+        button(if (page.unread) { "New · Latest ↓" } else { "Latest ↓" }, class: "btn", onClick: Latest)]},
+      div(class: "chat-counts") {[span(d.thread.state + " · Turn ${d.turn}" + (if (d.thread.model == "") { "" } else { " · " + d.thread.model })),
         span(if (page.connected) { "" } else { "Reconnecting…" }, role: "status")]},
-      div(class: "conversation-reader-links") { d.related.map { r => related(r, page.target.name) } },
+      div(class: "conversation-reader-links") {
+        (page.links ?? d.related).map { r => related(r, page.target.name, page.phases[r.path] ?? r.phase) } +
+        (if (d.omitted.related > 0 and page.links == null) {
+          [button(if (page.linksError) { "Retry earlier links" } else { "${d.omitted.related} earlier links" }, class: "btn", onClick: AllLinks)]
+        } else { [] })
+      },
       warning(page.problem), div(d.error, class: "conversation-reader-need"),
     ]},
     transcript(page, d),

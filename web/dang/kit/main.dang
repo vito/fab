@@ -42,7 +42,11 @@ bodyOf(res: Response!): String! {
   res.body
 }
 
-events(cursor: String!): Sub[Signal!]! { hostSource("./events.mjs", "events", {{ws: ""}}, resume: cursor) }
+# Each page needs its own opening cursor, even when one replaces the
+# other without ever rendering an unsubscribed view.
+events(cursor: String!, page: String! = "home"): Sub[Signal!]! {
+  hostSource("./events.mjs", "events", {{ws: "", page}}, resume: cursor)
+}
 clock: Sub[Signal!]! { hostSource("./events.mjs", "clock", {{}}) }
 
 why(e: Error!): String! {
