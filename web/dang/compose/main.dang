@@ -1,0 +1,348 @@
+import Controls
+import HTML
+import Kit
+import HTTP
+import Web
+
+# Keys are Elm's URLs, not the route in this document. A search, turn or
+# note overlay on a thread never has a separate draft.
+let escaped(s: String!): String! {
+  URL("").withQueryParam("n", s).string.trimPrefix("?n=").replace("+", "%20")
+    .replace("%21", "!").replace("%27", "'").replace("%28", "(").replace("%29", ")").replace("%2A", "*")
+}
+
+type Target {
+  name: String! = ""
+  kind: String! = ""
+  ref: String! = ""
+  fresh: Boolean! { name == "" }
+  discuss: Boolean! { fresh and ["note", "scope", "workstream", "finding"].contains(kind) and ref.trimSpace != "" }
+  key: String! {
+    if (!fresh) { return "/conversations/" + escaped(name) }
+    if (discuss) { return "/conversations?kind=" + kind + "&ref=" + escaped(ref) }
+    "/conversations"
+  }
+  seed: String! {
+    if (!discuss) { return "" }
+    if (kind == "finding") {
+      return "Please use findings(ref: \"${ref}\") and discuss this historical observation with me. Check for existing follow-ups. If we draft a new TASK, use this ref as proposeNote’s finding.\n\n"
+    }
+    "Please inspect the Fab ${kind} /${ref} and discuss it with me.\n\n"
+  }
+}
+
+type Catalog { models: [Controls.CatalogModel!]! }
+type Draft {
+  body: String!; choice: Controls.ModelChoice! = Controls.ModelChoice; uncertain: Boolean! = false
+  submission: String! = ""; keepGoing: Boolean! = false
+  with(body: String! = self.body, choice: Controls.ModelChoice! = self.choice, uncertain: Boolean! = self.uncertain, submission: String! = ""): Draft! {
+    Draft(body, choice, uncertain, submission, keepGoing)
+  }
+}
+
+# Supplied by the reader, from its current detail (not the list summary).
+type Thread {
+  id: String! = ""; state: String! = ""; revision: String! = ""; turn: Int! = 0
+  query: String! = ""; choice: Controls.ModelChoice! = Controls.ModelChoice; failedRead: Boolean! = false
+  inTurn: Boolean! { ["running", "waiting", "paused"].contains(state) }
+}
+
+type Input { kind: String!; token: Token = null; body: String! = ""; urls: [String!]! = [] }
+type Storage { conflict: Map[Draft!] = null }
+type Selecting { sent: Controls.ModelChoice!; next: Controls.ModelChoice! }
+type Attempt { key: String!; id: String!; action: String!; submission: String!; uncertain: Boolean! }
+type Outcome {
+  name: String! = ""; why: String! = ""; unknown: Boolean! = false; choice: Controls.ModelChoice = null
+  body: String! = ""
+}
+
+union Msg {
+  Visit { target: Target! }
+  Leave
+  Shown
+  Started { id: String! }
+  Restored { drafts: Map[Draft!]! }
+  StorageFailed { key: String! }
+  Stored { key: String! }
+  Edit { visit: Int!; event: Input! }
+  Suggested { serial: Int!; notes: [Note!]! }
+  Remove { visit: Int!; url: String! }
+  Models { visit: Int!; catalog: Catalog }
+  Pick { visit: Int!; event: Controls.ModelMsg! }
+  Submit { visit: Int!; action: String!; revision: String! }
+  Receipt { sent: Attempt!; result: Outcome! }
+  Settled { sent: Attempt!; result: Outcome!; stored: Storage }
+}
+
+let save(key: String!, draft: Draft, expected: String!): Task[Storage!]! {
+  hostCommand("./editor.mjs", "save", {{key, draft, expected}}, rendered: false) { x => x :: Storage! }
+}
+
+let persist(key: String!, draft: Draft!): Cmd[Msg!]! {
+  save(key, draft, "").attempt(onSuccess: { x => Stored(key) }, onError: { e => StorageFailed(key) })
+}
+
+let restore: Cmd[Msg!]! {
+  hostCommand("./editor.mjs", "restore", {{}}, rendered: false) { x => x :: Map[Draft!]! }.attempt(
+    onSuccess: { x => Restored(x) }, onError: { e => StorageFailed("") })
+}
+
+# Retain this child while the reader is away. Only the paths menu and the
+# mounted form belong to a visit. All writes settle against their own keys.
+type Editor implements Component[Msg!] {
+  target: Target! = Target
+  thread: Thread! = Thread
+  models: [Controls.CatalogModel!]! = []
+  picker: Controls.Picker! = Controls.Picker
+  unsupported: Boolean! {
+    let c = draft.choice
+    if (c.model == "" or c.effort == "") { return false }
+    let picked = models.find { m => m.model == c.model and m.provider == c.provider } ??
+      models.find { m => m.model == c.model and m.provider == "" and m.group == c.provider }
+    picked != null and !(picked.efforts ?? []).contains(c.effort)
+  }
+  mounted: Boolean! = false
+  visit: Int! = 0
+  documentId: String! = ""
+  sequence: Int! = 0
+  drafts: Map[Draft!]! = [:]
+  uploads: Map[[String!]!]! = [:]
+  reading: Map[Int!]! = [:]
+  interrupted: Boolean! { reading[key] != null and reading[key] != visit }
+  unsaved: Map[Boolean!]! = [:]
+  storageFailed: Boolean! = false
+  errors: Map[String!]! = [:]
+  sending: Map[Attempt!]! = [:]
+  choosing: Map[Selecting!]! = [:]
+  paths: Paths! = Paths
+
+  key: String! { target.key }
+  draft: Draft! { drafts[key] ?? Draft(target.seed) }
+  images: [String!]! { uploads[key] ?? [] }
+  busy: Boolean! { sending[key] != null or documentId == "" }
+  ready: Boolean! { mounted and !busy and reading[key] != visit and (target.fresh or (thread.id == target.name and !thread.failedRead)) }
+  canChoose: Boolean! { ready and (target.fresh or !thread.inTurn) }
+  choice: Controls.ModelChoice! { if (target.fresh) { draft.choice } else { choosing[key].next ?? thread.choice } }
+  canSend: Boolean! {
+    ready and choosing[key] == null and (draft.body.trimSpace != "" or !images.isEmpty) and
+      (if (target.fresh) { !unsupported and !draft.keepGoing } else { images.isEmpty or !thread.inTurn })
+  }
+  control: String! {
+    if (target.fresh or thread.id != target.name or (draft.body.trimSpace != "" and images.isEmpty)) { return "" }
+    if (thread.state == "paused") { return "resume" }
+    if (thread.inTurn) { return "pause" }
+    ""
+  }
+
+  # Consumed immediately by the reader after update. Re-read from durable
+  # state, even on failure. A create navigates only if still on its draft.
+  refresh: Boolean! = false
+  created: String! = ""
+
+  update(msg: Msg!): Editor! {
+    refresh = false
+    created = ""
+    case (msg) {
+      v: Visit! => {
+        mounted = true
+        target = v.target
+        thread = Thread
+        visit += 1
+        paths = paths.closed
+        picker = Controls.Picker
+        let n = visit
+        emit HTTP.get("/v1/models").map { r => JSON.decode(Kit.bodyOf(r)) :: Catalog! }.attempt(
+          onSuccess: { x => Models(n, x) }, onError: { e => Models(n, null) })
+        if (documentId == "") {
+          emit hostCommand("./editor.mjs", "begin", {{}}) { x => x :: String! }.attempt(
+            onSuccess: { id => Started(id) }, onError: { e => StorageFailed("") })
+          emit restore
+        }
+      }
+      l: Leave! => { mounted = false; paths = paths.closed }
+      s: Started! => { documentId = s.id }
+      s: Shown! => { emit restore }
+      r: Restored! => return restoring(r.drafts)
+      f: StorageFailed! => {
+        storageFailed = true
+        if (f.key != "") { unsaved = unsaved.with(f.key, true) }
+      }
+      s: Stored! => { unsaved = unsaved.without(s.key) }
+      s: Suggested! => { paths = paths.loaded(s) }
+      e: Edit! => {
+        let input = e.event
+        if (!mounted or busy or e.visit != visit) {
+          if (!input.urls.isEmpty) { emit hostNotify("./editor.mjs", "release", {{urls: input.urls}}) }
+          return self
+        }
+        case (input.kind) {
+          "readingimages" => { reading = reading.with(key, visit) }
+          "finishedimages" => { reading = reading.without(key) }
+          "images" => { uploads = uploads.with(key, images + input.urls) }
+          "ArrowUp" => { paths = paths.move(-1) }
+          "ArrowDown" => { paths = paths.move(1) }
+          "input" => {
+            paths = paths.cursor(input.token)
+            return edit(draft.with(body: input.body))
+          }
+          else => { paths = paths.cursor(input.token) }
+        }
+      }
+      r: Remove! => {
+        if (mounted and r.visit == visit and !busy and images.contains(r.url)) {
+          uploads = uploads.with(key, images.reject { u => u == r.url })
+          emit hostNotify("./editor.mjs", "release", {{urls: [r.url]}})
+        }
+      }
+      m: Models! => { if (m.visit == visit) { models = m.catalog.models ?? models } }
+      p: Pick! => {
+        if (visit != p.visit or !canChoose) { return self }
+        case (p.event) {
+          m: Controls.Menu! => { picker = m.picker }
+          c: Controls.Choose! => {
+            picker = c.picker
+            let next = c.choice ?? Controls.ModelChoice
+            if (choice == next) { return self }
+            if (target.fresh) { return edit(draft.with(choice: next)) }
+            let pending = choosing[key]
+            if (pending == null) { return choose(key, target.name, next) }
+            choosing = choosing.with(key, Selecting(pending.sent, next))
+          }
+        }
+      }
+      s: Submit! => {
+        if (!ready or visit != s.visit or choosing[key] != null) { return self }
+        if (s.action == "send") {
+          if (!canSend) { return self }
+        } else if (s.action == "retry") {
+          if (target.fresh or thread.state != "failed" or s.revision == "" or s.revision != thread.revision) { return self }
+        } else if (control == "" or control != s.action) { return self }
+        return submit(s.action)
+      }
+      r: Receipt! => return receive(r.sent, r.result)
+      s: Settled! => return settle(s.sent, s.result, s.stored)
+    }
+    self
+  }
+
+  let restoring(stored: Map[Draft!]!): Editor! {
+    # A quota failure leaves the only copy in memory. Don't replace it
+    # with the older stored one on a later pageshow.
+    let merged = stored
+    unsaved.keys.each { k =>
+      let d = drafts[k]
+      merged = if (d == null) { merged.without(k) } else { merged.with(k, d) }
+    }
+    drafts = merged
+    paths = paths.closed
+    self
+  }
+
+  let edit(value: Draft!): Editor! emits Cmd[Msg!]! {
+    let next = value.with(submission: "")
+    drafts = drafts.with(key, next)
+    emit persist(key, next)
+    self
+  }
+
+  let choose(k: String!, name: String!, value: Controls.ModelChoice!): Editor! emits Cmd[Msg!]! {
+    choosing = choosing.with(k, Selecting(value, value))
+    errors = errors.without(k)
+    emit writing(Attempt(k, name, "model", "", false), "/" + escaped(name) + "/model", value.fields, [])
+    self
+  }
+
+  let submit(action: String!): Editor! emits Cmd[Msg!]! {
+    let message = action == "send"
+    let d = draft
+    let submission = if (message) { "${documentId}:${sequence}" } else { "" }
+    sequence += 1
+    let sent = Attempt(key, target.name, action, submission, d.uncertain)
+    sending = sending.with(key, sent)
+    errors = errors.without(key)
+    paths = paths.closed
+    picker = Controls.Picker
+    if (message) {
+      reading = reading.without(key)
+      let pending = d.with(submission: submission, uncertain: true)
+      drafts = drafts.with(key, pending)
+      # Synchronous host save before the POST. There is no timer to
+      # flush on pagehide, and no POST on restore or reconnect.
+      emit persist(key, pending)
+    }
+    let suffix = if (message) { "messages" } else { action }
+    let path = if (target.fresh) { "" } else { "/" + escaped(target.name) + "/" + suffix + thread.query }
+    if (message and target.fresh) {
+      emit writing(sent, path, d.choice.fields.with("text", d.body), images)
+    } else if (message and thread.state == "paused") {
+      emit writing(sent, path, {{text: d.body, pausedTurn: thread.turn}}, images)
+    } else if (message) {
+      emit writing(sent, path, {{text: d.body}}, images)
+    } else if (action == "retry") {
+      emit writing(sent, path, {{failedAt: thread.revision}}, [])
+    } else {
+      emit writing(sent, path, {{}}, [])
+    }
+    self
+  }
+
+  let receive(sent: Attempt!, result: Outcome!): Editor! emits Cmd[Msg!]! {
+    let k = sent.key
+    refresh = true
+    if (sent.action == "model") {
+      let pending = choosing[k]!
+      choosing = choosing.without(k)
+      if (result.choice == null) {
+        errors = errors.with(k, "Could not change the model: " + result.why)
+      } else {
+        if (thread.id == sent.id) { thread.choice = result.choice! }
+        if (pending.sent != pending.next) { return choose(k, sent.id, pending.next) }
+      }
+      return self
+    }
+    if (sending[k] != sent) { return self }
+    if (sent.submission == "") {
+      sending = sending.without(k)
+      if (result.why != "") { errors = errors.with(k, result.why) }
+      return self
+    }
+    let d = drafts[k]
+    if (d == null or d.submission != sent.submission) {
+      sending = sending.without(k)
+      return self
+    }
+    if (unsaved[k] == true) { return settle(sent, result, null) }
+    # Don't clear the form (or follow a create) until both the model and
+    # the tab agree. A cached page can receive an answer before pageshow.
+    refresh = false
+    let next = if (result.why == "") { null } else { d.with(uncertain: sent.uncertain or result.unknown) }
+    emit save(k, next, sent.submission).attempt(
+      onSuccess: { x => Settled(sent, result, x) }, onError: { e => Settled(sent, result, null) })
+    self
+  }
+
+  let settle(sent: Attempt!, result: Outcome!, stored: Storage): Editor! emits Cmd[Msg!]! {
+    let k = sent.key
+    if (sending[k] != sent) { return self }
+    sending = sending.without(k)
+    refresh = true
+    let d = drafts[k]
+    if (d == null or d.submission != sent.submission) { return self }
+    if (stored == null) {
+      storageFailed = true
+      unsaved = unsaved.with(k, true)
+    } else if (stored.conflict != null) { return restoring(stored.conflict!) }
+    if (result.why != "") {
+      errors = errors.with(k, result.why)
+      drafts = drafts.with(k, d.with(uncertain: sent.uncertain or result.unknown))
+    } else {
+      emit hostNotify("./editor.mjs", "release", {{urls: uploads[k] ?? []}})
+      drafts = drafts.without(k)
+      uploads = uploads.without(k)
+      if (sent.id == "" and mounted and k == key) { created = result.name }
+    }
+    self
+  }
+
+  view: View[Msg!]! { composer(self) }
+}

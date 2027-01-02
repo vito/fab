@@ -1,8 +1,12 @@
+import Compose
+import Controls
 import HTML
 import Kit
 import Web
 
 union Msg {
+  Writing { msg: Compose.Msg! }
+  Received { sent: Compose.Attempt!; result: Result[Detail!]! }
   Visit { target: Target!; returning: Boolean! }
   Leave
   Restored
@@ -27,6 +31,7 @@ union Msg {
 }
 
 type Page implements Subscribing[Msg!] {
+  editor: Compose.Editor! = Compose.Editor
   mounted: Boolean! = false
   visit: Int! = 0
   target: Target! = Target
@@ -82,16 +87,66 @@ type Page implements Subscribing[Msg!] {
     [feed, clock, hostSource("./read.mjs", "live", {{name: target.name, visit: n, stream: g, turn: detail!.turn}}).map { s => Reply(n, g, s) }]
   }
 
+  let compose(msg: Compose.Msg!): Page! emits Cmd[Msg!]! {
+    editor = editor.update(msg) handle { cmd: Cmd! => emit cmd.map { m => Writing(m) } }
+    if (!mounted) { return self }
+    if (editor.created != "") { emit Kit.follow(link(editor.created)); return self }
+    # Fence any older detail read without ending a same-turn stream.
+    if (editor.refresh) { return readList.readDetail }
+    self
+  }
+
   update(msg: Msg!): Page! {
     case (msg) {
+      w: Writing! => {
+        # A successful POST returns the same detail as a read. Decode it
+        # before settling so a lost subsequent GET can't hide a queued send.
+        case (w.msg) {
+          r: Compose.Receipt! => {
+            if (r.result.body != "") {
+              let sent = r.sent
+              emit hostCommand("./read.mjs", "receipt", {{body: r.result.body, message: target.message,
+                followup: target.followup, block: target.block, match}}, rendered: false) { x => x :: Detail! }
+                .result { x => Received(sent, x) }
+              return self
+            }
+          }
+          else => {}
+        }
+        return compose(w.msg)
+      }
+      r: Received! => {
+        let sent = r.sent
+        if (editor.sending[sent.key] != sent) { return self }
+        case (r.result) {
+          e: Err! => return compose(Compose.Receipt(sent, Compose.Outcome(why: "Could not read the receipt.", unknown: true)))
+          ok: Ok[Detail!]! => {
+            let d = ok.value
+            let reply = Compose.Receipt(sent, Compose.Outcome(name: d.thread.id))
+            if (mounted and sent.id != "" and sent.id == target.name and d.base >= (detail.base ?? 0) and
+                d.omitted.committed <= (detail.omitted.committed ?? d.omitted.committed)) {
+              # Preserve a rename and any earlier history opened while waiting.
+              d.thread.title = detail.thread.title ?? d.thread.title
+              serial += 1
+              reading = false
+              return accept(d).compose(reply)
+            }
+            return compose(reply)
+          }
+        }
+      }
+      r: Restored! => {
+        if (editor.documentId != "") { editor = compose(Compose.Shown).editor }
+        if (!mounted) { return self }
+      }
       v: Visit! => {
         if (!mounted or target.elm != v.target.elm) {
-          return Page(mounted: true, visit: visit + 1, threads: threads, listed: listed, search: search,
-            only: only, archived: archived, cursor: cursor, connected: connected).arrive(v)
+          return Page(editor: editor, mounted: true, visit: visit + 1, threads: threads, listed: listed, search: search,
+            only: only, archived: archived, cursor: cursor, connected: connected).compose(Compose.Visit(v.target.composing)).arrive(v)
         }
         return arrive(v)
       }
-      l: Leave! => return Page(visit: visit + 1, search: Search(version: search.version + 1))
+      l: Leave! => return Page(editor: editor, visit: visit + 1, search: Search(version: search.version + 1)).compose(Compose.Leave)
       else => { if (!mounted) { return self } }
     }
     case (msg) {
@@ -240,7 +295,7 @@ type Page implements Subscribing[Msg!] {
             if (dirty and !queued) { return accept(ok.value).readDetail }
             return accept(ok.value)
           }
-          e: Err! => { problem = Kit.why(e.error) }
+          e: Err! => { problem = Kit.why(e.error); editor.thread.failedRead = true }
         }
         if (dirty and !queued) { return readDetail }
       }
@@ -362,7 +417,11 @@ type Page implements Subscribing[Msg!] {
   # A preview belongs to exactly the next committed position. While a GET
   # catches up keep the outgoing reply and the newest ahead frame separately.
   let accept(d: Detail!): Page! emits Cmd[Msg!]! {
-    if (d.thread.id != target.name or d.base < (detail.base ?? 0)) { problem = "Stale conversation"; return self }
+    if (d.thread.id != target.name or d.base < (detail.base ?? 0)) {
+      problem = "Stale conversation"
+      editor.thread.failedRead = true
+      return self
+    }
     if (stopped or d.turn != detail.turn or d.thread.state != "running" or detail.thread.state != "running") {
       stream += 1
       stopped = ending and d.turn == detail.turn and d.thread.state == "running"
@@ -378,6 +437,12 @@ type Page implements Subscribing[Msg!] {
     }
     if (below and d.base > (detail.base ?? d.base)) { unread = true }
     problem = ""
+    let t = d.thread
+    let show = if (expanded) { target } else { Target(target.name) }
+    let query = "?omit=${d.omitted.committed}" + (if (show.turn > 0) { "&turn=${show.turn}" } else { "" }) +
+      (if (show.message >= 0) { "&message=${show.message}" } else { "" }) +
+      (if (show.followup > 0) { "&followup=${show.followup}" } else { "" })
+    editor.thread = Compose.Thread(t.id, t.state, t.updatedAt, d.turn, query, Controls.ModelChoice(t.model, t.provider, t.effort))
     omit = d.omitted.committed
     let end = 0
     d.lines.each { l, i => if (!l.receipt) { end = i + 1 } }

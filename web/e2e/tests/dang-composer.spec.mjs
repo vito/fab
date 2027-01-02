@@ -1,0 +1,434 @@
+import assert from 'node:assert/strict';
+import { expect } from '@playwright/test';
+import { test } from '../chat.mjs';
+import { dang, shown } from '../dang.mjs';
+
+const store = 'fab-conversation-drafts';
+const at = '2026-12-20T12:00:00.123456789Z';
+const root = dang + '?page=conversations';
+const url = id => root + '&thread=' + id;
+const key = id => '/conversations/' + id;
+const box = p => p.getByRole('textbox', {name: 'Message to chief'});
+const button = (p, name) => p.getByRole('button', {name, exact: true});
+const stored = p => p.evaluate(k => JSON.parse(sessionStorage.getItem(k) || '{}'), store);
+const thumbs = p => p.locator('.chat-composer .private-thumb');
+const details = id => ({conversation: {id, title: id === 'A' ? 'Alpha' : 'Beta', state: 'idle', updatedAt: at},
+  messages: [{role: 'USER', turnState: 'complete', blocks: [{kind: 'TEXT', text: 'Read ' + id}]}]});
+
+async function switchTo(p, id) {
+  await p.getByRole('link', {name: id === 'A' ? 'Alpha' : 'Beta', exact: true}).click();
+  await expect(p.locator('.chat-composer [data-draft]')).toHaveAttribute('data-draft', key(id));
+}
+
+// Every write, including incidental ones, ends in this fixture. Don't retain
+// request bodies containing private previews, even in an assertion failure.
+async function fake(p, start = url('A'), state = 'idle') {
+  const a = details('A'), b = details('B');
+  a.conversation.state = state;
+  const f = {writes: [], a, b, scopes: 0};
+  await p.route('**/v1/**', async route => {
+    const req = route.request(), path = new URL(req.url()).pathname;
+    if (req.method() !== 'GET') {
+      const {uploads, ...fields} = req.postDataJSON();
+      const types = uploads?.map(x => x.type);
+      f.writes.push({path, fields, types});
+      if (path.endsWith('/model')) Object.assign(a.conversation, fields);
+      if (f.write) return f.write(route);
+      const json = path.endsWith('/model') ? fields : path.includes('/A/') ? a : b;
+      const accepted = path === '/v1/conversations' || /\/(messages|retry)$/.test(path);
+      return route.fulfill({status: accepted ? 202 : 200, json});
+    }
+    if (path === '/v1/conversations') return route.fulfill({json: {conversations: [a.conversation, b.conversation]}});
+    if (path === '/v1/conversations/A') return route.fulfill({json: a});
+    if (path === '/v1/conversations/B') return route.fulfill({json: b});
+    if (path === '/v1/models') return route.fulfill({json: {models: [
+      {model: 'sample', provider: 'fixture', group: 'fixture', groupName: 'Fixture', name: 'Sample', efforts: ['low', 'high']},
+    ]}});
+    if (path === '/v1/scopes') {
+      f.scopes++;
+      await f.holdScopes;
+      return route.fulfill({json: {scopes: ['alpha/conver/other', 'atlas/gate/convergence', 'billing/gate/convergence', 'atlas/go.mod']
+        .map(path => ({path, title: 'Check the record', kind: 'TASK'}))}});
+    }
+    return route.fallback();
+  });
+  await p.goto(start, {waitUntil: 'domcontentloaded'});
+  await expect(box(p)).toBeEditable();
+  return f;
+}
+
+test('independent tab drafts and immediate Elm rollback in both directions', async ({browser, fab}) => {
+  const context = await browser.newContext({baseURL: fab});
+  const p = await context.newPage();
+  const f = await fake(p);
+  const other = await context.newPage();
+  const g = await fake(other);
+  await box(p).fill('First tab');
+  await box(other).fill('Second tab');
+  await p.goto('/conversations/A', {waitUntil: 'domcontentloaded'});
+  await expect(box(p)).toHaveValue('First tab');
+  await box(p).fill('Edited in Elm');
+  await p.goto(url('A'), {waitUntil: 'domcontentloaded'});
+  await expect(box(p)).toHaveValue('Edited in Elm');
+  await other.reload({waitUntil: 'domcontentloaded'});
+  await expect(box(other)).toHaveValue('Second tab');
+  assert.deepEqual([...f.writes, ...g.writes], []);
+  await context.close();
+});
+
+test('Back restores the cached reader with the newer Elm draft and keeps ready previews', async ({chat: {page: p}}) => {
+  const f = await fake(p);
+  await box(p).fill('First draft');
+  await attach(p, [png]);
+  await expect(thumbs(p)).toHaveCount(1);
+  await p.evaluate(() => addEventListener('pageshow', e => { window.restored = e.persisted; }));
+  await p.goto('/conversations/A', {waitUntil: 'domcontentloaded'});
+  await expect(box(p)).toHaveValue('First draft');
+  await box(p).fill('Updated draft');
+  await p.goBack({waitUntil: 'commit'});
+  await p.waitForFunction(() => window.restored);
+  await expect(box(p)).toHaveValue('Updated draft');
+  await expect(thumbs(p)).toHaveCount(1);
+  assert.equal(f.writes.length, 0);
+});
+
+for (const method of ['setItem', 'getItem']) {
+  test(`storage ${method} denied keeps the only copy on pageshow`, async ({chat: {page: p}}) => {
+    await p.addInitScript(({method, store}) => {
+      const original = Storage.prototype[method];
+      Storage.prototype[method] = function (name, ...args) {
+        if (name === store) throw new DOMException('unavailable', method === 'getItem' ? 'SecurityError' : 'QuotaExceededError');
+        return original.call(this, name, ...args);
+      };
+    }, {method, store});
+    const f = await fake(p);
+    await box(p).fill('Only in memory');
+    await expect(p.getByText(/Can’t save drafts/)).toBeVisible();
+    await switchTo(p, 'B');
+    await shown(p);
+    await switchTo(p, 'A');
+    await expect(box(p)).toHaveValue('Only in memory');
+    assert.equal(f.writes.length, 0);
+  });
+}
+
+for (const restore of [false, true]) {
+  test(`receipt ${restore ? 'after' : 'before'} pageshow cannot clear a replacement`, async ({chat: {page: p}}) => {
+    const f = await fake(p);
+    const hold = Promise.withResolvers();
+    f.write = async route => { await hold.promise; await route.fulfill({json: f.a}); };
+    await box(p).fill('Sent once');
+    await box(p).evaluate(el => {
+      for (const flags of [{isComposing: true}, {shiftKey: true}, {repeat: true}]) {
+        el.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true, ...flags}));
+      }
+    });
+    await expect(box(p)).toBeEditable();
+    assert.equal((await stored(p))[key('A')].submission, '');
+    await box(p).evaluate(el => {
+      for (let i = 0; i < 2; i++) {
+        el.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true}));
+      }
+      el.form.requestSubmit();
+    });
+    await expect.poll(() => f.writes.length).toBe(1);
+    const pending = (await stored(p))[key('A')];
+    assert(pending.submission && pending.uncertain);
+    await p.evaluate(([store, key]) => {
+      const all = JSON.parse(sessionStorage.getItem(store));
+      all[key] = {...all[key], submission: '', body: 'Edited after submit'};
+      sessionStorage.setItem(store, JSON.stringify(all));
+    }, [store, key('A')]);
+    if (restore) await shown(p);
+    hold.resolve();
+    await expect(box(p)).toBeEditable();
+    await expect(box(p)).toHaveValue('Edited after submit');
+    assert.equal((await stored(p))[key('A')].body, 'Edited after submit');
+    assert.deepEqual(f.writes, [{path: '/v1/conversations/A/messages', fields: {text: 'Sent once'}, types: undefined}]);
+  });
+}
+
+test('a create settling while reading Usage clears only its target and never pulls the reader back', async ({chat: {page: p}}) => {
+  const f = await fake(p, root);
+  const hold = Promise.withResolvers();
+  f.write = async route => { await hold.promise; await route.fulfill({status: 202, json: f.b}); };
+  await box(p).fill('Start a conversation');
+  await box(p).press('Control+Enter');
+  await expect.poll(() => f.writes.length).toBe(1);
+  await p.locator('.topbar').getByRole('link', {name: 'Usage'}).click();
+  await expect(p).toHaveURL(/page=usage/);
+  hold.resolve();
+  await expect.poll(async () => (await stored(p))['/conversations']).toBeUndefined();
+  await expect(p).toHaveURL(/page=usage/);
+  await p.goBack();
+  await expect(box(p)).toHaveValue('');
+  assert.equal(f.writes.length, 1);
+});
+
+test('missing receipt after commit never replays on reconnect or reload', async ({chat: {page: p}}) => {
+  const f = await fake(p);
+  f.write = route => {
+    f.a.messages.push({role: 'USER', turnState: 'complete', blocks: [{kind: 'TEXT', text: 'Committed once'}]});
+    return route.abort();
+  };
+  await box(p).fill('Committed once');
+  await box(p).press('Control+Enter');
+  await expect(p.getByText(/Outcome unknown/)).toBeVisible();
+  await shown(p);
+  await p.reload({waitUntil: 'domcontentloaded'});
+  await expect(p.locator('.chat-history')).toContainText('Committed once');
+  await expect(box(p)).toHaveValue('Committed once');
+  await expect(p.getByText(/Outcome unknown/)).toBeVisible();
+  assert.equal(f.writes.length, 1);
+});
+
+test('note suggestions stay with the field, caret and token that requested them', async ({chat: {page: p}}) => {
+  const f = await fake(p);
+  const hold = Promise.withResolvers();
+  f.holdScopes = hold.promise;
+  await box(p).fill('/conver');
+  await expect.poll(() => f.scopes).toBe(1);
+  await switchTo(p, 'B');
+  await box(p).fill('Literal https://example.org?q=(/conver');
+  const answer = p.waitForResponse('**/v1/scopes');
+  hold.resolve();
+  await answer;
+  await expect(p.locator('#note-options')).toHaveCount(0);
+  const before = 'Review 🔎 (', after = ').';
+  await box(p).fill(before + 'obsolete' + after);
+  await box(p).evaluate((el, n) => el.setSelectionRange(n, n), before.length);
+  await box(p).pressSequentially('/conver');
+  await expect(p.locator('#note-options [aria-selected=true]')).toContainText('/atlas/gate/convergence');
+  await box(p).press('ArrowDown');
+  await box(p).press('Enter');
+  const completed = before + '/billing/gate/convergence';
+  await expect(box(p)).toHaveValue(completed + after);
+  await expect(box(p)).toBeFocused();
+  assert.deepEqual(await box(p).evaluate(el => [el.selectionStart, el.selectionEnd]), [completed.length, completed.length]);
+  await box(p).press('Control+z');
+  await expect(box(p)).toHaveValue(before + '/converobsolete' + after);
+  assert.equal(f.scopes, 2);
+  assert.equal(f.writes.length, 0);
+});
+
+async function attach(p, types, paste = false) {
+  await box(p).evaluate(async (el, {types, paste}) => {
+    const data = new DataTransfer();
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 2;
+    for (const type of types) {
+      const image = await new Promise(done => canvas.toBlob(done, type));
+      data.items.add(new File([image], 'synthetic', {type}));
+    }
+    if (paste) el.dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));
+    else {
+      const input = el.form.querySelector('input[type=file]');
+      input.files = data.files;
+      input.dispatchEvent(new Event('change', {bubbles: true}));
+    }
+  }, {types, paste});
+}
+
+const png = 'image/png', jpeg = 'image/jpeg';
+test('ordered private previews: remove, switch, interrupted upload, retry and offscreen receipt', async ({chat: {page: p}}) => {
+  const f = await fake(p);
+  await p.evaluate(() => {
+    window.livePreviews = new Set();
+    const {createObjectURL, revokeObjectURL} = URL;
+    URL.createObjectURL = blob => {
+      const url = createObjectURL(blob);
+      window.livePreviews.add(url);
+      return url;
+    };
+    URL.revokeObjectURL = url => { window.livePreviews.delete(url); revokeObjectURL(url); };
+  });
+  await box(p).fill('With pictures');
+  await attach(p, [jpeg, png]);
+  await expect(thumbs(p)).toHaveCount(2);
+  await thumbs(p).first().click();
+  await attach(p, [jpeg], true);
+  await expect(thumbs(p)).toHaveCount(2);
+  await shown(p);
+  await expect(thumbs(p).first().locator('img')).toHaveAttribute('src', /^blob:/);
+  assert.equal(await p.evaluate(() => window.livePreviews.size), 2);
+  assert(!/blob:|data:image|uploads|synthetic/.test(JSON.stringify(await stored(p))));
+  await switchTo(p, 'B');
+  await expect(thumbs(p)).toHaveCount(0);
+  await switchTo(p, 'A');
+  await expect(thumbs(p)).toHaveCount(2);
+  f.write = route => route.abort();
+  await button(p, 'Send').click();
+  await expect(p.getByText(/Outcome unknown/)).toBeVisible();
+  await expect(thumbs(p)).toHaveCount(2);
+  const hold = Promise.withResolvers();
+  f.write = async route => { await hold.promise; await route.fulfill({json: f.a}); };
+  await button(p, 'Send').click();
+  await expect.poll(() => f.writes.length).toBe(2);
+  await switchTo(p, 'B');
+  await box(p).fill('My other draft');
+  hold.resolve();
+  await expect.poll(async () => (await stored(p))[key('A')]).toBeUndefined();
+  await expect(box(p)).toHaveValue('My other draft');
+  await expect(box(p)).toBeFocused();
+  await switchTo(p, 'A');
+  await expect(thumbs(p)).toHaveCount(0);
+  assert.equal(await p.evaluate(() => window.livePreviews.size), 0);
+  assert.deepEqual(f.writes, Array(2).fill({path: '/v1/conversations/A/messages', fields: {text: 'With pictures'}, types: [png, jpeg]}));
+});
+
+test('Discuss uses the Elm key and retains the explicit model rather than a highlighted result', async ({chat: {page: p}}) => {
+  const f = await fake(p, root + '&kind=note&ref=atlas%2Forders');
+  await expect(box(p)).toHaveValue(/note \/atlas\/orders/);
+  await box(p).fill('Inspect this');
+  const trigger = p.locator('.chat-composer .model-trigger');
+  const filter = p.getByRole('combobox', {name: 'Chief model'});
+  await trigger.click();
+  await expect(filter).toBeFocused();
+  await filter.fill('sample');
+  await expect(p.locator('model-options [role=option]')).toHaveCount(1);
+  await filter.press('Enter');
+  await trigger.click();
+  await p.getByLabel('Effort', {exact: true}).selectOption('high');
+  const choice = {model: 'sample', provider: 'fixture', effort: 'high'};
+  const record = (await stored(p))['/conversations?kind=note&ref=atlas%2Forders'];
+  assert.deepEqual(record.choice, choice);
+  assert.equal(record.body, 'Inspect this');
+  await filter.press('Control+Enter');
+  await expect.poll(() => f.writes.length).toBe(1);
+  await expect(p).toHaveURL(url('B'));
+  await expect(box(p)).toHaveValue('');
+  assert.equal((await stored(p))['/conversations?kind=note&ref=atlas%2Forders'], undefined);
+  assert.deepEqual(f.writes, [{path: '/v1/conversations', fields: {...choice, text: record.body}, types: undefined}]);
+});
+
+test('New restores a legacy route, blocks unsupported effort, and keeps the draft on a malformed receipt', async ({chat: {page: p}}) => {
+  await p.addInitScript(store => {
+    sessionStorage.setItem(store, JSON.stringify({'/conversations': {body: 'Saved draft', model: 'sample', provider: 'fixture', effort: 'max', uncertain: false}}));
+  }, store);
+  const f = await fake(p, root);
+  await expect(box(p)).toHaveValue('Saved draft');
+  await expect(p.getByText(/doesn’t support the saved effort/)).toBeVisible();
+  await expect(button(p, 'Send')).toBeDisabled();
+  await p.locator('.chat-composer .model-trigger').click();
+  await button(p, 'Reset model and effort').click();
+  await expect(p.locator('model-menu')).toHaveCount(0);
+  f.write = r => r.fulfill({json: {conversation: {id: 'unconfirmed'}}});
+  // Reset can be directly over Send: don't ask a click-through to submit.
+  await box(p).press('Control+Enter');
+  await expect(p.getByText(/Outcome unknown/)).toBeVisible();
+  await expect(box(p)).toHaveValue('Saved draft');
+  assert.deepEqual(f.writes, [{path: '/v1/conversations', fields: {text: 'Saved draft'}, types: undefined}]);
+});
+
+test('thread model changes serialize and block sending until the last effort settles', async ({chat: {page: p}}) => {
+  const f = await fake(p);
+  await box(p).fill('After the choice');
+  const trigger = p.locator('.chat-composer .model-trigger');
+  await trigger.click();
+  const filter = p.getByRole('combobox', {name: 'Chief model'});
+  await filter.fill('sample');
+  await expect(p.locator('model-options [role=option]')).toHaveCount(1);
+  await filter.press('Enter');
+  await expect(trigger).toHaveAttribute('title', 'sample via fixture');
+  await expect(button(p, 'Send')).toBeEnabled();
+  await trigger.click();
+  const hold = Promise.withResolvers();
+  f.write = async r => { await hold.promise; await r.fulfill({json: r.request().postDataJSON()}); };
+  const effort = p.getByLabel('Effort', {exact: true});
+  await effort.selectOption('low');
+  await expect.poll(() => f.writes.length).toBe(2);
+  await effort.selectOption('high');
+  await filter.press('Control+Enter');
+  await expect(button(p, 'Send')).toBeDisabled();
+  hold.resolve();
+  await expect(button(p, 'Send')).toBeEnabled();
+  await expect(trigger).toHaveAttribute('title', /effort: high/);
+  const route = {model: 'sample', provider: 'fixture'};
+  assert.deepEqual(f.writes, [route, {...route, effort: 'low'}, {...route, effort: 'high'}]
+    .map(fields => ({path: '/v1/conversations/A/model', fields, types: undefined})));
+});
+
+test('an accepted follow-up is visible even when the next detail read fails', async ({chat: {page: p}}) => {
+  const f = await fake(p, url('A'), 'waiting');
+  f.write = async r => {
+    f.a.messages.push({role: 'USER', sendState: 'pending', blocks: [{kind: 'TEXT', text: 'Also check the order'}]});
+    await p.route('**/v1/conversations/A?**', read => read.fulfill({status: 503}));
+    await r.fulfill({status: 202, json: f.a});
+  };
+  await box(p).fill('Also check the order');
+  await box(p).press('Control+Enter');
+  await expect(box(p)).toHaveValue('');
+  await expect(p.locator('.chat-history')).toContainText('Also check the order');
+  await expect(p.getByText(/Read failed/)).toBeVisible();
+  await expect(p.locator('.chat-history')).toContainText('Also check the order');
+  assert.equal(f.writes.length, 1);
+});
+
+test('an interrupt has no message and a wrong-thread receipt keeps text', async ({chat: {page: p}}) => {
+  const f = await fake(p, url('A'), 'waiting');
+  await button(p, 'Interrupt').click();
+  await expect.poll(() => f.writes.length).toBe(1);
+  await expect(box(p)).toBeEditable();
+  await box(p).fill('Queue here');
+  f.write = r => r.fulfill({json: f.b});
+  await box(p).press('Control+Enter');
+  await expect(p.getByText(/Outcome unknown/)).toBeVisible();
+  await expect(box(p)).toHaveValue('Queue here');
+  assert.deepEqual(f.writes, [
+    {path: '/v1/conversations/A/pause', fields: {}, types: undefined},
+    {path: '/v1/conversations/A/messages', fields: {text: 'Queue here'}, types: undefined},
+  ]);
+});
+
+test('paused followups name the exact turn and only text queues', async ({chat: {page: p}}) => {
+  const f = await fake(p, url('A'), 'paused');
+  await expect(button(p, 'Resume')).toBeEnabled();
+  await box(p).fill('One queued message');
+  await attach(p, [png]);
+  await expect(button(p, 'Resume')).toBeEnabled();
+  await box(p).press('Control+Enter');
+  await button(p, 'Resume').click();
+  await expect(thumbs(p)).toBeEnabled();
+  await thumbs(p).click();
+  await box(p).press('Control+Enter');
+  await expect(box(p)).toHaveValue('');
+  assert.deepEqual(f.writes, [
+    {path: '/v1/conversations/A/resume', fields: {}, types: undefined},
+    {path: '/v1/conversations/A/messages', fields: {text: 'One queued message', pausedTurn: 1}, types: undefined},
+  ]);
+});
+
+test('retry targets the raw failure revision without consuming the draft', async ({chat: {page: p}}) => {
+  const f = await fake(p, url('A'), 'failed');
+  await box(p).fill('Unsent');
+  await button(p, 'Retry').click();
+  await expect.poll(() => f.writes.length).toBe(1);
+  await expect(box(p)).toBeEditable();
+  await expect(box(p)).toHaveValue('Unsent');
+  assert.deepEqual(f.writes, [{path: '/v1/conversations/A/retry', fields: {failedAt: at}, types: undefined}]);
+});
+
+test('late image read cannot attach to a replacement field or race Send', async ({chat: {page: p}}) => {
+  const f = await fake(p);
+  await box(p).fill('Hold the images');
+  await p.evaluate(() => {
+    const read = FileReader.prototype.readAsArrayBuffer;
+    FileReader.prototype.readAsArrayBuffer = function (file) {
+      window.finish = () => new Promise(done => {
+        this.addEventListener('loadend', done, {once: true});
+        read.call(this, file);
+      });
+    };
+  });
+  await attach(p, [jpeg]);
+  await box(p).pressSequentially('!');
+  await box(p).press('Control+Enter');
+  await switchTo(p, 'B');
+  await p.evaluate(() => window.finish());
+  await expect(thumbs(p)).toHaveCount(0);
+  await switchTo(p, 'A');
+  await expect(box(p)).toHaveValue('Hold the images!');
+  await expect(p.getByText(/Select or paste those images again/)).toBeVisible();
+  await expect(thumbs(p)).toHaveCount(0);
+  assert.equal(f.writes.length, 0);
+});

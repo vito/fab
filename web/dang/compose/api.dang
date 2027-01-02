@@ -1,0 +1,33 @@
+import Controls
+import HTTP
+import Kit
+import Web
+
+type Summary { id: String!; title: String!; state: String!; updatedAt: String! }
+type Detail { conversation: Summary!; messages: [Decoded!]! }
+
+let outcome(sent: Attempt!, r: Response!): Outcome! {
+  # Sends and retries return 202 with the conversation; controls and
+  # model changes return 200. Require a decodable receipt either way.
+  if (r.status < 200 or r.status >= 300) {
+    let why = Kit.refusalOf(r)
+    return Outcome(why: if (why == "") { "Request failed (${r.status})." } else { why }, unknown: r.status < 400 or r.status >= 500)
+  }
+  if (sent.action == "model") {
+    let c = JSON.decode(r.body) :: Controls.ModelChoice!
+    return Outcome(choice: c)
+  }
+  let detail = JSON.decode(r.body) :: Detail!
+  let id = detail.conversation.id
+  if (id == "" or (sent.id != "" and sent.id != id)) {
+    return Outcome(why: "Received a different conversation.", unknown: true)
+  }
+  Outcome(name: id, body: r.body)
+}
+
+let writing[a](sent: Attempt!, path: String!, fields: a, urls: [String!]!): Cmd[Msg!]! {
+  hostCommand("./editor.mjs", "post", {{key: sent.key, path, body: JSON.encode(fields), urls}}, rendered: false) { x => x :: Response! }
+    .map { r => outcome(sent, r) }.attempt(
+      onSuccess: { result => Receipt(sent, result) },
+      onError: { e => Receipt(sent, Outcome(why: "No valid receipt. Check the conversation.", unknown: true)) })
+}

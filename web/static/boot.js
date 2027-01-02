@@ -491,9 +491,11 @@ document.addEventListener('keydown', e => {
 });
 
 // Only the in-memory draft sees file contents, never session storage.
+// Rendering can replace data attributes, so fence the actual mounted input.
+const readingImages = new WeakSet();
 async function attachImages(input, files) {
   const draft = input.dataset.draft;
-  if (input.dataset.reading) {
+  if (readingImages.has(input)) {
     alert('These images were not added. Wait for the previous previews, then select or paste again.');
     return;
   }
@@ -503,13 +505,20 @@ async function attachImages(input, files) {
     alert('Choose up to 16 PNG or JPEG images of at most 5 MiB each.');
     return;
   }
-  input.dataset.reading = 'true';
+  readingImages.add(input);
+  input.dispatchEvent(new Event('readingimages'));
   try {
     const detail = await Promise.all(files.map(file => new Promise((resolve, reject) => {
       const reader = new FileReader();
-      reader.onload = () => resolve(reader.result);
-      reader.onerror = reject;
-      reader.readAsDataURL(file);
+      reader.onerror = reader.onabort = reject;
+      if (input.hasAttribute('data-blob-preview')) {
+        // The Dang host keeps only object URLs in the event/model history.
+        reader.onload = () => resolve(new Blob([reader.result], {type: file.type}));
+        reader.readAsArrayBuffer(file);
+      } else {
+        reader.onload = () => resolve(reader.result);
+        reader.readAsDataURL(file);
+      }
     })));
     if (input.isConnected && input.dataset.draft === draft) {
       input.dispatchEvent(new CustomEvent('images', {detail}));
@@ -517,7 +526,8 @@ async function attachImages(input, files) {
   } catch {
     alert('Could not read the selected images.');
   } finally {
-    delete input.dataset.reading;
+    readingImages.delete(input);
+    input.dispatchEvent(new Event('finishedimages'));
   }
 }
 document.addEventListener('change', e => {
@@ -535,7 +545,7 @@ document.addEventListener('paste', e => {
 for (const name of ['submit', 'keydown']) {
   document.addEventListener(name, e => {
     if (name === 'keydown' && (e.key !== 'Enter' || e.target.closest?.('a'))) return;
-    if (e.target.closest?.('.chat-composer')?.querySelector('[data-reading]')) {
+    if (readingImages.has(e.target.closest?.('.chat-composer')?.querySelector('.private-upload input'))) {
       e.preventDefault();
       e.stopPropagation();
     }
@@ -599,11 +609,11 @@ function insertNotePath(event, option) {
   const completed = e => { e.completed = true; };
   box.addEventListener('input', completed, true);
   try {
-    if (document.execCommand?.('insertText', false, option.dataset.path)) return;
+    if (document.execCommand?.('insertText', false, (option.dataset.note ?? option.dataset.path))) return;
   } finally {
     box.removeEventListener('input', completed, true);
   }
-  box.setRangeText(option.dataset.path, +start, +end, 'end');
+  box.setRangeText((option.dataset.note ?? option.dataset.path), +start, +end, 'end');
   box.dispatchEvent(Object.assign(new Event('input', {bubbles:true}), {completed:true}));
 }
 // Capture before Elm commits a model or reset and removes the menu.
@@ -740,7 +750,31 @@ document.addEventListener('keydown', e => {
     apply();
   }
 
+  // Image previews can move the field without a scroll or viewport change.
+  const noteLayout = new ResizeObserver(revealNoteOption);
+  function revealNoteOption() {
+    const list = document.getElementById('note-options');
+    if (!list) return noteLayout.disconnect();
+    noteLayout.observe(list);
+    noteLayout.observe(list.closest('.chat-composer'));
+    noteLayout.observe(list.parentElement);
+    positionNoteOptions();
+    list.querySelector('[aria-selected=true]')?.scrollIntoView({block:'nearest'});
+  }
+
+  function saveDraft(key, draft, expected) {
+    const current = drafts();
+    if (!current || typeof current !== 'object' || Array.isArray(current)) throw Error('Drafts unavailable');
+    // A receipt may run before pageshow restores the newer document's edits.
+    if (expected && current[key]?.submission !== expected) return current;
+    if (draft === null) delete current[key];
+    else current[key] = draft;
+    sessionStorage.setItem(DRAFTS, JSON.stringify(current));
+    return null;
+  }
+
   window.fab = {
+    drafts, saveDraft, revealNoteOption,
     setTheme,
     watchTheme: function (send) {
       const tell = () => send(choice, dark.matches);
@@ -788,18 +822,6 @@ document.addEventListener('keydown', e => {
       window.addEventListener("pageshow", function (e) {
         if (e.persisted) app.ports.restoreDrafts.send(drafts());
       });
-      // Image previews can move the field without a scroll or viewport change.
-      // Observe the list too, so its removal ends the observation.
-      const noteLayout = new ResizeObserver(revealNoteOption);
-      function revealNoteOption() {
-        const list = document.getElementById('note-options');
-        if (!list) return noteLayout.disconnect();
-        noteLayout.observe(list);
-        noteLayout.observe(list.closest('.chat-composer'));
-        noteLayout.observe(list.parentElement);
-        positionNoteOptions();
-        list.querySelector('[aria-selected=true]')?.scrollIntoView({block:'nearest'});
-      }
       app.ports.revealNoteOption.subscribe(() => requestAnimationFrame(revealNoteOption));
       // An Elm port runs a timer after the update that sent it, or many on a
       // busy page, which can be unloaded first. So keep what was typed until
@@ -826,15 +848,8 @@ document.addEventListener('keydown', e => {
       app.ports.saveDraft.subscribe(function ([key, draft, expected]) {
         if (typed?.key === key && (!draft || draft.body === typed.draft.body)) typed = null;
         try {
-          var current = drafts();
-          // A receipt may run before pageshow restores the newer document's edits.
-          if (expected && current[key]?.submission !== expected) {
-            app.ports.restoreDrafts.send(current);
-            return;
-          }
-          if (draft === null) delete current[key];
-          else current[key] = draft;
-          sessionStorage.setItem(DRAFTS, JSON.stringify(current));
+          const restored = saveDraft(key, draft, expected);
+          if (restored) app.ports.restoreDrafts.send(restored);
         } catch (e) { app.ports.draftStorageFailed.send(null); }
       });
       tellDark = app.ports.systemDark.send;
