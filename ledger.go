@@ -672,7 +672,20 @@ func queueEventTx(ctx context.Context, tx *sql.Tx, ws string, body map[string]an
 	if phase == "abandoned" {
 		return Event{}, errAbandoned
 	}
+	if phase == "done" && body["ifUnfinished"] == true {
+		return Event{}, errAnswerFinished
+	}
 	return appendEvent(ctx, tx, ws, body)
+}
+
+var errAnswerFinished = errors.New("answer steer skipped: work already finished")
+
+// Consume the queued event without a successful steer (which would stale
+// reports and appear in the brief) or a failure on the workstream itself.
+func (s *Store) skipAnswerSteer(ctx context.Context, ev Event) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO steps (ws, event_seq, result, error, at) VALUES (?, ?, '{}', ?, ?)`,
+		ev.WS, ev.Seq, errAnswerFinished.Error(), now())
+	return err
 }
 
 func appendEvent(ctx context.Context, tx *sql.Tx, ws string, body map[string]any) (Event, error) {

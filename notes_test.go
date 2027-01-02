@@ -435,6 +435,129 @@ func TestAnsweredQuestionContext(t *testing.T) {
 	check("", "Unrelated", 7)
 }
 
+func TestAnswerCompletedWork(t *testing.T) {
+	ctx := t.Context()
+	f := newWatchFixture(t, nil)
+	const ws = "atlas/study"
+	f.start(ws)
+	put := func(n NoteInput) Note {
+		t.Helper()
+		saved, err := f.r.Store.PutNote(ctx, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return saved
+	}
+	ask := func(id, agent string) Note {
+		return put(NoteInput{ID: id, Kind: "QUESTION", Text: "Which format?", Agent: agent})
+	}
+	first := ask(ws+"/format", "old-builder")
+	f.do(ws, played{To: []string{"done"}, Set: map[string]any{"agents": []any{map[string]string{"role": "builder", "handle": "old-builder"}}}})
+	task := f.note(ws)
+	_, before, _ := f.r.Store.Workstream(ctx, ws)
+	if task.Status != "DONE" {
+		t.Fatal(task)
+	}
+	if _, err := f.r.Store.Agent(ctx, "old-builder"); err != nil {
+		t.Fatal(err)
+	}
+	// A new child task isn't a workstream. Its question is still inside the
+	// study. Only the dependent workstream should hear the answer.
+	put(NoteInput{ID: ws + "/next", Kind: "TASK", Text: "Next"})
+	child := ask(ws+"/next/format", "")
+	put(NoteInput{ID: "docs", Kind: "TASK", Text: "Document", BlockedBy: []string{child.ID}})
+	if _, err := f.r.Create(ctx, Workstream{ID: "client", Title: "Client", Repo: "sample/atlas", Brief: "Use it", BlockedBy: []string{child.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	f.settled("client")
+	outside := ask("docs/check", "old-builder")
+	for _, q := range []Note{first, child, outside} {
+		path := noteURL(q.ID) + "/answer"
+		body := map[string]any{"answer": "CSV", "expected": questionVersion{q.Rev + 1, q.CreatedAt}, "reopen": true}
+		call(t, f.srv, "POST", path, body, 409, nil)
+		delete(body, "reopen")
+		body["expected"] = questionVersion{q.Rev, q.CreatedAt}
+		var got NoteRelay
+		call(t, f.srv, "POST", path, body, 200, &got)
+		call(t, f.srv, "POST", path, body, 409, nil)
+		if d := f.note(q.ID); d.Kind != "DECISION" || d.By != "USER" || d.Rev != 2 || d.Text != "CSV" {
+			t.Fatal(d)
+		}
+		var steers, ready []string
+		if q.ID == child.ID {
+			steers, ready = []string{"client"}, []string{"docs"}
+		}
+		if !slices.Equal(got.Steered, steers) || !slices.Equal(got.Ready, ready) || !slices.Equal(got.Unblocked, ready) || len(got.SentTo) != 0 {
+			t.Fatalf("%s: %+v", q.ID, got)
+		}
+	}
+	f.settled("client")
+	if told := f.told("client"); len(told) != 1 || !strings.Contains(told[0], child.ID) {
+		t.Fatal(told)
+	}
+	_, after, _ := f.r.Store.Workstream(ctx, ws)
+	if string(after) != string(before) || f.note(ws).Rev != task.Rev {
+		t.Fatal("changed finished work", string(after))
+	}
+	if n, err := f.r.Store.count(ctx, `SELECT count(*) FROM events WHERE ws=? AND kind='steer'`, ws); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+}
+
+func TestAnswerQueuedBehindCompletion(t *testing.T) {
+	ctx := t.Context()
+	st := openTestStore(t)
+	r := &Runner{Store: st, Factory: playedFactory{}}
+	const ws = "study"
+	if _, _, err := st.CreateWorkstream(ctx, Workstream{ID: ws, Title: "Study"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Drain(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	q, err := st.PutNote(ctx, NoteInput{ID: ws + "/format", Kind: "QUESTION", Text: "Which?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AppendEvent(ctx, ws, map[string]any{"kind": "played", "text": `{"to":["done"]}`}); err != nil {
+		t.Fatal(err)
+	}
+	_, relay, err := r.AnswerNote(ctx, q.ID, "CSV")
+	if err != nil || !slices.Equal(relay.Steered, []string{ws}) {
+		t.Fatal(relay, err)
+	}
+	// A worker (even after restart) must consume the pending answer without
+	// opening a session or applying a steer to the newly finished work.
+	evs, err := st.PendingEvents(ctx, ws)
+	if err != nil || len(evs) != 2 {
+		t.Fatal(evs, err)
+	}
+	if err := r.step(ctx, evs[0]); err != nil {
+		t.Fatal(err)
+	}
+	r = &Runner{Store: st} // no factory: even Machine would fail
+	if err := r.Drain(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(Handler(st, r))
+	defer srv.Close()
+	var detail struct {
+		wsDetail
+		Steers []any
+	}
+	call(t, srv, "GET", wsURL(ws), nil, 200, &detail)
+	if detail.Workstream.Phase != "done" || detail.ResultsSince != "" || len(detail.Steers) != 0 || detail.Workstream.Error != "" {
+		t.Fatalf("applied a late answer: %+v", detail.Workstream)
+	}
+	r.Factory = playedFactory{}
+	if _, err := r.Steer(ctx, ws, "Do more"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Drain(ctx, ws); err != nil || phaseOf(t, r, ws) != "build" {
+		t.Fatal("explicit steer did not reopen", err)
+	}
+}
+
 func TestNotesAPI(t *testing.T) {
 	srv, r := apiServer(t)
 	ctx := t.Context()
