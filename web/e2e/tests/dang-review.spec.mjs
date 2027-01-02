@@ -1360,6 +1360,57 @@ for (const prompt of [multiline, choices]) test(`Home accepts chief ${prompt.typ
     prompt === choices ? {choice: {other: 'Go ahead', notes: 'context'}} : {string: 'Go ahead'}]]);
 });
 
+// The same pager sits above a growing composer and a collapsing request.
+// Let the browser deliver the tap; it should still select the second card.
+for (const lost of [true, false]) test(`tap Request 2 through ${lost ? 'a lost follow-up' : 'an answer receipt'}`, async ({browser, fab}) => {
+  const p = await phone(browser, fab);
+  const height = lost ? 932 : 852;
+  await p.setViewportSize({width: 393, height});
+  const f = await waiting(p, {...choices, choice: {...choices.choice, choices: [
+    {id: 'wait', label: 'Wait'}, {id: 'go', label: 'Proceed'}, {id: 'cancel', label: 'Cancel'},
+  ]}});
+  f.prompts.push({...multiline, id: '2'});
+  f.detail.messages.push({role: 'ASSISTANT', text: `[${'Read conversation B '.repeat(100)}](/conversations/B)`});
+  await update(p);
+  await expect(p.locator('.chat-history a[href$="thread=B"]')).toBeVisible();
+  await expect(button(p, 'Request 2')).toBeEnabled();
+  const second = p.locator('[data-prompt="2"]');
+  await button(p, 'Request 2').tap();
+  await second.locator('textarea').fill('Only this reply');
+  await button(p, 'Request 1').tap();
+  const pane = p.locator('.chief-prompts');
+  await pane.evaluate(el => { el.scrollTop = el.scrollHeight; });
+
+  const hold = Promise.withResolvers(), queue = Promise.withResolvers();
+  const first = lost ? [base + 'messages', {text: 'Follow up'}] : [posted[0], {choice: {id: 'wait'}}];
+  f.write = async r => {
+    await hold.promise;
+    return lost ? r.abort() : r.fulfill({json: {prompt: {...receipt.prompt, type: 'choice'}}});
+  };
+  if (lost) {
+    await message(p).fill('Follow up');
+    await button(p.locator('.chat-composer'), 'Send').tap();
+  } else {
+    await button(p, 'Wait').tap();
+    await p.route('**/conversations/A%2F1/prompts', async r => { await queue.promise; await r.fallback(); });
+  }
+  await expect.poll(() => f.writes).toEqual([first]);
+  await heldPress(p, button(p, 'Request 2'), true, async () => {
+    hold.resolve();
+    if (lost) await expect(p.getByText(/Outcome unknown/)).toBeVisible();
+    else await expect(pane).toContainText('Answer received.');
+  });
+  assert.deepEqual(f.writes, [first]);
+  assert.equal(new URL(p.url()).searchParams.get('thread'), 'A/1');
+  await expect(second.locator('textarea')).toHaveValue('Only this reply');
+  queue.resolve();
+  f.write = r => r.fulfill({json: {prompt: {...receipt.prompt, id: '2', type: 'string'}}});
+  await button(second, 'Send').tap();
+  await expect(pane).toContainText('Answer received.');
+  assert.deepEqual(f.writes, [first, ['/v1/prompts/chief%40A%2F1-1/2', {string: 'Only this reply'}]]);
+  await p.close();
+});
+
 for (const [removeFirst, editor, width] of [
   [true], [false], [true, 'other answer', 393], [false, 'other answer', 430],
   [true, 'notes', 430], [false, 'notes', 393],
