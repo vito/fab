@@ -151,7 +151,7 @@ let thread(page: Page!, d: Detail!): View[Msg!]! {
         button(if (page.unread) { "New · Latest ↓" } else { "Latest ↓" }, class: "btn", onClick: Latest)]},
       div(class: "row") {[
         if (!review.drafts.isEmpty or options.watches.any { w => w.ended == "" }) {
-          button("Review · ${active} pending", class: "btn btn-sm", onClick: Panel(visit, true))
+          button("Review · ${active} pending", class: "btn btn-sm", dataset: ["chat-action": "review"], onClick: Panel(visit, true))
         } else { span() },
         span(options.status, class: "small", role: "status"),
       ]},

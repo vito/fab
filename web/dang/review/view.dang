@@ -30,7 +30,7 @@ let panel(m: Review!): View[Msg!]! {
     div(class: "draft-foot") {[
       div(if (m.pending.p.slot == p!.slot) { "Saving…" } else { status }, role: "status", class: "small"),
       if (m.versions != null) {
-        button("Back to current draft", key: "current", dataset: ["chat-action": "back-to-draft"], class: "btn", onClick: HistoryOf(p!.key))
+        button("Back to current draft", key: "current", class: "btn", onClick: HistoryOf(p!.key))
       } else { actions(m, p!, e) },
     ]},
   ]}
@@ -38,25 +38,26 @@ let panel(m: Review!): View[Msg!]! {
 
 let listing(m: Review!): View[Msg!]! {
   let chosen = m.chosen.map { p => p.key }
-  let generation = m.generation
+  let selectable = m.selectable
   let all = m.eligibleKeys
   let missing = m.missing.map { p => "/" + p.path }
+  let accept = selectable and !chosen.isEmpty and missing.isEmpty and !m.ordered.isEmpty
   div(class: "review-list", key: "list") {[
     div(class: "draft-head") {[
       strong("Proposals"),
       if (all.isEmpty) { div("") } else {
-        label(" Select all eligible", key: "all-${generation}") {[
-          input(type: CHECKBOX, checked: all.length == chosen.length, disabled: !m.selectable, onCheck: { c => All(generation, all, c) }),
+        label(" Select all eligible", key: "all-${selectable}:" + JSON.encode(all)) {[
+          input(type: CHECKBOX, checked: all.length == chosen.length, disabled: !selectable, onCheck: { c => All(all, c) }),
         ]}
       },
     ]},
     div(class: "draft-scroll") { m.drafts.map { p =>
       div(key: "row-${p.slot}", class: "review-row") {[
         if (all.contains(p.key)) {
-          input(type: CHECKBOX, key: "${generation}:" + p.key, checked: chosen.contains(p.key), disabled: !m.selectable,
-            aria: ["label": "Select /" + p.path], onCheck: { c => Choose(generation, p.key, c) })
+          input(type: CHECKBOX, key: "${selectable}:" + p.key, checked: chosen.contains(p.key), disabled: !selectable,
+            aria: ["label": "Select /" + p.path], onCheck: { c => Choose(p.key, c) })
         } else { span("") },
-        button(class: "review-open", key: "open:${m.layoutGeneration}:" + p.key, onClick: Open(p.slot, p.key)) {[
+        button(class: "review-open", key: "open:" + p.key, onClick: Open(p.slot, p.key)) {[
           span {[
             span("/" + p.path),
             if (p.move != null and p.pending) {
@@ -70,8 +71,8 @@ let listing(m: Review!): View[Msg!]! {
     div(class: "draft-foot") {[
       div(m.batchError, role: "status"),
       div(if (missing.isEmpty) { "" } else { "Also select " + missing.join(", ") }),
-      button("Accept selected (${chosen.length})", key: "${generation}:" + JSON.encode(chosen), class: "btn btn-primary",
-        disabled: !m.selectable or chosen.isEmpty or !missing.isEmpty or m.ordered.isEmpty, onClick: Batch(generation, chosen)),
+      button("Accept selected (${chosen.length})", key: "${accept}:" + JSON.encode(chosen), class: "btn btn-primary",
+        disabled: !accept, onClick: Batch(chosen)),
     ]},
   ]}
 }

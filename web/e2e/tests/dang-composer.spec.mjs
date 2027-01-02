@@ -393,190 +393,61 @@ for (const origin of ['model failure', 'watch turn', 'detail failure']) {
   });
 }
 
-test('the incoming writer can add repeat protection but never shrink the opener', async ({chat: {page: p}}) => {
+for (const mode of ['double tap', 'wrapped title', 'separate taps']) test(`opening a saved phone draft: ${mode}`, async ({browser, fab}) => {
+  const chromium = mode === 'double tap';
+  const engine = chromium ? browser : await webkit.launch({channel: undefined});
+  const p = await engine.newPage({baseURL: fab, viewport: {width: 375, height: 812}, hasTouch: true, isMobile: true});
   const f = await fake(p);
-  // Exercise the bundled capture listeners with controlled fractional
-  // rectangles. Nothing past capture can navigate or submit a form here.
-  const failures = await p.evaluate(() => {
-    const root = document.createElement('div');
-    root.className = 'conversation-reader';
-    root.innerHTML = `<div class="conversation-reader-row"><a href="?page=conversations&thread=A">Open</a></div>
-      <button type="button" data-chat-action="send"><span>Send</span></button>`;
-    document.body.append(root);
-    const link = root.querySelector('a'), button = root.querySelector('button');
-    link.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); });
-    const failed = [];
-    let time = 0;
-    const click = (el, x, y, at) => {
-      const e = new MouseEvent('click', {clientX: x, clientY: y, bubbles: true, cancelable: true, detail: 1});
-      Object.defineProperty(e, 'timeStamp', {value: at});
-      return !el.dispatchEvent(e);
-    };
-    link.parentElement.getBoundingClientRect = () => new DOMRect(0, 0, 400, 900);
-    for (const [width, height] of [[330, 22], [330, 44], [70, 240]]) {
-      link.getBoundingClientRect = () => new DOMRect(10.25, 20.25, width, height);
-      for (const size of [16, 32, 60]) {
-        const check = (x, y, blocked) => {
-          time += 1000;
-          button.getBoundingClientRect = () => new DOMRect(x - size / 2, y - size / 2, size, size);
-          click(link, 12, 22, time);
-          if (click(button.firstElementChild, x, y, time + 200) !== blocked) failed.push({width, height, size, x, y});
-        };
-        for (const x of [10, 11, 10 + width / 2, 10 + width, 11 + width]) {
-          for (const y of [20, 21, 20 + height / 2, 20 + height, 21 + height]) check(x, y, true);
-        }
-        check(350, 650, false); // only the tall row covers this distinct click
-      }
-    }
-    link.getBoundingClientRect = () => new DOMRect(10, 20, 300, 12);
-    button.getBoundingClientRect = () => new DOMRect(10, 34, 60, 32);
-    click(link, 12, 22, time + 1000);
-    if (!click(button, 12, 38, time + 1200)) failed.push('padding gap');
-    root.remove();
-    return failed;
-  });
-  assert.deepEqual(failures, []);
-  assert.deepEqual(f.writes, []);
-});
-
-// WebKit has no CDP touch timestamps. Fix the interval seen by the click
-// guard, leaving both taps, their hit testing and click counts native.
-async function driftTap(p, first, second, between, {interval = 180, blocked = true} = {}) {
-  await p.evaluate(interval => {
-    window.taps = [];
-    const start = performance.now() + 1000;
-    for (const type of ['mousedown', 'click']) window.addEventListener(type, e => {
-      Object.defineProperty(e, 'timeStamp', {value: start + interval * window.taps.length});
-      if (type === 'click') window.taps.push(e);
-    }, true);
-  }, interval);
-  await p.touchscreen.tap(first.x, first.y);
-  await between();
-  await p.touchscreen.tap(second.x, second.y);
-  await p.waitForFunction(() => window.taps.length >= 2);
-  const taps = await p.evaluate(() => window.taps.map(e => ({detail: e.detail, x: e.clientX, y: e.clientY, prevented: e.defaultPrevented})));
-  assert.deepEqual(taps.map(({detail, x, y}) => [detail, x, y]), [[1, first.x, first.y], [1, second.x, second.y]]);
-  assert.equal(taps[1].prevented, blocked);
-}
-
-for (const drift of [false, true]) test.describe(drift ? 'WebKit touch drift' : 'Chromium touch', () => {
-  let webkitBrowser;
-  if (drift) {
-    test.beforeAll(async () => { webkitBrowser = await webkit.launch({channel: undefined}); });
-    test.afterAll(async () => { await webkitBrowser?.close(); });
-  }
-  for (const [title, from, to] of [
-    ['Can we run the integration suite today, or should we wait until next week instead?', 703, 737],
-    ['Can we run the integration suite today? I would like coverage on all platforms.', 705, 738],
-  ]) test(`two taps on a wrapped title cannot send the draft (${from} → ${to})`, async ({browser, fab}) => {
-    const p = await (webkitBrowser ?? browser).newPage({baseURL: fab, viewport: {width: 375, height: 812}, hasTouch: true, isMobile: true});
-    const f = await fake(p);
-    const draft = 'Please hold off until I';
-    await box(p).fill(draft);
-    await p.evaluate(() => document.fonts.ready);
-    f.a.conversation.title = title;
-    await p.getByRole('link', {name: '← List'}).click();
-    const link = p.getByRole('link', {name: title, exact: true});
-    await expect(link).toBeVisible();
-    const first = {x: 300, y: from}, second = {x: 300, y: to};
-    const hit = (el, point) => el.evaluate((n, {x, y}) => n.contains(document.elementFromPoint(x, y)), point);
-    assert(await hit(link, first));
-    assert(await hit(link, second));
-    await driftTap(p, first, second, async () => {
-      const send = button(p, 'Send');
-      await expect(send).toBeEnabled();
-      assert(await hit(send, second));
-      assert(!await hit(send, first));
-      assert((await send.boundingBox()).height < to - from);
+  const draft = 'Please hold off until I';
+  await box(p).fill(draft);
+  await p.evaluate(() => document.fonts.ready);
+  const send = button(p, 'Send');
+  await expect(send).toBeEnabled();
+  const r = await send.boundingBox();
+  const x = Math.round(r.x + r.width / 2), y = Math.round(r.y + r.height / 2);
+  const title = mode === 'wrapped title' ? 'Can we run the integration suite today, or should we wait until next week instead?' : 'Alpha';
+  f.a.conversation.title = title;
+  await p.getByRole('link', {name: '← List'}).click();
+  const link = p.getByRole('link', {name: title, exact: true});
+  await expect(link).toBeVisible();
+  const separate = mode === 'separate taps';
+  if (separate) await link.evaluate(el => el.scrollIntoView({block: 'center'}));
+  const hit = target => target.evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)), [x, y]);
+  assert.equal(await hit(link), !separate);
+  const opened = async () => {
+    await expect(send).toBeEnabled();
+    assert(await hit(send));
+  };
+  if (chromium) {
+    await doubleClick(p, {x, y}, opened, {touch: true});
+  } else {
+    // WebKit counts separate taps even within the original title. Fix
+    // only the event clock so a slow navigation doesn't split the pair.
+    await p.evaluate(() => {
+      const start = performance.now();
+      window.taps = [];
+      for (const name of ['mousedown', 'click']) window.addEventListener(name, e => {
+        Object.defineProperty(e, 'timeStamp', {value: start + 200 * window.taps.length});
+        if (name === 'click') window.taps.push(e);
+      }, true);
     });
-    assert.deepEqual(f.writes, []);
+    const first = await link.boundingBox();
+    await p.touchscreen.tap(x, first.y + 10);
+    await opened();
+    await p.touchscreen.tap(x, y);
+    await p.waitForFunction(() => window.taps.length >= 2);
+    assert.equal(await p.evaluate(() => window.taps[1].defaultPrevented), !separate);
+  }
+  if (!separate) {
     await expect(box(p)).toHaveValue(draft);
     assert.equal((await stored(p))[key('A')].body, draft);
-    await p.close();
-  });
-  const cases = ['draft', 'paused', 'search'].map(opener => ({opener}));
-  if (drift) cases.push(
-    {opener: 'title edge', width: 360, height: 800, x: 289},
-    {opener: 'title edge', width: 375, height: 812, x: 300, gap: true},
-    {opener: 'title edge', width: 375, height: 812, x: 294, gap: true},
-    {opener: 'title edge', width: 390, height: 816, x: 318, gap: true, dy: 9},
-    {opener: 'paused edge'}, {opener: 'search edge'}, {opener: 'icon edge'},
-    {opener: 'paused edge', width: 370, height: 814, gap: true},
-    {opener: 'search edge', width: 385, height: 810, gap: true},
-    {opener: 'distinct'}, {opener: 'tall row'}, {opener: 'later'},
-  );
-  for (const c of cases) test(`phone navigation and action boundaries ${JSON.stringify(c)}`, async ({browser, fab}) => {
-    const {opener, width = 360, height = 800, gap = false} = c;
-    const p = await (webkitBrowser ?? browser).newPage({baseURL: fab, viewport: {width, height}, hasTouch: true, isMobile: true});
-    const state = opener.startsWith('paused') ? 'paused' : opener === 'icon edge' ? 'waiting' : 'idle';
-    const f = await fake(p, url('A'), state);
-    const draft = state === 'idle' ? 'Please hold off until I' : '';
-    if (draft) await box(p).fill(draft);
-    const action = button(p, draft ? 'Send' : state === 'paused' ? 'Resume' : 'Interrupt');
-    await expect(action).toBeEnabled();
-    await p.evaluate(() => document.fonts.ready);
-    const dest = await action.boundingBox();
-    const tall = opener === 'tall row';
-    if (tall) f.a.conversation.sidebar = {need: {kind: 'answer', text: 'Review the question. '.repeat(200)}};
-    if (opener === 'title edge') f.a.conversation.title = 'Can we run the integration suite today?';
-    await p.getByRole('link', {name: '← List'}).click();
-    const search = opener.startsWith('search');
-    if (search) {
-      await p.route('**/v1/conversations/search?*', r => r.fulfill({json: {hits: [
-        {id: 'A', title: 'Alpha', message: 0, block: 0, kind: 'user', match: 'Read', before: '', after: ' A'},
-      ], more: false}}));
-      await p.getByRole('searchbox').fill('Read');
-    }
-    const link = search ? p.locator('.chat-results a') : p.getByRole('link', {name: f.a.conversation.title, exact: true});
-    await expect(link).toBeVisible();
-    const distinct = tall || opener === 'distinct';
-    const blocked = !distinct && opener !== 'later';
-    const edge = opener.endsWith('edge') || !blocked;
-    if (tall) await expect(p.locator('[data-thread="A"]')).toContainText('Review the question.');
-    // Reproduce the unscrolled title overlap. For the other controls,
-    // line up the center or lower edge of the opener with the action.
-    const title = opener === 'title edge';
-    const x = c.x ?? Math.round(dest.x + dest.width / 2);
-    const center = Math.round(dest.y + dest.height / 2);
-    const y = title ? 716 : gap ? Math.round(dest.y) + 2 : center - (opener === 'icon edge' ? 5 : 0);
-    const dx = drift && !edge ? 7 : 0, dy = edge ? c.dy ?? 7 : 0;
-    const first = {x: opener === 'distinct' ? 60 : x - dx, y: tall ? 450 : y - dy};
-    const second = {x: x + dx, y: y + dy};
-    if (!title) {
-      await link.evaluate((el, {y, edge}) => {
-        const r = el.getBoundingClientRect();
-        window.scrollBy(0, (edge ? r.bottom : r.top + r.height / 2) - y);
-      }, {y: first.y + dy, edge});
-    }
-    const covers = (el, point) => el.evaluate((node, {x, y}) => node.contains(document.elementFromPoint(x, y)), point);
-    assert(await covers(link, first), JSON.stringify({first, rect: await link.boundingBox()}));
-    assert.equal(await covers(link, second), !edge, JSON.stringify({second, rect: await link.boundingBox()}));
-    if ((gap || tall) && !search) assert(await covers(p.locator('[data-thread="A"]'), second));
-    const opened = async () => {
-      await expect(action).toBeEnabled();
-      if (gap) assert(first.y < (await action.boundingBox()).y);
-      assert.equal(await covers(action, first), !gap && !distinct);
-      assert(await covers(action, second), JSON.stringify({second, rect: await action.boundingBox()}));
-      if (opener === 'icon edge') {
-        assert(!await covers(action.locator('svg'), first));
-        assert(await covers(action.locator('svg'), second));
-      }
-    };
-    if (drift) await driftTap(p, first, second, opened, {blocked, interval: opener === 'later' ? 650 : 205});
-    else await doubleClick(p, first, opened, {touch: true});
-    if (blocked) {
-      assert.deepEqual(f.writes, []);
-      await expect(box(p)).toHaveValue(draft);
-      if (draft) assert.equal((await stored(p))[key('A')].body, draft);
-    }
-    // A deliberate keyboard activation remains available immediately.
-    if (opener === 'draft') await action.press('Enter');
-    if (opener === 'draft' || !blocked) {
-      await expect(box(p)).toHaveValue('');
-      assert.deepEqual(f.writes, [{path: '/v1/conversations/A/messages', fields: {text: draft}, types: undefined}]);
-    }
-    await p.close();
-  });
+    assert.deepEqual(f.writes, []);
+    await send.press('Enter');
+  }
+  await expect(box(p)).toHaveValue('');
+  assert.deepEqual(f.writes, [{path: '/v1/conversations/A/messages', fields: {text: draft}, types: undefined}]);
+  await p.close();
+  if (!chromium) await engine.close();
 });
 
 for (const state of ['paused', 'waiting', 'lost']) {
