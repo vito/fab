@@ -1,0 +1,367 @@
+import assert from 'node:assert/strict';
+import { test, expect } from '../chat.mjs';
+import { dang } from '../dang.mjs';
+
+const root = dang + '?page=conversations';
+const thread = root + '&thread=A%2F1';
+const base = '/v1/conversations/A%2F1/';
+const at = '2026-12-20T10:00:00Z';
+const task = {slot: 7, version: 'v1', state: 'pending', turns: [1], startCandidate: true,
+  note: {id: 'team/export', kind: 'TASK', by: 'AGENT', text: 'Export orders', status: 'OPEN', labels: ['repo:sample/atlas']}};
+const saved = {...task, startCandidate: false, state: 'accepted', version: 'recorded', acceptedFrom: 'v1'};
+const accept = [base + 'proposals/accept', {version: 'v1', note: {id: task.note.id}, rejected: []}];
+const start = ['/v1/workstreams', {path: task.note.id, acceptedVersion: 'recorded'}];
+const steer = {...task, operation: 'steer', startCandidate: false, note: {id: '', kind: '', text: ''},
+  steer: {workstream: 'team/watch', text: 'Include refunds', images: []}};
+const button = (p, name) => p.getByRole('button', {name, exact: true});
+const message = p => p.getByRole('textbox', {name: 'Message to chief'});
+const open = p => button(p, 'Review proposal').first().click();
+const update = (p, type = 'note.changed') => p.evaluate(type => window.tick(type), type);
+
+// Keep both streams open. Only a deliberate mutation can affect the fake
+// ledger. A dropped response need not mean the mutation failed.
+async function fixture(p, proposal = task, state = 'idle', url = thread) {
+  const a = {id: 'A/1', title: 'Alpha', state, updatedAt: at};
+  const b = {...a, id: 'B', title: 'Beta', state: 'idle'};
+  const messages = [{role: 'USER', turnState: 'complete', text: 'Plan an export.'}];
+  const detail = {conversation: a, messages, proposals: proposal ? [proposal] : []};
+  const f = {detail, seen: [], writes: [], prompts: [], ready: {reasons: {v1: ''}, targets: {
+    v1: {path: 'team/watch', title: 'Watch', phase: 'build', waiting: false},
+  }}};
+  await p.addInitScript(() => {
+    const fetch = window.fetch;
+    window.fetch = (path, options) => {
+      const url = new URL(path, location.href);
+      const live = url.pathname.endsWith('/live');
+      if (!live && url.pathname !== '/v1/events') return fetch(path, options);
+      return new Response(new ReadableStream({start(c) {
+        const put = text => c.enqueue(new TextEncoder().encode(text));
+        if (live) {
+          window.frame = text => put(`data: ${JSON.stringify({base: 1, blocks: [{kind: 'TEXT', text}]})}\n\n`);
+        } else {
+          let seq = +(url.searchParams.get('seen') || 0);
+          const event = type => put(`id: ${seq}\nevent: ${type}\ndata: ${JSON.stringify({type, seq})}\n\n`);
+          event('cursor');
+          window.tick = type => { seq++; event(type); };
+        }
+      }}), {headers: {'Content-Type': 'text/event-stream'}});
+    };
+  });
+  await p.route('**/v1/**', async r => {
+    const req = r.request(), path = new URL(req.url()).pathname;
+    const send = json => r.fulfill({json});
+    if (req.method() !== 'GET') {
+      const body = req.postDataJSON();
+      if (path === base + 'proposals/seen') { f.seen.push(body); return send({seen: body.version}); }
+      f.writes.push([path, body]);
+      if (f.write) return f.write(r, path, body);
+      return r.fulfill({status: 403, json: {error: 'Not allowed'}});
+    }
+    if (path === '/v1/conversations') return send({conversations: [a, b]});
+    if (path === base.slice(0, -1)) return send(detail);
+    if (path === '/v1/conversations/B') return send({conversation: b, messages});
+    if (path === base + 'proposals') return send(f.ready);
+    if (path === base + 'prompts') return send({turn: 1, prompts: f.prompts});
+    if (path === '/v1/notes/team%2Fq') return send(f.history);
+    if (path === '/v1/models') return send({models: [
+      {model: 'sample', provider: 'fixture', group: 'fixture', groupName: 'Fixture', name: 'Sample', efforts: ['low']},
+    ]});
+    return r.fulfill({status: 404, json: {error: 'Unknown fixture'}});
+  });
+  await p.goto(url, {waitUntil: 'domcontentloaded'});
+  await expect(message(p)).toBeEditable();
+  await p.waitForFunction(() => !!window.tick);
+  return f;
+}
+
+test('a revision under a press accepts nothing; keyboard acceptance does not launch', async ({chat: {page: p}}) => {
+  const f = await fixture(p);
+  await open(p);
+  const launch = button(p, 'Accept and start');
+  await expect(launch).toBeEnabled();
+  await launch.focus();
+  const box = await launch.boundingBox();
+  await p.mouse.move(box.x + 8, box.y + 8);
+  await p.mouse.down();
+  f.detail.proposals = [{...task, slot: 2, version: 'other'}, {...task, version: 'v2', note: {...task.note, text: 'Amended'}}];
+  f.ready.reasons.v2 = '';
+  await update(p);
+  await expect(p.locator('.draft-body')).toContainText('Amended');
+  await p.mouse.up();
+  await expect(launch).not.toBeFocused();
+  await expect(launch).toBeEnabled();
+  assert.deepEqual(f.writes, []);
+  f.write = r => {
+    const receipt = {...saved, acceptedFrom: 'v2'};
+    f.detail.proposals = [receipt];
+    return r.fulfill({json: receipt});
+  };
+  await button(p, 'Accept').press('Enter');
+  await expect(p.locator('.draft-bar')).toContainText('accepted');
+  assert.deepEqual(f.writes, [[accept[0], {...accept[1], version: 'v2'}]]);
+  assert.deepEqual(f.seen[0], {slot: 7, version: 'v1'});
+});
+
+for (const lost of [true, false]) test(`accept and start: ${lost ? 'lost acceptance needs explicit start' : 'only the receipt can launch'}`, async ({chat: {page: p}}) => {
+  const f = await fixture(p);
+  await open(p);
+  f.write = (r, path) => {
+    if (path === accept[0]) {
+      f.detail.proposals = [saved];
+      return lost ? r.abort() : r.fulfill({json: saved});
+    }
+    return r.fulfill({status: 201, json: {workstream: {id: task.note.id}}});
+  };
+  await button(p, 'Accept and start').dblclick();
+  if (lost) {
+    await expect(p.locator('.draft-foot')).toContainText('No start was sent');
+    assert.deepEqual(f.writes, [accept]);
+    await button(p, 'Start accepted task').click();
+  }
+  await expect(p.locator('.draft-foot')).toContainText('Started /team/export');
+  assert.deepEqual(f.writes, [accept, start]);
+});
+
+test('edit survives streaming, a conflicting revision and a round trip', async ({chat: {page: p}}) => {
+  const f = await fixture(p, task, 'running');
+  await open(p);
+  await button(p, 'Edit').click();
+  const edit = p.getByLabel('Note text');
+  await edit.fill('My edit');
+  await edit.press('ArrowLeft');
+  await p.waitForFunction(() => !!window.frame);
+  await p.evaluate(() => { for (let i = 0; i < 36; i++) window.frame('Writing ' + i); });
+  await expect(p.locator('.chat-preview')).toContainText('Writing 35');
+  f.detail.proposals = [{...task, version: 'new', note: {...task.note, text: 'Theirs', labels: ['new label']}}];
+  await update(p);
+  await expect(p.locator('.draft-body')).toContainText('Theirs');
+  await expect(edit).toBeFocused();
+  assert.equal(await edit.evaluate(el => el.selectionStart), 6);
+  f.write = r => r.fulfill({status: 409, json: {error: 'Stale'}});
+  await button(p, 'Save mine on top').click();
+  await expect(p.locator('.draft-foot')).toContainText('409: Stale');
+  await p.getByRole('link', {name: 'Beta', exact: true}).click();
+  await expect(p.locator('.chat-title')).toContainText('Beta');
+  await p.goBack();
+  await open(p);
+  await expect(edit).toHaveValue('My edit');
+  assert.deepEqual(f.writes, [[base + 'proposals/edit', {version: 'new', rejected: [], note: {...task.note,
+    text: 'My edit', labels: ['new label'], images: [], evidence: [], context: [], blockedBy: [],
+    options: [], recommended: '', design: false, blocking: false}}]]);
+});
+
+test('completion cannot convert a steer into reopening; a lost send is not repeated', async ({chat: {page: p}}) => {
+  const f = await fixture(p, steer);
+  await open(p);
+  await expect(button(p, 'Send steer')).toBeEnabled();
+  f.ready.targets.v1.phase = 'done';
+  await update(p);
+  await expect(button(p, 'Review update')).toBeVisible();
+  await expect(button(p, 'Reopen and steer')).toHaveCount(0);
+  await button(p, 'Review update').click();
+  f.write = r => {
+    f.detail.proposals = [{...steer, version: 'sent', state: 'sent', acceptedFrom: 'v1'}];
+    return r.abort();
+  };
+  await button(p, 'Reopen and steer').click();
+  await expect(p.locator('.draft-foot')).toContainText('not a read receipt');
+  assert.deepEqual(f.writes, [[base + 'steers/send', {version: 'v1', workstream: 'team/watch', reopen: true}]]);
+});
+
+test('a recorded question changes elsewhere without authorizing another action', async ({chat: {page: p}}) => {
+  const f = await fixture(p, null);
+  const q = {kind: 'QUESTION', id: 'team/q', text: 'Which route?', status: 'OPEN', rev: 1, createdAt: at};
+  f.detail.proposals = [{...saved, note: q}];
+  f.history = {note: q};
+  await update(p);
+  await expect(p.locator('.chat-document')).toContainText('OPEN · r1');
+  await expect(button(p, 'Save answer')).toHaveCount(0);
+  f.history = {note: {...q, kind: 'DECISION', text: 'North', rev: 2}, history: [q]};
+  await update(p, 'note.answered');
+  await expect(p.locator('.chat-document')).toContainText('Answered · r2');
+  await expect(p.locator('.chat-document')).toContainText('North');
+  f.history = {note: {...q, createdAt: 'later'}};
+  await update(p);
+  await expect(p.locator('.chat-document')).toContainText('Original question no longer available');
+  assert.deepEqual(f.writes, []);
+});
+
+test('a disappearing chief prompt cannot transfer approval or private input', async ({chat: {page: p}}) => {
+  const f = await fixture(p, null, 'waiting');
+  const prompt = {ws: 'chief@A/1-1', id: 'first', type: 'approval', approval: {danger: true, decisions: ['deny', 'once', 'session', 'forever']}};
+  await message(p).fill('Chat only');
+  f.prompts = [prompt];
+  await update(p, 'prompt.requested');
+  await expect(button(p, 'Allow once')).toBeVisible();
+  await expect(button(p, 'Always allow')).toHaveCount(0);
+  await expect(button(p, 'Allow for session')).toHaveCount(0);
+  f.prompts = [{ws: prompt.ws, id: 'second', type: 'secret', secret: {}}];
+  await update(p, 'prompt.answered');
+  await button(p, 'Request 1').click();
+  const field = p.getByLabel('secret');
+  await field.fill('synthetic-input');
+  await field.press('Enter');
+  await expect(p.locator('.chief-prompts')).toContainText('Answer refused');
+  await expect(message(p)).toHaveValue('Chat only');
+  assert.deepEqual(f.writes, [['/v1/prompts/chief%40A%2F1-1/second', {secret: 'synthetic-input'}]]);
+  assert.equal(await p.evaluate(() => [document.body.innerHTML, location.href, JSON.stringify(history.state),
+    JSON.stringify(localStorage), JSON.stringify(sessionStorage)].some(s => s.includes('synthetic-input'))), false);
+});
+
+test('a held chief gets just its own approval and leaves the chat draft intact', async ({chat, clock}) => {
+  const {page: p, postJSON, getJSON, posts} = chat;
+  const {conversation: {id}} = await postJSON('/v1/conversations', {text: 'Demo: ask approval'});
+  await chat.visit(root + '&thread=' + id);
+  await message(p).fill('Ship the manifest too');
+  await clock.settle(id);
+  const approval = p.locator('.chief-prompts [data-type=approval]');
+  await expect(approval).toContainText('sample/atlas');
+  await expect(message(p)).toBeFocused();
+  await expect(approval.locator('[data-decision=forever]')).toHaveCount(0);
+  await button(p, 'Allow once').dblclick();
+  await expect.poll(async () => (await getJSON(`/v1/conversations/${id}/prompts`)).prompts.length).toBe(0);
+  await expect(approval).toHaveCount(0);
+  await expect(message(p)).toHaveValue('Ship the manifest too');
+  assert.deepEqual(posts.map(decodeURIComponent), [`/v1/prompts/chief@${id}-1/1`]);
+});
+
+test('a held demo records the edit, then starts exactly the accepted task', async ({chat}) => {
+  const {page: p, getJSON, postJSON, posts} = chat;
+  const {conversation} = await postJSON('/v1/conversations', {text: 'Discuss the export'});
+  const path = '/v1/conversations/' + conversation.id;
+  await postJSON(path + '/pause', {});
+  await postJSON(path + '/proposals', {turn: 1, note: task.note});
+  await chat.visit(root + '&thread=' + conversation.id);
+  await p.getByRole('button', {name: /Review · 1 pending/}).click();
+  await p.locator('.review-open').click();
+  await button(p, 'Edit').click();
+  await p.getByLabel('Note text').fill('Export a project\n\nPreserve quotes.');
+  await button(p, 'Save draft').click();
+  await expect(p.locator('.draft-body')).toContainText('Preserve quotes.');
+  const [draft] = (await getJSON(path)).proposals;
+  assert.equal(draft.state, 'pending');
+  await button(p, 'Accept and start').click();
+  await expect(p.locator('.draft-foot')).toContainText('Started /team/export.');
+  const [record] = (await getJSON(path)).proposals;
+  assert.equal(record.acceptedFrom, draft.version);
+  const {workstream: ws} = await getJSON('/v1/workstreams/team%2Fexport');
+  assert.deepEqual([ws.id, ws.title, ws.repo, ws.base, ws.brief], ['team/export', 'Export a project', 'sample/atlas', 'main', 'Preserve quotes.']);
+  assert.deepEqual(posts, [path + '/proposals/edit', path + '/proposals/accept', '/v1/workstreams']);
+});
+
+test('watch cancellation is not authorization, nor is a denied switch', async ({chat: {page: p}}) => {
+  const f = await fixture(p, null);
+  f.detail.watches = [{id: 13, turn: 1, workstream: 'team/watch', reason: 'Report back'}];
+  await update(p);
+  await button(p, 'Review · 0 pending').click();
+  await button(p, 'Cancel watch on /team/watch').click();
+  await expect(p.getByText('403: Not allowed')).toBeVisible();
+  await button(p, 'Close').click();
+  const toggle = p.getByRole('switch', {name: 'Keep going'});
+  await expect(toggle).toBeEnabled();
+  await toggle.press('Space');
+  await expect.poll(() => f.writes.length).toBe(2);
+  await expect(toggle).toBeEnabled();
+  await expect(toggle).toHaveAttribute('aria-checked', 'false');
+  assert.deepEqual(f.writes, [[base + 'watches/13/cancel', {}], [base + 'keep-going', {on: true}]]);
+});
+
+test('a repeated click turning Keep going off cannot switch it back on', async ({chat: {page: p}}) => {
+  const f = await fixture(p, null);
+  const toggle = p.getByRole('switch', {name: 'Keep going'});
+  f.detail.conversation.keepGoing = true;
+  await update(p);
+  await expect(toggle).toHaveAttribute('aria-checked', 'true');
+  f.write = (r, path, body) => {
+    f.detail.conversation.keepGoing = body.on;
+    return r.fulfill({json: f.detail});
+  };
+  await toggle.dblclick();
+  await expect(toggle).toHaveAttribute('aria-checked', 'false');
+  await expect(toggle).toHaveAttribute('aria-disabled', 'false');
+  assert.deepEqual(f.writes, [[base + 'keep-going', {on: false}]]);
+});
+
+test('a new conversation delegates only on explicit Send, never on toggle', async ({chat: {page: p}}) => {
+  const f = await fixture(p, null, 'idle', root);
+  await message(p).fill('Consider the next changes');
+  await p.getByRole('switch', {name: 'Keep going'}).click();
+  await expect(p.getByText(/Keep going is on/)).toBeVisible();
+  assert.deepEqual(f.writes, []);
+  await message(p).press('Control+Enter');
+  await expect.poll(() => f.writes.length).toBe(1);
+  assert.deepEqual(f.writes, [['/v1/conversations', {text: 'Consider the next changes', keepGoing: true}]]);
+});
+
+test('a title edit and dismissal keep their thread and dismissal boundary', async ({chat: {page: p}}) => {
+  const f = await fixture(p, null);
+  const through = {turn: 1, ended: at, started: ''};
+  f.detail.conversation.sidebar = {through};
+  f.write = (r, path, body) => {
+    if (path.endsWith('rename')) {
+      Object.assign(f.detail.conversation, body);
+      return r.fulfill({json: body});
+    }
+    return r.fulfill({json: {key: body.key, undone: path.endsWith('undo')}});
+  };
+  await button(p, 'Rename').click();
+  const title = p.getByRole('textbox', {name: 'Conversation title'});
+  await title.fill('My name');
+  f.detail.conversation.title = 'Changed';
+  await update(p);
+  await expect(p.locator('.chat-index')).toContainText('Changed');
+  await expect(title).toBeFocused();
+  await title.press('Enter');
+  await expect(p.locator('.chat-title')).toContainText('My name');
+  const row = p.locator('[data-thread="A/1"]');
+  await row.locator('summary').click();
+  await button(p, 'Dismiss updates').click();
+  await expect(row.getByText('Undo')).toHaveCount(1);
+  if (!(await button(p, 'Undo').isVisible())) await row.locator('summary').click();
+  await button(p, 'Undo').click();
+  await expect(row.getByText('Undo')).toHaveCount(0);
+  const key = f.writes[1][1].key;
+  assert.ok(key);
+  assert.deepEqual(f.writes, [[base + 'rename', {title: 'My name'}], [base + 'updates/dismiss', {key, ...through}], [base + 'updates/undo', {key}]]);
+});
+
+test('bulk accept orders dependencies and excludes steers', async ({chat: {page: p}}) => {
+  const f = await fixture(p, null);
+  const parent = {...task, slot: 9, version: 'parent', note: {...task.note, id: 'team/parent'}};
+  f.detail.proposals = [{...task, note: {...task.note, blockedBy: [parent.note.id]}}, parent, {...steer, slot: 13, version: 'steer'}];
+  await update(p);
+  await button(p, 'Review · 3 pending').click();
+  await p.getByLabel('Select /team/export').check();
+  await expect(button(p, 'Accept selected (1)')).toBeDisabled();
+  await p.getByLabel('Select all eligible').check();
+  f.write = (r, path, b) => {
+    const idx = f.detail.proposals.findIndex(x => x.version === b.version);
+    const next = {...f.detail.proposals[idx], version: 'saved-' + b.version, state: 'accepted', acceptedFrom: b.version};
+    f.detail.proposals[idx] = next;
+    return r.fulfill({json: next});
+  };
+  await button(p, 'Accept selected (2)').click();
+  await expect(button(p, 'Review · 1 pending')).toBeVisible();
+  assert.deepEqual(f.writes, [[accept[0], {...accept[1], version: 'parent', note: {id: parent.note.id}}], accept]);
+});
+
+test('existing thread and new draft use a single model writer', async ({chat: {page: p}}) => {
+  const f = await fixture(p, null);
+  const choice = {model: 'sample', provider: 'fixture'};
+  f.write = (r, path, body) => {
+    Object.assign(f.detail.conversation, body);
+    return r.fulfill({json: body});
+  };
+  for (const fresh of [false, true]) {
+    if (fresh) await p.getByRole('link', {name: 'New', exact: true}).click();
+    const trigger = p.locator('.chat-composer .model-trigger');
+    await trigger.click();
+    const field = p.getByRole('combobox', {name: 'Chief model'});
+    await field.fill('sample');
+    await expect(p.locator('model-options [role=option]')).toHaveCount(1);
+    await field.press('Enter');
+    await expect(trigger).toHaveAttribute('title', 'sample via fixture');
+    if (!fresh) await expect(p.locator('.chat-counts')).toContainText('sample');
+    assert.deepEqual(f.writes, [[base + 'model', choice]]);
+  }
+});
