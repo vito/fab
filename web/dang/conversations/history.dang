@@ -1,0 +1,163 @@
+import HTML
+import Kit
+import Web
+
+# Every saved row in the server's projection stays in the document. Only
+# runs between changing cards are independent of their question reads.
+let split(d: Detail!, end: Int!): [Group!]! {
+  let groups: [Group!]! = []
+  let run: [Line!]! = []
+  let placed: [Int!]! = []
+  Int.range(0, end).each { i =>
+    let l = d.lines[i]!
+    let last = i + 1 == end or d.lines[i + 1].turn != l.turn
+    let versions = l.blocks.map { b => b.proposal }
+    let proposals = d.proposals.filter { p =>
+      !placed.contains(p.slot) and (versions.contains(p.version) or
+        (last and p.turns.contains(l.turn)) or (i + 1 == end and p.state == "pending"))
+    }
+    placed += proposals.map { p => p.slot }
+    let cards = if (last) { d.cards.filter { c => c.turn == l.turn } } else { [] }
+    if (l.images.length > 0 or proposals.length > 0 or cards.length > 0 or l.blocks.any { b => b.question != "" }) {
+      if (run.length > 0) { groups += [Group(run)]; run = [] }
+      groups += [Group(interactive: l, proposals: proposals, cards: cards)]
+    } else { run += [l] }
+  }
+  if (run.length > 0) { groups += [Group(run)] }
+  groups
+}
+
+let children(parts: [Part!]!): [View[Msg!]!]! { parts.map { y => showPart(y) } }
+let showPart(x: Part!): View[Msg!]! {
+  case (x.kind) {
+    "text" => span(x.value)
+    "literal" => div(x.value, class: "conversation-reader-source") { children(x.kids) }
+    "mark" => mark(x.value, id: "chat-match")
+    "pre" => pre(class: "chat-code") {[code(x.value)]}
+    "code" => code { children(x.kids) }
+    "p" => p { children(x.kids) }
+    "br" => br()
+    "hr" => hr()
+    "strong" => strong { children(x.kids) }
+    "em" => em { children(x.kids) }
+    "s" => del { children(x.kids) }
+    "h1" => h1 { children(x.kids) }
+    "h2" => h2 { children(x.kids) }
+    "h3" => h3 { children(x.kids) }
+    "h4" => h4 { children(x.kids) }
+    "h5" => h5 { children(x.kids) }
+    "h6" => h6 { children(x.kids) }
+    "blockquote" => blockquote { children(x.kids) }
+    "ul" => ul { children(x.kids) }
+    "ol" => ol { children(x.kids) }
+    "li" => li { children(x.kids) }
+    "table" => div(class: "chat-table") {[table { children(x.kids) }]}
+    "thead" => thead { children(x.kids) }
+    "tbody" => tbody { children(x.kids) }
+    "tr" => tr { children(x.kids) }
+    "th" => th { children(x.kids) }
+    "td" => td { children(x.kids) }
+    "inside" => a(href: x.value) { children(x.kids) }
+    "a" => a(href: x.value, target: "_blank", rel: "noreferrer noopener") { children(x.kids) }
+    else => span { children(x.kids) }
+  }
+}
+let prose(parts: [Part!]!): View[Msg!]! { div(class: "prose markdown") { children(parts) } }
+let gallery(images: [Image!]!): View[Msg!]! {
+  div(class: "private-gallery") { images.map { image =>
+    a(href: image.src, class: "private-thumb", target: "_blank", rel: "noreferrer noopener") {[
+      img(src: image.src, alt: image.caption, loading: Loading.LAZY), span(image.label),
+    ]}
+  } }
+}
+let body(b: Block!): View[Msg!]! {
+  if (b.kind == "TEXT") { prose(b.parts) }
+  else { div(class: "conversation-reader-activity") {[strong(b.label, class: "small muted"), prose(b.parts)]} }
+}
+let line(l: Line!): View[Msg!]! {
+  article(class: l.style, key: l.id, id: l.id) {
+    [strong { [span(l.author), if (l.opener) {
+      a(l.turnLabel, class: "conversation-reader-turn", id: l.turnId, href: l.href)
+    } else { span() }] },
+    div { l.blocks.map { b => body(b) } }]
+  }
+}
+let savedRun(rows: [Line!]!): View[Msg!]! { div { rows.map { l => line(l) } } }
+
+let recordedView(record: Recorded, original: Int! = 0): View[Msg!]! {
+  if (record == null) { return div("Check the current question in Elm.", class: "small muted") }
+  let r = record!
+  if (r.kind == "DECISION") {
+    if (r.answerRev <= original) { return div("Check the answer in Elm.", class: "small muted") }
+    return div {
+      (if (r.answerRev == original + 1) { [] } else {
+        [strong("Question answered · r${r.answerRev - 1}"), prose(r.parts), gallery(r.images)]
+      }) + [strong("Answered · r${r.answerRev}"), div(r.answer, class: "answer-quote conversation-reader-source")] +
+      (if (r.answerRev == r.rev) { [] } else { [div("Decision updated since · r${r.rev}", class: "small muted")] })
+    }
+  }
+  div { [strong(r.status + " · r${r.rev}"),
+    prose(r.parts), gallery(r.images), div((r.options ?? []).join(" · "))] +
+    (if (r.recommended == "") { [] } else { [div("Recommended: " + r.recommended)] }) }
+}
+let question(b: Block!, recorded: Recorded, actions: String!): View[Msg!]! {
+  section(class: "chat-document card", dataset: ["question": b.path]) {[
+    a("Question · /" + b.path, href: "/notes#note=" + escape(b.path)),
+    if (b.later) { div("Presented later") } else { recordedView(recorded) },
+    a("Review in Elm", href: actions),
+  ]}
+}
+let cards(g: Group!, page: Page!): View[Msg!]! {
+  let l = g.interactive!
+  let actions = Target(page.target.name, l.turn).actions
+  div(key: "cards-" + l.id) {
+    [line(l), gallery(l.images)] + l.blocks.filter { b => b.question != "" }.map { b => question(b, page.records[b.path], actions) } +
+    g.proposals.map { p =>
+      section(class: "chat-document card", key: "proposal-${p.slot}") {[
+        strong(p.kind + " · /" + p.path),
+        span(" · " + p.state + (if (p.unread) { " · unread" } else { "" }), class: "small muted"),
+        prose(p.parts), gallery(p.images), div((p.options ?? []).join(" · ")),
+        if (p.recommended == "") { div() } else { div("Recommended: " + p.recommended) },
+        if (p.kind == "QUESTION" and p.state == "accepted") {
+          let r = page.records[p.path]
+          if (r != null and p.createdAt != "" and p.createdAt != r.createdAt) { div("Original question no longer available.") }
+          else { recordedView(r, p.rev) }
+        } else { div() },
+        a("Review proposal in Elm", href: actions),
+      ]}
+    } + g.cards.map { c =>
+      section(class: "chat-document card") {
+        [strong(c.title), a(" /" + c.path, href: Kit.wsHref(c.path)), div(c.text)] +
+        (if (c.to > 0) { [a("Turn ${c.to}", href: link(page.target.name, c.to))] } else { [] })
+      }
+    }
+  }
+}
+let tail(frame: Frame, running: Boolean!): View[Msg!]! {
+  let base = if (running) { toString(frame.base ?? -1) } else { "ended" }
+  div(class: "chat-preview chat-message", dataset: ["base": base]) {
+    if (frame == null or (frame!.blocks.length == 0 and frame!.tools == 0 and frame!.compacting == "")) { [] }
+    else {
+      [strong("Chief")] + frame!.blocks.map { b => body(b) } +
+      (if (frame!.tools > 0) { [div("${frame!.tools} tool calls", class: "small muted")] } else { [] }) +
+      (if (frame!.compacting != "") { [div(frame!.compacting, class: "small muted")] } else { [] })
+    }
+  }
+}
+let transcript(page: Page!, d: Detail!): View[Msg!]! {
+  div(class: "chat-history", key: "visit-${page.visit}", role: "region", tabindex: 0, aria: ["label": "Transcript"]) {[
+    div(class: "chat-transcript") {[
+      div { if (d.omitted.messages == 0) { [] } else {
+        [button("Show earlier messages · ${d.omitted.messages}", class: "btn", id: "earlier", onClick: Earlier,
+          aria: ["disabled": toString(page.reading)])]
+      } },
+      div { page.groups.map { g =>
+        if (g.interactive != null) { cards(g, page) } else { savedRun(g.rows) @memoize }
+      } },
+      tail(page.preview, d.thread.state == "running"),
+      div { page.receipts.map { l => line(l) } },
+    ]},
+    Element("chat-position", attrs: [Attr("id", "position-${page.visit}")],
+      on: [Handler("change") { e => Reading(page.visit, e.value) }]),
+  ]}
+}

@@ -1,0 +1,180 @@
+import History
+
+let escape(value: String!): String! {
+  URL("").withQueryParam("n", value).string.trimPrefix("?n=").replace("+", "%20")
+}
+
+# The Elm target owns the draft; neither an occurrence nor a search identifies one.
+type Target {
+  name: String! = ""
+  turn: Int! = 0
+  kind: String! = ""
+  ref: String! = ""
+  path: String! = ""
+  message: Int! = -1
+  block: Int! = -1
+  followup: Int! = 0
+  elm: String! {
+    if (name != "") { return "/conversations/" + escape(name) }
+    if (["workstream", "scope", "note", "finding"].contains(kind) and ref.trimSpace != "") {
+      return "/conversations?kind=" + kind + "&ref=" + escape(ref)
+    }
+    "/conversations"
+  }
+  actions: String! { if (turn > 0 and name != "") { elm + "?turn=${turn}" } else { elm } }
+}
+
+targetOf(a: Address!): Target! {
+  let number(key: String!, fallback: Int!): Int! {
+    let raw = a.param(key) ?? ""
+    if (raw.length > 9 or raw == "") { fallback } else { raw.toInt rescue fallback }
+  }
+  let name = a.param("thread") ?? ""
+  if (name == "." or name == "..") { return Target }
+  Target(name, number("turn", 0), a.param("kind") ?? "", a.param("ref") ?? "", a.param("path") ?? "",
+    number("message", -1), number("block", -1), number("followup", 0))
+}
+
+let link(name: String!, turn: Int! = 0): String! {
+  "?page=conversations&thread=" + escape(name) + (if (turn > 0) { "&turn=${turn}" } else { "" })
+}
+
+type Hit {
+  id: String!
+  title: String!
+  message: Int!
+  block: Int!
+  kind: String!
+  before: String! = ""
+  match: String!
+  after: String! = ""
+  followup: Int! = 0
+  turn: Int! = 0
+  relation: String! = ""
+  href: String! {
+    if (turn > 0 or kind == "title") { return link(id, turn) }
+    link(id) + "&message=${message}&block=${block}&followup=${followup}"
+  }
+  selected(t: Target!): Boolean! {
+    id == t.name and (if (turn > 0) { turn == t.turn } else {
+      message == t.message and block == t.block and followup == t.followup
+    })
+  }
+}
+type Results { hits: [Hit!]!; more: Boolean! }
+type Search {
+  version: Int! = 0
+  query: String! = ""
+  path: String! = ""
+  activity: Boolean! = false
+  loading: Boolean! = false
+  error: String! = ""
+  hits: [Hit!]! = []
+  more: Boolean! = false
+  active: Boolean! { path != "" or query.trimSpace != "" }
+}
+
+type Need { kind: String!; text: String! = ""; more: Int! = 0 }
+type Work { workstream: String!; state: String!; at: String! = "" }
+type Told { workstream: String! = ""; outcome: String!; deleted: Boolean! = false }
+type Update { turn: Int!; at: String!; state: String!; items: [Told!] = null }
+type Pending { slot: Int!; path: String! }
+type Since { why: String! = ""; at: String! = "" }
+type Entry {
+  need: Need = null
+  updates: [Update!] = null
+  since: Since = null
+  work: [Work!] = null
+  proposals: [Pending!] = null
+}
+type Thread {
+  id: String!
+  title: String!
+  state: String!
+  updatedAt: String!
+  model: String! = ""
+  provider: String! = ""
+  effort: String! = ""
+  automatic: Boolean! = false
+  archived: Boolean! = false
+  pinned: Boolean! = false
+  pending: Int! = 0
+  watching: Int! = 0
+  keepGoing: Boolean! = false
+  sidebar: Entry = null
+  updated: Boolean! { (sidebar.updates.length ?? 0) > 0 }
+  matches(filter: String!): Boolean! {
+    !archived and (if (filter == "needs") { sidebar.need != null } else { filter == "" or updated })
+  }
+}
+
+type Change { kind: String!; ws: String!; phase: String! }
+type Related { turn: Int! = 0; path: String!; relation: String! = ""; kind: String! = ""; phase: String! = "" }
+type Part { kind: String!; value: String!; kids: [Part!]! }
+type Image { src: String!; caption: String!; label: String! }
+type Block {
+  kind: String!
+  parts: [Part!]!
+  label: String! = ""
+  path: String! = ""
+  question: String! = ""
+  later: Boolean! = false
+  proposal: String! = ""
+  matched: Boolean! = false
+}
+type Proposal {
+  slot: Int!
+  version: String!
+  state: String!
+  turns: [Int!]! = []
+  kind: String!
+  path: String!
+  parts: [Part!]!
+  images: [Image!]! = []
+  unread: Boolean! = false
+  rev: Int! = 0
+  createdAt: String! = ""
+  options: [String!] = null
+  recommended: String! = ""
+}
+type Card { title: String!; text: String!; turn: Int!; path: String! = ""; to: Int! = 0 }
+type Line {
+  id: String!
+  turn: Int!
+  opener: Boolean!
+  turnLabel: String!
+  turnId: String!
+  author: String!
+  style: String!
+  href: String!
+  blocks: [Block!]!
+  images: [Image!]!
+  receipt: Boolean!
+}
+type Group { rows: [Line!]! = []; interactive: Line; proposals: [Proposal!]! = []; cards: [Card!]! = [] }
+type Omitted { messages: Int! = 0; committed: Int! = 0; related: Int! = 0 }
+type Detail {
+  thread: Thread!
+  lines: [Line!]!
+  turn: Int!
+  base: Int!
+  omitted: Omitted! = Omitted
+  related: [Related!]! = []
+  proposals: [Proposal!]! = []
+  cards: [Card!]! = []
+  error: String! = ""
+}
+type Frame { base: Int!; blocks: [Block!]!; tools: Int! = 0; compacting: String! = "" }
+type Recorded {
+  id: String!
+  answerRev: Int! = 0
+  answer: String! = ""
+  createdAt: String! = ""
+  rev: Int! = 0
+  kind: String!
+  status: String! = ""
+  parts: [Part!]!
+  options: [String!] = null
+  recommended: String! = ""
+  images: [Image!]! = []
+}

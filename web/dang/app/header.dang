@@ -29,7 +29,10 @@ let header(at: Route, picker: Picker.Menu!): View[Msg!]! {
         h: AtHome! => true
         else => false
       }),
-      to(Kit.messageCircle, "Conversations", "/conversations"),
+      to(Kit.messageCircle, "Conversations", "?page=conversations", on: case (at) {
+        c: AtConversations! => true
+        else => false
+      }),
       to(Kit.notebookPen, "Notes", "/notes"),
       to(Kit.history, "Sessions", "/sessions"),
       to(Kit.activity, "Usage", "?page=usage", on: usage),

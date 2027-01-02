@@ -1,6 +1,6 @@
 // One attempt. server.events writes LF-delimited, single-line JSON frames,
 // starting with a cursor even when ?seen is ahead of a restored ledger.
-export async function events({ws}, {from, signal, opened, push}) {
+export async function events({ws, page}, {from, signal, opened, push}) {
   const params = new URLSearchParams({seen: from ?? '0'});
   if (ws) params.set('ws', ws);
   const res = await fetch('/v1/events?' + params, {signal, cache: 'no-store'});
@@ -30,7 +30,9 @@ export async function events({ws}, {from, signal, opened, push}) {
         } else if (row.seq !== +id || row.type !== kind || ['cursor', 'resume'].includes(kind)) {
           throw Error('Invalid event');
         }
-        if (!(await push(kind, id))) return;
+        const phase = row.data?.to ?? row.data?.phase;
+        const message = page === 'conversations' ? JSON.stringify({kind, ws: row.ws || '', phase: typeof phase === 'string' ? phase : ''}) : kind;
+        if (!(await push(message, id))) return;
       }
       if (buf.length > 4 * 1024 * 1024) throw Error('Oversized event');
     }
