@@ -1,0 +1,114 @@
+import HTML
+import Kit
+import Web
+
+# The catalogue from themes.js, already in the order the picker shows it.
+type Theme {
+  slug: String!
+  name: String!
+  variant: String!
+  colors: [String!]!
+}
+
+union Msg {
+  Catalogue { themes: [Theme!]! }
+  Changed { slug: String!; dark: Boolean! }
+  Toggle
+  Filter { query: String! }
+  Pick { slug: String! }
+}
+
+begin: Cmd[Msg!]! {
+  let read = hostCommand("./theme.mjs", "begin", {{}}) { r => r :: [Theme!]! }
+  read.attempt(onSuccess: { ts => Catalogue(ts) }, onError: { e => Catalogue([]) })
+}
+
+type Menu implements Component[Msg!] {
+  themes: [Theme!]! = []
+  choice: String! = ""
+  dark: Boolean! = false
+  open: Boolean! = false
+  query: String! = ""
+
+  closed: Menu! {
+    open = false
+    query = ""
+    self
+  }
+
+  update(msg: Msg!): Menu! {
+    case (msg) {
+      c: Catalogue! => { themes = c.themes }
+      c: Changed! => {
+        choice = c.slug
+        dark = c.dark
+      }
+      t: Toggle! => {
+        if (open) {
+          emit focus("#scheme-trigger").discard
+          return closed
+        }
+        open = true
+        emit focus("#scheme-search").discard
+      }
+      f: Filter! => { query = f.query }
+      p: Pick! => {
+        choice = p.slug
+        emit hostNotify("./theme.mjs", "pick", {{slug: p.slug}}, rendered: false)
+      }
+    }
+    self
+  }
+
+  view: View[Msg!]! {
+    div(class: "menu-wrap", onKeydown: if (open) { ["Escape": Toggle] } else { null }) {
+      [
+        Element("theme-changes", on: [Handler("change") { e => Changed(e.value, e.checked) }]),
+        button(id: "scheme-trigger", type: ButtonType.BUTTON, class: "btn btn-ghost btn-icon", title: "Colour scheme",
+          aria: ["label": "colour scheme", "expanded": if (open) { "true" } else { "false" }], onClick: Toggle) {[Kit.icon(Kit.palette)]},
+      ] + (if (open) { [div(class: "menu-backdrop", onClick: Toggle), picker] } else { [] })
+    }
+  }
+
+  let picker: View[Msg!]! {
+    let q = query.trimSpace.toLower
+    let group(variant: String!, label: String!): [View[Msg!]!]! {
+      let matches = themes.filter { t =>
+        t.variant == variant and (q == "" or t.name.toLower.contains(q) or t.slug.toLower.contains(q))
+      }
+      if (matches.length == 0) { return [] }
+      [div(class: "picker-group", key: variant) {
+        [div(label, class: "picker-label")] + matches.map { t => option(t) }
+      }]
+    }
+    # Clicking a group label keeps Escape within the picker too.
+    div(class: "menu picker", tabindex: -1) {[
+      div(class: "picker-search") {[
+        Kit.icon(Kit.search),
+        input(id: "scheme-search", class: "input-bare", placeholder: "Search ${themes.length} schemes…",
+          aria: ["label": "search schemes"], value: query) { v => Filter(v) },
+      ]},
+      div(class: "picker-list") { [option(null)] + group("light", "Light") + group("dark", "Dark") },
+    ]}
+  }
+
+  # Automatic is always first, even when no scheme matches.
+  let option(t: Theme): View[Msg!]! {
+    let slug = t.slug ?? ""
+    let on = choice == slug
+    let auto = if (dark) { "Rosé Pine" } else { "Rosé Pine Dawn" }
+    button(key: "scheme:" + slug, type: ButtonType.BUTTON, title: t.slug, onClick: Pick(slug),
+      class: if (on) { "picker-item on" } else { "picker-item" }, aria: ["pressed": if (on) { "true" } else { "false" }]) {
+      let body: [View[Msg!]!]! = if (t == null) { [
+        span(class: "swatches auto") {[Kit.icon(Kit.monitor)]},
+        span(class: "picker-name") {[text("Automatic"), span(" · " + auto, class: "faint")]},
+      ] } else { [
+        span(class: "swatches", style: "background: ${t.colors[0]!}") {
+          [8, 11, 13, 14].map { i => span(class: "swatch", style: "background: ${t.colors[i]!}") }
+        },
+        span(t.name, class: "picker-name"),
+      ] }
+      body + (if (on) { [Kit.icon(Kit.check)] } else { [] })
+    }
+  }
+}

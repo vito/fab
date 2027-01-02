@@ -632,7 +632,7 @@ document.addEventListener('keydown', e => {
 //   systemDark the system's light or dark preference, as it changes
 //   themeChanged a scheme picked in another tab
 //
-// A page without the Elm app (web/dang) has the scheme alone, and follows it.
+// The Dang app uses the same preference, prepaint and listeners as Elm.
 (function () {
   "use strict";
   var KEY = "fab-theme";
@@ -689,11 +689,14 @@ document.addEventListener('keydown', e => {
     favicon(t);
   }
   apply();
-  dark.addEventListener("change", apply);
+  var tellDark = null, tellApp = null;
+  dark.addEventListener("change", function () {
+    apply();
+    if (tellDark) tellDark(dark.matches);
+  });
 
-  // A scheme picked in another tab. The Elm app, if any, is told. A page in the
-  // back/forward cache gets the event once it is shown again.
-  var tellApp = null;
+  // A scheme picked in another tab. A page in the back/forward cache gets
+  // the event once it is shown again.
   window.addEventListener("storage", function (e) {
     if (e.key !== KEY) return;
     choice = e.newValue || "";
@@ -732,13 +735,12 @@ document.addEventListener('keydown', e => {
   }
 
   window.fab = {
-    // The static app has a native picker instead of the Elm ports.
-    picker: function (select) {
-      select.add(new Option('Follow system', ''));
-      for (const t of themes) select.add(new Option(`${t.name} · ${t.variant}`, t.slug));
-      select.onchange = () => setTheme(select.value);
-      tellApp = slug => { select.value = slug; };
-      tellApp(choice);
+    setTheme,
+    watchTheme: function (send) {
+      const tell = () => send(choice, dark.matches);
+      tellApp = tellDark = tell;
+      tell();
+      return () => { if (tellApp === tell) tellApp = tellDark = null; };
     },
     start: function () {
       // Review controls can move between the clicks of one double-click
@@ -829,7 +831,7 @@ document.addEventListener('keydown', e => {
           sessionStorage.setItem(DRAFTS, JSON.stringify(current));
         } catch (e) { app.ports.draftStorageFailed.send(null); }
       });
-      dark.addEventListener("change", function () { app.ports.systemDark.send(dark.matches); });
+      tellDark = app.ports.systemDark.send;
 
       app.ports.setTheme.subscribe(setTheme);
       tellApp = app.ports.themeChanged.send;

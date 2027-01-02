@@ -3,6 +3,7 @@ import HTML
 import History
 import Home
 import Kit
+import Picker
 import Usage
 import Web
 
@@ -45,6 +46,7 @@ union Msg {
   Stayed { to: String! }
   # The browser shows this same document again, kept from before the reader left it.
   Shown
+  OfPicker { msg: Picker.Msg! }
   # A page's own, whichever is shown.
   OfFindings { msg: Findings.Msg! }
   OfUsage { msg: Usage.Msg! }
@@ -61,6 +63,7 @@ type App implements Subscribing[Msg!] {
 
   # Null until the page says, before anything is shown of it.
   address: Address = null
+  picker: Picker.Menu! = Picker.Menu
   findings: Findings.Page! = Findings.Page
   usage: Usage.Page! = Usage.Page
   home: Home.Page! = Home.Page
@@ -79,6 +82,10 @@ type App implements Subscribing[Msg!] {
         emit History.begin
         emit Kit.keepPlaces
         emit begin
+        emit Picker.begin.map { m => OfPicker(m) }
+      }
+      p: OfPicker! => {
+        picker = picker.update(p.msg) handle { cmd: Cmd! => emit cmd.map { m => OfPicker(m) } }
       }
       m: Moved! => return arriving(m.address, returning: address != null or reloaded)
       # As for a link to where the page is already.
@@ -133,6 +140,7 @@ type App implements Subscribing[Msg!] {
       h: AtHome! => {}
       else => { home = Home.Page(turn: home.turn + 1) }
     }
+    picker = picker.closed
     address = at
     emit titled(titleOf(to))
     case (to) {
@@ -147,7 +155,7 @@ type App implements Subscribing[Msg!] {
     div(class: "app") {[
       History.follow(address) { a => Moved(a) },
       following,
-      header(r),
+      header(r, picker),
       main(class: "page") {
         case (r) {
           f: AtFindings! => [embedView(findings) { m => OfFindings(m) }]
