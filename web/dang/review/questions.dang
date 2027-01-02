@@ -1,0 +1,89 @@
+import HTML
+import Web
+
+# Resolve calls and accepted questions independently of thread detail. A
+# decision is an answer only at the transition from an open question.
+type Record {
+  note: Note!
+  history: [Note!]!
+  decision: Note {
+    let revisions = history + [note]
+    revisions.filter { d => d.id == note.id and d.createdAt == note.createdAt and d.kind == "DECISION" and
+      revisions.any { q => q.id == d.id and q.createdAt == d.createdAt and q.rev + 1 == d.rev and q.openQuestion }
+    }.maxBy { d => d.rev }
+  }
+}
+union QuestionMsg {
+  Discover { paths: [String!]! }
+  Recheck { path: String! }
+  Found { serial: Int!; record: Record }
+  Reset
+}
+let historyOf(path: String!): Task[Record!]! {
+  hostCommand("./request.mjs", "history", {{path}}, rendered: false) { v => v :: Record! }
+}
+
+type Questions {
+  serial: Int! = 0
+  reading: String! = ""
+  paths: [String!]! = []
+  wanted: [String!]! = []
+  records: Map[Record!]! = [:]
+
+  update(msg: QuestionMsg!): Questions! emits Cmd[QuestionMsg!]! {
+    case (msg) {
+      r: Reset! => return Questions(serial: serial + 1)
+      d: Discover! => {
+        wanted += d.paths.reject { p => paths.contains(p) }
+        paths = d.paths.uniq
+        wanted = wanted.filter { p => paths.contains(p) }
+      }
+      c: Recheck! => { wanted += paths.filter { p => c.path == "" or c.path == p } }
+      r: Found! => {
+        if (reading == "" or r.serial != serial) { return self }
+        if (!wanted.contains(reading)) {
+          records = records.without(reading)
+          if (r.record.note.id == reading) { records = records.with(reading, r.record!) }
+        }
+        reading = ""
+      }
+    }
+    wanted = wanted.uniq
+    if (reading == "" and !wanted.isEmpty) {
+      reading = wanted[0]!
+      wanted = wanted.dropFirst
+      serial += 1
+      let n = serial
+      emit historyOf(reading).attempt(onSuccess: { x => Found(n, x) }, onError: { e => Found(n, null) })
+    }
+    self
+  }
+
+  card(path: String!, accepted: Note): View[QuestionMsg!]! {
+    if (reading == path or wanted.contains(path)) { return div("Checking question…") }
+    let record = records[path]
+    if (record == null) { return button("Retry question", class: "btn", onClick: Recheck(path)) }
+    let n = record!.note
+    if (accepted != null and (n.id != accepted!.id or n.createdAt != accepted!.createdAt)) {
+      return div("The original question is no longer here.", role: "status")
+    }
+    let d = record!.decision
+    let answer = d != null and d!.rev > (accepted.rev ?? 0) and n.kind == "DECISION"
+    let escaped = URL("").withQueryParam("n", path).string.trimPrefix("?n=").replace("+", "%20")
+    div(key: "${path}@${n.createdAt}:${n.rev}", class: "recorded-question", dataset: ["question": path]) {[
+      if (n.openQuestion) {
+        div {[
+          if (n.rev != accepted.rev) { bodyOf(n, null, null).map { m => Recheck(path) } } else { div("") },
+          div("Recorded · r${n.rev}. Answering in Elm can steer or reopen work.", class: "small"),
+        ]}
+      } else if (answer) {
+        div {[
+          div("Answered · r${d!.rev}", class: "small"),
+          div(d!.text, class: "answer-quote", style: "white-space:pre-wrap"),
+          if (d!.rev < n.rev) { div("Decision updated since · r${n.rev}", class: "small") } else { div("") },
+        ]}
+      } else { div("No longer open") },
+      a("Open /${path} in Elm", href: "/notes#note=" + escaped),
+    ]}
+  }
+}

@@ -1,0 +1,226 @@
+import HTML
+import Web
+
+type Through { turn: Int!; ended: String!; started: String! }
+type Sidebar { through: Through = null }
+type Thread {
+  id: String!
+  title: String!
+  pinned: Boolean! = false
+  archived: Boolean! = false
+  keepGoing: Boolean! = false
+  watching: Int! = 0
+  sidebar: Sidebar = null
+}
+type Watch { id: Int!; workstream: String!; reason: String!; ended: String! = "" }
+
+union Setting {
+  Title { text: String! }
+  Pin { on: Boolean! }
+  Archive { on: Boolean! }
+  Delegate { on: Boolean! }
+  CancelWatch { watch: Watch! }
+  DismissUpdates { through: Through! }
+  Undo { key: String! }
+}
+union SettingMsg {
+  Read { summary: Thread!; watches: [Watch!]! }
+  Invalidate
+  Rename
+  CancelRename
+  Typed { value: String! }
+  Save { thread: String!; change: Setting! }
+  Keyed { attempt: Int!; key: String }
+  Changed { attempt: Int!; problem: String! }
+}
+
+let apply(thread: String!, change: Setting!, key: String!): Task[Response!]! {
+  case (change) {
+    t: Title! => request(thread, "rename", JSON.encode({{title: t.text}}))
+    p: Pin! => request(thread, "organize", JSON.encode({{pinned: p.on}}))
+    a: Archive! => request(thread, "organize", JSON.encode({{archived: a.on}}))
+    d: Delegate! => request(thread, "keep-going", JSON.encode({{on: d.on}}))
+    c: CancelWatch! => request(thread, "watches/${c.watch.id}/cancel")
+    d: DismissUpdates! => request(thread, "updates/dismiss", JSON.encode({{key, turn: d.through.turn, ended: d.through.ended, started: d.through.started}}))
+    u: Undo! => request(thread, "updates/undo", JSON.encode({{key: u.key}}))
+  }
+}
+
+type Confirmation {
+  title: String = null
+  pinned: Boolean = null
+  archived: Boolean = null
+  conversation: Thread = null
+  cancelled: Int = null
+  key: String = null
+  undone: Boolean = null
+}
+
+let problemOf(r: Response!, change: Setting!, thread: String!, key: String!): String! {
+  if (r.status == 200) {
+    let got: Confirmation! = JSON.decode(r.body)
+    let matched = case (change) {
+      t: Title! => got.title == t.text.trimSpace
+      p: Pin! => got.pinned == p.on
+      a: Archive! => got.archived == a.on
+      d: Delegate! => got.conversation.id == thread and got.conversation.keepGoing == d.on
+      c: CancelWatch! => got.cancelled == c.watch.id
+      d: DismissUpdates! => got.key == key and got.undone == false
+      u: Undo! => got.key == u.key and got.undone == true
+    }
+    if (matched) { return "" }
+  }
+  if (r.status >= 400 and r.status < 500) {
+    let problem: Problem! = JSON.decode(r.body)
+    return "${r.status}: ${problem.error}"
+  }
+  "Change not confirmed. Check the latest."
+}
+
+type Settings implements Component[SettingMsg!] {
+  thread: String!
+  summary: Thread = null
+  watches: [Watch!]! = []
+  title: String = null
+  serial: Int! = 0
+  pending: Setting = null
+  dismissal: String! = ""
+  undo: String! = ""
+  retry: Through = null
+  reload: Boolean! = false
+  stale: Boolean! = true
+  busy: Boolean! { stale or reload or pending != null }
+  status: String! = ""
+
+  offered(s: Setting!): Boolean! {
+    if (busy or summary == null) { return false }
+    case (s) {
+      t: Title! => t.text == title and t.text.trimSpace != ""
+      p: Pin! => p.on != summary.pinned
+      a: Archive! => a.on != summary.archived
+      d: Delegate! => d.on != summary.keepGoing
+      c: CancelWatch! => c.watch.ended == "" and watches.contains(c.watch)
+      d: DismissUpdates! => d.through == summary.sidebar.through and undo == ""
+      u: Undo! => undo != "" and undo == u.key
+    }
+  }
+
+  update(msg: SettingMsg!): Settings! {
+    case (msg) {
+      r: Read! => {
+        if (r.summary.id != thread) { return self }
+        summary = r.summary
+        watches = r.watches
+        reload = false
+        stale = false
+      }
+      i: Invalidate! => { stale = true }
+      r: Rename! => {
+        if (!busy and title == null) { title = summary.title; emit focus("#chat-title").discard }
+      }
+      c: CancelRename! => { if (pending == null) { title = null } }
+      t: Typed! => { if (title != null) { title = t.value } }
+      s: Save! => {
+        if (s.thread != thread or !offered(s.change)) { return self }
+        status = ""
+        serial += 1
+        pending = s.change
+        let n = serial
+        case (s.change) {
+          d: DismissUpdates! => {
+            if (retry == d.through and dismissal != "") { return send }
+            let key: Task[String!]! = hostCommand("./request.mjs", "newKey", {{}}, rendered: false) { x => x :: String! }
+            emit key.attempt(onSuccess: { k => Keyed(n, k) }, onError: { e => Keyed(n, null) })
+          }
+          else => return send
+        }
+      }
+      k: Keyed! => {
+        if (serial != k.attempt) { return self }
+        case (pending) {
+          d: DismissUpdates! => {
+            if (k.key == null or stale or d.through != summary.sidebar.through) {
+              pending = null
+              status = "Not dismissed. Check the latest updates."
+              return self
+            }
+            dismissal = k.key!
+            retry = d.through
+            return send
+          }
+          else => {}
+        }
+      }
+      c: Changed! => {
+        if (pending == null or serial != c.attempt) { return self }
+        reload = true
+        status = c.problem
+        if (status == "") {
+          case (pending) {
+            t: Title! => { if (title == t.text) { title = null } }
+            a: Archive! => { if (a.on) { status = "Archived. Archiving cancels nothing; replies appear under Archived." } }
+            d: DismissUpdates! => { undo = dismissal; retry = null }
+            u: Undo! => { undo = "" }
+            else => {}
+          }
+        }
+        pending = null
+      }
+    }
+    self
+  }
+
+  let send: Settings! emits Cmd[SettingMsg!]! {
+    let n = serial
+    let change = pending!
+    let key = dismissal
+    let owner = thread
+    emit apply(owner, change, key).map { r => problemOf(r, change, owner, key) }.attempt(
+      onSuccess: { why => Changed(n, why) }, onError: { e => Changed(n, "Change not confirmed. Check the latest.") })
+    self
+  }
+
+  toggle: View[SettingMsg!]! {
+    let on = summary.keepGoing ?? false
+    let means = "The chief can make decisions, answer questions, and start or steer work across Fab without asking you first. Only you can merge."
+    button("Keep going", key: thread + toString(on), type: BUTTON, class: "switch", role: "switch",
+      title: (if (on) { "On: " } else { "Off: the chief checks back and recommends what to do. If switched on: " }) + means,
+      aria: ["checked": toString(on), "disabled": toString(busy)], onClick: Save(thread, Delegate(!on))) {[
+      span("", class: "switch-track"),
+    ]}
+  }
+  organization: View[SettingMsg!]! {
+    let c = summary!
+    let through = c.sidebar.through
+    div(class: "row", key: thread) {[
+      button(if (c.pinned) { "Unpin" } else { "Pin" }, key: "pin:" + toString(c.pinned), class: "btn", disabled: busy, onClick: Save(thread, Pin(!c.pinned))),
+      button(if (c.archived) { "Unarchive" } else { "Archive" }, key: "archive:" + toString(c.archived), class: "btn", disabled: busy, onClick: Save(thread, Archive(!c.archived))),
+      if (undo != "") { button("Undo", class: "btn", key: undo, disabled: busy, onClick: Save(thread, Undo(undo))) }
+      else if (through != null) {
+        button("Dismiss updates", class: "btn", key: JSON.encode(through), disabled: busy, onClick: Save(thread, DismissUpdates(through!)))
+      } else { span("") },
+    ]}
+  }
+  heading: View[SettingMsg!]! {
+    if (title == null) {
+      return div(class: "chat-title row") {[h1(summary!.title, class: "ellipsis"), button("Rename", class: "btn btn-ghost", onClick: Rename)]}
+    }
+    form(class: "chat-title row", method: FormMethod.DIALOG, autocomplete: OnOff.OFF, onSubmit: Save(thread, Title(title!))) {[
+      input(id: "chat-title", class: "input", value: title!, aria: ["label": "Conversation title"], onInput: Typed, onKeydown: ["Escape": CancelRename]),
+      button("Save", type: SUBMIT, class: "btn btn-primary", disabled: !offered(Title(title!))),
+      button("Cancel", type: BUTTON, class: "btn", disabled: pending != null, onClick: CancelRename),
+    ]}
+  }
+  watching: View[SettingMsg!]! {
+    div(class: "watches-rows") { watches.filter { w => w.ended == "" }.map { w =>
+      div(key: "watch-${w.id}", class: "watches-row") {[
+        strong("Watching /" + w.workstream), div(w.reason),
+        button("Cancel", aria: ["label": "Cancel watch on /" + w.workstream], class: "btn btn-sm", disabled: busy, onClick: Save(thread, CancelWatch(w))),
+      ]}
+    } }
+  }
+  view: View[SettingMsg!]! {
+    if (summary == null) { return div("") }
+    div { [heading, organization, toggle, watching, div(status, role: "status")] }
+  }
+}

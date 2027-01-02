@@ -1,0 +1,224 @@
+import Controls
+import HTML
+
+let panel(m: Review!): View[Msg!]! {
+  let p = m.current
+  if (p == null) { return listing(m) }
+  let e = m.locals[toString(p!.slot)]
+  let id = toString(p!.slot)
+  let status = m.notices[id] ?? ""
+  let history = m.versions.versions ?? []
+  div(class: "draft", key: "draft-" + id) {[
+    div(class: "draft-head") {[
+      div(class: "draft-top") {[
+        button("Drafts", class: "btn btn-sm", onClick: Close),
+        strong("/" + p!.path, class: "ellipsis grow", title: p!.path),
+        button(if (m.versions == null) { "History" } else { "Latest" }, class: "btn btn-sm", disabled: m.historyRead != 0, onClick: HistoryOf(p!.key)),
+      ]},
+      div(class: "draft-bar") {[
+        strong(if (p!.operation == "") { p!.note.kind } else { p!.operation }),
+        span(p!.state),
+        span(if (p!.edits > 0) { "${p!.edits} edits" } else { "" }),
+        if (m.historyError) { span("Couldn’t read history.", role: "alert") } else { span("") },
+      ]},
+    ]},
+    div(class: "draft-scroll", tabindex: 0) {[
+      div(class: "draft-body") {
+        [div(key: "history") { history.map { v => earlier(v, v.author + " · " + v.at) } }] +
+        [if (e != null) { editor(m, p!, e!) } else { content(m, p!) }] +
+        m.answers.keys.filter { k => m.answeredSlots[k] == p!.slot and k != p!.key }.map { k =>
+          div(key: "recover:" + k) {[
+            strong("Your answer to an earlier draft"),
+            div(m.answers[k]!.body, style: "white-space:pre-wrap"),
+            button("Discard answer", class: "btn", disabled: m.pending != null, onClick: Forget(k)),
+          ]}
+        }
+      },
+    ]},
+    div(class: "draft-foot") {[
+      div(if (m.pending.p.slot == p!.slot) { "Saving…" } else { status }, role: "status", class: "small"),
+      if (m.versions != null) {
+        button("Back to current draft", key: "current", class: "btn", onClick: HistoryOf(p!.key))
+      } else { actions(m, p!, e) },
+    ]},
+  ]}
+}
+
+let listing(m: Review!): View[Msg!]! {
+  let chosen = m.chosen.map { p => p.key }
+  let all = m.eligible.map { p => p.key }
+  let missing = m.missing.map { p => "/" + p.path }
+  div(class: "review-list", key: "list") {[
+    div(class: "draft-head") {[
+      strong("Proposals"),
+      if (all.isEmpty) { div("") } else {
+        label(" Select all eligible") {[
+          input(type: CHECKBOX, checked: all.length == chosen.length, disabled: m.busy, onCheck: { c => All(all, c) }),
+        ]}
+      },
+    ]},
+    div(class: "draft-scroll") { m.drafts.map { p =>
+      div(key: "row-${p.slot}", class: "review-row") {[
+        if (all.contains(p.key)) {
+          input(type: CHECKBOX, key: p.key, checked: chosen.contains(p.key), disabled: m.busy, aria: ["label": "Select /" + p.path], onCheck: { c => Choose(p.key, c) })
+        } else { span("") },
+        button(class: "review-open", onClick: Open(p.slot)) {[
+          span("/" + p.path),
+          span(m.notices[toString(p.slot)] ?? p.state, class: "small muted"),
+        ]},
+      ]}
+    } },
+    div(class: "draft-foot") {[
+      div(m.batchError, role: "status"),
+      div(if (missing.isEmpty) { "" } else { "Also select " + missing.join(", ") }),
+      button("Accept selected (${chosen.length})", key: JSON.encode(chosen), class: "btn btn-primary", disabled: m.busy or chosen.isEmpty or !missing.isEmpty or m.ordered.isEmpty, onClick: Batch(chosen)),
+    ]},
+  ]}
+}
+
+let actions(m: Review!, p: Proposal!, edit: Local): View[Msg!]! {
+  let preview = m.previews[p.key]
+  let token = preview.token ?? ""
+  let act(a: Action!, title: String!, style: String! = ""): View[Msg!]! {
+    button(title, class: "btn " + style, key: title, disabled: !m.allowed(p, a), onClick: Act(p.key, a, token))
+  }
+  let done = m.ready.targets[p.version].phase == "done"
+  let key = p.key + ":" + toString(done) + ":" + token
+  if (edit != null) {
+    return div(class: "draft-acts", key: "edit:" + p.key) {
+      let save: [View[Msg!]!]! = if (p.pending) {
+        [act(EDIT, if (p.key == edit!.from.key) { "Save draft" } else { "Save mine on top" }, "btn-primary")]
+      } else { [] }
+      save + [button("Discard edits", key: "discard", class: "btn btn-ghost", disabled: m.pending != null, onClick: Discard(p.slot))]
+    }
+  }
+  if (!p.pending) {
+    if (m.starts[p.acceptedFrom] == "retry") { return div(key: key) {[act(START, "Start accepted task")]} }
+    return div(if (p.state == "sent") { "Sent · not a read receipt" } else { p.withdrawal }, key: key)
+  }
+  let main: [View[Msg!]!]! = case (p.operation) {
+    "move" => [act(ACCEPT, if (p.revises) { "Move and revise" } else { "Accept move" }, "btn-primary")]
+    "deletion" => if (preview == null) { [act(PREVIEW, "Preview deletion")] } else {
+      [span("", class: "grow"), act(ACCEPT, "Accept and delete", "btn-danger confirm-delete")]
+    }
+    "steer" => if (done and m.finished[p.key] != true) {
+      [span("Workstream finished"), button("Review update", class: "btn", key: "review", onClick: Reviewed(p.key))]
+    } else if (done) { [act(REOPEN, "Reopen and steer", "btn-primary")] } else { [act(SEND, "Send steer", "btn-primary")] }
+    "" => {
+      let label = if (p.note.kind == "QUESTION" and p.base == null) { "Save question for later" } else if (p.suggested.isEmpty) { "Accept" } else { "Reject matches and accept separate TASK" }
+      let start = if (p.suggested.isEmpty) { "Accept and start" } else { "Reject matches, accept and start separate TASK" }
+      if (p.startCandidate) { [act(ACCEPT, label, "btn-primary"), act(LAUNCH, start)] } else { [act(ACCEPT, label, "btn-primary")] }
+    }
+    else => []
+  }
+  let other: [View[Msg!]!]! = if (p.operation == "deletion") { [] } else {
+    [button("Edit", class: "btn", key: "edit", disabled: m.busy, onClick: Begin(p.key))]
+  }
+  div(class: "draft-acts", key: key) { main + other + [act(DISMISS, "Dismiss", "btn-ghost")] }
+}
+
+let earlier(v: Version!, title: String!): View[Msg!]! {
+  div(class: "draft-about", key: "past:" + v.version) {[
+    strong(title), div(v.reason + " " + v.to), bodyOf(v.note, v.steer.text, v.steer.images),
+  ]}
+}
+
+let gallery(images: [Image!]!): View[Msg!]! {
+  div(class: "private-gallery") { images.map { image, index =>
+    let segment = URL("").withQueryParam("id", image.id).string.trimPrefix("?id=").replace("+", "%20")
+    let name = "${index + 1} · ${image.caption}"
+    if (["", ".", ".."].contains(segment)) { span("Image unavailable") } else {
+      button(class: "private-thumb", type: BUTTON, aria: ["label": "View image " + name]) {[
+        img("/v1/images/" + segment, image.caption, loading: LAZY), span(name),
+      ]}
+    }
+  } }
+}
+
+let bodyOf(n: Note!, steer: String, images: [Image!]): View[Msg!]! {
+  let fields = [
+    n.kind + " " + n.status + " " + n.by,
+    if (n.kind == "QUESTION") { if (n.blocking) { "Blocking" } else { "Nonblocking" } } else { "" },
+    if (n.design) { "Design" } else { "" },
+    if (n.recommended != "") { "Recommended: " + n.recommended } else { "" },
+  ] + (n.options ?? []).map { s => "Option: " + s } + (n.labels ?? []) +
+    (n.blockedBy ?? []).map { s => "Blocked by: /" + s } + (n.context ?? []).map { s => "Context: /" + s } +
+    (n.evidence ?? []).map { s => "Evidence: " + s }
+  div {
+    [div(steer ?? n.text, style: "white-space:pre-wrap")] +
+    [gallery(images ?? n.images)] +
+    fields.filter { s => s.trimSpace != "" }.map { s => div(s, class: "small muted", style: "white-space:pre-wrap") }
+  }
+}
+
+let content(m: Review!, p: Proposal!): View[Msg!]! {
+  let preview = m.previews[p.key]
+  let waits = ([p.prerequisite] + p.needs(m.drafts).map { d => d.path }).uniq.reject { x => x == "" }
+  let why = m.ready.reasons[p.version] ?? "Checking readiness…"
+  let move = p.move
+  let saved = p.seenContent
+  div(key: p.key) {[
+    div(p.reason, class: "muted"),
+    if (move == null) { div("") } else { div("Move to /${move!.to} · Notes: ${move!.notes.join(", ")} · References: ${move!.references.join(", ")}") },
+    if (p.steer != null and p.pending) { effect(m.ready.targets[p.version]) } else { div("") },
+    bodyOf(p.note, p.steer.text, p.steer.images),
+    if (p.base != null) { div(class: "draft-about") {[strong("Before · rev ${p.base!.rev}"), bodyOf(p.base!, null, null)]} } else { div("") },
+    if (saved != null) { earlier(saved!, "When you last looked") } else { div("") },
+    if (p.suggested.isEmpty) { div("") } else { div("Possible duplicate: " + p.suggested.join(", "), class: "draft-duplicate") },
+    if (waits.isEmpty) { div("") } else { div("Accept first: " + waits.join(", "), class: "review-needs") },
+    if (p.parentTask == "") { div("") } else { div("Under /" + p.parentTask) },
+    if (p.startCandidate and p.pending) { div("Accept saves only. Start launches on main · " + (if (why == "") { "Ready" } else { why }), class: "draft-about") } else { div("") },
+    if (m.failed) { button("Check readiness again", class: "btn", onClick: Check) } else { div("") },
+    if (preview == null) { div("") } else { deletion(preview!) },
+    if (p.answerable and m.versions == null) {
+      if (m.answersEnabled) { answerForm(m, p) } else {
+        let name = URL("").withQueryParam("id", m.thread).string.trimPrefix("?id=").replace("+", "%20")
+        div {[
+          div("Answering can steer or reopen work.", class: "small"),
+          a("Review the question in Elm", href: "/conversations/" + name),
+        ]}
+      }
+    } else { div("") },
+  ]}
+}
+
+let effect(t: Target): View[Msg!]! {
+  let reason = case (t.phase) {
+    null => "Checking workstream…"
+    "" => "This workstream no longer exists."
+    "abandoned" => "Abandoned. This can’t be sent."
+    "done" => "Done. Sending reopens it in Build."
+    "intake" => "Send adds this to the brief before the builder starts."
+    "build" => if (t!.waiting) { "The builder gets this when work resumes." } else { "Send passes this to the builder." }
+    else => "Send returns the work from ${t!.phase} to Build."
+  }
+  div(class: "draft-about") {[strong(t.title ?? ""), div(t.path ?? ""), div(reason)]}
+}
+
+let deletion(p: Preview!): View[Msg!]! {
+  div(class: "review-needs") {
+    [div("Delete /${p.root} · ${p.notes[0]!.revisions} revisions. ${p.historyNotice}")] +
+    (p.blockedBy ?? []).map { r => div("Removes dependency from /" + r.id) } +
+    (p.context ?? []).map { r => div("Removes context from /" + r.id) } +
+    (p.citations ?? []).map { r => div("Breaks citation in /${r.id} rev ${r.rev}") }
+  }
+}
+
+let answerForm(m: Review!, p: Proposal!): View[Msg!]! {
+  let a = m.answers[p.key] ?? Answer
+  let draft = Controls.Draft(pick: a.pick, text: a.context)
+  let options = (p.note.options ?? []) + [""]
+  let busy = m.busy or !m.locals.keys.isEmpty or m.settled.has(p.version)
+  fieldset {[
+    div("Save answer records this question under /${p.parentTask} and then answers it. This can steer active work. No chat message."),
+    Controls.choices("draft-${p.slot}", options, p.note.recommended, draft, false, busy, "Save answer").map { msg =>
+      case (msg) {
+        s: Controls.Send! => Act(p.key, ANSWER)
+        else => {
+          let next = draft.editing(msg)
+          Respond(p.key, Answer(next.pick, next.text))
+        }
+      }
+    },
+  ]}
+}

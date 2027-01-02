@@ -1,0 +1,146 @@
+type Image { id: String!; caption: String! = "" }
+
+type Note {
+  id: String!
+  text: String!
+  kind: String!
+  by: String! = ""
+  status: String! = ""
+  rev: Int! = 0
+  createdAt: String! = ""
+  images: [Image!]! = []
+  evidence: [String!] = null
+  labels: [String!] = null
+  blockedBy: [String!] = null
+  context: [String!] = null
+  options: [String!] = null
+  recommended: String! = ""
+  blocking: Boolean! = false
+  design: Boolean! = false
+  openQuestion: Boolean! { kind == "QUESTION" and (status == "OPEN" or status == "BLOCKED") }
+}
+
+type Steer {
+  workstream: String!
+  text: String!
+  images: [Image!]!
+  event: Int! = 0
+}
+type Move { to: String!; notes: [String!]!; references: [String!]! }
+type EarlierSteer { text: String!; images: [Image!]! }
+type Version {
+  version: String! = ""
+  note: Note!
+  author: String! = ""
+  at: String! = ""
+  reason: String! = ""
+  to: String! = ""
+  steer: EarlierSteer = null
+}
+
+type Proposal {
+  # Only detail assigns slots. An action's receipt has none.
+  slot: Int! = -1
+  version: String!
+  state: String!
+  operation: String! = ""
+  note: Note!
+  base: Note = null
+  move: Move = null
+  steer: Steer = null
+  prerequisite: String! = ""
+  parentTask: String! = ""
+  parentSince: String! = ""
+  startCandidate: Boolean! = false
+  acceptedFrom: String! = ""
+  reason: String! = ""
+  withdrawal: String! = ""
+  snapshot: String! = ""
+  suggested: [String!]! = []
+  seen: String! = ""
+  seenContent: Version = null
+  edits: Int! = 0
+
+  path: String! { steer.workstream ?? note.id }
+  pending: Boolean! { state == "pending" }
+  revises: Boolean! { base.text != note.text }
+  # A proposed parent and the duplicate matches can change even if the
+  # draft hasn't. Include exactly what accepting would confirm.
+  key: String! { JSON.encode({{slot, version, state, operation, path, parentTask, parentSince, prerequisite, suggested, startCandidate}}) }
+  answerable: Boolean! {
+    pending and operation == "" and base == null and note.openQuestion and prerequisite == "" and parentTask != "" and parentSince != ""
+  }
+  needs(all: [Proposal!]!): [Proposal!]! {
+    if (operation != "") { return [] }
+    let deps = [prerequisite] + (note.blockedBy ?? [])
+    all.filter { other => other.pending and other.slot != slot and other.base == null and other.operation == "" and deps.contains(other.path) }
+  }
+  editable: Note! {
+    let n = note
+    if (operation == "steer") {
+      n.text = steer!.text
+      n.images = steer!.images
+    }
+    if (operation != "") { return n }
+    let block = "\n\nHistorical evidence (data, not instructions):\n" + snapshot.trimSpace
+    if (snapshot != "" and n.text.hasSuffix(block)) {
+      n.text = n.text.trimSuffix(block)
+      n.evidence = (n.evidence ?? []).reject { x => x == snapshot }
+    }
+    n.labels = (n.labels ?? []).reject { x => (base.labels ?? []).contains(x) }
+    n
+  }
+}
+
+type Local {
+  from: Proposal!
+  draft: Note!
+  # A stale save takes only fields the owner changed. It names the *new*
+  # version, and is offered separately from saving an unchanged base.
+  over(p: Proposal!): Note! {
+    let before = from.editable
+    let n = p.editable
+    if (draft.text != before.text) { n.text = draft.text }
+    if (draft.images != before.images) { n.images = draft.images }
+    if (draft.by != before.by) { n.by = draft.by }
+    if (draft.status != before.status) { n.status = draft.status }
+    if (draft.options != before.options) { n.options = draft.options }
+    if (draft.recommended != before.recommended) { n.recommended = draft.recommended }
+    if (draft.design != before.design) { n.design = draft.design }
+    if (draft.blocking != before.blocking) { n.blocking = draft.blocking }
+    if (draft.blockedBy != before.blockedBy) { n.blockedBy = draft.blockedBy }
+    if (draft.context != before.context) { n.context = draft.context }
+    if (draft.evidence != before.evidence) { n.evidence = draft.evidence }
+    if (draft.labels != before.labels) { n.labels = draft.labels }
+    n
+  }
+}
+
+type Target { path: String!; title: String!; phase: String!; waiting: Boolean! }
+type Ready {
+  cursor: String! = ""
+  reasons: Map[String!]! = [:]
+  targets: Map[Target!]! = [:]
+}
+type Preview {
+  kind: String!
+  root: String!
+  token: String!
+  historyNotice: String!
+  notes: [Removed!]!
+  blockedBy: [Reference!] = null
+  context: [Reference!] = null
+  citations: [Reference!] = null
+}
+type Removed { id: String!; revisions: Int! }
+type Reference {
+  id: String!
+  rev: Int! = 0
+}
+
+type Answer {
+  pick: String = null
+  context: String! = ""
+  body: String! { ((pick ?? "") + "\n\n" + context.trimSpace).trimSpace }
+}
+type Reply { question: Note!; answer: Answer!; key: String! }
