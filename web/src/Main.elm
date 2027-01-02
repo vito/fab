@@ -964,6 +964,7 @@ topbar model =
             , link Icon.notebookPen "Notes" "/notes" (isNotes model.page)
             , link Icon.history "Sessions" "/sessions" (isSessions model.page)
             , link Icon.activity "Usage" "/usage" (model.url.path == "/usage")
+            , link Icon.shieldCheck "Findings" "/findings" (model.url.path == "/findings")
             , link Icon.settings "Settings" "/settings" (model.url.path == "/settings")
             , link Icon.circleQuestionMark "How it works" "/how-it-works" (isGuide model.page)
             ]

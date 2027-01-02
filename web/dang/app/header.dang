@@ -1,0 +1,37 @@
+import HTML
+import Kit
+import Web
+
+# The header over every page, which shows where the reader is: Main.elm's topbar. Only
+# the pages of this app are here; the rest are the current UI's.
+let header(at: Route): View[Msg!]! {
+  let to(icon: String!, label: String!, href: String!, on: Boolean! = false): View[Msg!]! {
+    a(
+      class: if (on) { "nav-link on" } else { "nav-link" },
+      href: href,
+      title: label,
+      aria: if (on) { ["label": label, "current": "page"] } else { ["label": label] },
+    ) {[Kit.icon(icon), span(label)]}
+  }
+  let findings = case (at) {
+    f: AtFindings! => true
+    else => false
+  }
+  let usage = case (at) {
+    u: AtUsage! => true
+    else => false
+  }
+  HTML.header(class: "topbar") {[
+    a(class: "logo", href: "/", title: "fab") {[span(class: "logo-mark") {[Kit.icon(Kit.factory)]}, span("fab", class: "logo-word")]},
+    nav(class: "nav") {[
+      to(Kit.house, "Home", "/"),
+      to(Kit.messageCircle, "Conversations", "/conversations"),
+      to(Kit.notebookPen, "Notes", "/notes"),
+      to(Kit.history, "Sessions", "/sessions"),
+      to(Kit.activity, "Usage", "?page=usage", on: usage),
+      to(Kit.shieldCheck, "Findings", "?", on: findings),
+      to(Kit.settings, "Settings", "/settings"),
+      to(Kit.circleQuestionMark, "How it works", "/how-it-works"),
+    ]},
+  ]}
+}

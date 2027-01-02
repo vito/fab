@@ -1,21 +1,10 @@
-# What the page asks of its document. Each @js function answers at once.
+# What the page asks of its document. Each @js function answers at once, and with
+# nothing while the document shows another page.
 import JS
 import Web
 
 """
-The document's query, "" or "?...".
-"""
-@js(module: "./page.mjs")
-locationSearch: String! { "" }
-
-"""
-Whether this is Back, Forward or a reload, whose scroll position the browser has.
-"""
-@js(module: "./page.mjs")
-returning: Boolean! { false }
-
-"""
-What the search form holds, or null before there is one.
+What the search form holds.
 
 The browser owns it: a keystroke sends no message, so none renders the list. But
 rendering sets every field to what the view says, so a view says this.
@@ -28,7 +17,7 @@ The folds the reader has open, by their data-fold. The browser owns these too,
 and rendering would close one the view doesn't say is open.
 """
 @js(module: "./page.mjs")
-unfolded: [String!]! { [] }
+unfolded: [String!] { null }
 
 # What the follow-up form holds. text is null where it has no field for it, and at
 # is null where the focus isn't in it. top is how far down the window the form is,
@@ -79,15 +68,7 @@ steady[m](top: Float!): Cmd[m]! { hostNotify("./page.mjs", "steady", {{top}}) }
 
 """
 The command having the follow-up form's submit button disabled while a field it
-requires is blank, as the reader types.
+requires is blank, as the reader types. Once is enough for a document, and again
+does nothing.
 """
 let requiring[m]: Cmd[m]! { hostNotify("./page.mjs", "requiring", {{}}, rendered: false) }
-
-"""
-The command answering once the browser shows this same document again, kept from
-before the reader left it: what it lists may have changed since. If they left by
-searching, the form is back to what this page was for.
-"""
-let kept(applied: Filters!): Cmd[Boolean!]! {
-  hostCommand("./page.mjs", "kept", {{scope: applied.scope, words: applied.words, all: applied.all}}, rendered: false) { r => r :: Boolean! }
-}

@@ -1,0 +1,99 @@
+# What the pages in Dang share: parts of web/src's Ui.elm, Api.elm and Icon.elm.
+import HTML
+import HTTP
+import Web
+
+"""
+The value of a query's parameter, as Main.elm reads one: the first of the name that
+decodes, or "". One that doesn't decode leaves the others alone.
+"""
+param(search: String!, name: String!): String! {
+  let found = search.trimPrefix("?").split("&").map { kv =>
+    let q: Map[[String!]!]! = (URL("?" + kv).query rescue [:])
+    (q[name] ?? [])[0]
+  }.compact
+  found[0] ?? ""
+}
+
+wsHref(id: String!): String! { URL("/ws").appendPath(id.split("/")).string }
+
+plural(n: String!, one: String!): String! {
+  if (n == "1") { "1 ${one}" } else if (one.hasSuffix("y")) { "${n} ${one.slice(0, -1)}ies" } else { "${n} ${one}s" }
+}
+
+type Refusal { error: String! }
+
+"""
+Why fab says no, "" where it doesn't: its errors are JSON; a proxy's needn't be.
+"""
+refusalOf(res: Response!): String! {
+  let said: Refusal! = ((JSON.decode(res.body) :: Refusal!) rescue Refusal(""))
+  said.error
+}
+
+"""
+What fab answered with, or an error saying why it didn't.
+"""
+bodyOf(res: Response!): String! {
+  if (res.status < 200 or res.status > 299) {
+    let said = refusalOf(res)
+    raise if (said == "") { "${res.status} ${res.statusText}".trimSpace } else { said }
+  }
+  res.body
+}
+
+why(e: Error!): String! {
+  case (e) {
+    h: HostError! => case (h.name) {
+      "TimeoutError" => "timed out"
+      "NetworkError" => "fab is unreachable"
+      else => h.message
+    }
+    else => e.message
+  }
+}
+
+"""
+The command putting the reader at the top of the page, for another one than it was.
+"""
+toTop[m]: Cmd[m]! { hostNotify("./kit.mjs", "toTop", {{}}) }
+
+"""
+The command putting the reader where they left the entry they went Back or Forward
+to, once the view is of it: nothing if they are there, or have done something since.
+If the view is too short for that, the next such command tries again.
+"""
+toPlace[m]: Cmd[m]! { hostNotify("./kit.mjs", "toPlace", {{}}) }
+
+"""
+The command having the document note where the reader is, for toPlace. For the app to
+begin with.
+"""
+keepPlaces[m]: Cmd[m]! { hostNotify("./kit.mjs", "keepPlaces", {{}}, rendered: false) }
+
+"""
+The command following a link to href, as a click on one does: where that goes is for
+what has the links to say.
+"""
+follow[m](href: String!): Cmd[m]! { hostNotify("./kit.mjs", "follow", {{href}}, rendered: false) }
+
+# Lucide's icons, as web/src/Icon.elm draws them. Its notice is in its package.
+icon[m](paths: String!): View[m]! {
+  raw('<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + paths + "</svg>")
+}
+
+activity: String! = '<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>'
+arrowRight: String! = '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>'
+chevronDown: String! = '<path d="m6 9 6 6 6-6"/>'
+chevronRight: String! = '<path d="m9 18 6-6-6-6"/>'
+circleAlert: String! = '<circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>'
+circleQuestionMark: String! = '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>'
+factory: String! = '<path d="M12 16h.01"/><path d="M16 16h.01"/><path d="M3 19a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5a.5.5 0 0 0-.769-.422l-4.462 2.844A.5.5 0 0 1 15 10.5v-2a.5.5 0 0 0-.769-.422L9.77 10.922A.5.5 0 0 1 9 10.5V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2z"/><path d="M8 16h.01"/>'
+history: String! = '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>'
+house: String! = '<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'
+loaderCircle: String! = '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>'
+messageCircle: String! = '<path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719"/>'
+notebookPen: String! = '<path d="M13.4 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7.4"/><path d="M2 6h4"/><path d="M2 10h4"/><path d="M2 14h4"/><path d="M2 18h4"/><path d="M21.378 5.626a1 1 0 1 0-3.004-3.004l-5.01 5.012a2 2 0 0 0-.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87-.837a2 2 0 0 0 .854-.506z"/>'
+refreshCw: String! = '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>'
+settings: String! = '<path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/>'
+shieldCheck: String! = '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>'

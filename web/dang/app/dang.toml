@@ -1,0 +1,15 @@
+dang = "2.5"
+
+# Dang's own demos/history, put beside this directory as ../http is: see
+# fab-dev/web.dang.
+[imports.History]
+path = "../history"
+
+[imports.Kit]
+path = "../kit"
+
+[imports.Findings]
+path = "../findings"
+
+[imports.Usage]
+path = "../usage"

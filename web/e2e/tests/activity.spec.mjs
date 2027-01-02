@@ -111,7 +111,7 @@ test('question notices, activity history and answer links', async ({ browser, fa
   await next.fulfill({ json: snapshot });
   await notice.filter({ hasText: 'Builder asked' }).waitFor();
   await expect(notice).toHaveAttribute('href', await rows.nth(1).getAttribute('href'));
-  for (const width of [390, 721, 1104, 1280]) {
+  for (const width of [390, 721, 1104, 1204, 1280, 1380]) {
     await page.setViewportSize({ width, height: 700 });
     assert.ok(await notice.locator('.ellipsis').evaluate(el => el.clientWidth >= el.scrollWidth), `title clipped at ${width}px`);
   }

@@ -1,5 +1,6 @@
 import HTML
 import HTTP
+import Kit
 import Web
 
 # Following a finding up, one at a time: a link to a TASK there is, or a new one.
@@ -144,7 +145,7 @@ let checkingOn(ref: String!): Cmd[Response!]! {
 
 # A 5xx may come of what was saved, and a proxy's 4xx isn't fab's word.
 let outcome(s: Submission!, res: Response!): Msg! {
-  let said = refusalOf(res)
+  let said = Kit.refusalOf(res)
   if (res.status == 200) {
     let echoed: String! = JSON.decode(res.body)
     if (echoed == s.task) { Saved(s.turn) } else { Unsure(s.turn, "fab’s answer is about another TASK") }
@@ -183,7 +184,7 @@ let editor(w: FollowUp!, turn: Int!, saved: Boolean!): View[Msg!]! {
     ]}]
   } else { [] }
   let refusal: [View[Msg!]!]! = if (w.refusal == "") { [] } else {
-    [div(key: "refusal", class: "banner banner-error", role: "alert") {[raw(alertIcon), div(w.refusal, class: "prose")]}]
+    [div(key: "refusal", class: "banner banner-error", role: "alert") {[Kit.icon(Kit.circleAlert), div(w.refusal, class: "prose")]}]
   }
   let stale: [View[Msg!]!]! = if (w.stale and !held and !linked) {
     let now = if (w.finding.suggested.isEmpty) { "none" } else { w.finding.suggested.map { id => "/" + id }.join(", ") }

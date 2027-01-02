@@ -90,7 +90,7 @@ test('review and follow-up findings', async ({ browser, fab, screens }) => {
   await expect(cursor.locator('input')).toHaveValue('atlas/cursor');
   await cursor.getByText('Link TASK').click();
   await cursor.locator('a:has([aria-label="TASK"])').getByText('atlas/cursor').waitFor();
-  await page.getByRole('link', { name: 'Findings', exact: true }).click();
+  await page.locator('.rail').getByRole('link', { name: 'Findings', exact: true }).click();
   // The workstream page shows the same findings: wait for it to go.
   await page.getByRole('heading', { name: 'Review findings', exact: true }).waitFor();
   await cursor.locator('a:has([aria-label="TASK"])').getByText('atlas/cursor').waitFor();

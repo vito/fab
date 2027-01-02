@@ -1,0 +1,246 @@
+import HTML
+import Kit
+import Web
+
+# Factory token usage: web/src/Page/Usage.elm's page in Dang. What it shows of the
+# last answer is in view.dang, and what the document hears of the chart in
+# page.dang. A snapshot stays through what only changes how it is shown.
+
+# entering is whether the reader comes from another page, and returning whether they
+# go back, to what they left.
+type Visit { selection: Selection!; entering: Boolean!; returning: Boolean! }
+type Refresh {}
+type Loaded { asked: Asked!; snapshot: Summary! }
+type Failed { asked: Asked!; why: String! }
+type Rank { metric: Metric! }
+type Filter { route: String! }
+type Hover { index: Int! }
+type Leave {}
+# by is what a column was pressed with: a mouse goes to what it is of, if anything,
+# and a finger or a key pins it.
+type Press { index: Int!; by: String! }
+type Pin { index: Int! }
+type Step { index: Int! }
+type Clear {}
+union Msg = Visit | Refresh | Loaded | Failed | Rank | Filter | Hover | Leave | Press | Pin | Step | Clear
+
+type Page implements Component[Msg!] {
+  selection: Selection! = selectionOf("")
+  # What the snapshot is to be of, and what the read on its way asks for: one at a
+  # time, and the last thing wanted once it is done.
+  wanted: Asked! = Asked("", "")
+  reading: Asked = null
+  snapshot: Summary = null
+  chart: Chart = null
+  problem: String! = ""
+
+  sort: Metric! = Metric.INPUT
+  hover: Int = null
+  # Of each chart, by its plot.
+  pins: Map[Int!]! = [:]
+  offsets: Map[Float!]! = [:]
+  # The folds there are in the document, and those that are open.
+  folds: [String!]! = []
+  unfolded: [String!]! = []
+
+  update(msg: Msg!): Page! { holding.taking(msg) }
+
+  """
+  With what the document has of the page: its folds, and how far the chart is
+  scrolled. See Findings' holding.
+  """
+  holding: Page! {
+    let s = standing
+    if (s != null) {
+      folds = s.folds
+      unfolded = s.unfolded
+      if (s.offset != null) { offsets = offsets.with(plot, s.offset!) }
+    }
+    self
+  }
+
+  # Which chart this is, however it is scaled.
+  let plot: String! { selection.with(share: false).href }
+
+  let taking(msg: Msg!): Page! emits Cmd[Msg!]! {
+    case (msg) {
+      v: Visit! => {
+        let before = plot
+        let ws = selection.ws
+        let next = v.selection
+        let fresh = v.entering and !v.returning
+        let has = next.window == wanted.window and (wanted.ws == "" or wanted.ws == next.ws)
+        selection = next
+        hover = null
+        emit begin
+        if (v.returning) { emit Kit.toPlace }
+        # One that couldn't be read is no answer to come back to.
+        let failed = v.entering and snapshot == null and reading == null
+        if (fresh or !has or failed) {
+          wanted = Asked(next.window, next.ws)
+          sort = Metric.INPUT
+          if (!v.returning) { emit Kit.toTop }
+          return blank.look
+        }
+        if (ws != next.ws) { folds = folds.reject { f => f == "stream " + ws or f == "stream " + next.ws } }
+        if (v.entering or plot != before) {
+          if (!v.returning) { emit Kit.toTop }
+          emit scrollChart(offsets[plot] ?? 0.0)
+        }
+        return drawn
+      }
+      r: Refresh! => return blank.look
+      l: Loaded! => {
+        reading = null
+        if (l.asked != wanted) { return look }
+        snapshot = l.snapshot
+        # The page is as tall as it was only now, if the reader came back to it.
+        if (standing != null) { emit Kit.toPlace }
+        return drawn
+      }
+      f: Failed! => {
+        reading = null
+        if (f.asked != wanted) { return look }
+        problem = f.why
+      }
+
+      r: Rank! => { sort = r.metric }
+      f: Filter! => { emit Kit.follow(selection.with(route: f.route).href) }
+
+      h: Hover! => { hover = h.index }
+      l: Leave! => { hover = null }
+      p: Press! => {
+        let to = chart.items[p.index].target
+        if (p.by == "mouse" and to != null) {
+          emit Kit.follow(to.href)
+        } else if (p.by == "touch") {
+          emit focus("#" + columnId(p.index))
+        }
+        return pinned(p.index)
+      }
+      p: Pin! => return pinned(p.index)
+      s: Step! => {
+        let last = (chart.items.length ?? 0) - 1
+        let i = if (s.index < 0) { 0 } else if (s.index > last) { last } else { s.index }
+        emit focus("#" + columnId(i))
+        return pinned(i)
+      }
+      c: Clear! => {
+        pins = pins.without(plot)
+        hover = null
+      }
+    }
+    self
+  }
+
+  let pinned(i: Int!): Page! {
+    pins = pins.with(plot, i)
+    hover = null
+    self
+  }
+
+  # The page with no snapshot, nor what was left in the charts of one.
+  let blank: Page! {
+    snapshot = null
+    chart = null
+    problem = ""
+    hover = null
+    pins = [:]
+    offsets = [:]
+    folds = []
+    self
+  }
+
+  let look: Page! emits Cmd[Msg!]! {
+    if (reading == null) {
+      let asked = wanted
+      reading = asked
+      emit asking(asked).map { res => Loaded(asked, summaryIn(res)) }.rescuing { e => Failed(asked, Kit.why(e)) }
+    }
+    self
+  }
+
+  let drawn: Page! {
+    let r = snapshot
+    if (r != null) {
+      problem = ""
+      chart = chartOf(selection, r) rescue { e: Error! => {
+        problem = e.message
+        null
+      } }
+    }
+    self
+  }
+
+  view: View[Msg!]! {
+    let s = selection
+    let path: [View[Msg!]!]! = if (s.ws == "") { [] } else { [pathOf(s)] }
+    let shown = chart
+    div(class: "usage") {
+      [
+        div(class: "page-title-row") {[
+          h1("Factory token usage", class: "page-title grow"),
+          a("Back to the current version", class: "small", href: s.elm),
+          div(class: "usage-period") {
+            windows.map { w => choice(if (w == "all") { "All time" } else { w }, on: w == s.window, to: s.with(window: w)) }
+          },
+          button(type: ButtonType.BUTTON, class: "btn", onClick: Refresh, disabled: shown == null and problem == "") {[
+            Kit.icon(Kit.refreshCw),
+            text("Refresh"),
+          ]},
+        ]},
+      ] + path + [
+        if (problem != "") {
+          div(class: "banner banner-error") {[Kit.icon(Kit.circleAlert), div(problem, class: "prose")]}
+        } else if (shown == null) {
+          div(class: "empty") {[span(class: "spin") {[Kit.icon(Kit.loaderCircle)]}, span("Loading…")]}
+        } else {
+          dashboard(shown)
+        },
+      ]
+    }
+  }
+
+  let dashboard(c: Chart!): View[Msg!]! {
+    let s = selection
+    let pin = pins[plot]
+    let start = if (s.window == "all") { "before " } else { "from ${stamp(c.snapshot.since)} to " }
+    let nothing(why: String!): View[Msg!]! { div(why, class: "card usage-empty") }
+    let filter: [View[Msg!]!]! = if (s.ws == "" or c.streams.isEmpty) { [routeFilter(s.route, c.snapshot)] } else { [] }
+    div(class: "usage-body") {[
+      div(class: "row") {
+        [
+          div(
+            "Agents first recorded ${start}${stamp(c.snapshot.until)} UTC · Whole snapshots, not call times",
+            class: "page-sub grow",
+          ),
+        ] + filter
+      },
+      if (c.streams.isEmpty) {
+        nothing("No retained factory agents match this selection.")
+      } else if (s.agent != "" and c.agent == null) {
+        nothing("Agent unavailable in this window.")
+      } else {
+        div(class: if (hover == null) { "card usage-chart" } else { "card usage-chart previewing" }) {[
+          controls(s, c),
+          readout(c, hover ?? pin, pinned: pin != null and (hover ?? pin) == pin),
+          if (c.items.isEmpty) {
+            div("No recorded calls available for this agent.", class: "usage-empty")
+          } else {
+            plotOf(s, plot, c.items, pin, hover)
+          },
+          div(
+            "Providers may count new input as cache writes. Less uncached input alone doesn’t mean better reuse. Warm calls read from cache. Dashes mean unavailable."
+              + (if (s.agent != "" and c.total.compactions > 0) { " Dashed lines mark compactions: older messages replaced by a summary." } else { "" }),
+            class: "usage-caption small muted",
+          ),
+        ]}
+      },
+      sources(wanted.ws, c, open: unfolded.contains("sources")),
+      rankings(s, sort, c.streams) { id =>
+        let fold = "stream " + id
+        if (folds.contains(fold)) { unfolded.contains(fold) } else { id == s.ws }
+      },
+    ]}
+  }
+}

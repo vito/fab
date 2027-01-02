@@ -1,0 +1,130 @@
+import Findings
+import HTML
+import History
+import Kit
+import Usage
+import Web
+
+# The app: its pages in one document, under one header. The address says which page
+# it is and what of, and nothing else does. Each page has its own state, messages and
+# commands, and goes on while another is shown.
+
+type AtFindings { filters: Findings.Filters! }
+type AtUsage { selection: Usage.Selection! }
+union Route = AtFindings | AtUsage
+
+# Links from before there was another page name none.
+let routeOf(address: Address!): Route! {
+  let search = URL(address.text).rawQuery ?? ""
+  if (address.param("page") == "usage") { AtUsage(Usage.selectionOf(search)) } else { AtFindings(Findings.filtersOf(search)) }
+}
+
+# An address with no query, as the browser says it: a link that clears one is "?".
+let bare(to: String!): String! {
+  if (to == "?" or to.hasPrefix("?#")) { to.trimPrefix("?") } else { to }
+}
+
+let titleOf(r: Route!): String! {
+  case (r) {
+    f: AtFindings! => "Review findings · fab"
+    u: AtUsage! => "Token usage · fab"
+  }
+}
+
+union Msg {
+  Start
+  # The page is at an address: its first, or one the reader went Back or Forward to.
+  Moved { address: Address! }
+  # The reader followed a link to another, and then the page is there, or can't be.
+  Follow { to: String! }
+  Went { address: Address! }
+  Stayed { to: String! }
+  # The browser shows this same document again, kept from before the reader left it.
+  Shown
+  # A page's own, whichever is shown.
+  OfFindings { msg: Findings.Msg! }
+  OfUsage { msg: Usage.Msg! }
+}
+
+type App implements Component[Msg!] {
+  # Null until the page says, before anything is shown of it.
+  address: Address = null
+  findings: Findings.Page! = Findings.Page
+  usage: Usage.Page! = Usage.Page
+
+  let route: Route { if (address == null) { null } else { routeOf(address!) } }
+
+  update(msg: Msg!): App! {
+    # The view to come takes away or sets what the reader has typed and opened.
+    findings = findings.holding
+    usage = usage.holding
+    case (msg) {
+      s: Start! => {
+        emit History.begin
+        emit Kit.keepPlaces
+        emit begin
+      }
+      m: Moved! => return arriving(m.address, returning: address != null or reloaded)
+      # As for a link to where the page is already.
+      f: Follow! => {
+        let there = URL(bare(f.to)) == URL(bare(address.text ?? ""))
+        let going = if (there) { History.replace(f.to) } else { History.push(f.to) }
+        emit going.map { a => Went(a) }.rescuing { e => Stayed(f.to) }
+      }
+      w: Went! => return arriving(w.address, returning: false)
+      s: Stayed! => { emit load(s.to) }
+      s: Shown! => {
+        case (route) {
+          f: AtFindings! => return onFindings(Findings.Kept)
+          u: AtUsage! => return onUsage(Usage.Visit(u.selection, entering: true, returning: true))
+          else => {}
+        }
+      }
+      f: OfFindings! => return onFindings(f.msg)
+      u: OfUsage! => return onUsage(u.msg)
+    }
+    self
+  }
+
+  let onFindings(msg: Findings.Msg!): App! emits Cmd[Msg!]! {
+    findings = findings.update(msg) handle { cmd: Cmd! => emit cmd.map { m => OfFindings(m) } }
+    self
+  }
+
+  let onUsage(msg: Usage.Msg!): App! emits Cmd[Msg!]! {
+    usage = usage.update(msg) handle { cmd: Cmd! => emit cmd.map { m => OfUsage(m) } }
+    self
+  }
+
+  let arriving(at: Address!, returning: Boolean!): App! emits Cmd[Msg!]! {
+    let entering = case (route) {
+      u: AtUsage! => false
+      else => true
+    }
+    address = at
+    let to = routeOf(at)
+    emit titled(titleOf(to))
+    case (to) {
+      f: AtFindings! => onFindings(Findings.Visit(f.filters, returning))
+      u: AtUsage! => onUsage(Usage.Visit(u.selection, entering, returning))
+    }
+  }
+
+  view: View[Msg!]! {
+    let r = route
+    div(class: "app") {[
+      History.follow(address) { a => Moved(a) },
+      following,
+      header(r),
+      main(class: "page") {
+        case (r) {
+          f: AtFindings! => [embedView(findings) { m => OfFindings(m) }]
+          u: AtUsage! => [embedView(usage) { m => OfUsage(m) }]
+          null => []
+        }
+      },
+    ]}
+  }
+}
+
+let app = start(App, init: Start)

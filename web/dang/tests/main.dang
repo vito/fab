@@ -29,7 +29,7 @@ let listed(tasks: [String!]!): String! {
   answered(200, JSON.encode({{findings: [finding("a", tasks), finding("b", [])], gaps: [] :: [String!]!}}))
 }
 
-let begun = start(Findings.Page, init: Findings.Start)
+let begun = start(Findings.Page, init: Findings.Visit(Findings.Filters, returning: false))
 let list = begun.sent.find { s => s.cmd.name == "get" }!.id
 let shown = begun.answer(list, listed([]))
 

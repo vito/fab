@@ -234,6 +234,7 @@ view m =
         [ div [ class "usage" ]
             [ div [ class "page-title-row" ]
                 [ h1 [ class "page-title grow" ] [ text "Factory token usage" ]
+                , a [ class "small", href ("/static/dang/findings/?page=usage&" ++ String.dropLeft (String.length "/usage?") (link s)) ] [ text "Try the Dang version" ]
                 , div [ class "usage-period" ] (List.map period windows)
                 , Ui.btn "" [ onClick Refresh, disabled (m.result == Nothing) ] [ Ui.icon Icon.refreshCw, text "Refresh" ]
                 ]

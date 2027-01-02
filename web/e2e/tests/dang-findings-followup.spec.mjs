@@ -2,7 +2,7 @@
 // and while the list changes. What comes of a doubtful save is in
 // dang-findings-outcome.spec.mjs.
 import assert from 'node:assert/strict';
-import { answered, card, count, dang, elm, expect, hold, ledger, search, seeded, shown, test } from '../dang.mjs';
+import { again, answered, card, count, dang, elm, expect, hold, ledger, search, seeded, shown, test } from '../dang.mjs';
 import { painted } from '../fixtures.mjs';
 
 const cursor = 'atlas/conversations/streaming@1:3';
@@ -324,6 +324,61 @@ test('a draft stays with its finding: moved, settled, gone, back and linked', as
   await tabs.getByRole('button', { name: 'Cancel' }).click();
   await expect(tabs).toHaveCount(0);
   assert.equal(await page.locator('.finding').count(), others.length);
+});
+
+for (const when of ['while another search is read', 'after another search failed']) test(`cancelling ${when} takes the card kept for the draft`, async ({ open, fab, posts }) => {
+  const page = await open();
+  const next = await hold(page);
+  const found = await seeded(fab, '?q=cursor');
+  await page.goto(dang);
+  await answered(page, await next(), { json: await seeded(fab, '') });
+  const threads = card(page, 'Expired threads'), cancel = threads.getByRole('button', { name: 'Cancel' });
+  await promote(threads).click();
+  await threads.locator('form input').fill('atlas/expiry');
+  await search(page).fill('cursor');
+  await search(page).press('Enter');
+  await page.waitForURL(/q=cursor/);
+  const read = await next();
+  const failed = { status: 500, json: { error: 'database is locked' } };
+  if (when.startsWith('after')) await answered(page, read, failed);
+  await expect(page.locator('.finding')).toHaveCount(1);
+  await cancel.click();
+  // Nothing of the last search is left to act on.
+  await expect(page.locator('.finding')).toHaveCount(0);
+  await expect(page.getByText(when.startsWith('after') ? 'database is locked' : 'Loading review history…')).toBeVisible();
+  if (when.startsWith('after')) await again(page).click();
+  await answered(page, when.startsWith('after') ? await next() : read, { json: found });
+  await expect(count(page)).toHaveText(`${found.findings.length} matching`);
+  await expect(threads).toHaveCount(0);
+  assert.deepEqual(posts, []);
+});
+
+test('cancelling before another search is read leaves what a save is waiting to say', async ({ open, fab, posts }) => {
+  const page = await open();
+  await page.goto(dang + '?q=');
+  await expect(count(page)).toBeVisible();
+  const threads = card(page, 'Expired threads'), tabs = card(page, 'Inactive tabs can still miss');
+  const next = await hold(page), looks = await hold(page, { of: 'ref' }), writes = await hold(page, { of: 'post' });
+  await promote(threads).click();
+  await threads.locator('form input').fill('atlas/expiry');
+  await threads.locator('form input').press('Enter');
+  const post = await writes();
+  // On its way, it isn't cancelled, whatever is shown.
+  await page.getByRole('link', { name: 'Findings', exact: true }).click();
+  await threads.getByRole('button', { name: 'Cancel' }).click({ force: true });
+  await expect(threads.getByText('Saving…')).toBeVisible();
+  await post.continue();
+  await expect(threads.getByText('Saved. Reading the link…')).toBeVisible();
+  await answered(page, await next(), { json: await seeded(fab, '') });
+  await promote(tabs).click();
+  await search(page).fill('cursor');
+  await search(page).press('Enter');
+  await page.waitForURL(/q=cursor/);
+  await tabs.getByRole('button', { name: 'Cancel' }).click();
+  await expect(tabs).toHaveCount(0);
+  await expect(threads).toBeVisible();
+  assert.equal(posts.length, 1);
+  assert.equal(looks.waiting(), 0);
 });
 
 test('from a finding the list no longer has, the save is of that finding', async ({ open, fab, posts }) => {
