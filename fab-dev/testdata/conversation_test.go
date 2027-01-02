@@ -20,6 +20,11 @@ func TestSeedQuestions(t *testing.T) {
 	blocking := true
 	receipts := map[string]string{}
 	for _, n := range []NoteInput{
+		{ID: "study", Kind: "TASK", Text: "Compare export formats"},
+		{ID: "study/header", Kind: "QUESTION", Text: "Keep the header?"},
+		{ID: "study/archive", Kind: "QUESTION", Text: "Include archived orders?"},
+		{ID: "study/zone", Kind: "QUESTION", Text: "Use UTC?"},
+		{ID: "study/limits", Kind: "QUESTION", Text: "Cap exports at 10,000 rows?"},
 		{ID: "export", Kind: "TASK", Text: "Export orders as CSV"},
 		{ID: "export/format", Kind: "QUESTION", Text: "Which separator should the export use?", Options: []string{"Comma", "Semicolon"}, Recommended: "Comma", Blocking: &blocking},
 		{ID: "export/header", Kind: "QUESTION", Text: "Keep the old header?", Options: []string{"Keep", "Drop"}, Recommended: "Keep"},
@@ -78,6 +83,10 @@ func TestSeedQuestions(t *testing.T) {
 		}
 	}
 
+	seed("What decisions remain after the study?", say("Four choices for the next export:"),
+		present("study/header"), present("study/archive"), present("study/zone"), present("study/limits"))
+
+	id = ""
 	seed("Compare the open export choices.", read("export/format"), read("export/header"), read("export/limits"), read("export/zone"), read("export/archive"),
 		say("The separator in /export/format is similar to the choice in `/export/header`. Nothing tracks the file name yet:"),
 		step{tool: "proposeNote", id: "export/name"})

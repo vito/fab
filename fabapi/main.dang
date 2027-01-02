@@ -1241,8 +1241,9 @@ type Fab {
   }
 
   """
-  Answer an open QUESTION note: a DECISION by the owner under its id, sent
-  on to the workstreams waiting on it. When the owner answered it in this
+  Answer an open QUESTION note: record a DECISION and queue a steer for
+  unfinished enclosing and waiting workstreams. Done stays done; use a
+  separate steer if asked to reopen it. When the owner answered it in this
   conversation, pass his answer faithfully (an option verbatim, or his own
   words). Under Keep going you can decide it yourself with ownDecision: the
   DECISION is then yours, and those it reaches are told so. First check
@@ -1255,7 +1256,9 @@ type Fab {
     id: String!,
     answer: String!,
     """
-    With ownDecision: you mean to restart finished work this answer reaches.
+    Only with ownDecision under Keep going: explicitly restart already
+    completed work this answer reaches. Omit to just record the decision
+    there. Never infer a restart from an answer.
     """
     reopen: Boolean! = false,
     """
@@ -1267,7 +1270,7 @@ type Fab {
     let nid = clean(id)
     let r = decode(post("/v1/notes/" + esc(nid) + "/answer", JSON.encode({{answer: answer, reopen: reopen}}), ownDecision))
     let parts = [`answered ${nid}`]
-      + routed("steered", strs(r, "steered"))
+      + routed("steer queued for", strs(r, "steered"))
       + routed("sent to", strs(r, "sentTo"))
       + routed("removed this blocker from", strs(r, "unblocked"))
       + routed("now ready", strs(r, "ready"))

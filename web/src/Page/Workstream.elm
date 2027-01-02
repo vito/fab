@@ -2188,7 +2188,7 @@ story workstream roles questions notices e =
             in
             case fieldStr "kind" body of
                 "steer" ->
-                    Just ( Icon.navigation, "tone-orange", [ text (decider body ++ " steered: "), quote 400 (fieldStr "text" body) ] )
+                    Just ( Icon.navigation, "tone-orange", [ text (decider body ++ (if fieldBool "ifUnfinished" body then " queued an answer: " else " steered: ")), quote 400 (fieldStr "text" body) ] )
 
                 "agent-settled" ->
                     Just ( Icon.circleDot, "tone-muted", [ who (fieldStr "handle" body), text " settled ", Ui.agentState (fieldStr "state" body), Ui.when (fieldStr "error" body /= "") (span [ class "muted" ] [ text (" " ++ fieldStr "error" body) ]) ] )

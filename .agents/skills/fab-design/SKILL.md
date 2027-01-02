@@ -315,6 +315,8 @@ The sandbox permits inline styles and data images, not scripts or requests.
 - **Answering** steers the answer, through the factory, into the workstream
   containing the question and every workstream blockedBy it, so an idle
   builder publishes work in progress; other notes it held up just unblock.
+  Skip finished recipients, even if they finish while the steer is queued.
+  Reopening takes a separate steer or an explicit Keep going opt-in.
 - **Compat:** a fab.db from before migrates once (`user_version` 1):
   workstreams keep their ids and get TASK notes; `ws:`-labeled notes move
   into their workstream's scope. A notes module in a session held since

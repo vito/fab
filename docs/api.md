@@ -115,6 +115,12 @@ curl -fsS "$api/brief?scope=fab&fold=decisions"
   turn underway.
 - `POST /notes/{id}/answer` or `POST /questions/{id}/answer` with
   `{"answer":"…"}` answers a QUESTION note or factory question respectively.
+  For notes, include `expected` with the question's `rev` and `createdAt`
+  to reject a stale answer (409). The DECISION resolves dependencies without
+  reopening completed work. `steered` lists queued steers, not delivery:
+  if work finishes first the steer is skipped. Use `/workstreams/{ws}/steer`
+  separately to reopen it. Only a chief deciding under Keep going can opt
+  into reopening on the answer itself (`reopen: true`).
   Use `GET /questions?open=1` for factory IDs. `GET /prompts` lists engine
   prompts; use the private UI for secrets.
 - A factory question of kind `opening` has the draft it would open in
