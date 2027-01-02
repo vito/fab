@@ -111,6 +111,7 @@ test('the read fails where the reader was, and trying again shows the list there
 for (const engine of engines) test(`scrolling while trying again by keyboard in ${engine}`, async ({ open, fab }) => {
   const page = await open({ engine });
   const { next, give } = await deep(page, fab, 2100);
+  await page.evaluate(() => document.fonts.ready);
   const want = await place(page);
   const height = () => page.evaluate(() => document.documentElement.scrollHeight);
   const full = await height();
@@ -130,6 +131,7 @@ for (const engine of engines) test(`scrolling while trying again by keyboard in 
   await scroll(page, want.y);
   await give();
   await expect(count(page)).toBeFocused();
+  await page.evaluate(() => document.fonts.ready);
   same(await place(page), want);
   assert.equal(await height(), full);
 });
