@@ -51,7 +51,10 @@ type Input { kind: String!; token: Token = null; body: String! = ""; urls: [Stri
 type Storage { conflict: Map[Draft!] = null }
 type Selecting { sent: Controls.ModelChoice!; next: Controls.ModelChoice! }
 type Attempt { key: String!; id: String!; action: String!; submission: String!; uncertain: Boolean! }
-type Outcome { name: String! = ""; why: String! = ""; unknown: Boolean! = false; choice: Controls.ModelChoice = null }
+type Outcome {
+  name: String! = ""; why: String! = ""; unknown: Boolean! = false; choice: Controls.ModelChoice = null
+  body: String! = ""
+}
 
 union Msg {
   Visit { target: Target! }

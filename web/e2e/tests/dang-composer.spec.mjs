@@ -32,9 +32,11 @@ async function fake(p, start = url('A'), state = 'idle') {
       const {uploads, ...fields} = req.postDataJSON();
       const types = uploads?.map(x => x.type);
       f.writes.push({path, fields, types});
+      if (path.endsWith('/model')) Object.assign(a.conversation, fields);
       if (f.write) return f.write(route);
       const json = path.endsWith('/model') ? fields : path.includes('/A/') ? a : b;
-      return route.fulfill({json});
+      const accepted = path === '/v1/conversations' || /\/(messages|retry)$/.test(path);
+      return route.fulfill({status: accepted ? 202 : 200, json});
     }
     if (path === '/v1/conversations') return route.fulfill({json: {conversations: [a.conversation, b.conversation]}});
     if (path === '/v1/conversations/A') return route.fulfill({json: a});
@@ -55,9 +57,11 @@ async function fake(p, start = url('A'), state = 'idle') {
   return f;
 }
 
-test('independent tab drafts and immediate Elm rollback in both directions', async ({chat: {page: p}}) => {
+test('independent tab drafts and immediate Elm rollback in both directions', async ({browser, fab}) => {
+  const context = await browser.newContext({baseURL: fab});
+  const p = await context.newPage();
   const f = await fake(p);
-  const other = await p.context().newPage();
+  const other = await context.newPage();
   const g = await fake(other);
   await box(p).fill('First tab');
   await box(other).fill('Second tab');
@@ -69,7 +73,23 @@ test('independent tab drafts and immediate Elm rollback in both directions', asy
   await other.reload({waitUntil: 'domcontentloaded'});
   await expect(box(other)).toHaveValue('Second tab');
   assert.deepEqual([...f.writes, ...g.writes], []);
-  await other.close();
+  await context.close();
+});
+
+test('Back restores the cached reader with the newer Elm draft and keeps ready previews', async ({chat: {page: p}}) => {
+  const f = await fake(p);
+  await box(p).fill('First draft');
+  await attach(p, [png]);
+  await expect(thumbs(p)).toHaveCount(1);
+  await p.evaluate(() => addEventListener('pageshow', e => { window.restored = e.persisted; }));
+  await p.goto('/conversations/A', {waitUntil: 'domcontentloaded'});
+  await expect(box(p)).toHaveValue('First draft');
+  await box(p).fill('Updated draft');
+  await p.goBack({waitUntil: 'commit'});
+  await p.waitForFunction(() => window.restored);
+  await expect(box(p)).toHaveValue('Updated draft');
+  await expect(thumbs(p)).toHaveCount(1);
+  assert.equal(f.writes.length, 0);
 });
 
 for (const method of ['setItem', 'getItem']) {
@@ -127,6 +147,23 @@ for (const restore of [false, true]) {
     assert.deepEqual(f.writes, [{path: '/v1/conversations/A/messages', fields: {text: 'Sent once'}, types: undefined}]);
   });
 }
+
+test('a create settling while reading Usage clears only its target and never pulls the reader back', async ({chat: {page: p}}) => {
+  const f = await fake(p, root);
+  const hold = Promise.withResolvers();
+  f.write = async route => { await hold.promise; await route.fulfill({status: 202, json: f.b}); };
+  await box(p).fill('Start a conversation');
+  await box(p).press('Control+Enter');
+  await expect.poll(() => f.writes.length).toBe(1);
+  await p.locator('.topbar').getByRole('link', {name: 'Usage'}).click();
+  await expect(p).toHaveURL(/page=usage/);
+  hold.resolve();
+  await expect.poll(async () => (await stored(p))['/conversations']).toBeUndefined();
+  await expect(p).toHaveURL(/page=usage/);
+  await p.goBack();
+  await expect(box(p)).toHaveValue('');
+  assert.equal(f.writes.length, 1);
+});
 
 test('missing receipt after commit never replays on reconnect or reload', async ({chat: {page: p}}) => {
   const f = await fake(p);
@@ -258,6 +295,9 @@ test('Discuss uses the Elm key and retains the explicit model rather than a high
   assert.equal(record.body, 'Inspect this');
   await filter.press('Control+Enter');
   await expect.poll(() => f.writes.length).toBe(1);
+  await expect(p).toHaveURL(url('B'));
+  await expect(box(p)).toHaveValue('');
+  assert.equal((await stored(p))['/conversations?kind=note&ref=atlas%2Forders'], undefined);
   assert.deepEqual(f.writes, [{path: '/v1/conversations', fields: {...choice, text: record.body}, types: undefined}]);
 });
 
@@ -306,6 +346,22 @@ test('thread model changes serialize and block sending until the last effort set
   const route = {model: 'sample', provider: 'fixture'};
   assert.deepEqual(f.writes, [route, {...route, effort: 'low'}, {...route, effort: 'high'}]
     .map(fields => ({path: '/v1/conversations/A/model', fields, types: undefined})));
+});
+
+test('an accepted follow-up is visible even when the next detail read fails', async ({chat: {page: p}}) => {
+  const f = await fake(p, url('A'), 'waiting');
+  f.write = async r => {
+    f.a.messages.push({role: 'USER', sendState: 'pending', blocks: [{kind: 'TEXT', text: 'Also check the order'}]});
+    await p.route('**/v1/conversations/A?**', read => read.fulfill({status: 503}));
+    await r.fulfill({status: 202, json: f.a});
+  };
+  await box(p).fill('Also check the order');
+  await box(p).press('Control+Enter');
+  await expect(box(p)).toHaveValue('');
+  await expect(p.locator('.chat-history')).toContainText('Also check the order');
+  await expect(p.getByText(/Read failed/)).toBeVisible();
+  await expect(p.locator('.chat-history')).toContainText('Also check the order');
+  assert.equal(f.writes.length, 1);
 });
 
 test('an interrupt has no message and a wrong-thread receipt keeps text', async ({chat: {page: p}}) => {
