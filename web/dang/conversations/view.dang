@@ -23,7 +23,7 @@ let threadRow(t: Thread!, page: Page!): View[Msg!]! {
   let updates = e.updates ?? []
   let latest = page.observed[t.id]
   let state = latest.state ?? t.state
-  let status = [badge, state, if (t.automatic) { "Fab started" } else { "" }, if (t.keepGoing) { "Keep going" } else { "" },
+  let status = [badge, state, if (t.automatic) { "Fab started" } else { "" }, if (latest.keepGoing ?? t.keepGoing) { "Keep going" } else { "" },
     if (t.pending > 0) { "${t.pending} pending" } else { "" }, if (t.watching > 0) { "Watching ${t.watching}" } else { "" }]
   div(key: "thread-" + t.id, class: "conversation-reader-row" + (if (current) { " current" } else { "" }), dataset: ["thread": t.id]) {
     [a(t.title, href: link(t.id), class: "chat-subject", aria: ["current": toString(current)]),
@@ -140,6 +140,7 @@ let thread(page: Page!, d: Detail!): View[Msg!]! {
     else { d.thread.state + " · Turn ${d.turn}" + (if (d.thread.model == "") { "" } else { " · " + d.thread.model }) }
   let id = d.thread.id
   let options = page.desk.options(id)
+  let grant = page.observed[id].keepGoing ?? d.thread.keepGoing
   let visit = page.visit
   let review = page.desk.review(id)
   let active = review.drafts.filter { p => p.pending }.length
@@ -169,7 +170,8 @@ let thread(page: Page!, d: Detail!): View[Msg!]! {
     div(class: "chat-foot") {[
       embedView(page.desk.prompts) { m => Prompt(m) },
       div(class: "row small muted") {[
-        Compose.keepGoing(id, d.thread.keepGoing, options.busy or options.switching != 0, Setting(id, visit, Proposals.Save(id, Proposals.Delegate(!d.thread.keepGoing)))),
+        Compose.keepGoing(id, grant, options.busy or options.switching != 0 or grant != d.thread.keepGoing,
+          Setting(id, visit, Proposals.Save(id, Proposals.Delegate(!grant)))),
         if (superseded) { span("Waiting for current conversation details.") }
         else if (d.thread.state == "failed") { Compose.retry(page.editor).map { m => Writing(m) } }
         else { span(case (d.thread.state) {

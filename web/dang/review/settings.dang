@@ -31,7 +31,7 @@ union SettingMsg {
   Typed { value: String! }
   Save { thread: String!; change: Setting! }
   Keyed { attempt: Int!; key: String }
-  Changed { attempt: Int!; problem: String! }
+  Changed { attempt: Int!; problem: String!; grant: Grant = null }
   SwitchReady { attempt: Int! }
 }
 
@@ -47,17 +47,18 @@ let apply(thread: String!, change: Setting!, key: String!): Task[Response!]! {
   }
 }
 
+type Grant { id: String!; updatedAt: String!; state: String!; keepGoing: Boolean! }
 type Confirmation {
   title: String = null
   pinned: Boolean = null
   archived: Boolean = null
-  conversation: Thread = null
+  conversation: Grant = null
   cancelled: Int = null
   key: String = null
   undone: Boolean = null
 }
 
-let problemOf(r: Response!, change: Setting!, thread: String!, key: String!): String! {
+let confirmed(n: Int!, r: Response!, change: Setting!, thread: String!, key: String!): Changed! {
   if (r.status == 200) {
     let got: Confirmation! = JSON.decode(r.body)
     let matched = case (change) {
@@ -69,13 +70,18 @@ let problemOf(r: Response!, change: Setting!, thread: String!, key: String!): St
       d: DismissUpdates! => got.key == key and got.undone == false
       u: Undo! => got.key == u.key and got.undone == true
     }
-    if (matched) { return "" }
+    if (matched) {
+      case (change) {
+        d: Delegate! => return Changed(n, "", got.conversation)
+        else => return Changed(n, "")
+      }
+    }
   }
   if (r.status >= 400 and r.status < 500) {
     let problem: Problem! = JSON.decode(r.body)
-    return "${r.status}: ${problem.error}"
+    return Changed(n, "${r.status}: ${problem.error}")
   }
-  "Change not confirmed. Check the latest."
+  Changed(n, "Change not confirmed. Check the latest.")
 }
 
 type Settings {
@@ -184,8 +190,8 @@ type Settings {
     let change = pending!
     let key = dismissal
     let owner = thread
-    emit apply(owner, change, key).map { r => problemOf(r, change, owner, key) }.attempt(
-      onSuccess: { why => Changed(n, why) }, onError: { e => Changed(n, "Change not confirmed. Check the latest.") })
+    emit apply(owner, change, key).map { r => confirmed(n, r, change, owner, key) }.attempt(
+      onSuccess: { result => result }, onError: { e => Changed(n, "Change not confirmed. Check the latest.") })
     self
   }
 
@@ -215,7 +221,7 @@ type Settings {
     div(class: "watches-rows") { watches.filter { w => w.ended == "" }.map { w =>
       div(key: "watch-${w.id}", class: "watches-row") {[
         strong("Watching /" + w.workstream), div(w.reason),
-        button("Cancel", aria: ["label": "Cancel watch on /" + w.workstream], class: "btn btn-sm", disabled: busy, onClick: Save(thread, CancelWatch(w))),
+        button("Cancel", dataset: ["chat-action": "cancel-watch"], aria: ["label": "Cancel watch on /" + w.workstream], class: "btn btn-sm", disabled: busy, onClick: Save(thread, CancelWatch(w))),
       ]}
     } }
   }

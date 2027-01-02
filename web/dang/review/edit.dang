@@ -61,7 +61,7 @@ let editor(m: Review!, p: Proposal!, e: Local!): View[Msg!]! {
       button("Remove image ${index + 1} · ${i.caption}", key: i.id, class: "btn", onClick: Change(p.slot, from, x))
     }
   }
-  div(class: "proposal-editor small", key: "editor:" + from) {
+  div(class: "proposal-editor small", key: "editor:${p.slot}") {
     [
       div(if (e.from.snapshot == "") { "" } else { "Saving refreshes the review history and evidence. Review them before accepting." }),
       gallery(n.images),

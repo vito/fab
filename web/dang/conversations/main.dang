@@ -80,7 +80,7 @@ type Page implements Subscribing[Msg!] {
   desk: Desk! = Desk
   serial: Int! = 0
   reading: Boolean! = false
-  advancedDuringRead: Boolean! = false
+  changedDuringRead: Boolean! = false
   problem: String! = ""
   omit: Int! = -1
   expanded: Boolean! = false
@@ -223,7 +223,17 @@ type Page implements Subscribing[Msg!] {
         if (s.visit != -1 and (!mounted or s.visit != visit)) { return self }
         let before = desk.options(s.id).reload
         desk = desk.setting(s.id, s.msg)
-        if (mounted and !before and desk.options(s.id).reload) { return changed(s.id) }
+        if (!before and desk.options(s.id).reload) {
+          case (s.msg) {
+            c: Proposals.Changed! => {
+              if (c.grant != null) {
+                observed = observed.with(s.id, (observed[s.id] ?? DisplayStatus).confirming(c.grant!))
+              }
+            }
+            else => {}
+          }
+          if (mounted) { return changed(s.id) }
+        }
         return self
       }
       r: Restored! => {
@@ -418,14 +428,17 @@ type Page implements Subscribing[Msg!] {
             }
             if (!threads.any { t => t.matches(only) }) { only = "" }
             let current = threads.filter { t => t.id == target.name }[0]
-            let changed = listed and current != previous
+            let changed = if (listed) { current != previous }
+              else { current != null and (detail == null or current.disagreesWith(detail!.thread)) }
             listed = true
-            # The first list after returning can already supersede detail.
-            # If a read is pending, give it a chance to cover the new stamp.
-            let advanced = observed[target.name] != prior
-            if (target.name != "" and (advanced or changed)) {
+            # A newer list can retire an action even before the first write.
+            # A different model on the same stamp also requires confirmation.
+            if (target.name != "" and (observed[target.name] != prior or changed)) {
+              if (current != null and detail != null and current.updatedAt == detail!.thread.updatedAt and !current.sameModel(detail!.thread)) {
+                editor.thread.failedRead = true
+              }
               if (!reading) { return readDetail }
-              if (advanced) { advancedDuringRead = true }
+              changedDuringRead = true
             }
           }
         }
@@ -439,8 +452,13 @@ type Page implements Subscribing[Msg!] {
             # A default read can race a manual scroll. Pin before retiring
             # any live frame or accepting a newly compacted window.
             if (d.following and below and omit >= 0 and ok.value.omitted.committed > omit) { return readDetail }
-            let latest = observed[target.name]
-            if (advancedDuringRead and latest != null and latest.newerThan(ok.value.thread)) { return readDetail }
+            if (changedDuringRead) {
+              # Let a matching read cover the change. Otherwise take one
+              # fresh snapshot, not a retry loop on a possibly older list.
+              let latest = observed[target.name]
+              let row = threads.find { t => t.id == target.name }
+              if ((latest != null and latest.newerThan(ok.value.thread)) or row.disagreesWith(ok.value.thread) == true) { return readDetail }
+            }
             if (dirty and !queued) { return accept(ok.value).readDetail }
             return accept(ok.value)
           }
@@ -586,7 +604,7 @@ type Page implements Subscribing[Msg!] {
     dirty = false
     if (target.name == "") { return self }
     reading = true
-    advancedDuringRead = false
+    changedDuringRead = false
     serial += 1
     let n = visit
     let k = serial

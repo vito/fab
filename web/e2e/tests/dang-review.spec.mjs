@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, expect } from '../chat.mjs';
-import { dang } from '../dang.mjs';
+import { dang, shown } from '../dang.mjs';
+import { doubleClick, painted } from '../fixtures.mjs';
 
 const root = dang + '?page=conversations';
 const thread = root + '&thread=A%2F1';
@@ -179,6 +180,143 @@ for (const order of ['detail first', 'list first']) test(`returning via Usage: r
   assert.deepEqual(f.writes, []);
 });
 
+const center = async control => {
+  await control.scrollIntoViewIfNeeded();
+  const {x, y, width, height} = await control.boundingBox();
+  return {x: x + width / 2, y: y + height / 2};
+};
+
+for (const state of ['interrupted', 'paused', 'running']) test(`a held Send cannot change intent: running → ${state}`, async ({chat: {page: p}}) => {
+  const f = await fixture(p, null, 'running');
+  const send = button(p, 'Send');
+  const text = 'Only a follow-up';
+  await message(p).fill(text);
+  const {x, y} = await center(send);
+  await p.mouse.move(x, y);
+  await p.mouse.down();
+  f.detail.conversation.state = state;
+  if (state === 'interrupted') f.detail.conversation.updatedAt = '2026-12-20T10:00:01Z';
+  f.detail.messages[0].text = 'Updated';
+  await update(p);
+  await expect(p.locator('#row-0')).toContainText('Updated');
+  await expect(send).toBeEnabled();
+  await p.mouse.up();
+  await painted(p);
+  if (state !== 'running') {
+    assert.deepEqual(f.writes, []);
+    await expect(message(p)).toHaveValue(text);
+    await send.click();
+  }
+  await expect.poll(() => f.writes.length).toBe(1);
+  assert.deepEqual(f.writes, [[base + 'messages', state === 'paused' ? {text, pausedTurn: 1} : {text}]]);
+});
+
+for (const covered of [false, true]) test(`same-stamp settings during a read: ${covered ? 'already covered' : 'one catch-up'}`, async ({chat: {page: p}}) => {
+  await noPoll(p);
+  const f = await fixture(p, null);
+  await message(p).fill('Use the right model');
+  const old = structuredClone(f.detail);
+  const gate = Promise.withResolvers();
+  let reads = 0;
+  await p.route(detailPath, async r => {
+    if (++reads === 1) { await gate.promise; if (!covered) return r.fulfill({json: old}); }
+    return r.fallback();
+  });
+  await update(p);
+  await expect.poll(() => reads).toBe(1);
+  Object.assign(f.detail.conversation, {model: 'sample', provider: 'fixture', title: 'Other tab'});
+  // Trigger a list read only. A transition without a phase independently
+  // invalidates a pending transcript and would mask the stale model.
+  await update(p, 'prompt.answered');
+  await expect(p.locator('.chat-index')).toContainText('Other tab');
+  await expect(button(p, 'Send')).toBeDisabled();
+  await message(p).press('Control+Enter');
+  assert.equal(reads, 1);
+  gate.resolve();
+  await expect(p.locator('.chat-heading')).toContainText('Other tab');
+  await expect(p.locator('.chat-composer .model-trigger')).toHaveAttribute('title', 'sample via fixture');
+  await expect(button(p, 'Send')).toBeEnabled();
+  assert.equal(reads, covered ? 1 : 2);
+  assert.deepEqual(f.writes, []);
+});
+
+test('a second tap leaving history cannot launch the current draft', async ({browser, fab}) => {
+  const p = await browser.newPage({baseURL: fab, viewport: {width: 375, height: 812}, hasTouch: true, isMobile: true});
+  const f = await fixture(p, {...task, seen: task.version});
+  await p.route('**/proposals/7/versions', r => r.fulfill({json: {versions: [{version: 'old', note: task.note}]}}));
+  await open(p);
+  const launch = button(p, 'Accept and start');
+  await expect(launch).toBeEnabled();
+  await button(p, 'History').click();
+  const back = button(p, 'Back to current draft');
+  await doubleClick(p, await center(back), async () => {
+    await expect(back).toHaveCount(0);
+    await expect(launch).toBeVisible();
+  }, {touch: true});
+  await expect(launch).toBeEnabled();
+  assert.deepEqual(f.writes, []);
+  await button(p, 'History').press('Enter');
+  await button(p, 'Latest').press('Enter');
+  await expect(button(p, 'Accept')).toBeEnabled();
+  await button(p, 'Accept').press('Enter');
+  await expect(p.locator('.draft-foot')).toContainText('403: Not allowed');
+  assert.deepEqual(f.writes, [accept]);
+  await p.close();
+});
+
+for (const keyboard of [false, true]) test(`select all cannot transfer to a replacement move (${keyboard ? 'Space' : 'mouse'})`, async ({chat: {page: p}}) => {
+  const f = await fixture(p, {...task, seen: task.version}, 'running');
+  await button(p, 'Review · 1 pending').click();
+  const all = p.getByLabel('Select all eligible');
+  if (keyboard) {
+    await all.focus();
+    await p.keyboard.down('Space');
+  } else {
+    const {x, y} = await center(all);
+    await p.mouse.move(x, y);
+    await p.mouse.down();
+  }
+  f.detail.conversation.updatedAt = '2026-12-20T10:00:01Z';
+  f.detail.proposals = [{...task, version: 'move', operation: 'move', base: {...task.note, text: 'Original'},
+    move: {to: 'team/moved', notes: [], references: []}, startCandidate: false}];
+  await update(p);
+  const row = p.locator('.review-open');
+  await expect(row).toContainText('Move and revise to /team/moved');
+  await expect(row).toContainText('changed');
+  if (keyboard) await p.keyboard.up('Space'); else await p.mouse.up();
+  await painted(p);
+  await expect(all).not.toBeChecked();
+  await expect(button(p, 'Accept selected (0)')).toBeDisabled();
+  assert.deepEqual(f.writes, []);
+  await all.check();
+  await button(p, 'Accept selected (1)').click();
+  await expect.poll(() => f.writes.length).toBe(1);
+  assert.deepEqual(f.writes, [[accept[0], {...accept[1], operation: 'move', version: 'move', revise: true}]]);
+});
+
+for (const touch of [true, false]) test(`one cancellation cannot cancel the next watch (touch=${touch})`, async ({browser, fab}) => {
+  const p = await browser.newPage({baseURL: fab, ...(touch ? {viewport: {width: 375, height: 812}, hasTouch: true, isMobile: true} : {})});
+  const f = await fixture(p, null);
+  f.detail.watches = [10, 11].map(id => ({id, turn: 1, workstream: `team/w${id}`, reason: 'Report back'}));
+  f.write = (r, path) => {
+    const cancelled = Number(path.split('/').at(-2));
+    f.detail.watches = f.detail.watches.filter(w => w.id !== cancelled);
+    return r.fulfill({json: {cancelled}});
+  };
+  await update(p);
+  await button(p, 'Review · 0 pending').click();
+  const cancel = id => button(p, `Cancel watch on /team/w${id}`);
+  await doubleClick(p, await center(cancel(10)), async () => {
+    await expect(cancel(10)).toHaveCount(0);
+    await expect(cancel(11)).toBeEnabled();
+  }, {touch});
+  assert.deepEqual(f.writes, [[base + 'watches/10/cancel', {}]]);
+  await cancel(11).press('Enter');
+  await expect(cancel(11)).toHaveCount(0);
+  assert.deepEqual(f.writes, [10, 11].map(id => [base + `watches/${id}/cancel`, {}]));
+  await p.close();
+});
+
 test('a revision under a press accepts nothing; keyboard acceptance does not launch', async ({chat: {page: p}}) => {
   const f = await fixture(p);
   await open(p);
@@ -225,6 +363,37 @@ for (const lost of [true, false]) test(`accept and start: ${lost ? 'lost accepta
   }
   await expect(p.locator('.draft-foot')).toContainText('Started /team/export');
   assert.deepEqual(f.writes, [accept, start]);
+});
+
+test('reverting a field during Save is an edit against the acknowledged draft', async ({chat: {page: p}}) => {
+  const f = await fixture(p);
+  const hold = Promise.withResolvers();
+  f.write = async (r, path, body) => {
+    await hold.promise;
+    const next = {...task, version: `saved-${f.writes.length}`, note: body.note};
+    f.detail.proposals = [next];
+    return r.fulfill({json: next});
+  };
+  await open(p);
+  await button(p, 'Edit').click();
+  const edit = p.getByLabel('Note text');
+  await edit.fill('Export all orders');
+  await button(p, 'Save draft').click();
+  await expect.poll(() => f.writes.length).toBe(1);
+  await edit.fill(task.note.text);
+  hold.resolve();
+  await expect(button(p, 'Save draft')).toBeEnabled();
+  await expect(edit).toBeFocused();
+  await expect(edit).toHaveValue(task.note.text);
+  // A further remote change must survive the correction too.
+  f.detail.proposals = [{...task, version: 'later', note: {...task.note, text: 'Export all orders', labels: ['remote']}}];
+  await update(p);
+  await button(p, 'Save mine on top').click();
+  await expect(edit).toHaveCount(0);
+  assert.deepEqual(f.writes.map(([path, b]) => [path, b.version, b.note.text, b.note.labels]), [
+    [base + 'proposals/edit', 'v1', 'Export all orders', task.note.labels],
+    [base + 'proposals/edit', 'later', task.note.text, ['remote']],
+  ]);
 });
 
 test('edit survives streaming, a conflicting revision and a round trip', async ({chat: {page: p}}) => {
@@ -345,6 +514,55 @@ test('a recorded question changes elsewhere without authorizing another action',
   assert.deepEqual(f.writes, []);
 });
 
+for (const multiline of [true, false]) test(`an ordinary prompt survives wake and failed detail (multiline=${multiline})`, async ({chat: {page: p}}) => {
+  await noPoll(p);
+  const f = await fixture(p, null, 'waiting');
+  const prompt = {ws: 'chief@A/1-1', id: 'q', type: 'string', string: {multiline}};
+  f.prompts = [prompt];
+  await update(p, 'prompt.requested');
+  const field = p.getByRole('textbox', {name: 'answer', exact: true});
+  const send = button(p.locator('.chief-prompts'), 'Send');
+  await field.fill('My guidance');
+  const gate = Promise.withResolvers();
+  let fail = false;
+  await p.route(detailPath, async r => {
+    await gate.promise;
+    return fail ? r.fulfill({status: 503}) : r.fallback();
+  });
+  await shown(p);
+  await expect(send).not.toBeVisible();
+  await expect(field).toBeFocused();
+  await p.keyboard.type(' continues');
+  if (!multiline) await p.keyboard.press('Enter');
+  gate.resolve();
+  await expect(send).toBeEnabled();
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue('My guidance continues');
+  fail = true;
+  f.detail.conversation.updatedAt = '2026-12-20T10:00:02Z';
+  await update(p, 'transition');
+  await expect(p.locator('.chat-heading')).toContainText('Read failed');
+  await expect(field).toBeFocused();
+  if (!multiline) await p.keyboard.press('Enter');
+  fail = false;
+  await shown(p);
+  await expect(send).toBeEnabled();
+  await expect(field).toHaveValue('My guidance continues');
+  await expect(field).toBeFocused();
+  assert.deepEqual(f.writes, []);
+  if (multiline) {
+    await send.click();
+    await expect.poll(() => f.writes.length).toBe(1);
+    assert.deepEqual(f.writes, [['/v1/prompts/chief%40A%2F1-1/q', {string: 'My guidance continues'}]]);
+  } else {
+    f.prompts = [{...prompt, id: 'new'}];
+    await update(p, 'prompt.requested');
+    await button(p, 'Request 1').click();
+    await expect(field).toHaveValue('');
+    assert.deepEqual(f.writes, []);
+  }
+});
+
 test('a disappearing chief prompt cannot transfer approval or private input', async ({chat: {page: p}}) => {
   const f = await fixture(p, null, 'waiting');
   const prompt = {ws: 'chief@A/1-1', id: 'first', type: 'approval', approval: {danger: true, decisions: ['deny', 'once', 'session', 'forever']}};
@@ -446,6 +664,37 @@ test('watch cancellation is not authorization, nor is a denied switch', async ({
   await expect(toggle).toBeEnabled();
   await expect(toggle).toHaveAttribute('aria-checked', 'false');
   assert.deepEqual(f.writes, [[base + 'watches/13/cancel', {}], [base + 'keep-going', {on: true}]]);
+});
+
+for (const newer of [false, true]) test(`a confirmed grant survives detail failure unless superseded (newer=${newer})`, async ({chat: {page: p}}) => {
+  await p.setViewportSize({width: 375, height: 812});
+  await noPoll(p);
+  const f = await fixture(p, null);
+  const toggle = p.getByRole('switch', {name: 'Keep going'});
+  const grant = {...f.detail.conversation, keepGoing: true, updatedAt: '2026-12-20T10:00:01Z'};
+  const hold = Promise.withResolvers();
+  f.write = async r => { await hold.promise; return r.fulfill({json: {...f.detail, conversation: grant}}); };
+  let fail = true;
+  await p.route(detailPath, r => fail ? r.fulfill({status: 503}) : r.fallback());
+  await toggle.click();
+  await expect.poll(() => f.writes.length).toBe(1);
+  if (newer) {
+    f.detail.conversation.updatedAt = '2026-12-20T10:00:02Z';
+    await update(p, 'transition');
+    await expect(p.locator('.chat-heading')).toContainText('Read failed');
+  }
+  const refresh = p.waitForResponse(detailPath);
+  hold.resolve();
+  await refresh;
+  await expect(p.locator('.chat-heading')).toContainText('Read failed');
+  await expect(toggle).toHaveAttribute('aria-checked', String(!newer));
+  await expect(toggle).toHaveAttribute('aria-disabled', 'true');
+  if (!newer) Object.assign(f.detail.conversation, grant);
+  fail = false;
+  await button(p, 'Retry').click();
+  await expect(toggle).toHaveAttribute('aria-disabled', 'false');
+  await expect(toggle).toHaveAttribute('aria-checked', String(!newer));
+  assert.deepEqual(f.writes, [[base + 'keep-going', {on: true}]]);
 });
 
 test('a repeated click turning Keep going off cannot switch it back on', async ({chat: {page: p}}) => {

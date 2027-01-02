@@ -30,7 +30,7 @@ let panel(m: Review!): View[Msg!]! {
     div(class: "draft-foot") {[
       div(if (m.pending.p.slot == p!.slot) { "Saving…" } else { status }, role: "status", class: "small"),
       if (m.versions != null) {
-        button("Back to current draft", key: "current", class: "btn", onClick: HistoryOf(p!.key))
+        button("Back to current draft", key: "current", dataset: ["chat-action": "back-to-draft"], class: "btn", onClick: HistoryOf(p!.key))
       } else { actions(m, p!, e) },
     ]},
   ]}
@@ -44,7 +44,7 @@ let listing(m: Review!): View[Msg!]! {
     div(class: "draft-head") {[
       strong("Proposals"),
       if (all.isEmpty) { div("") } else {
-        label(" Select all eligible") {[
+        label(" Select all eligible", key: JSON.encode(all)) {[
           input(type: CHECKBOX, checked: all.length == chosen.length, disabled: m.busy, onCheck: { c => All(all, c) }),
         ]}
       },
@@ -55,8 +55,14 @@ let listing(m: Review!): View[Msg!]! {
           input(type: CHECKBOX, key: p.key, checked: chosen.contains(p.key), disabled: m.busy, aria: ["label": "Select /" + p.path], onCheck: { c => Choose(p.key, c) })
         } else { span("") },
         button(class: "review-open", key: "open:" + p.key, onClick: Open(p.slot, p.key)) {[
-          span("/" + p.path),
-          span(m.notices[toString(p.slot)] ?? p.state, class: "small muted"),
+          span {[
+            span("/" + p.path),
+            if (p.move != null and p.pending) {
+              span((if (p.revises) { " · Move and revise" } else { " · Move" }) + " to /" + p.move!.to)
+            } else { span() },
+          ]},
+          span((m.notices[toString(p.slot)] ?? p.state) + (if (m.revised.contains(p.key)) { " · changed" } else if (p.pending and p.seen != p.version) { " · unread" } else { "" }) +
+            (if (p.edits > 0) { " · ${p.edits} edits" } else { "" }), class: "small muted"),
         ]},
       ]}
     } },

@@ -28,7 +28,7 @@ type Desk {
     self
   }
   stale(name: String!): Desk! emits Cmd[Msg!]! {
-    reviewing(name, Proposals.Stale).setting(name, Proposals.Invalidate).prompting(Proposals.Clear)
+    reviewing(name, Proposals.Stale).setting(name, Proposals.Invalidate).prompting(Proposals.Revalidate)
   }
   leaving(name: String!): Desk! emits Cmd[Msg!]! {
     panel = false

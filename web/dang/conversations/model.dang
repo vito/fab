@@ -101,6 +101,11 @@ type Thread {
   keepGoing: Boolean! = false
   sidebar: Entry = null
   updated: Boolean! { (sidebar.updates.length ?? 0) > 0 }
+  sameModel(t: Thread!): Boolean! { model == t.model and provider == t.provider and effort == t.effort }
+  # These changes don't have to touch the turn's timestamp.
+  disagreesWith(t: Thread!): Boolean! {
+    updatedAt == t.updatedAt and (!sameModel(t) or title != t.title or pinned != t.pinned or archived != t.archived or keepGoing != t.keepGoing)
+  }
   matches(filter: String!): Boolean! {
     !archived and (if (filter == "needs") { sidebar.need != null } else { filter == "" or updated })
   }
@@ -173,12 +178,17 @@ type DisplayStatus {
   state: String! = ""
   revision: String! = ""
   turn: Int! = 0
+  keepGoing: Boolean! = false
+  confirming(g: Proposals.Grant!): DisplayStatus! {
+    if (g.updatedAt.trimSuffix("Z") < revision.trimSuffix("Z")) { return self }
+    DisplayStatus(g.state, g.updatedAt, if (g.updatedAt == revision) { turn } else { 0 }, g.keepGoing)
+  }
   newerThan(t: Thread!): Boolean! { revision.trimSuffix("Z") > t.updatedAt.trimSuffix("Z") }
   observing(t: Thread, number: Int! = 0): DisplayStatus! {
     if (t == null) { return self }
     let stamp = t.updatedAt.trimSuffix("Z")
     let current = revision.trimSuffix("Z")
-    if (stamp > current or (stamp == current and number > 0)) { DisplayStatus(t.state, t.updatedAt, number) }
+    if (stamp > current or (stamp == current and number > 0)) { DisplayStatus(t.state, t.updatedAt, number, t.keepGoing) }
     else { self }
   }
 }
