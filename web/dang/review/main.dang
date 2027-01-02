@@ -3,7 +3,7 @@ import Web
 
 union Msg {
   # Only from the reader, after its own visit/read checks.
-  Show { drafts: [Proposal!]! }
+  Show { drafts: [Proposal!]!; watchesChanged: Boolean! }
   Away
   Stale
   Check
@@ -18,12 +18,14 @@ union Msg {
   Change { slot: Int!; from: String!; draft: Note! }
   Discard { slot: Int! }
   Reviewed { key: String! }
-  Choose { key: String!; checked: Boolean! }
-  All { keys: [String!]!; checked: Boolean! }
-  Batch { keys: [String!]! }
+  Choose { generation: Int!; key: String!; checked: Boolean! }
+  All { generation: Int!; keys: [String!]!; checked: Boolean! }
+  Batch { generation: Int!; keys: [String!]! }
   Act { key: String!; action: Action!; token: String! = "" }
   Received { serial: Int!; result: ResultOfReview! }
 }
+
+type ListRow { key: String!; status: String!; checkbox: Boolean! }
 
 # One instance per conversation, parked (not rebound) on navigation. The
 # parent forwards completions even while away, and reads again on reload.
@@ -46,6 +48,7 @@ type Review implements Component[Msg!] {
   finished: Map[Boolean!]! = [:]
   previews: Map[Preview!]! = [:]
   revised: [String!]! = []
+  generation: Int! = 0
   selected: [String!]! = []
   queue: [Proposal!]! = []
   serial: Int! = 0
@@ -64,11 +67,17 @@ type Review implements Component[Msg!] {
     (held + locals.values.map { e => e.from.slot } + queue.map { p => p.slot } + [pending.p.slot].compact).uniq
   }
   busy: Boolean! { !active or !fresh or pending != null or reload }
-  eligible: [Proposal!]! {
-    drafts.filter { p => p.pending and (p.operation == "" or p.operation == "move") and p.suggested.isEmpty and
-      !settled.has(p.version) and !locals.has(toString(p.slot)) }
+  let canSelect(p: Proposal!): Boolean! {
+    p.pending and (p.operation == "" or p.operation == "move") and p.suggested.isEmpty and
+      !settled.has(p.version) and !locals.has(toString(p.slot))
   }
-  selectable: Boolean! { !busy and changing == 0 }
+  eligible: [Proposal!]! { drafts.filter { p => canSelect(p) } }
+  selectable: Boolean! { current == null and !busy and changing == 0 }
+  rowStatus(p: Proposal!): String! {
+    let badge = if (revised.contains(p.key)) { " · changed" } else if (p.pending and p.seen != p.version) { " · unread" } else { "" }
+    (notices[toString(p.slot)] ?? p.state) + badge + (if (p.edits > 0) { " · ${p.edits} edits" } else { "" })
+  }
+  let layout: [ListRow!]! { drafts.map { p => ListRow(p.key, rowStatus(p), canSelect(p)) } }
   eligibleKeys: [String!]! { eligible.map { p => p.key } }
   chosen: [Proposal!]! { eligible.filter { p => selected.contains(p.key) } }
   missing: [Proposal!]! {
@@ -101,6 +110,23 @@ type Review implements Component[Msg!] {
   }
 
   update(msg: Msg!): Review! {
+    let next = advance(msg)
+    # Any displayed row (including a parked edit) or active watch can
+    # shift a different checkbox. Retire the controls and their messages,
+    # not the scrollport, editor or still-valid selections.
+    if (next.active and next.current == null) {
+      let moved = case (msg) {
+        s: Show! => s.watchesChanged
+        else => false
+      }
+      if (moved or current != null or selectable != next.selectable or layout != next.layout) {
+        next.generation += 1
+      }
+    }
+    next
+  }
+
+  let advance(msg: Msg!): Review! emits Cmd[Msg!]! {
     case (msg) {
       a: Away! => {
         active = false
@@ -227,15 +253,15 @@ type Review implements Component[Msg!] {
       }
       r: Reviewed! => { if (current.key == r.key) { finished = finished.with(r.key, true); return settling } }
       c: Choose! => {
-        if (!selectable or !eligibleKeys.contains(c.key)) { return self }
+        if (!selectable or c.generation != generation or !eligibleKeys.contains(c.key)) { return self }
         selected = selected.reject { k => k == c.key }
         if (c.checked) { selected += [c.key] }
       }
       a: All! => {
-        if (selectable and eligibleKeys == a.keys) { selected = if (a.checked) { a.keys } else { [] } }
+        if (selectable and a.generation == generation and eligibleKeys == a.keys) { selected = if (a.checked) { a.keys } else { [] } }
       }
       b: Batch! => {
-        if (busy or changing != 0 or !missing.isEmpty or chosen.map { p => p.key } != b.keys or ordered.isEmpty) { return self }
+        if (!selectable or b.generation != generation or !missing.isEmpty or chosen.map { p => p.key } != b.keys or ordered.isEmpty) { return self }
         batchError = ""
         queue = ordered
         selected = []

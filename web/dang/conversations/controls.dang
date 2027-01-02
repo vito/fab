@@ -42,7 +42,9 @@ type Desk {
   opened(d: Detail!, through: Proposals.Through): Desk! emits Cmd[Msg!]! {
     let t = d.thread
     let turn = if (["running", "waiting", "paused"].contains(t.state)) { d.turn } else { 0 }
-    summary(t, d.watches, through).reviewing(t.id, Proposals.Show(d.drafts))
+    let next = summary(t, d.watches, through)
+    let moved = options(t.id).watchGeneration != next.options(t.id).watchGeneration
+    next.reviewing(t.id, Proposals.Show(d.drafts, watchesChanged: moved))
       .prompting(Proposals.Observe(t.id, turn, t.state == "waiting"))
   }
 }

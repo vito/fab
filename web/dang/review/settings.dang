@@ -88,6 +88,7 @@ type Settings {
   thread: String!
   summary: Thread = null
   watches: [Watch!]! = []
+  watchGeneration: Int! = 0
   title: String = null
   serial: Int! = 0
   pending: Setting = null
@@ -118,7 +119,9 @@ type Settings {
       r: Read! => {
         if (r.summary.id != thread) { return self }
         summary = r.summary
-        watches = r.watches
+        let active = r.watches.filter { w => w.ended == "" }
+        if (active != watches) { watchGeneration += 1 }
+        watches = active
         reload = false
         stale = false
       }
@@ -218,10 +221,10 @@ type Settings {
     ]}
   }
   watching: View[SettingMsg!]! {
-    div(class: "watches-rows") { watches.filter { w => w.ended == "" }.map { w =>
+    div(class: "watches-rows") { watches.map { w =>
       div(key: "watch-${w.id}", class: "watches-row") {[
         strong("Watching /" + w.workstream), div(w.reason),
-        button("Cancel", dataset: ["chat-action": "cancel-watch"], aria: ["label": "Cancel watch on /" + w.workstream], class: "btn btn-sm", disabled: busy, onClick: Save(thread, CancelWatch(w))),
+        button("Cancel", key: "cancel-${watchGeneration}-${busy}", dataset: ["chat-action": "cancel-watch"], aria: ["label": "Cancel watch on /" + w.workstream], class: "btn btn-sm", disabled: busy, onClick: Save(thread, CancelWatch(w))),
       ]}
     } }
   }

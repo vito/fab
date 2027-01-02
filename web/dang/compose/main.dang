@@ -126,8 +126,9 @@ type Editor implements Component[Msg!] {
   ready: Boolean! { mounted and !busy and reading[key] != visit and (target.fresh or (current and !thread.failedRead)) }
   canChoose: Boolean! { ready and (target.fresh or !thread.inTurn) }
   choice: Controls.ModelChoice! { if (target.fresh) { draft.choice } else { choosing[key].next ?? thread.choice } }
+  canSubmit: Boolean! { ready and choosing[key] == null }
   canSend: Boolean! {
-    ready and choosing[key] == null and (draft.body.trimSpace != "" or !images.isEmpty) and
+    canSubmit and (draft.body.trimSpace != "" or !images.isEmpty) and
       (if (target.fresh) { !unsupported } else { images.isEmpty or !thread.inTurn })
   }
   control: String! {
@@ -220,7 +221,7 @@ type Editor implements Component[Msg!] {
         return edit(next)
       }
       s: Submit! => {
-        if (!ready or visit != s.visit or choosing[key] != null) { return self }
+        if (!canSubmit or visit != s.visit) { return self }
         if (target.fresh and s.keepGoing != draft.keepGoing) { return self }
         if (s.action == "send") {
           if (!canSend) { return self }

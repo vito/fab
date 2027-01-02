@@ -188,8 +188,9 @@ const center = async control => {
 
 // Deliver a real press to the old DOM and release it only after repaint.
 // A touch browser can synthesize a click on an entirely different node.
-async function heldPress(p, control, touch, repaint) {
-  await expect(control).toBeEnabled();
+async function heldPress(p, control, touch, repaint, {disabled = false} = {}) {
+  if (disabled) await expect(control).toBeDisabled();
+  else await expect(control).toBeEnabled();
   const {x, y} = await center(control);
   assert(await control.evaluate((el, {x, y}) => el.contains(document.elementFromPoint(x, y)), {x, y}));
   if (touch) {
@@ -242,6 +243,110 @@ for (const interrupted of [true, false]) test(`touch Send during refresh: ${inte
   }
   await expect.poll(() => f.writes.length).toBe(1);
   assert.deepEqual(f.writes, [[base + 'messages', {text}]]);
+  await p.close();
+});
+
+for (const change of ['interruption', 'model']) test(`pinned reread retires authority from compacted detail: ${change}`, async ({browser, fab}) => {
+  const p = await phone(browser, fab);
+  await noPoll(p);
+  const f = await fixture(p, null, 'running');
+  const text = 'Follow-up only';
+  await message(p).fill(text);
+  const send = button(p, 'Send');
+  const history = p.locator('.chat-history');
+  const messages = f.detail.messages.concat(Array.from({length: 60}, (_, i) => ({role: 'ASSISTANT', text: `Saved ${i}`})));
+  f.detail.messages = messages;
+  await update(p);
+  await expect(p.locator('#row-60')).toBeInViewport();
+  const changed = change === 'interruption' ? {state: 'interrupted', updatedAt: '2026-12-20T10:00:02Z'} : {model: 'sample', provider: 'fixture'};
+  const conversation = {...f.detail.conversation, ...changed};
+  const compact = Promise.withResolvers(), pinned = Promise.withResolvers();
+  const reads = [];
+  await p.route(detailPath, async r => {
+    reads.push(new URL(r.request().url()).search);
+    if (reads.length === 1) {
+      await compact.promise;
+      return r.fulfill({json: {conversation, omitted: {messages: 40, committed: 40, gap: 40},
+        messages: [messages[0], ...messages.slice(41)]}});
+    }
+    if (reads.length === 2) { await pinned.promise; return r.fulfill({status: 503}); }
+    if (reads.length === 3 && change === 'interruption') return r.fulfill({json: f.detail});
+    return r.fulfill({json: {conversation, messages}});
+  });
+  await update(p);
+  await expect.poll(() => reads.length).toBe(1);
+  const anchor = p.locator('#row-12');
+  await anchor.evaluate(el => el.scrollIntoView({block: 'center'}));
+  await p.waitForFunction(() => document.querySelector('chat-position').value === 'below');
+  const top = () => anchor.evaluate(el => el.getBoundingClientRect().top - el.closest('.chat-history').getBoundingClientRect().top);
+  const y = await top();
+  await heldPress(p, send, true, async () => {
+    compact.resolve();
+    await expect.poll(() => reads.length).toBe(2);
+    await painted(p);
+  });
+  assert.deepEqual(reads, ['', '?omit=0']);
+  assert.deepEqual(f.writes, []);
+  const checkPinned = async () => {
+    await expect(send).toBeDisabled();
+    await message(p).press('Control+Enter');
+    await expect(message(p)).toHaveValue(text);
+    await expect(history.locator('article')).toHaveCount(messages.length);
+    await expect.poll(async () => Math.abs(await top() - y)).toBeLessThanOrEqual(2);
+    if (change === 'interruption') await expect(p.locator('.chat-heading')).toContainText('Last confirmed: interrupted');
+    assert.deepEqual(f.writes, []);
+  };
+  await checkPinned();
+  pinned.resolve();
+  await expect(p.locator('.chat-heading')).toContainText('Read failed');
+  await checkPinned();
+  if (change === 'interruption') {
+    await button(p, 'Retry').click();
+    await expect(p.locator('.chat-heading')).toContainText('Stale conversation');
+    await checkPinned();
+  }
+  await button(p, 'Retry').click();
+  await expect(send).toBeEnabled();
+  await expect(p.locator('.chat-counts')).toContainText(change === 'interruption' ? 'interrupted · Turn 1' : 'sample');
+  assert.deepEqual(reads, ['', '?omit=0', '?omit=0', ...(change === 'interruption' ? ['?omit=0'] : [])]);
+  await send.tap();
+  await expect.poll(() => f.writes.length).toBe(1);
+  assert.deepEqual(f.writes, [[base + 'messages', {text}]]);
+  await p.close();
+});
+
+for (const action of ['Retry', 'Send']) test(`touch on disabled ${action} cannot carry through model confirmation`, async ({browser, fab}) => {
+  const p = await phone(browser, fab);
+  await noPoll(p);
+  const f = await fixture(p, null, 'failed');
+  const gate = Promise.withResolvers();
+  const choice = {model: 'sample', provider: 'fixture'};
+  f.write = async (r, path) => {
+    if (path !== base + 'model') return r.fulfill({status: 403, json: {error: 'Refused'}});
+    await gate.promise;
+    Object.assign(f.detail.conversation, choice);
+    return r.fulfill({json: choice});
+  };
+  const text = 'Do not start yet';
+  await message(p).fill(text);
+  await p.locator('.chat-composer .model-trigger').click();
+  const field = p.getByRole('combobox', {name: 'Chief model'});
+  await field.fill('sample');
+  await expect(p.locator('model-options [role=option]')).toHaveCount(1);
+  await field.press('Enter');
+  await expect.poll(() => f.writes.length).toBe(1);
+  const control = button(p, action);
+  await heldPress(p, control, true, async () => {
+    gate.resolve();
+    await expect(p.locator('.chat-counts')).toContainText('sample');
+    await expect(control).toBeEnabled();
+  }, {disabled: true});
+  assert.deepEqual(f.writes, [[base + 'model', choice]]);
+  await expect(message(p)).toHaveValue(text);
+  await control.tap();
+  await expect.poll(() => f.writes.length).toBe(2);
+  assert.deepEqual(f.writes, [[base + 'model', choice],
+    action === 'Retry' ? [base + 'retry', {failedAt: at}] : [base + 'messages', {text}]]);
   await p.close();
 });
 
@@ -374,6 +479,115 @@ test('a second tap leaving history cannot launch the current draft', async ({bro
   await expect(p.locator('.draft-foot')).toContainText('403: Not allowed');
   assert.deepEqual(f.writes, [accept]);
   await p.close();
+});
+
+for (const reflow of ['parked move', 'ended watch']) test(`unchanged eligibility across list reflow: ${reflow}`, async ({browser, fab}) => {
+  const p = await phone(browser, fab);
+  await noPoll(p);
+  const f = await fixture(p, null, 'running');
+  const proposal = (id, slot, version) => ({...task, startCandidate: false, slot, version, seen: version, note: {...task.note, id}});
+  const move = (id, slot, version) => ({...proposal(id, slot, version), operation: 'move', base: {...task.note, id},
+    move: {to: 'team/short', notes: [], references: []}});
+  const parked = move('team/parked', 3, 'parked');
+  const explore = proposal('team/explore', 4, 'v1');
+  const other = move('team/export', 5, 'move1');
+  const alpha = proposal('team/alpha', 6, 'alpha');
+  const beta = move('team/beta', 7, 'beta');
+  const watch = {id: 10, turn: 1, workstream: 'team/watch', reason: 'Report back'};
+  const editing = reflow === 'parked move';
+  const eligible = editing ? [other, explore] : [alpha, explore, beta];
+  const intended = editing ? explore : alpha;
+  f.detail.proposals = editing ? [parked, ...eligible] : eligible;
+  f.detail.watches = editing ? [] : [watch];
+  await update(p);
+  await button(p, 'Review · 3 pending').click();
+  if (editing) {
+    await p.locator('.review-open').filter({hasText: 'team/parked'}).click();
+    await button(p, 'Edit').click();
+    await p.getByLabel('Note text').fill('Kept in Edit');
+    await button(p, 'Drafts').click();
+  }
+  const select = q => p.getByLabel(`Select /${q.note.id}`, {exact: true});
+  const panel = p.locator('.review-list');
+  const check = async chosen => {
+    const inputs = panel.locator('.review-row input');
+    await expect(inputs).toHaveCount(eligible.length);
+    for (const q of eligible) await expect(select(q)).toBeEnabled();
+    // Compare the actual eligible and checked identities, not only counts.
+    const keys = await inputs.evaluateAll(xs => xs.map(el => {
+      const {path, slot, version, move} = JSON.parse(el.dataset.dangKey.slice(el.dataset.dangKey.indexOf('{')));
+      return [path, slot, version, move?.to ?? '', el.checked];
+    }));
+    assert.deepEqual(keys, eligible.map(q => [q.note.id, q.slot, q.version, q.move?.to ?? '', q === chosen]));
+    await expect(p.getByLabel('Select all eligible')).not.toBeChecked();
+  };
+  await check(null);
+  const hold = Promise.withResolvers();
+  await p.route(detailPath, async r => { await hold.promise; await r.fallback(); });
+  const pending = p.waitForRequest(detailPath);
+  await update(p);
+  await pending;
+  const box = select(intended);
+  const start = await center(box);
+  await heldPress(p, box, true, async () => {
+    if (editing) {
+      parked.move.to = 'team/' + 'destination-'.repeat(4) + 'replacement';
+      parked.version = 'parked-2';
+    } else { watch.ended = 'met'; }
+    hold.resolve();
+    if (editing) await expect(panel).toContainText(parked.move.to);
+    else await expect(p.locator('.watches-row')).toHaveCount(0);
+    await painted(p);
+    // The gesture would land on a different move if the browser clicked
+    // the new surface. Check the overlap instead of relying on the delay.
+    assert(await select(editing ? other : beta).evaluate((el, {x, y}) => document.elementFromPoint(x, y) === el, start));
+  });
+  await check(null);
+  await expect(button(p, 'Accept selected (0)')).toBeDisabled();
+  assert.deepEqual([f.writes, f.seen], [[], []]);
+  await box.tap();
+  await check(intended);
+  // Even a layout change must not discard a deliberate selection.
+  f.detail.watches = [{...watch, id: 11, ended: ''}];
+  await update(p);
+  await expect(p.locator('.watches-row')).toHaveCount(1);
+  await check(intended);
+  await button(p, 'Accept selected (1)').tap();
+  await expect.poll(() => f.writes.length).toBe(1);
+  assert.deepEqual(f.writes, [[base + 'proposals/accept', {version: intended.version, note: {id: intended.note.id}, rejected: []}]]);
+  await p.close();
+});
+
+test('a scrolled selection stays focused through unrelated streaming, not a reflow', async ({chat: {page: p}}) => {
+  await noPoll(p);
+  const f = await fixture(p, null, 'running');
+  f.detail.proposals = Array.from({length: 36}, (_, slot) => ({...task, slot, startCandidate: false,
+    version: `draft-${slot}`, note: {...task.note, id: `team/item-${slot}`}}));
+  await update(p);
+  await button(p, 'Review · 36 pending').click();
+  const box = p.getByLabel('Select /team/item-30', {exact: true});
+  await expect(box).toBeEnabled();
+  await box.scrollIntoViewIfNeeded();
+  await box.click();
+  await expect(box).toBeFocused();
+  const scroll = () => p.locator('.review-list .draft-scroll').evaluate(el => el.scrollTop);
+  const y = await scroll();
+  assert(y > 0);
+  f.detail.messages[0].text = 'New checkpoint';
+  await update(p);
+  await expect(p.locator('#row-0')).toContainText('New checkpoint');
+  await expect(box).toBeFocused();
+  assert.equal(await scroll(), y);
+  await p.keyboard.down('Space');
+  f.detail.watches = [{id: 1, turn: 1, workstream: 'team/watch', reason: 'Waiting'}];
+  await update(p);
+  await expect(p.locator('.watches-row')).toHaveCount(1);
+  await p.keyboard.up('Space');
+  await expect(p.locator('.review-list input:focus')).toHaveCount(0);
+  await expect(box).toBeChecked();
+  await button(p, 'Accept selected (1)').press('Enter');
+  await expect.poll(() => f.writes.length).toBe(1);
+  assert.deepEqual(f.writes, [[base + 'proposals/accept', {version: 'draft-30', note: {id: 'team/item-30'}, rejected: []}]]);
 });
 
 for (const all of [true, false]) test(`touch selection cannot transfer to a retargeted move (all=${all})`, async ({browser, fab}) => {

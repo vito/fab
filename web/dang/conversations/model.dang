@@ -184,6 +184,9 @@ type DisplayStatus {
     DisplayStatus(g.state, g.updatedAt, if (g.updatedAt == revision) { turn } else { 0 }, g.keepGoing)
   }
   newerThan(t: Thread!): Boolean! { revision.trimSuffix("Z") > t.updatedAt.trimSuffix("Z") }
+  supersedes(d: Detail!): Boolean! {
+    newerThan(d.thread) or (turn > 0 and revision == d.thread.updatedAt and (turn != d.turn or state != d.thread.state))
+  }
   observing(t: Thread, number: Int! = 0): DisplayStatus! {
     if (t == null) { return self }
     let stamp = t.updatedAt.trimSuffix("Z")

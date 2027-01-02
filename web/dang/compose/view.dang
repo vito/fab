@@ -4,7 +4,7 @@ import Kit
 
 keepGoing[m](key: String!, on: Boolean!, busy: Boolean!, msg: m): View[m]! {
   let means = "The chief can make decisions, answer questions, and start or steer work across Fab without asking you first. Only you can merge."
-  button(key: key + toString(on), type: ButtonType.BUTTON, class: "switch", role: "switch", dataset: ["chat-action": "keep-going"],
+  button(key: key + toString(on) + toString(busy), type: ButtonType.BUTTON, class: "switch", role: "switch", dataset: ["chat-action": "keep-going"],
     title: (if (on) { "On: " } else { "Off: the chief checks back and recommends what to do. If switched on: " }) + means,
     aria: ["checked": toString(on), "disabled": toString(busy), "label": "Keep going"], onClick: msg) {[
     span("", class: "switch-track"), text("Keep going"),
@@ -60,7 +60,10 @@ let composer(e: Editor!): View[Msg!]! {
 let actionKey(e: Editor!, act: String!): String! {
   let t = e.thread
   let revision = if (act == "retry") { t.revision } else { "" }
-  JSON.encode({{act, revision, turn: t.turn, state: t.state, current: e.current,
+  # Pending and confirmed choices can look identical. A press must
+  # start on an available action, not just end on one.
+  let enabled = if (act == "") { e.canSend } else { e.canSubmit }
+  JSON.encode({{act, enabled, revision, turn: t.turn, state: t.state, current: e.current,
     failed: t.failedRead, choice: e.choice, keepGoing: e.draft.keepGoing}})
 }
 
@@ -70,16 +73,16 @@ let action(e: Editor!): View[Msg!]! {
   let key = actionKey(e, act)
   if (act == "pause") {
     return button(key: key, dataset: ["chat-action": act], class: "btn btn-primary btn-icon", type: ButtonType.BUTTON, aria: ["label": "Interrupt"], title: "Interrupt",
-      disabled: !e.ready, onClick: Submit(n, act, "")) {[Kit.icon('<rect width="16" height="16" x="4" y="4" rx="2"/>')]}
+      disabled: !e.canSubmit, onClick: Submit(n, act, "")) {[Kit.icon('<rect width="16" height="16" x="4" y="4" rx="2"/>')]}
   }
   if (act == "resume") {
-    return button("Resume", key: key, dataset: ["chat-action": act], type: ButtonType.BUTTON, class: "btn btn-primary", disabled: !e.ready, onClick: Submit(n, act, ""))
+    return button("Resume", key: key, dataset: ["chat-action": act], type: ButtonType.BUTTON, class: "btn btn-primary", disabled: !e.canSubmit, onClick: Submit(n, act, ""))
   }
   button("Send", key: key, dataset: ["chat-action": "send"], class: "btn btn-primary", type: ButtonType.SUBMIT, disabled: !e.canSend,
     title: "Send (Ctrl+Enter)", aria: ["keyshortcuts": "Control+Enter"])
 }
 
 retry(e: Editor!): View[Msg!]! {
-  button("Retry", key: actionKey(e, "retry"), dataset: ["chat-action": "retry"], class: "btn", type: ButtonType.BUTTON, disabled: !e.ready or e.choosing[e.key] != null,
+  button("Retry", key: actionKey(e, "retry"), dataset: ["chat-action": "retry"], class: "btn", type: ButtonType.BUTTON, disabled: !e.canSubmit,
     onClick: Submit(e.visit, "retry", e.thread.revision))
 }

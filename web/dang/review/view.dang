@@ -38,38 +38,40 @@ let panel(m: Review!): View[Msg!]! {
 
 let listing(m: Review!): View[Msg!]! {
   let chosen = m.chosen.map { p => p.key }
+  let generation = m.generation
   let all = m.eligibleKeys
   let missing = m.missing.map { p => "/" + p.path }
   div(class: "review-list", key: "list") {[
     div(class: "draft-head") {[
       strong("Proposals"),
       if (all.isEmpty) { div("") } else {
-        label(" Select all eligible", key: "${m.changing}:" + JSON.encode(all)) {[
-          input(type: CHECKBOX, checked: all.length == chosen.length, disabled: !m.selectable, onCheck: { c => All(all, c) }),
+        label(" Select all eligible", key: "all-${generation}") {[
+          input(type: CHECKBOX, checked: all.length == chosen.length, disabled: !m.selectable, onCheck: { c => All(generation, all, c) }),
         ]}
       },
     ]},
     div(class: "draft-scroll") { m.drafts.map { p =>
       div(key: "row-${p.slot}", class: "review-row") {[
         if (all.contains(p.key)) {
-          input(type: CHECKBOX, key: "${m.changing}:" + p.key, checked: chosen.contains(p.key), disabled: !m.selectable, aria: ["label": "Select /" + p.path], onCheck: { c => Choose(p.key, c) })
+          input(type: CHECKBOX, key: "${generation}:" + p.key, checked: chosen.contains(p.key), disabled: !m.selectable,
+            aria: ["label": "Select /" + p.path], onCheck: { c => Choose(generation, p.key, c) })
         } else { span("") },
-        button(class: "review-open", key: "open:" + p.key, onClick: Open(p.slot, p.key)) {[
+        button(class: "review-open", key: "open:${generation}:" + p.key, onClick: Open(p.slot, p.key)) {[
           span {[
             span("/" + p.path),
             if (p.move != null and p.pending) {
               span((if (p.revises) { " · Move and revise" } else { " · Move" }) + " to /" + p.move!.to)
             } else { span() },
           ]},
-          span((m.notices[toString(p.slot)] ?? p.state) + (if (m.revised.contains(p.key)) { " · changed" } else if (p.pending and p.seen != p.version) { " · unread" } else { "" }) +
-            (if (p.edits > 0) { " · ${p.edits} edits" } else { "" }), class: "small muted"),
+          span(m.rowStatus(p), class: "small muted"),
         ]},
       ]}
     } },
     div(class: "draft-foot") {[
       div(m.batchError, role: "status"),
       div(if (missing.isEmpty) { "" } else { "Also select " + missing.join(", ") }),
-      button("Accept selected (${chosen.length})", key: JSON.encode(chosen), class: "btn btn-primary", disabled: m.busy or m.changing != 0 or chosen.isEmpty or !missing.isEmpty or m.ordered.isEmpty, onClick: Batch(chosen)),
+      button("Accept selected (${chosen.length})", key: "${generation}:" + JSON.encode(chosen), class: "btn btn-primary",
+        disabled: !m.selectable or chosen.isEmpty or !missing.isEmpty or m.ordered.isEmpty, onClick: Batch(generation, chosen)),
     ]},
   ]}
 }

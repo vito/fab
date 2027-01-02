@@ -148,7 +148,7 @@ type Page implements Subscribing[Msg!] {
     # A newer observation can retire actions, not authorize new ones.
     # Only a matching detail replaces the editor's thread context.
     let latest = next.observed[next.target.name]
-    if (latest != null and next.detail != null and latest.newerThan(next.detail!.thread) and !next.editor.thread.superseded) {
+    if (latest != null and next.detail != null and latest.supersedes(next.detail!) and !next.editor.thread.superseded) {
       next.editor.thread.superseded = true
       next.desk = next.desk.stale(next.target.name)
     }
@@ -449,21 +449,21 @@ type Page implements Subscribing[Msg!] {
         reading = false
         case (d.result) {
           ok: Ok[Detail!]! => {
-            # A default read can race a manual scroll. Pin before retiring
-            # any live frame or accepting a newly compacted window.
-            if (d.following and below and omit >= 0 and ok.value.omitted.committed > omit) { return readDetail }
-            if (changedDuringRead) {
-              # Let a matching read cover the change. Otherwise take one
-              # fresh snapshot, not a retry loop on a possibly older list.
-              let latest = observed[target.name]
-              let row = threads.find { t => t.id == target.name }
-              let incoming = ok.value.thread
-              if ((latest != null and latest.newerThan(incoming)) or row.disagreesWith(incoming) == true) {
-                # Either read may be the first to show a model change. Do
-                # not leave the old route actionable during reconciliation.
-                if (row != null and !row.sameModel(incoming)) { editor.thread.failedRead = true }
-                return readDetail
-              }
+            let incoming = ok.value.thread
+            let latest = observed[target.name]
+            let row = threads.find { t => t.id == target.name }
+            # The turn and model are evidence even when scrolling raced
+            # compaction. Retire old actions before retrying the window;
+            # only accept can install rows or enable the new actions.
+            if (incoming.id == target.name and !ok.value.olderThan(detail.status) and !ok.value.olderThan(controls[target.name])) {
+              observed = observing(incoming, ok.value.turn)
+              if (detail != null and !detail!.thread.sameModel(incoming)) { editor.thread.failedRead = true }
+            }
+            let pin = d.following and below and omit >= 0 and ok.value.omitted.committed > omit
+            let reconcile = changedDuringRead and ((latest != null and latest.newerThan(incoming)) or row.disagreesWith(incoming) == true)
+            if (pin or reconcile) {
+              if (row != null and !row.sameModel(incoming)) { editor.thread.failedRead = true }
+              return readDetail
             }
             if (dirty and !queued) { return accept(ok.value).readDetail }
             return accept(ok.value)
