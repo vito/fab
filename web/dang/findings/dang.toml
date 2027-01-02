@@ -1,0 +1,6 @@
+dang = "2.5"
+
+# Dang's own demos/http, which fab-dev/web.dang puts beside this directory from
+# the commit it builds the compiler of.
+[imports.Http]
+path = "../http"

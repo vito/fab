@@ -166,8 +166,9 @@ Don't break these. If a change seems to need it, ask with a QUESTION note.
   and Jev.
 - `fab-dev/`: fab's own check suites (`suites.dang`) and dev services.
 - `web/`: the UI, one Elm application (`web/src`), built by
-  `fab-dev/webAssets` into `web/dist` (never committed). `web/e2e`: its
-  Playwright tests.
+  `fab-dev/webAssets` into `web/dist` (never committed). `web/dang`: an
+  opt-in, read-only Findings page in Dang, a document of its own.
+  `web/e2e`: Playwright tests of both.
 
 ## Verify your change
 

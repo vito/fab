@@ -8,6 +8,34 @@
 let webSchemesRepo: String! = "https://github.com/tinted-theming/schemes"
 let webSchemesCommit: String! = "6f92e2d42f1ecff784a7a7b2e1dc9da00a97b8b6"
 
+# The Dang compiler that builds web/dang, with the browser client and the HTTP
+# library (demos/http) of the same commit. Its web target is experimental, so
+# move this on purpose, and run the dang-findings browser specs when you do.
+let webDangRepo: String! = "https://github.com/vito/dang"
+let webDangCommit: String! = "1eebdbc5313f1431cd174a43c184c77df3b4d7fc"
+
+# The pages written in Dang, each a document of its own under web/dist/dang: its
+# index.html, the app compiled to JS and the client that runs it. The site's own
+# index.html and style.css are left out: the page has fab's.
+let webDangPages(source: Workspace!): Directory! {
+  let src = git(webDangRepo).commit(webDangCommit).tree
+  let site = container.from("golang:1.25-alpine")
+    .withMountedCache("/go/pkg/mod", cacheVolume("fab-dev-go-mod"))
+    .withMountedCache("/root/.cache/go-build", cacheVolume("fab-dev-go-build"))
+    .withEnvVariable("CGO_ENABLED", "0")
+    .withDirectory("/src", src)
+    .withWorkdir("/src")
+    .withExec(["go", "build", "-trimpath", "-o", "/usr/local/bin/dang", "./cmd/dang"])
+    .withDirectory("/app", source.directory("web/dang"))
+    .withDirectory("/app/http", src.directory("demos/http"))
+    .withWorkdir("/app")
+    .withExec(["dang", "build", "--target", "web", "findings", "-o", "/site"])
+    .directory("/site")
+  directory
+    .withDirectory("findings", site, include: ["app.js", "commands.js", "client.js"])
+    .withFile("findings/index.html", source.file("web/dang/findings/index.html"))
+}
+
 # A container with web/ at /web, its npm dependencies installed and the
 # Elm compiler on PATH.
 let webBuilder(source: Workspace!): Container! {
@@ -16,8 +44,8 @@ let webBuilder(source: Workspace!): Container! {
     .withExec(["sh", "-c", "curl -fsSL https://github.com/elm/compiler/releases/download/0.19.1/binary-for-linux-64-bit.gz | gunzip > /usr/local/bin/elm && chmod +x /usr/local/bin/elm"])
     .withMountedCache("/root/.elm", cacheVolume("fab-dev-elm"))
     .withMountedCache("/root/.npm", cacheVolume("fab-dev-npm"))
-    # Not e2e/: the browser tests don't change the UI's build.
-    .withDirectory("/web", source.directory("web", exclude: ["dist/", "node_modules/", "elm-stuff/", "e2e/"]))
+    # Not e2e/ or dang/: they don't change Elm's build.
+    .withDirectory("/web", source.directory("web", exclude: ["dist/", "node_modules/", "elm-stuff/", "e2e/", "dang/"]))
     .withWorkdir("/web")
     .withExec(["npm", "ci", "--no-audit", "--no-fund"])
     .withDirectory("/schemes", git(webSchemesRepo).commit(webSchemesCommit).tree)
@@ -41,4 +69,5 @@ let webAssetsOf(source: Workspace!): Directory! {
   webBuilder(source)
     .withExec(["sh", "-c", webBuildScript])
     .directory("/web/dist")
+    .withDirectory("dang", webDangPages(source))
 }

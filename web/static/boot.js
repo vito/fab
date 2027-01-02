@@ -735,6 +735,8 @@ document.addEventListener('keydown', e => {
 //              entry's type goes to `feed`, the stream's health to `live`
 //   systemDark the system's light or dark preference, as it changes
 //   themeChanged a scheme picked in another tab
+//
+// A page without the Elm app (web/dang) has the scheme alone, and follows it.
 (function () {
   "use strict";
   var KEY = "fab-theme";
@@ -792,6 +794,16 @@ document.addEventListener('keydown', e => {
   }
   apply();
   dark.addEventListener("change", apply);
+
+  // A scheme picked in another tab. The Elm app, if any, is told. A page in the
+  // back/forward cache gets the event once it is shown again.
+  var tellApp = null;
+  window.addEventListener("storage", function (e) {
+    if (e.key !== KEY) return;
+    choice = e.newValue || "";
+    apply();
+    if (tellApp) tellApp(choice);
+  });
 
   // Every feed entry type the API streams (see Broker in the runner).
   var FEED = ["workstream.created", "workstream.models", "workstream.error", "event", "step", "step.refused", "transition",
@@ -950,12 +962,7 @@ document.addEventListener('keydown', e => {
         } catch (e) { /* kept for this page only */ }
         apply();
       });
-      window.addEventListener("storage", function (e) {
-        if (e.key !== KEY) return;
-        choice = e.newValue || "";
-        apply();
-        app.ports.themeChanged.send(choice);
-      });
+      tellApp = app.ports.themeChanged.send;
 
       // One replaceable tail for the visible running conversation. Ignore
       // callbacks queued by a previous stream, even after A → B → A.
