@@ -21,6 +21,7 @@ export function begin() {
     // implicit form submission as well as buttons, but leave newlines alone.
     if (e.key === 'Enter' && e.repeat && e.target.closest('.floor button, .floor form.composer input')) {
       e.preventDefault();
+      e.stopPropagation(); // The model picker also selects on keydown.
     }
     if (e.isComposing && e.key === 'Enter' && e.target.closest('.need,model-menu')) e.stopPropagation();
     if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing &&

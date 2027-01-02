@@ -90,6 +90,67 @@ test('holding Enter through Ready prefill never launches the draft', async ({bro
   assert.deepEqual(writes.map(w => w.repo), ['two/test']);
 });
 
+for (const source of ['New', 'Ready']) {
+  test(`${source}: holding Enter on Build model cannot choose an override`, async ({browser, fab}) => {
+    const p = await enter(browser, fab);
+    const writes = [];
+    await p.route('**/v1/workstreams', r => {
+      if (r.request().method() !== 'POST') return r.continue();
+      writes.push(r.request().postDataJSON());
+      return r.fulfill({status:409, json:{error:`Intercepted ${writes.length}`}});
+    });
+    if (source === 'Ready') {
+      await button(p.locator('.floor-ready-row').filter({hasText:'fab/tools/browser'}), 'Start…').click();
+    } else {
+      await button(p,'New workstream').click();
+      await p.getByLabel('Title').fill('Review models');
+      const brief = p.getByLabel('Brief');
+      await brief.focus();
+      await p.keyboard.down('Enter');
+      await p.keyboard.down('Enter');
+      await p.keyboard.up('Enter');
+      await expect(brief).toHaveValue('\n\n');
+    }
+    const build = p.locator('[data-setting=build]');
+    const trigger = build.locator('.model-trigger');
+    const picker = build.getByRole('combobox', {name:'Build model'});
+    const start = p.locator('#composer-start');
+    await expect(start).toBeEnabled();
+    await expect(build).toContainText('Engine default');
+    const holdEnter = async () => {
+      await trigger.focus();
+      await p.keyboard.down('Enter');
+      await expect(picker).toBeFocused();
+      await p.keyboard.down('Enter');
+      await p.keyboard.up('Enter');
+      await painted(p);
+    };
+    await holdEnter();
+    const stayedOpen = await picker.isVisible();
+    assert.deepEqual(writes, []);
+    // Moving focus out dismisses the menu without committing its highlight.
+    await start.focus();
+    await expect(picker).toHaveCount(0);
+    await start.press('Enter');
+    await expect(p.locator('form.composer')).toContainText('Intercepted 1');
+    assert.deepEqual(writes[0].models, {});
+    assert(stayedOpen);
+    await expect(build).toContainText('Engine default');
+
+    await holdEnter();
+    await expect(picker).toBeFocused();
+    await picker.dispatchEvent('keydown', {key:'Enter', isComposing:true});
+    await picker.press('ArrowDown');
+    await expect(picker).toHaveAttribute('aria-activedescendant','model-option-1');
+    await picker.fill('anthropic claude-sonnet-5');
+    await picker.press('Enter');
+    await expect(trigger).toContainText('Claude Sonnet 5');
+    await start.press('Enter');
+    await expect(p.locator('form.composer')).toContainText('Intercepted 2');
+    assert.deepEqual(writes.map(w => w.models), [{}, {build:{model:'claude-sonnet-5'}}]);
+  });
+}
+
 test('Escape returns to the same Ready action and scroll positions', async ({browser, fab}) => {
   const p = await enter(browser, fab, home + '&queue=ready');
   await p.setViewportSize({width:1280,height:640});
