@@ -2,7 +2,7 @@
 // browser's own scroll position, with room for it. Playwright turns the
 // back/forward cache off; dang-findings-kept.spec.mjs has it on.
 import assert from 'node:assert/strict';
-import { again, answered, count, dang, expect, hold, leave, place, same, scroll, seeded, test } from '../dang.mjs';
+import { again, answered, count, dang, engines, expect, hold, leave, place, same, scroll, seeded, test } from '../dang.mjs';
 import { painted } from '../fixtures.mjs';
 
 const list = page => page.locator('.review-history');
@@ -106,6 +106,32 @@ test('the read fails where the reader was, and trying again shows the list there
   await again(page).click();
   await give();
   same(await place(page), left);
+});
+
+for (const engine of engines) test(`scrolling while trying again by keyboard in ${engine}`, async ({ open, fab }) => {
+  const page = await open({ engine });
+  const { next, give } = await deep(page, fab, 2100);
+  const want = await place(page);
+  const height = () => page.evaluate(() => document.documentElement.scrollHeight);
+  const full = await height();
+  await scroll(page, 3000);
+  await leave(page);
+  await page.goBack();
+  await expect(loading(page)).toBeInViewport();
+  await answered(page, await next(), { status: 500, json: { error: 'database is locked' } });
+  await expect(again(page)).toBeInViewport();
+  assert.equal((await place(page)).y, 3000);
+  // Removing the focused button can force layout before the rows are mounted.
+  await again(page).evaluate(button => button.addEventListener('focusout', () => {
+    void document.documentElement.scrollHeight;
+  }));
+  await again(page).press('Enter');
+  await expect(page.getByRole('button', { name: 'Trying again…' })).toBeFocused();
+  await scroll(page, want.y);
+  await give();
+  await expect(count(page)).toBeFocused();
+  same(await place(page), want);
+  assert.equal(await height(), full);
 });
 
 test('a reader who scrolls first stays where they went', async ({ open, fab }) => {

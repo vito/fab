@@ -6,6 +6,9 @@
 <title>fab</title>
 <link rel="stylesheet" href="/static/app.css">
 <style>
+/* Leave room for Back even on failure, until the results are in the document.
+   Losing focus on Try again can force layout before the rows are mounted. */
+.review-history.returning:not(:has(> .finding-count + .finding-list)) { min-height: 10000000px }
 .finding-notice { position: sticky; top: 64px; z-index: 1; background: var(--bg); border-radius: var(--radius); }
 .finding-notice .btn, .follow-up .banner .btn { flex: none; }
 .review-history .btn[aria-disabled=true] { opacity: .45; cursor: default; transform: none; }

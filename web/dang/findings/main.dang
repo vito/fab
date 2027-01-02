@@ -411,24 +411,21 @@ type Page implements Component[Msg!] {
     let shown = found
     let notice: View[Msg!]! = div(class: "finding-notice") { notices }
     let list: View[Msg!]! = div(key: "list", class: "finding-list") { rows.map { f => row(f) } }
-    if (shown == null) {
-      # As tall as any list, for the browser to put the reader back where they
-      # were before the list is there. It stays if the read fails, which leaving
-      # the page makes it do: WebKit notes the position after that.
-      let room = if (returning) { "min-height: 10000000px" } else { null }
+    let results: [View[Msg!]!]! = if (shown == null) {
       # A draft from another search stays in sight.
-      div(class: "review-history", style: room, aria: ["busy": toString(loading)]) { [notice] + (if (rows.isEmpty) { [] } else { [list] }) }
+      if (rows.isEmpty) { [] } else { [list] }
     } else {
       let count = if (shown.findings.isEmpty) { "No matching structured findings" } else { "${shown.findings.length} matching" }
       # In the same place throughout: a line of its own would move the list.
       let asOf = if (problem != "") { " when last read" } else if (loading) { " · Checking for changes…" } else { "" }
-      div(class: "review-history", aria: ["busy": toString(loading)]) {[
-        notice,
+      [
         div { coverage(shown.gaps, folds) },
         div(count + asOf, class: "finding-count", role: "status", tabindex: -1),
         list,
-      ]}
+      ]
     }
+    let history = if (returning) { "review-history returning" } else { "review-history" }
+    div(class: history, aria: ["busy": toString(loading)]) { [notice] + results }
   }
 
   let notices: [View[Msg!]!]! {
