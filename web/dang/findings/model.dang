@@ -1,4 +1,4 @@
-import Http
+import HTTP
 import Web
 
 # GET /v1/findings, as findings.go answers it and Api.elm reads it: the last four
@@ -106,7 +106,7 @@ let filtersOf(search: String!): Filters! {
 # The list's request. Its path is fixed: the filters only fill in the query.
 let fetching(f: Filters!): Cmd[Response!]! {
   let query: Map[[String!]!]! = ["scope": [f.scope], "q": [f.words]]
-  Http.get("/v1/findings", query: if (f.all) { query.with("all", ["1"]) } else { query })
+  HTTP.get("/v1/findings", query: if (f.all) { query.with("all", ["1"]) } else { query })
 }
 
 type Refusal { error: String! }

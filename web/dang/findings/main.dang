@@ -238,7 +238,7 @@ type Page implements Component[Msg!] {
   }
 
   # Reads the list, now or once the read on its way is done: one at a time, as a
-  # browser has few connections, and Http refuses a page more than three.
+  # browser has few connections, and HTTP refuses a page more than three.
   let refresh: Page! emits Cmd[Msg!]! {
     if (loading) {
       again = true
