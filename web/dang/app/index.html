@@ -10,7 +10,10 @@
 .finding-notice .btn, .follow-up .banner .btn { flex: none; }
 .review-history .btn[aria-disabled=true] { opacity: .45; cursor: default; transform: none; }
 .review-history .btn-primary[aria-disabled=true]:hover { filter: none; }
-fab-scheme { margin-left:auto; width:clamp(32px,12vw,160px); min-width:28px }
+.topbar > .menu-wrap { margin-left:auto }
+.topbar .picker { max-width:calc(100vw - 16px) }
+/* The top bar's backdrop-filter contains even fixed descendants. */
+.topbar .menu-backdrop { height:100dvh }
 .floor { padding-top:16px; overflow-wrap:anywhere }
 .floor-grid:has(.floor-rail:empty) { grid-template-columns:minmax(0,1fr) }
 .floor-card :empty { display:none }

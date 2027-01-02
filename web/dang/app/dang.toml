@@ -8,6 +8,9 @@ path = "../history"
 [imports.Kit]
 path = "../kit"
 
+[imports.Picker]
+path = "../picker"
+
 [imports.Findings]
 path = "../findings"
 

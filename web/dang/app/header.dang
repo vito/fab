@@ -1,10 +1,11 @@
 import HTML
 import Kit
+import Picker
 import Web
 
 # The header over every page, which shows where the reader is: Main.elm's topbar. Only
 # the pages of this app are here; the rest are the current UI's.
-let header(at: Route): View[Msg!]! {
+let header(at: Route, picker: Picker.Menu!): View[Msg!]! {
   let to(icon: String!, label: String!, href: String!, on: Boolean! = false): View[Msg!]! {
     a(
       class: if (on) { "nav-link on" } else { "nav-link" },
@@ -36,6 +37,6 @@ let header(at: Route): View[Msg!]! {
       to(Kit.settings, "Settings", "/settings"),
       to(Kit.circleQuestionMark, "How it works", "/how-it-works"),
     ]},
-    Element("fab-scheme"),
+    embedView(picker) { m => OfPicker(m) },
   ]}
 }

@@ -11,17 +11,6 @@ export const load = ({ to }) => location.assign(to);
 
 export const begin = () => {
   if (!customElements.get('fab-following')) customElements.define('fab-following', Following);
-  if (!customElements.get('fab-scheme')) customElements.define('fab-scheme', class extends HTMLElement {
-    constructor() {
-      super();
-      const select = document.createElement('select');
-      select.title = 'Colour scheme';
-      select.setAttribute('aria-label', select.title);
-      select.style.cssText = 'width:100%;padding:5px;background:var(--surface);color:var(--fg);border:1px solid var(--border);border-radius:8px';
-      window.fab.picker(select);
-      this.attachShadow({ mode: 'open' }).append(select);
-    }
-  });
 };
 
 const events = ['click', 'submit', 'pageshow'];
