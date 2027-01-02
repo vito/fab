@@ -98,7 +98,13 @@ let ask(n: Need!, page: Page!): View[Msg!]! {
   let send(m: Controls.Reply!): Msg! { Act(state.serial, ReplyTo(n.key, m)) }
   if (state.receipts.has(n.key)) { return div(state.receipts[n.key]!.text, class: "need-sent") }
   if (p != null) {
-    return div {[Controls.prompt(p, draft, busy, p.chief).map { m => send(m) }, ruleBox(n, p, page)]}
+    if (p.chief) {
+      let stale = busy or page.recheckAfter != null or state.editing or state.unknown
+      return page.answers.card(p, draft, stale).map { m =>
+        Chief(page.visit, state.serial, n.key, if (stale) { -1 } else { page.answers.generation(p) }, m)
+      }
+    }
+    return div {[Controls.prompt(p, draft, busy, false).map { m => send(m) }, ruleBox(n, p, page)]}
   }
   if (q != null and q.kind != "opening") {
     return div(dataset: ["q": n.id]) {[

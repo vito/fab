@@ -31,6 +31,7 @@ union Msg {
   Setting { id: String!; visit: Int!; msg: Proposals.SettingMsg! }
   Answer { visit: Int!; serial: Int!; path: String!; result: Result[Recorded!]! }
   Prompt { msg: Proposals.PromptMsg! }
+  PromptFinished { session: String! }
   Pulse { signal: Signal! }
   Tick { signal: Signal! }
   CatchUp { visit: Int! }
@@ -38,6 +39,17 @@ union Msg {
 }
 
 type Page implements Subscribing[Msg!] {
+  showing(answers: Controls.Answers!): Page! {
+    desk.prompts.answers = answers
+    self
+  }
+  intent(msg: Msg!): Controls.Intent {
+    case (msg) {
+      p: Prompt! => if (mounted and target.name == desk.prompts.thread) { desk.prompts.intent(p.msg) } else { null }
+      else => null
+    }
+  }
+
   editor: Compose.Editor! = Compose.Editor
   mounted: Boolean! = false
   visit: Int! = 0
@@ -275,10 +287,10 @@ type Page implements Subscribing[Msg!] {
         desk.panel = p.show
         if (!p.show and target.name != "") { desk = desk.reviewing(target.name, Proposals.Close) }
       }
-      p: Prompt! => {
-        let sending = desk.prompts.sending
-        desk = desk.prompting(p.msg)
-        if (sending != 0 and desk.prompts.sending == 0) { return readDetail }
+      p: Prompt! => { desk = desk.prompting(p.msg) }
+      f: PromptFinished! => if (f.session == "chief@${target.name}-${desk.prompts.turn}") {
+        desk = desk.prompting(Proposals.Refresh)
+        return readDetail
       }
       r: Refresh! => { return readList.readDetail }
       a: Archive! => { archived = !archived }

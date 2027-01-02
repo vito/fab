@@ -1,9 +1,11 @@
+import Controls
 import HTML
 import Kit
 import Web
 
 union Msg {
   Act { serial: Int!; action: Action! }
+  Chief { visit: Int!; serial: Int!; key: String!; generation: Int!; reply: Controls.Reply! }
   Finished { serial: Int!; result: Result! }
   Visit { queue: String!; returning: Boolean! }
   Restored
@@ -33,6 +35,27 @@ let activity: Task[[Change!]!]! {
 
 type Page implements Subscribing[Msg!] {
   actions: Actions! = Actions
+  visit: Int! = 0
+  departedPrompt: String! = ""
+  recheckAfter: Int = null
+  answers: Controls.Answers! = Controls.Answers
+  showing(state: Controls.Answers!): Page! { answers = state; self }
+
+  let card(c: Chief!): Controls.Intent {
+    if (!mounted or queue != "needs" or queueDeferred or c.visit != visit or c.serial != actions.serial or
+        c.key != selected or actions.editing or actions.busy or actions.unknown or actions.preview != null) { return null }
+    let n = floor.needs.find { item => item.key == selected }
+    let p = n.prompt
+    if (n.kind != "prompt" or p == null or !p.chief or n.ws != p.ws or n.id != p.ws + ":" + p.id) { return null }
+    Controls.Intent(p!, c.reply, actions.drafts[selected] ?? p!.draft, c.generation)
+  }
+
+  intent(msg: Msg!): Controls.Intent {
+    case (msg) {
+      c: Chief! => if (stale or recheckAfter != null) { null } else { card(c) }
+      else => null
+    }
+  }
   mounted: Boolean! = false
   stale: Boolean! { !loaded or problem != "" or !mounted }
   history: History = null
@@ -42,7 +65,7 @@ type Page implements Subscribing[Msg!] {
   detailPending: Boolean! = false
   detailAgain: Boolean! = false
   leaving: Page! {
-    Page(turn: turn + 1, actions: actions.interrupted, detailTag: detailTag + 1,
+    Page(turn: turn + 1, visit: visit, actions: actions.interrupted, detailTag: detailTag + 1,
       queue: queue, selected: selected, inspecting: inspecting, folds: folds, lastQuery: lastQuery)
   }
   turn: Int! = 0
@@ -72,6 +95,12 @@ type Page implements Subscribing[Msg!] {
 
   update(msg: Msg!): Page! {
     case (msg) {
+      c: Chief! => {
+        let i = card(c)
+        if (i != null and i.prompt.type != "secret") {
+          actions.drafts = actions.drafts.with(selected, i.draft.editing(c.reply))
+        }
+      }
       a: Act! => {
         if (!mounted or a.serial != actions.serial) { return self }
         actions = actions.act(a.action, floor, selected, stale)
@@ -90,6 +119,8 @@ type Page implements Subscribing[Msg!] {
         return refresh
       }
       v: Visit! => {
+        visit += 1
+        departedPrompt = ""
         if (!mounted or queue != v.queue) { queueDeferred = actions.editing }
         mounted = true
         actions = actions.interrupted
@@ -108,6 +139,8 @@ type Page implements Subscribing[Msg!] {
         return review
       }
       r: Restored! => {
+        visit += 1
+        recheckAfter = turn
         live = "Reconnecting"
         return refresh
       }
@@ -120,6 +153,8 @@ type Page implements Subscribing[Msg!] {
         emit Kit.follow(if (b.queue == "") { "?page=home" } else { "?page=home&queue=" + b.queue })
       }
       i: Inspect! => {
+        visit += 1
+        departedPrompt = ""
         actions = actions.interrupted
         inspecting = i.key != ""
         if (inspecting) {
@@ -179,6 +214,11 @@ type Page implements Subscribing[Msg!] {
         if (l.turn != turn or !reading) { return self }
         reading = false
         loaded = true
+        if (recheckAfter != null and turn > recheckAfter!) { recheckAfter = null }
+        if (queue == "needs" and selected != "") {
+          let was = floor.needs.find { n => n.key == selected }
+          if (was.prompt.chief == true) { departedPrompt = was.prompt!.key }
+        }
         floor = l.floor
         actions = actions.refreshed(floor, selected, turn)
         if (selected == "") { selected = rows(floor, queue)[0].key ?? "" }

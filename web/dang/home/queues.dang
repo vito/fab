@@ -33,7 +33,7 @@ let queues(page: Page!): View[Msg!]! {
   let q = page.queue
   let entries = rows(page.floor, q)
   let selected = entries.find { r => r.key == page.selected }
-  let receipt = page.actions.receipts[page.selected].text ?? (if (page.actions.departed == page.selected) { page.actions.departure } else { "" })
+  let receipt = page.answers.outcomes[page.departedPrompt].text ?? page.actions.receipts[page.selected].text ?? (if (page.actions.departed == page.selected) { page.actions.departure } else { "" })
   let tab(k: String!): View[Msg!]! {
     button(key: k, dataset: ["tab": name(k)], aria: ["pressed": toString(k == q)], onClick: Browse(k)) {[
       symbol(k), span(name(k)), count(page, rows(page.floor, k).length),
