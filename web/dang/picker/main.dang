@@ -81,7 +81,8 @@ type Menu implements Component[Msg!] {
         [div(label, class: "picker-label")] + matches.map { t => option(t) }
       }]
     }
-    div(class: "menu picker") {[
+    # Clicking a group label keeps Escape within the picker too.
+    div(class: "menu picker", tabindex: -1) {[
       div(class: "picker-search") {[
         Kit.icon(Kit.search),
         input(id: "scheme-search", class: "input-bare", placeholder: "Search ${themes.length} schemes…",

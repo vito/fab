@@ -114,6 +114,31 @@ test('restore rechecks before the new handshake without losing the mounted view'
   assert.deepEqual(await p.evaluate(() => [demo.active, demo.seen, demo.reads]), [1, ['0', '1'], [0, 1, 2, 3]]);
 });
 
+test('filtering schemes during a live reorder keeps both searches and the disclosure', async ({ open }) => {
+  const p = await floor(open);
+  await enter(p);
+  const button = first(p).getByRole('button');
+  await button.press('Enter');
+  await p.getByLabel('Find work').fill('Job');
+  await p.getByLabel('colour scheme').click();
+  const search = p.getByLabel('search schemes');
+  await expect(search).toBeFocused();
+  await p.keyboard.type('rose-pine');
+  await search.evaluate(el => el.setSelectionRange(5, 9));
+  await p.evaluate(() => demo.send(2));
+  await expect(first(p)).toContainText('Job 2');
+  await expect(search).toBeFocused();
+  assert.deepEqual(await search.evaluate(el => [el.value, el.selectionStart, el.selectionEnd]), ['rose-pine', 5, 9]);
+  await p.keyboard.type('pine-moon');
+  await expect(p.locator('.picker-group button')).toHaveText(['Rosé Pine Moon']);
+  await p.mouse.click(100, 250);
+  await expect(search).toBeHidden();
+  await expect(p.getByLabel('Find work')).toHaveValue('Job');
+  await expect(button).toHaveAttribute('aria-expanded', 'true');
+  await button.click();
+  await expect(button).toHaveAttribute('aria-expanded', 'false');
+});
+
 test('a live reorder keeps the viewport, not the focused card, in place', async ({ open }) => {
   const p = await floor(open, { initial: { long: true }, viewport: { width: 375, height: 810 } });
   await p.goto(home);

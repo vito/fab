@@ -631,6 +631,47 @@ test('the links are links: a new tab, a copy, a reload and a direct load', async
   }
 });
 
+for (const engine of engines) test(`the scheme menu by keyboard, then Back to a draft in ${engine}`, async ({ open }) => {
+  const page = await open({ engine });
+  await snapshots(page);
+  await begin(page, dang);
+  const threads = card(page, 'Expired threads');
+  await threads.getByRole('button', { name: 'Promote to TASK' }).click();
+  const draft = threads.locator('form textarea');
+  await draft.fill('Keep drafts');
+  await draft.evaluate(el => el.setSelectionRange(2, 6));
+  const trigger = page.getByLabel('colour scheme'), filter = page.getByLabel('search schemes');
+  await trigger.press('Enter');
+  await expect(filter).toBeFocused();
+  await filter.fill('dracula');
+  await page.keyboard.press('Tab'); // Automatic
+  await page.keyboard.press('Tab');
+  const dracula = page.locator('.picker-item[title=dracula]');
+  await expect(dracula).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(dracula).toHaveAttribute('aria-pressed', 'true');
+  await expect(dracula).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(filter).toBeHidden();
+  await expect(trigger).toBeFocused();
+  assert.deepEqual(await draft.evaluate(el => [el.value, el.selectionStart, el.selectionEnd]), ['Keep drafts', 2, 6]);
+  await nav(page, 'Usage').click();
+  await expect(columns(page).first()).toBeVisible();
+  await trigger.click();
+  await expect(filter).toBeFocused();
+  await expect(filter).toHaveValue('');
+  await expect(dracula).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('.picker-label').first().click();
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+  await trigger.click();
+  await expect(filter).toBeFocused();
+  await page.goBack();
+  await expect(draft).toHaveValue('Keep drafts');
+  await expect(filter).toBeHidden();
+  assert.ok(await kept(page));
+});
+
 test('the header by keyboard, in both versions', async ({ open }) => {
   const page = await open();
   await snapshots(page);
