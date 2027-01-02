@@ -227,9 +227,11 @@ on it doesn't count against it. Check blocking questions under the TASK and
 `blockedBy` dependencies elsewhere. **Needs you** ranks active workstream
 blockers, factory questions and pending prompts by how much they unblock,
 then age. Questions that only block starting work stay open. Browse and
-answer them in **Notes → Questions** or in their scope. Answering can
-resume a waiting builder and steer other dependent workstreams. An unblocked
-TASK doesn't start automatically.
+answer them in **Notes → Questions** or in their scope. Answering records a
+decision and can steer the enclosing workstream and others waiting on it,
+even if the question is nonblocking. Completed work stays done, including
+when you answer under a new child TASK. Use **Steer** separately to reopen
+it. An unblocked TASK doesn't start automatically.
 
 ## Change direction
 

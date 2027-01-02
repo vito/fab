@@ -398,8 +398,7 @@ func TestKeepGoingOvernight(t *testing.T) {
 	}
 }
 
-// An answer can reach other workstreams, finished ones too. The chief is
-// told before that restarts one.
+// A chief's answer only restarts finished work by explicit request.
 func TestKeepGoingRelay(t *testing.T) {
 	var p *playedTurn
 	f := newWatchFixture(t, func(q *playedTurn) string { p = q; return "" })
@@ -423,13 +422,22 @@ func TestKeepGoingRelay(t *testing.T) {
 		has(t, ws, strings.Join(f.told(ws), "\n"), "steer by chief: "+chiefMark, "not the owner, decided", "Why: simpler, and b/y needs it")
 	}
 	f.builderAsks("b/y/later", "Also this?")
+	f.builderAsks("b/y/more", "Add more?")
 	f.do("b/y", played{To: []string{"gate", "done"}})
-	const later = "/v1/notes/b%2Fy%2Flater/answer"
-	status, out = p.post(later, map[string]any{"answer": "No"}, "not worth it")
-	if status != 409 || !strings.Contains(out, "reopens finished work: b/y") || f.note("b/y/later").Kind != "QUESTION" || phaseOf(t, f.r, "b/y") != "done" {
+	status, out = p.post("/v1/notes/b%2Fy%2Flater/answer", map[string]any{"answer": "No"}, "not worth it")
+	f.settled("b/y")
+	if status != 200 || !strings.Contains(out, `"steered":[]`) || phaseOf(t, f.r, "b/y") != "done" {
 		t.Fatal(status, out)
 	}
-	if status, out = p.post(later, map[string]any{"answer": "Yes", "reopen": true}, "a/x needs it"); status != 200 {
+	if d := f.note("b/y/later"); d.Kind != "DECISION" || d.By != "AGENT" || !strings.Contains(d.Text, "not worth it") {
+		t.Fatal(d)
+	}
+	const more = "/v1/notes/b%2Fy%2Fmore/answer"
+	restart := map[string]any{"answer": "Yes", "reopen": true}
+	if status, out = p.postAs(p.n-1, more, restart, "old request"); status != 403 || f.note("b/y/more").Kind != "QUESTION" {
+		t.Fatal(status, out)
+	}
+	if status, out = p.post(more, restart, "a/x needs it"); status != 200 {
 		t.Fatal(status, out)
 	}
 	f.settled("b/y")

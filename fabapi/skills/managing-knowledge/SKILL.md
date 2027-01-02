@@ -260,8 +260,9 @@ don't automatically retry with a newer version.
 Use `answerNote` only for a recorded, open QUESTION. First use `readNote`
 and `scopes()` to find enclosing and waiting workstreams. Check each with
 `workstream(id: "/atlas/export")`. Even answering a nonblocking question
-under a plain child TASK can steer the enclosing workstream and reopen
-completed work. Confirm with the owner before reopening it.
+under a plain child TASK can steer unfinished work. Completed work stays
+done. An answer isn't a request for more work: use a separate `steer` if
+the owner explicitly asks to reopen it.
 
 Only if the owner answers here, record their exact answer as a DECISION at
 the same ID: `answerNote(id: "/atlas/export/format", answer: "CSV")`.

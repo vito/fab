@@ -3035,7 +3035,7 @@ draftControls drafts availability p key =
     Keyed.node "div" []
         [ ( group, Html.fieldset [ disabled (availability /= Available) ]
               [ div [ class "small" ]
-                    [ text ("Save answer records this question under /" ++ path ++ " and then answers it. This can steer or reopen work. No chat message.") ]
+                    [ text ("Save answer records this question under /" ++ path ++ " and then answers it. This can steer unfinished work. Done stays done. No chat message.") ]
               , Ui.when (List.isEmpty n.options && n.recommended /= "")
                     (div [ class "hint" ] [ text ("Recommended: " ++ n.recommended) ])
               , Needs.labeledChoices "Save answer" group (if n.options == [] then [] else n.options ++ [ "" ]) n.recommended (Maybe.map .pick selected)
@@ -3235,7 +3235,7 @@ recordedControls editing recorded cards accepted path =
                             , Ui.when (List.isEmpty n.options && n.recommended /= "")
                                 (div [ class "hint" ] [ text ("Recommended: " ++ n.recommended) ])
                             , div [ class "small" ]
-                                [ text ((if accepted == Nothing then "Recorded" else "Saved for later here") ++ " · r" ++ String.fromInt n.rev ++ (if n.blocking then " · Blocking" else "") ++ ". Sending records a decision and can steer or reopen work. No chat message.") ]
+                                [ text ((if accepted == Nothing then "Recorded" else "Saved for later here") ++ " · r" ++ String.fromInt n.rev ++ (if n.blocking then " · Blocking" else "") ++ ". Answering records a decision and can steer unfinished work. Done stays done. No chat message.") ]
                             ]
                       else if n.kind == "DECISION" then
                         recordedDecision editing accepted n (Dict.get path recorded |> Maybe.andThen .answer)

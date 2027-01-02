@@ -1319,7 +1319,7 @@ receiptView editing compact x =
         , Ui.when (not compact) (div [ class "need-text muted" ] [ (if editing then Prose.prose True (Related.index []) else Prose.markdown) x.note.text ])
         , Ui.when (not compact) (Images.gallery x.note.images)
         , Ui.when (not compact) (div [ class "answer-quote" ] [ text x.answer ])
-        , line Icon.navigation "Steered into " o.steered (Related.protect editing) Api.wsHref
+        , line Icon.navigation "Steer queued for " o.steered (Related.protect editing) Api.wsHref
         , Ui.when (o.ready /= []) (div [ class "outcome" ] (Ui.icon Icon.rocket :: text "Ready to start: " :: List.map (NoteRef.link "TASK") o.ready))
         , line Icon.zap "Unblocked: " others [] Api.readHref
         , if List.isEmpty o.sentTo then

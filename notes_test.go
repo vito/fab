@@ -1,6 +1,7 @@
 package fab
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func noteURL(id string) string { return "/v1/notes/" + url.PathEscape(id) }
@@ -433,6 +435,284 @@ func TestAnsweredQuestionContext(t *testing.T) {
 	put(NoteInput{ID: id, Kind: "QUESTION", Status: "DROPPED", Text: "Still needed?"})
 	put(NoteInput{ID: id, Kind: "DECISION", By: "USER", Text: "Unrelated"})
 	check("", "Unrelated", 7)
+}
+
+func TestAnswerCompletedWork(t *testing.T) {
+	ctx := t.Context()
+	f := newWatchFixture(t, nil)
+	const ws = "atlas/study"
+	put := func(n NoteInput) Note {
+		t.Helper()
+		saved, err := f.r.Store.PutNote(ctx, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return saved
+	}
+	ask := func(id, agent string) Note {
+		return put(NoteInput{ID: id, Kind: "QUESTION", Text: "Which format?", Agent: agent})
+	}
+	// A legacy label, not a path, associates this question with the study.
+	put(NoteInput{ID: "other", Kind: "TASK", Text: "Other"})
+	legacy := put(NoteInput{ID: "other/q", Kind: "QUESTION", Text: "Which?", Labels: []string{"ws:" + ws}, Agent: "solo"})
+	f.start(ws)
+	first := ask(ws+"/format", "old-builder")
+	f.do(ws, played{To: []string{"done"}, Set: map[string]any{"agents": []any{map[string]string{"role": "builder", "handle": "old-builder"}}}})
+	task := f.note(ws)
+	_, before, _ := f.r.Store.Workstream(ctx, ws)
+	if task.Status != "DONE" {
+		t.Fatal(task)
+	}
+	if _, err := f.r.Store.Agent(ctx, "old-builder"); err != nil {
+		t.Fatal(err)
+	}
+	// A new child task isn't a workstream. Its question is still inside the
+	// study. Only the dependent workstream should hear the answer.
+	put(NoteInput{ID: ws + "/next", Kind: "TASK", Text: "Next"})
+	child := ask(ws+"/next/format", "")
+	put(NoteInput{ID: "docs", Kind: "TASK", Text: "Document", BlockedBy: []string{child.ID}})
+	if _, err := f.r.Create(ctx, Workstream{ID: "client", Title: "Client", Repo: "sample/atlas", Brief: "Use it", BlockedBy: []string{child.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	f.settled("client")
+	outside := ask("docs/check", "old-builder")
+	for _, q := range []Note{first, child, outside, legacy} {
+		path := noteURL(q.ID) + "/answer"
+		body := map[string]any{"answer": "CSV", "expected": questionVersion{q.Rev + 1, q.CreatedAt}, "reopen": true}
+		call(t, f.srv, "POST", path, body, 409, nil)
+		delete(body, "reopen")
+		body["expected"] = questionVersion{q.Rev, q.CreatedAt}
+		var got NoteRelay
+		call(t, f.srv, "POST", path, body, 200, &got)
+		call(t, f.srv, "POST", path, body, 409, nil)
+		if d := f.note(q.ID); d.Kind != "DECISION" || d.By != "USER" || d.Rev != 2 || d.Text != "CSV" {
+			t.Fatal(d)
+		}
+		var steers, ready []string
+		if q.ID == child.ID {
+			steers, ready = []string{"client"}, []string{"docs"}
+		}
+		if !slices.Equal(got.Steered, steers) || !slices.Equal(got.Ready, ready) || !slices.Equal(got.Unblocked, ready) || len(got.SentTo) != 0 {
+			t.Fatalf("%s: %+v", q.ID, got)
+		}
+	}
+	f.settled("client")
+	if told := f.told("client"); len(told) != 1 || !strings.Contains(told[0], child.ID) {
+		t.Fatal(told)
+	}
+	if sent := f.feed("", "agent.sent"); len(sent) != 0 {
+		t.Fatal("direct send", sent)
+	}
+	if ready := f.feed("", "note.ready"); len(ready) != 1 || !strings.Contains(ready[0], child.ID) {
+		t.Fatal("missing ready announcement", ready)
+	}
+	_, after, _ := f.r.Store.Workstream(ctx, ws)
+	if string(after) != string(before) || f.note(ws).Rev != task.Rev {
+		t.Fatal("changed finished work", string(after))
+	}
+	if n, err := f.r.Store.count(ctx, `SELECT count(*) FROM events WHERE ws=? AND kind='steer'`, ws); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+}
+
+type relayMailbox struct {
+	Agents
+	sent []string
+	hold func()
+}
+
+func (m *relayMailbox) Send(_ context.Context, handle, text string) (MessageReceipt, error) {
+	if m.hold != nil {
+		m.hold()
+	}
+	m.sent = append(m.sent, handle)
+	return MessageReceipt{Ref: "1"}, nil
+}
+
+// An outside question addresses the builder directly, not via a steer.
+// Only committing the step, not running it, must exclude that send.
+func TestAnswerDirectRelay(t *testing.T) {
+	for _, order := range []string{"pending prompt", "finish first", "send first"} {
+		t.Run(order, func(t *testing.T) {
+			ctx := t.Context()
+			st := openTestStore(t)
+			mail := &relayMailbox{}
+			r := &Runner{Store: st, Agents: mail, Prompts: DemoPrompts{}}
+			const ws = "ship"
+			_, created, err := st.CreateWorkstream(ctx, Workstream{ID: ws, Title: "Ship"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			deliver := State(`{"schema":1,"workstream":{"id":"ship","phase":"deliver"},"agents":[{"role":"builder","handle":"B1"}]}`)
+			if err := st.ApplyStep(ctx, created, nil, StepResult{State: deliver}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.PutNote(ctx, NoteInput{ID: "other", Kind: "TASK", Text: "Other"}); err != nil {
+				t.Fatal(err)
+			}
+			q, err := st.PutNote(ctx, NoteInput{ID: "other/format", Kind: "QUESTION", Text: "Which?", Agent: "B1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tick, err := st.AppendEvent(ctx, ws, map[string]any{"kind": "tick"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			finish := StepResult{State: State(`{"schema":1,"workstream":{"id":"ship","phase":"done"}}`), Transitions: []Transition{{From: "deliver", To: "done"}}}
+			running, approved := make(chan struct{}), make(chan struct{})
+			r.Factory = scriptFactory{"tick": func(map[string]any) StepResult {
+				close(running)
+				if order == "pending prompt" {
+					select {
+					case <-approved:
+					case <-ctx.Done():
+					}
+				}
+				return finish
+			}}
+			wait := func(what string, ch <-chan struct{}) {
+				t.Helper()
+				select {
+				case <-ch:
+				case <-time.After(5 * time.Second):
+					t.Fatal("timed out waiting for", what)
+				}
+			}
+			var relay NoteRelay
+			var stepErr, answerErr error
+			stepped, answered := make(chan struct{}), make(chan struct{})
+			step := func() { stepErr = r.step(ctx, tick); close(stepped) }
+			answer := func() { _, relay, answerErr = r.AnswerNote(ctx, q.ID, "CSV"); close(answered) }
+			want := []string{"B1"}
+			switch order {
+			case "pending prompt":
+				go step()
+				wait("Deliver", running)
+				p := pushApproval("origin", "")
+				p.ID = "approval"
+				if _, err := st.AddPrompt(ctx, ws, p); err != nil {
+					t.Fatal(err)
+				}
+				go answer()
+				wait("direct answer during Deliver", answered)
+				var approval PromptRecord
+				go func() {
+					approval, err = r.AnswerPrompt(ctx, ws, p.ID, PromptAnswer{Approval: ptr("once")})
+					close(approved)
+				}()
+				wait("approval", approved)
+				if err != nil || approval.Resolution != "answered" || approval.Answer != "once" {
+					t.Fatal(approval, err)
+				}
+				wait("Deliver completion", stepped)
+			case "finish first":
+				// Pause the commit before ApplyStep. The answer can save its
+				// decision, but must recheck the phase once the commit lands.
+				use := r.sessionLock(ws)
+				use.RLock()
+				defer use.RUnlock()
+				use.commit.Lock()
+				go answer()
+				eventually(t, "decision", func() bool {
+					n, _, err := st.Note(ctx, q.ID)
+					return err == nil && n.Kind == "DECISION"
+				})
+				stepErr = st.ApplyStep(ctx, tick, nil, finish, nil)
+				use.commit.Unlock()
+				wait("answer after completion", answered)
+				want = nil
+			case "send first":
+				sending, release := make(chan struct{}), make(chan struct{})
+				mail.hold = func() {
+					close(sending)
+					select {
+					case <-release:
+					case <-ctx.Done():
+					}
+				}
+				go answer()
+				wait("send", sending)
+				go step()
+				wait("Deliver during send", running)
+				select {
+				case <-stepped:
+					t.Fatalf("finished during send: %v", stepErr)
+				case <-time.After(50 * time.Millisecond):
+				}
+				close(release)
+				wait("answer", answered)
+				wait("completion after send", stepped)
+			}
+			if stepErr != nil || answerErr != nil || phaseOf(t, r, ws) != "done" {
+				t.Fatalf("step: %v, answer: %v, phase: %s", stepErr, answerErr, phaseOf(t, r, ws))
+			}
+			if !slices.Equal(mail.sent, want) || !slices.Equal(relay.SentTo, want) || len(relay.Steered) != 0 {
+				t.Fatalf("sent %v, relay %+v, want %v", mail.sent, relay, want)
+			}
+			if n, _, err := st.Note(ctx, q.ID); err != nil || n.Kind != "DECISION" || n.Text != "CSV" {
+				t.Fatal(n, err)
+			}
+		})
+	}
+}
+
+func TestAnswerQueuedBehindCompletion(t *testing.T) {
+	ctx := t.Context()
+	st := openTestStore(t)
+	r := &Runner{Store: st, Factory: playedFactory{}}
+	const ws = "study"
+	if _, _, err := st.CreateWorkstream(ctx, Workstream{ID: ws, Title: "Study"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Drain(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	q, err := st.PutNote(ctx, NoteInput{ID: ws + "/format", Kind: "QUESTION", Text: "Which?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AppendEvent(ctx, ws, map[string]any{"kind": "played", "text": `{"to":["done"]}`}); err != nil {
+		t.Fatal(err)
+	}
+	_, relay, err := r.AnswerNote(ctx, q.ID, "CSV")
+	if err != nil || !slices.Equal(relay.Steered, []string{ws}) {
+		t.Fatal(relay, err)
+	}
+	// A worker (even after restart) must consume the pending answer without
+	// opening a session or applying a steer to the newly finished work.
+	evs, err := st.PendingEvents(ctx, ws)
+	if err != nil || len(evs) != 2 {
+		t.Fatal(evs, err)
+	}
+	if err := r.step(ctx, evs[0]); err != nil {
+		t.Fatal(err)
+	}
+	// Another relay that read the same index but hasn't enqueued yet
+	// must not even record an event after completion.
+	if _, err := st.AppendEvent(ctx, ws, map[string]any{"kind": "steer", "ifUnfinished": true}); !errors.Is(err, errAnswerFinished) {
+		t.Fatal("queued after completion", err)
+	}
+	r = &Runner{Store: st} // no factory: even Machine would fail
+	if err := r.Drain(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(Handler(st, r))
+	defer srv.Close()
+	var detail struct {
+		wsDetail
+		Steers []any
+	}
+	call(t, srv, "GET", wsURL(ws), nil, 200, &detail)
+	if detail.Workstream.Phase != "done" || detail.ResultsSince != "" || len(detail.Steers) != 0 || detail.Workstream.Error != "" {
+		t.Fatalf("applied a late answer: %+v", detail.Workstream)
+	}
+	r.Factory = playedFactory{}
+	if _, err := r.Steer(ctx, ws, "Do more"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Drain(ctx, ws); err != nil || phaseOf(t, r, ws) != "build" {
+		t.Fatal("explicit steer did not reopen", err)
+	}
 }
 
 func TestNotesAPI(t *testing.T) {

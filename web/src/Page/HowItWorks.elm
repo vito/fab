@@ -302,7 +302,7 @@ view m =
                     Workstreams ->
                         div []
                             [ aside "Something changed while work is underway: Note, Notify or Steer?"
-                                [ verb Icon.notebookPen "Note" "remembers. Later work in its scope finds it. Agents already at work aren’t told."
+                                [ verb Icon.notebookPen "Note" "remembers. Later work in its scope finds it. Writing a note doesn’t tell running agents. Answering a question is different: it records a decision and can steer unfinished work, including work waiting on the answer."
                                 , verb Icon.bell "Notify" "gives context. “Cloud checks are down: ignore only those failures.” Running agents get it with their next step, and later agents of the same workstream start with it, until you withdraw it or the work is done. It wakes nobody and changes no brief, phase or review. Nothing waits for it, so an agent about to finish may never see it."
                                 , verb Icon.navigation "Steer" "redirects. It changes the brief, reaches the builder and can return the work to Build for another review."
                                 ]
@@ -750,7 +750,7 @@ edges =
     , Edge "deliver" "build" "M221 294 H303 Q320 294 320 277 V151 Q320 134 303 134 H214" "Steer"
     , Edge "deliver" "gate" "M190 275 V229" "Reviewed again unasked: GitHub retargeted a PR because the one below it merged, or an adopted PR was never reviewed"
     , Edge "deliver" "done" "M170 313 V367" "Every owned PR merged · External-only updates verified · Or you turn off Deliver"
-    , Edge "done" "build" "M214 386 H303 Q320 386 320 369 V151 Q320 134 303 134 H214" "Steer reopens the task, or adds a build to one that only reviewed · even an answer routed here"
+    , Edge "done" "build" "M214 386 H303 Q320 386 320 369 V151 Q320 134 303 134 H214" "Steer reopens the task, or adds a build to one that only reviewed. Answering a note alone leaves it Done."
     , Edge "failed" "build" "M22 272 V151 Q22 121 45 121 H126" "Retry launch or build · Steer with builder on record"
     , Edge "failed" "gate" "M46 272 V228 Q46 210 64 210 H126" "Retry review or hand off a saved BLOCK for repair · Accept a change someone else made and review it"
     , Edge "build" "abandoned" "M126 134 H18 Q4 134 4 150 V340 Q4 353 20 353 H55 V365" "Abandon while waiting on a blocking question"

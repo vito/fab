@@ -35,6 +35,51 @@ async function open(browser, fab, title) {
 
 const settled = page => page.evaluate(() => document.fonts.ready);
 
+test.describe('outstanding design questions', () => {
+  test.use({ demo: { seed: 'questions', manual: true, held: true } });
+
+  test('four answers leave a completed build and report alone', async ({ browser, fab, clock }) => {
+    const { page, visit, note, card, answer, writes } = await open(browser, fab, 'What decisions remain');
+    const study = async () => (await page.request.get('/v1/workstreams/study')).json();
+    const res = await page.request.post('/v1/workstreams', { data: {
+      path: 'study', title: 'Compare export formats', repo: 'sample/atlas', stages: ['build'],
+    } });
+    assert(res.ok(), await res.text());
+    await visit();
+    // The first form is already filled in when the work finishes.
+    const questions = ['study/header', 'study/archive', 'study/zone', 'study/limits'];
+    const field = id => card(id).getByLabel('Answer', { exact: true });
+    await field(questions[0]).fill('Yes');
+    await clock.settle('study');
+    await expect.poll(async () => (await study()).workstream.phase).toBe('done');
+    await clock.settle('study'); // reporter
+    await expect.poll(async () => (await study()).state.report.status).toBe('done');
+    const before = await study();
+    assert.equal(before.task.status, 'DONE');
+    for (const id of questions) {
+      if (id !== questions[0]) await field(id).fill('Yes');
+      const receipt = page.waitForResponse(r => r.url().endsWith('/answer'));
+      await answer(card(id)).click();
+      const response = await receipt;
+      assert(response.ok(), await response.text());
+      const { steered, sentTo } = await response.json();
+      assert.deepEqual([steered, sentTo], [[], []]);
+      await card(id).locator('[data-answered]').waitFor();
+      await expect(card(id).locator('.outcome')).toHaveCount(0);
+      const { history } = await note(id);
+      assert.deepEqual(history.map(n => [n.kind, n.by]), [['QUESTION', 'AGENT'], ['DECISION', 'USER']]);
+      assert.equal(history[1].text, 'Yes');
+    }
+    assert.deepEqual(writes, questions.map(id => `/v1/notes/${encodeURIComponent(id)}/answer`));
+    const after = await study();
+    for (const key of ['state', 'steers', 'task', 'reports', 'resultsSince']) assert.deepEqual(after[key], before[key], key);
+    assert.deepEqual(after.agents.map(a => a.handle), before.agents.map(a => a.handle));
+    assert.equal(after.workstream.phase, 'done');
+    const log = await page.request.get('/v1/workstreams/study/events?kind=steer');
+    assert.deepEqual((await log.json()).events, []);
+  });
+});
+
 test('reads and mentions stay links; only the proposal has a form', async ({ browser, fab, screens }) => {
   const { page, path, writes, history, note, visit, detail } = await open(browser, fab, 'Compare the open');
   const noteReads = [];

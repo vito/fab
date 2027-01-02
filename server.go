@@ -334,12 +334,9 @@ func httpError(w http.ResponseWriter, status int, err error) {
 // storeError maps ledger errors to statuses.
 func storeError(w http.ResponseWriter, err error) {
 	var refused errNotAllowed
-	var reopens errReopens
 	switch {
 	case errors.As(err, &refused):
 		httpError(w, http.StatusForbidden, err)
-	case errors.As(err, &reopens):
-		httpError(w, http.StatusConflict, err)
 	case errors.Is(err, ErrNotFound):
 		httpError(w, http.StatusNotFound, err)
 	case errors.Is(err, errExactChoice):
@@ -1378,8 +1375,8 @@ func deleteError(w http.ResponseWriter, err error) {
 	}
 }
 
-// answerNote answers a QUESTION note: a DECISION by USER, sent on to the
-// agents holding on it.
+// answerNote records a DECISION and reports queued steers separately
+// from direct sends and newly ready tasks.
 func (s *server) answerNote(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Answer   string

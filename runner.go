@@ -112,7 +112,7 @@ type Runner struct {
 	deleting   map[string]bool
 	deleteMu   sync.RWMutex // moves and deletions exclude each other and answer relays
 	controls   sync.Map     // handle -> in-flight owner control; don't race Resume with Stop
-	sessionUse sync.Map     // workstream -> *sync.RWMutex; see sessionLock
+	sessionUse sync.Map     // workstream -> *sessionLocks
 
 	notifyMu  sync.Mutex
 	notifying map[string]*notifyAgent // by handle (notify.go)
@@ -370,11 +370,22 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 		delete(r.stepCancel, ev.WS)
 		r.mu.Unlock()
 	}()
-	r.sessionUsed(ev.WS)
 	w, cur, err := r.Store.Workstream(ctx, ev.WS)
 	if err != nil {
 		return err
 	}
+	// An earlier event can finish the work after the answer was queued.
+	// Check before even asking for the machine: that can open a session.
+	if ev.Kind == "steer" && w.finished() {
+		var steer struct{ IfUnfinished bool }
+		if err := json.Unmarshal(ev.Body, &steer); err != nil {
+			return err
+		}
+		if steer.IfUnfinished {
+			return r.Store.skipAnswerSteer(ctx, ev)
+		}
+	}
+	r.sessionUsed(ev.WS)
 	if w.ModelUncertain {
 		return errModelUncertain
 	}
@@ -521,7 +532,10 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 			}
 		}
 	}
-	if err := r.Store.ApplyStep(ctx, ev, raw, res, nil); errors.Is(err, errForeignAgent) {
+	use.commit.Lock()
+	err = r.Store.ApplyStep(ctx, ev, raw, res, nil)
+	use.commit.Unlock()
+	if errors.Is(err, errForeignAgent) {
 		return r.refuse(ctx, ev, raw, "refused: "+err.Error())
 	} else if err != nil {
 		return err
@@ -1313,10 +1327,8 @@ func (r *Runner) PutNote(ctx context.Context, in NoteInput) (Note, error) {
 
 // NoteRelay says where an answer to a note went.
 type NoteRelay struct {
-	// Steered are the workstreams the answer was steered into: the one
-	// containing the question, and those whose TASK is blockedBy it. The
-	// factory delivers it to the builder, reopening build if need be, so
-	// nothing reaches an agent outside the machine.
+	// Steered names workstreams with a steer queued, not necessarily
+	// delivered: work can finish before the factory gets to it.
 	Steered []string `json:"steered"`
 	// Unblocked are the other notes it held up directly (TASKs that are
 	// not workstreams, follow-on QUESTIONs): they just unblock.
@@ -1334,19 +1346,16 @@ type NoteRelay struct {
 // and routes it to everything blocked on it: a steer into the workstream
 // containing the question (by path, or for an older note its ws: label),
 // and one into each workstream whose TASK is blockedBy it (the factory
-// decides who gets it). Other notes it held up just unblock; a plain TASK
-// that is ready to start now is announced in the feed (note.ready). A
+// decides who gets it). Finished work stays finished. Other notes it held
+// up just unblock; a plain TASK now ready is announced (note.ready). A
 // question outside any workstream goes straight to the agent it names.
 func (r *Runner) AnswerNote(ctx context.Context, id, answer string) (Note, NoteRelay, error) {
 	return r.answerNote(ctx, id, answer, nil, false)
 }
 
-// errReopens refuses a chief's own answer which would restart finished work
-// it may not have considered.
-type errReopens struct{ wss []string }
-
-func (e errReopens) Error() string {
-	return "relaying this answer reopens finished work: " + strings.Join(e.wss, ", ") + ". Answer with reopen: true if that is intended"
+// Unlike active, this leaves failed builds eligible for an answer.
+func (w Workstream) finished() bool {
+	return w.Phase == "done" || w.Phase == "abandoned"
 }
 
 // answerNote also records a chief's own decision (keepgoing.go): the
@@ -1365,21 +1374,11 @@ func (r *Runner) answerNote(ctx context.Context, id, answer string, expected *qu
 	if err != nil {
 		return Note{}, relay, err
 	}
-	if why != "" && !reopen {
-		var done []string
-		for _, ws := range relayed(x, x.Notes[id]) {
-			if x.WS[ws].Phase == "done" {
-				done = append(done, ws)
-			}
-		}
-		if len(done) > 0 && x.Notes[id].NeedsAnswer() {
-			return Note{}, relay, errReopens{done}
-		}
-	}
 	q, d, err := r.Store.answerNote(ctx, id, answer, expected)
 	if err != nil {
 		return d, relay, err
 	}
+	defer r.publish()
 	decider := ctx
 	ctx = asFab(ctx)
 	if why != "" {
@@ -1388,9 +1387,6 @@ func (r *Runner) answerNote(ctx context.Context, id, answer string, expected *qu
 	type target struct{ ws, msg string }
 	var targets []target
 	add := func(ws, msg string) {
-		if x.WS[ws].Phase == "abandoned" {
-			return
-		}
 		for _, t := range targets {
 			if t.ws == ws {
 				return
@@ -1413,30 +1409,51 @@ func (r *Runner) answerNote(ctx context.Context, id, answer string, expected *qu
 		log.Printf("answer %s: what it readied: %v", id, err)
 	}
 	for _, t := range targets {
-		body := map[string]any{"kind": "steer", "text": t.msg}
+		w := x.WS[t.ws]
+		// Only a chief's authorized own decision can opt into reopening
+		// here. A regular answer isn't a request for more work.
+		restart := w.Phase == "done" && why != "" && reopen
+		if w.finished() && !restart {
+			continue
+		}
+		body := map[string]any{"kind": "steer", "text": t.msg, "ifUnfinished": !restart}
 		if why != "" {
 			body["by"], body["text"] = "chief", chiefMark+"]\n"+t.msg
 		}
-		if _, err := r.Store.AppendEvent(ctx, t.ws, body); err != nil {
+		_, err := r.Store.AppendEvent(ctx, t.ws, body)
+		if errors.Is(err, errAnswerFinished) || errors.Is(err, errAbandoned) {
+			continue // finished since the index snapshot
+		}
+		if err != nil {
 			return d, relay, err
 		}
 		r.Kick(t.ws)
 		relay.Steered = append(relay.Steered, t.ws)
 	}
-	if len(targets) > 0 {
-		return d, relay, nil
-	}
-	if q.Agent != "" {
-		// A note outside the tree can still address a workstream agent.
+	// Skipping a workstream must never redirect its answer to a mailbox.
+	if len(targets) == 0 && q.Agent != "" {
+		// Even outside the tree a note can name a workstream agent.
 		if a, lookup := r.Store.Agent(ctx, q.Agent); lookup == nil {
+			if x.WS[a.WS].finished() {
+				return d, relay, nil
+			}
+			// Exclude completion between the phase check and send, without
+			// queuing a writer ahead of a prompt answer the step needs.
 			use := r.sessionLock(a.WS)
 			use.RLock()
 			defer use.RUnlock()
-			err = r.canMessage(ctx, a.WS)
-			if errors.Is(err, errAbandoned) {
-				r.publish()
+			use.commit.Lock()
+			defer use.commit.Unlock()
+			var w Workstream
+			w, _, err = r.Store.Workstream(ctx, a.WS)
+			if w.finished() {
 				return d, relay, nil
 			}
+			if err == nil {
+				err = w.canMessage()
+			}
+		} else if !errors.Is(lookup, ErrNotFound) {
+			err = lookup
 		}
 		if err == nil {
 			ctx, err = r.agentOperation(ctx, q.Agent)
@@ -1452,7 +1469,6 @@ func (r *Runner) answerNote(ctx context.Context, id, answer string, expected *qu
 			r.recordSend(ctx, q.WS(), q.Agent, msg, sender, receipt)
 		}
 	}
-	r.publish()
 	return d, relay, nil
 }
 
@@ -1466,20 +1482,6 @@ func enclosing(x *NoteIndex, q Note) string {
 		return ws
 	}
 	return ""
-}
-
-// relayed are the workstreams an answer to q would be steered into.
-func relayed(x *NoteIndex, q Note) []string {
-	var out []string
-	if ws := enclosing(x, q); ws != "" {
-		out = append(out, ws)
-	}
-	for _, b := range x.Blocks(q.ID) {
-		if x.Notes[b].Kind == "TASK" && x.WS[b].ID != "" && !slices.Contains(out, b) {
-			out = append(out, b)
-		}
-	}
-	return out
 }
 
 // announceReady records, for each of unblocked that the answer d left
@@ -1585,6 +1587,10 @@ func (r *Runner) canMessage(ctx context.Context, ws string) error {
 	if err != nil {
 		return err
 	}
+	return w.canMessage()
+}
+
+func (w Workstream) canMessage() error {
 	if w.Phase == "abandoned" {
 		return errAbandoned
 	}
