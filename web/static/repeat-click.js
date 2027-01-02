@@ -30,11 +30,18 @@ for (const name of ['mousedown', 'click']) {
     const r = popupClick.bounds;
     // Neither the message field nor a reopened menu can submit the draft.
     if (r && e.target.closest('model-menu, .chat-composer textarea')) return;
-    if (e.detail === 1 && !near(popupClick, e) && !covers(r, e.clientX, e.clientY)) {
-      // A tap can cross the opener's edge but both taps still fall on
-      // the newly exposed action. Measure the button, not its icon.
-      const action = popupClick.incoming && e.target.closest(popupClick.incoming);
-      if (!action || !covers(action.getBoundingClientRect(), popupClick.x, popupClick.y)) return;
+    if (e.detail === 1 && !near(popupClick, e)) {
+      const {incoming, x, y} = popupClick;
+      const action = incoming && e.target.closest(incoming.selector);
+      if (action) {
+        // Navigation can leave a gap between hits. Guard taps one target
+        // apart, even across that gap. Bound the row by the action's size
+        // so a wide result or a tall activity list never locks out a
+        // separate press at the other end.
+        const button = action.getBoundingClientRect();
+        if (Math.abs(e.clientX - x) > Math.min(incoming.region.width, button.width) ||
+            Math.abs(e.clientY - y) > Math.min(incoming.region.height, button.height)) return;
+      } else if (!covers(r, e.clientX, e.clientY)) return;
     }
     e.preventDefault();
     e.stopImmediatePropagation();

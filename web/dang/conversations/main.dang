@@ -65,7 +65,7 @@ type Page implements Subscribing[Msg!] {
   # Keep receipt evidence, not old transcript windows, across visits.
   accepted: Map[Accepted!]! = [:]
   controls: Map[TurnStatus!]! = [:]
-  observed: Map[ListStatus!]! = [:]
+  observed: Map[DisplayStatus!]! = [:]
   records: Map[Recorded!]! = [:]
   checking: Map[Int!]! = [:]
   checkAgain: Boolean! = false
@@ -101,12 +101,6 @@ type Page implements Subscribing[Msg!] {
   let compose(msg: Compose.Msg!): Page! emits Cmd[Msg!]! {
     let wasBusy = editor.busy
     editor = editor.update(msg) handle { cmd: Cmd! => emit cmd.map { m => Writing(m) } }
-    case (msg) {
-      r: Compose.Receipt! => {
-        if (observed[r.sent.id] != null and controls[r.sent.id] == null) { observed = observed.without(r.sent.id) }
-      }
-      else => {}
-    }
     if (!mounted) { return self }
     if (!wasBusy and editor.busy) {
       let sent = editor.sending[editor.key]
@@ -116,7 +110,8 @@ type Page implements Subscribing[Msg!] {
       # while the control response is still in flight on another page.
       if (sent != null and sent.action != "send") {
         let current = threads.find { t => t.id == sent.id }
-        observed = observed.with(sent.id, (observed[sent.id] ?? ListStatus).observing(current))
+        let status = (observed[sent.id] ?? DisplayStatus).observing(current).observing(detail.thread, detail.turn ?? 0)
+        observed = observed.with(sent.id, status)
       }
     }
     if (editor.created != "") { emit Kit.follow(link(editor.created)); return self }
@@ -190,6 +185,7 @@ type Page implements Subscribing[Msg!] {
             }
             if (d.olderThan(controls[sent.id]) or (here and d.olderThan(detail.status))) { return compose(reply) }
             if (sent.action != "send") { controls = controls.with(sent.id, d.status) }
+            observed = observing(d.thread, d.turn)
             if (!here) { return compose(reply) }
             # A control changes the turn even if the owner has moved the
             # window. Don't replace the rows or consume a pending reveal.
@@ -363,10 +359,7 @@ type Page implements Subscribing[Msg!] {
             listError = ""
             let previous = threads.filter { t => t.id == target.name }[0]
             threads = ok.value
-            observed.keys.each { id =>
-              let latest = observed[id]!.observing(threads.find { t => t.id == id })
-              if (latest != observed[id]) { observed = observed.with(id, latest) }
-            }
+            if (!observed.keys.isEmpty) { threads.each { t => observed = observing(t) } }
             if (!threads.any { t => t.matches(only) }) { only = "" }
             let current = threads.filter { t => t.id == target.name }[0]
             let changed = listed and current != previous
@@ -522,15 +515,13 @@ type Page implements Subscribing[Msg!] {
     self
   }
 
-  # A summary can supersede a receipt's label but can't supply a turn
-  # number, restore rows, or enable actions while detail is unavailable.
-  newerList(id: String!): ListStatus {
-    let receipt = controls[id]
-    let summary = observed[id]
-    if (receipt != null and summary != null and summary.revision.trimSuffix("Z") > receipt.revision.trimSuffix("Z")) {
-      return summary
-    }
-    null
+  # Only track threads that have had controls dispatched in this document.
+  # The sidebar and the receipt need not catch up in the same order.
+  let observing(t: Thread!, turn: Int! = 0): Map[DisplayStatus!]! {
+    let prior = observed[t.id]
+    if (prior == null) { return observed }
+    let next = prior.observing(t, turn)
+    if (next == prior) { observed } else { observed.with(t.id, next) }
   }
 
   let contextFor(d: Detail!, query: String!): Compose.Thread! {
@@ -541,9 +532,9 @@ type Page implements Subscribing[Msg!] {
   # A preview belongs to exactly the next committed position. While a GET
   # catches up keep the outgoing reply and the newest ahead frame separately.
   let accept(d: Detail!, statusOnly: Boolean! = false): Page! emits Cmd[Msg!]! {
-    let fallback = if (detail == null) { newerList(target.name) } else { null }
+    let latest = observed[target.name]
     if (d.thread.id != target.name or d.olderThan(detail.status) or d.olderThan(controls[target.name]) or
-        (fallback != null and d.thread.updatedAt.trimSuffix("Z") < fallback.revision.trimSuffix("Z"))) {
+        (latest != null and d.thread.updatedAt.trimSuffix("Z") < latest.revision.trimSuffix("Z"))) {
       problem = "Stale conversation"
       editor.thread.failedRead = true
       return self
@@ -578,10 +569,8 @@ type Page implements Subscribing[Msg!] {
     }
     if (below and d.base > (detail.base ?? d.base)) { unread = true }
     latestPending = false
-    if (controls[target.name] != null) {
-      controls = controls.without(target.name)
-      if (editor.sending[editor.key] == null) { observed = observed.without(target.name) }
-    }
+    observed = observing(d.thread, d.turn)
+    if (controls[target.name] != null) { controls = controls.without(target.name) }
     let confirmation = accepted[target.name]
     if (confirmation != null and d.includes(confirmation)) { accepted = accepted.without(target.name) }
     problem = ""

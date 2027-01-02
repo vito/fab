@@ -165,13 +165,17 @@ type Omitted { messages: Int! = 0; committed: Int! = 0; related: Int! = 0 }
 # advancing the committed base, and can later move into that base.
 type Accepted { base: Int!; sends: Int! }
 type TurnStatus { state: String!; turn: Int!; base: Int!; revision: String! }
-# List reads can outrun a control receipt but carry neither a transcript
-# base nor a turn. Keep only the newest display status, not the sidebar.
-type ListStatus {
+# Display evidence has a different lifetime from a control fence. A list
+# can advance the state but has no turn; detail can fill it in on a tie.
+type DisplayStatus {
   state: String! = ""
   revision: String! = ""
-  observing(t: Thread): ListStatus! {
-    if (t != null and t.updatedAt.trimSuffix("Z") > revision.trimSuffix("Z")) { ListStatus(t.state, t.updatedAt) }
+  turn: Int! = 0
+  observing(t: Thread, number: Int! = 0): DisplayStatus! {
+    if (t == null) { return self }
+    let stamp = t.updatedAt.trimSuffix("Z")
+    let current = revision.trimSuffix("Z")
+    if (stamp > current or (stamp == current and number > 0)) { DisplayStatus(t.state, t.updatedAt, number) }
     else { self }
   }
 }

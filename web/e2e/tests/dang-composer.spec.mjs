@@ -419,10 +419,20 @@ for (const drift of [false, true]) test.describe(drift ? 'WebKit touch drift' : 
     test.beforeAll(async () => { webkitBrowser = await webkit.launch({channel: undefined}); });
     test.afterAll(async () => { await webkitBrowser?.close(); });
   }
-  const cases = ['draft', 'paused', 'search'];
-  if (drift) cases.push('title edge', 'paused edge', 'search edge', 'icon edge', 'distinct', 'later');
-  for (const opener of cases) test(`a phone tap opening a thread respects action boundaries (${opener})`, async ({browser, fab}) => {
-    const p = await (webkitBrowser ?? browser).newPage({baseURL: fab, viewport: {width: 360, height: 800}, hasTouch: true, isMobile: true});
+  const cases = ['draft', 'paused', 'search'].map(opener => ({opener}));
+  if (drift) cases.push(
+    {opener: 'title edge', width: 360, height: 800, x: 289},
+    {opener: 'title edge', width: 375, height: 812, x: 300, gap: true},
+    {opener: 'title edge', width: 375, height: 812, x: 294, gap: true},
+    {opener: 'title edge', width: 390, height: 816, x: 318, gap: true, dy: 9},
+    {opener: 'paused edge'}, {opener: 'search edge'}, {opener: 'icon edge'},
+    {opener: 'paused edge', width: 370, height: 814, gap: true},
+    {opener: 'search edge', width: 385, height: 810, gap: true},
+    {opener: 'distinct'}, {opener: 'tall row'}, {opener: 'later'},
+  );
+  for (const c of cases) test(`phone navigation and action boundaries ${JSON.stringify(c)}`, async ({browser, fab}) => {
+    const {opener, width = 360, height = 800, gap = false} = c;
+    const p = await (webkitBrowser ?? browser).newPage({baseURL: fab, viewport: {width, height}, hasTouch: true, isMobile: true});
     const state = opener.startsWith('paused') ? 'paused' : opener === 'icon edge' ? 'waiting' : 'idle';
     const f = await fake(p, url('A'), state);
     const draft = state === 'idle' ? 'Please hold off until I' : '';
@@ -431,6 +441,8 @@ for (const drift of [false, true]) test.describe(drift ? 'WebKit touch drift' : 
     await expect(action).toBeEnabled();
     await p.evaluate(() => document.fonts.ready);
     const dest = await action.boundingBox();
+    const tall = opener === 'tall row';
+    if (tall) f.a.conversation.sidebar = {need: {kind: 'answer', text: 'Review the question. '.repeat(200)}};
     if (opener === 'title edge') f.a.conversation.title = 'Can we run the integration suite today?';
     await p.getByRole('link', {name: '← List'}).click();
     const search = opener.startsWith('search');
@@ -442,28 +454,33 @@ for (const drift of [false, true]) test.describe(drift ? 'WebKit touch drift' : 
     }
     const link = search ? p.locator('.chat-results a') : p.getByRole('link', {name: f.a.conversation.title, exact: true});
     await expect(link).toBeVisible();
-    const edge = opener.endsWith('edge') || opener === 'distinct' || opener === 'later';
-    const blocked = opener !== 'distinct' && opener !== 'later';
+    const distinct = tall || opener === 'distinct';
+    const blocked = !distinct && opener !== 'later';
+    const edge = opener.endsWith('edge') || !blocked;
+    if (tall) await expect(p.locator('[data-thread="A"]')).toContainText('Review the question.');
     // Reproduce the unscrolled title overlap. For the other controls,
     // line up the center or lower edge of the opener with the action.
     const title = opener === 'title edge';
-    const x = title ? 289 : Math.round(dest.x + dest.width / 2);
-    const y = title ? 716 : Math.round(dest.y + dest.height / 2) - (opener === 'icon edge' ? 5 : 0);
-    const dx = drift && !edge ? 7 : 0, dy = edge ? 7 : 0;
-    const first = {x: opener === 'distinct' ? 60 : x - dx, y: y - dy};
+    const x = c.x ?? Math.round(dest.x + dest.width / 2);
+    const center = Math.round(dest.y + dest.height / 2);
+    const y = title ? 716 : gap ? Math.round(dest.y) + 2 : center - (opener === 'icon edge' ? 5 : 0);
+    const dx = drift && !edge ? 7 : 0, dy = edge ? c.dy ?? 7 : 0;
+    const first = {x: opener === 'distinct' ? 60 : x - dx, y: tall ? 450 : y - dy};
     const second = {x: x + dx, y: y + dy};
     if (!title) {
       await link.evaluate((el, {y, edge}) => {
         const r = el.getBoundingClientRect();
         window.scrollBy(0, (edge ? r.bottom : r.top + r.height / 2) - y);
-      }, {y, edge});
+      }, {y: first.y + dy, edge});
     }
     const covers = (el, point) => el.evaluate((node, {x, y}) => node.contains(document.elementFromPoint(x, y)), point);
     assert(await covers(link, first), JSON.stringify({first, rect: await link.boundingBox()}));
     assert.equal(await covers(link, second), !edge, JSON.stringify({second, rect: await link.boundingBox()}));
+    if ((gap || tall) && !search) assert(await covers(p.locator('[data-thread="A"]'), second));
     const opened = async () => {
       await expect(action).toBeEnabled();
-      assert.equal(await covers(action, first), opener !== 'distinct');
+      if (gap) assert(first.y < (await action.boundingBox()).y);
+      assert.equal(await covers(action, first), !gap && !distinct);
       assert(await covers(action, second), JSON.stringify({second, rect: await action.boundingBox()}));
       if (opener === 'icon edge') {
         assert(!await covers(action.locator('svg'), first));
@@ -476,7 +493,10 @@ for (const drift of [false, true]) test.describe(drift ? 'WebKit touch drift' : 
       assert.deepEqual(f.writes, []);
       await expect(box(p)).toHaveValue(draft);
       if (draft) assert.equal((await stored(p))[key('A')].body, draft);
-    } else {
+    }
+    // A deliberate keyboard activation remains available immediately.
+    if (opener === 'draft') await action.press('Enter');
+    if (opener === 'draft' || !blocked) {
       await expect(box(p)).toHaveValue('');
       assert.deepEqual(f.writes, [{path: '/v1/conversations/A/messages', fields: {text: draft}, types: undefined}]);
     }
@@ -769,6 +789,51 @@ for (const away of [false, true]) {
     assert.deepEqual(f.writes.map(w => w.path), ['/v1/conversations/A/resume']);
   });
 }
+
+test('confirming detail retires the control fence without rolling back the sidebar', async ({chat: {page: p}}) => {
+  await noPoll(p);
+  const f = await fake(p, url('A'), 'paused');
+  const hold = Promise.withResolvers();
+  const paused = structuredClone(f.a.conversation);
+  const waiting = {...paused, state: 'waiting', updatedAt: '2026-12-20T12:00:01Z'};
+  f.write = async r => { await hold.promise; await r.fulfill({json: {...f.a, conversation: waiting}}); };
+  await button(p, 'Resume').click();
+  await expect.poll(() => f.writes.length).toBe(1);
+  await switchTo(p, 'B');
+  const row = p.locator('[data-thread="A"]');
+  let list;
+  await p.route('**/v1/conversations', r => list ? r.fulfill({json: {conversations: [list, f.b.conversation]}}) : r.fulfill({status: 503}));
+  hold.resolve();
+  await expect(row).toContainText('waiting');
+  await expect(p.locator('.chat-index')).toContainText('Read failed');
+  f.a.conversation = waiting;
+  await switchTo(p, 'A');
+  await expect(button(p, 'Interrupt')).toBeEnabled();
+  await expect(row).toContainText('waiting');
+  await switchTo(p, 'B');
+  await expect(row).toContainText('waiting');
+  await expect(p.locator('.chat-heading')).toContainText('idle');
+  list = {...paused, title: 'Delayed list'};
+  await shown(p);
+  await expect(row).toContainText('Delayed list');
+  await expect(row).toContainText('waiting');
+  list = {...waiting, state: 'idle', updatedAt: '2026-12-20T12:00:02Z'};
+  await shown(p);
+  await expect(row).toContainText('idle');
+  // A still newer detail should supersede the list even after Leave.
+  f.a.conversation = {...waiting, state: 'interrupted', updatedAt: '2026-12-20T12:00:02.000000001Z'};
+  await switchTo(p, 'A');
+  await expect(row).toContainText('interrupted');
+  await p.locator('.topbar').getByRole('link', {name: 'Usage'}).click();
+  await expect(p).toHaveURL(/page=usage/);
+  await p.route(/\/v1\/conversations\/A(?:\?.*)?$/, r => r.fulfill({status: 503}));
+  await p.goBack();
+  await expect(p.getByText(/Read failed/)).toBeVisible();
+  await expect(row).toContainText('interrupted');
+  await expect(p.locator('.chat-heading')).toHaveText('Last confirmed: interrupted · Turn 1');
+  await expect(box(p)).toHaveCount(0);
+  assert.deepEqual(f.writes.map(w => w.path), ['/v1/conversations/A/resume']);
+});
 
 for (const order of ['before receipt', 'before return', 'after return']) {
   test(`a newer list status arriving ${order} survives Usage and stale replies`, async ({chat: {page: p}}) => {

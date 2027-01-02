@@ -622,10 +622,13 @@ document.addEventListener('click', e => {
   // the same Send again) under the second click of a double-click.
   const control = e.target.closest('model-menu button, model-menu [role=option], .conversation-reader [data-chat-action]');
   if (control) rememberPopupClick(e, control);
-  // Guard both sides of a conversation navigation: the outgoing link
-  // and an action that appears over the original tap.
+  // Only a navigation → writer transition uses the whole visible list
+  // item. Its sibling links keep their own, separate activation areas.
   const link = e.target.closest('.conversation-reader a[href^="?page=conversations"]');
-  if (link) rememberPopupClick(e, link, '.conversation-reader [data-chat-action]');
+  if (link) {
+    const item = link.closest('.conversation-reader-row, .chat-results .chat-link') ?? link;
+    rememberPopupClick(e, link, {selector: '.conversation-reader [data-chat-action]', region: item.getBoundingClientRect()});
+  }
   // A reader or composer appearing under a second click must not submit.
   if (e.target.closest('.floor :is(.floor-need, .inbox-row, [data-queue], [data-shortcut], [data-floor-popup])')) rememberPopupClick(e);
 }, true);
