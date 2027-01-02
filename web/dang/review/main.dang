@@ -3,7 +3,7 @@ import Web
 
 union Msg {
   # Only from the reader, after its own visit/read checks.
-  Show { drafts: [Proposal!]!; watchesChanged: Boolean! }
+  Show { drafts: [Proposal!]! }
   Away
   Stale
   Check
@@ -18,14 +18,12 @@ union Msg {
   Change { slot: Int!; from: String!; draft: Note! }
   Discard { slot: Int! }
   Reviewed { key: String! }
-  Choose { generation: Int!; key: String!; checked: Boolean! }
-  All { generation: Int!; keys: [String!]!; checked: Boolean! }
-  Batch { generation: Int!; keys: [String!]! }
+  Choose { key: String!; checked: Boolean! }
+  All { keys: [String!]!; checked: Boolean! }
+  Batch { keys: [String!]! }
   Act { key: String!; action: Action!; token: String! = "" }
   Received { serial: Int!; result: ResultOfReview! }
 }
-
-type ListRow { key: String!; status: String!; checkbox: Boolean! }
 
 # One instance per conversation, parked (not rebound) on navigation. The
 # parent forwards completions even while away, and reads again on reload.
@@ -48,8 +46,6 @@ type Review implements Component[Msg!] {
   finished: Map[Boolean!]! = [:]
   previews: Map[Preview!]! = [:]
   revised: [String!]! = []
-  generation: Int! = 0
-  layoutGeneration: Int! = 0
   selected: [String!]! = []
   queue: [Proposal!]! = []
   serial: Int! = 0
@@ -73,12 +69,11 @@ type Review implements Component[Msg!] {
       !settled.has(p.version) and !locals.has(toString(p.slot))
   }
   eligible: [Proposal!]! { drafts.filter { p => canSelect(p) } }
-  selectable: Boolean! { current == null and !busy and changing == 0 }
+  selectable: Boolean! { current == null and !busy }
   rowStatus(p: Proposal!): String! {
     let badge = if (revised.contains(p.key)) { " · changed" } else if (p.pending and p.seen != p.version) { " · unread" } else { "" }
     (notices[toString(p.slot)] ?? p.state) + badge + (if (p.edits > 0) { " · ${p.edits} edits" } else { "" })
   }
-  let layout: [ListRow!]! { drafts.map { p => ListRow(p.key, rowStatus(p), canSelect(p)) } }
   eligibleKeys: [String!]! { eligible.map { p => p.key } }
   chosen: [Proposal!]! { eligible.filter { p => selected.contains(p.key) } }
   missing: [Proposal!]! {
@@ -100,36 +95,7 @@ type Review implements Component[Msg!] {
     out
   }
 
-  # Changing panes, discarding edits or getting a fast reply can expose
-  # Accept under the second click of a double-click. Fence the action,
-  # without trying to infer which control the pointer was heading for.
-  let settling: Review! emits Cmd[Msg!]! {
-    serial += 1
-    changing = serial
-    emit after(600, Settled(serial))
-    self
-  }
-
-  update(msg: Msg!): Review! {
-    let next = advance(msg)
-    # Any displayed row (including a parked edit) or active watch can
-    # shift a different checkbox. Retire the controls and their messages,
-    # not the scrollport, editor or still-valid selections.
-    if (next.active and next.current == null) {
-      let moved = case (msg) {
-        s: Show! => s.watchesChanged
-        else => false
-      }
-      # A list refresh can suspend selection without moving a row. Keep
-      # its opener focused unless the actual presentation changed.
-      let reflow = moved or current != null or layout != next.layout
-      if (reflow) { next.layoutGeneration += 1 }
-      if (reflow or selectable != next.selectable) { next.generation += 1 }
-    }
-    next
-  }
-
-  let advance(msg: Msg!): Review! emits Cmd[Msg!]! {
+  update(msg: Msg!): Review! emits Cmd[Msg!]! {
     case (msg) {
       a: Away! => {
         active = false
@@ -148,7 +114,6 @@ type Review implements Component[Msg!] {
         if (pending.action == PREVIEW) { pending = null }
       }
       s: Show! => {
-        let prior = if (active) { eligibleKeys } else { null }
         active = true
         fresh = true
         reload = false
@@ -181,12 +146,8 @@ type Review implements Component[Msg!] {
           historyError = false
           previews = [:]
         }
-        # Reordering the list can put another checkbox under a tap even
-        # when the originally touched row is still mounted.
         selected = eligibleKeys.filter { k => selected.contains(k) }
-        let shown = if (current == null and prior != null and prior != eligibleKeys) { settling } else { self }
-        if (drafts.any { p => p.pending and (p.startCandidate or p.operation == "steer") }) { return shown.poll }
-        return shown
+        if (drafts.any { p => p.pending and (p.startCandidate or p.operation == "steer") }) { return poll }
       }
       c: Check! => { if (active) { return poll } }
       r: Polled! => {
@@ -214,12 +175,11 @@ type Review implements Component[Msg!] {
         if (!busy and p!.seen != p!.version and !locals.has(toString(slot))) {
           emit request(thread, "proposals/seen", JSON.encode({{slot, version: p!.version}})).attempt(onSuccess: { r => Seen }, onError: { e => Seen })
         }
-        return settling
       }
-      c: Close! => { slot = -1; historyRead = 0; versions = null; previews = [:]; return settling }
+      c: Close! => { slot = -1; historyRead = 0; versions = null; previews = [:] }
       h: HistoryOf! => {
         if (!active or h.key != current.key or historyRead != 0) { return self }
-        if (versions != null) { versions = null; return settling }
+        if (versions != null) { versions = null; return self }
         serial += 1
         historyRead = serial
         let n = serial
@@ -241,7 +201,6 @@ type Review implements Component[Msg!] {
         if (busy or p == null or p.key != b.key or !p!.pending or p!.operation == "deletion" or locals.has(toString(slot))) { return self }
         locals = locals.with(toString(slot), Local(p!, p!.editable))
         selected = selected.reject { k => k == b.key }
-        return settling
       }
       c: Change! => {
         let e = locals[toString(c.slot)]
@@ -252,19 +211,19 @@ type Review implements Component[Msg!] {
         }
       }
       d: Discard! => {
-        if (d.slot == slot and pending == null) { locals = locals.without(toString(slot)); return settling }
+        if (d.slot == slot and pending == null) { locals = locals.without(toString(slot)) }
       }
-      r: Reviewed! => { if (current.key == r.key) { finished = finished.with(r.key, true); return settling } }
+      r: Reviewed! => { if (current.key == r.key) { finished = finished.with(r.key, true) } }
       c: Choose! => {
-        if (!selectable or c.generation != generation or !eligibleKeys.contains(c.key)) { return self }
+        if (!selectable or !eligibleKeys.contains(c.key)) { return self }
         selected = selected.reject { k => k == c.key }
         if (c.checked) { selected += [c.key] }
       }
       a: All! => {
-        if (selectable and a.generation == generation and eligibleKeys == a.keys) { selected = if (a.checked) { a.keys } else { [] } }
+        if (selectable and eligibleKeys == a.keys) { selected = if (a.checked) { a.keys } else { [] } }
       }
       b: Batch! => {
-        if (!selectable or b.generation != generation or !missing.isEmpty or chosen.map { p => p.key } != b.keys or ordered.isEmpty) { return self }
+        if (!selectable or !missing.isEmpty or chosen.map { p => p.key } != b.keys or ordered.isEmpty) { return self }
         batchError = ""
         queue = ordered
         selected = []
@@ -282,7 +241,7 @@ type Review implements Component[Msg!] {
         if (pending == null or attempt != r.serial) { return self }
         let s = pending!
         pending = null
-        return settle(s, r.result).settling
+        return settle(s, r.result)
       }
     }
     self

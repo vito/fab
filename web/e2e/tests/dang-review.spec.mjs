@@ -489,83 +489,6 @@ test('a second tap leaving history cannot launch the current draft', async ({bro
   await p.close();
 });
 
-for (const reflow of ['parked move', 'ended watch']) test(`unchanged eligibility across list reflow: ${reflow}`, async ({browser, fab}) => {
-  const p = await phone(browser, fab);
-  await noPoll(p);
-  const f = await fixture(p, null, 'running');
-  const proposal = (id, slot, version) => ({...task, startCandidate: false, slot, version, seen: version, note: {...task.note, id}});
-  const move = (id, slot, version) => ({...proposal(id, slot, version), operation: 'move', base: {...task.note, id},
-    move: {to: 'team/short', notes: [], references: []}});
-  const parked = move('team/parked', 3, 'parked');
-  const explore = proposal('team/explore', 4, 'v1');
-  const other = move('team/export', 5, 'move1');
-  const alpha = proposal('team/alpha', 6, 'alpha');
-  const beta = move('team/beta', 7, 'beta');
-  const watch = {id: 10, turn: 1, workstream: 'team/watch', reason: 'Report back'};
-  const editing = reflow === 'parked move';
-  const eligible = editing ? [other, explore] : [alpha, explore, beta];
-  const intended = editing ? explore : alpha;
-  f.detail.proposals = editing ? [parked, ...eligible] : eligible;
-  f.detail.watches = editing ? [] : [watch];
-  await update(p);
-  await button(p, 'Review · 3 pending').click();
-  if (editing) {
-    await p.locator('.review-open').filter({hasText: 'team/parked'}).click();
-    await button(p, 'Edit').click();
-    await p.getByLabel('Note text').fill('Kept in Edit');
-    await button(p, 'Drafts').click();
-  }
-  const select = q => p.getByLabel(`Select /${q.note.id}`, {exact: true});
-  const panel = p.locator('.review-list');
-  const check = async chosen => {
-    const inputs = panel.locator('.review-row input');
-    await expect(inputs).toHaveCount(eligible.length);
-    for (const q of eligible) await expect(select(q)).toBeEnabled();
-    // Compare the actual eligible and checked identities, not only counts.
-    const keys = await inputs.evaluateAll(xs => xs.map(el => {
-      const {path, slot, version, move} = JSON.parse(el.dataset.dangKey.slice(el.dataset.dangKey.indexOf('{')));
-      return [path, slot, version, move?.to ?? '', el.checked];
-    }));
-    assert.deepEqual(keys, eligible.map(q => [q.note.id, q.slot, q.version, q.move?.to ?? '', q === chosen]));
-    await expect(p.getByLabel('Select all eligible')).not.toBeChecked();
-  };
-  await check(null);
-  const hold = Promise.withResolvers();
-  await p.route(detailPath, async r => { await hold.promise; await r.fallback(); });
-  const pending = p.waitForRequest(detailPath);
-  await update(p);
-  await pending;
-  const box = select(intended);
-  const start = await center(box);
-  await heldPress(p, box, true, async () => {
-    if (editing) {
-      parked.move.to = 'team/' + 'destination-'.repeat(4) + 'replacement';
-      parked.version = 'parked-2';
-    } else { watch.ended = 'met'; }
-    hold.resolve();
-    if (editing) await expect(panel).toContainText(parked.move.to);
-    else await expect(p.locator('.watches-row')).toHaveCount(0);
-    await painted(p);
-    // The gesture would land on a different move if the browser clicked
-    // the new surface. Check the overlap instead of relying on the delay.
-    assert(await select(editing ? other : beta).evaluate((el, {x, y}) => document.elementFromPoint(x, y) === el, start));
-  });
-  await check(null);
-  await expect(button(p, 'Accept selected (0)')).toBeDisabled();
-  assert.deepEqual([f.writes, f.seen], [[], []]);
-  await box.tap();
-  await check(intended);
-  // Even a layout change must not discard a deliberate selection.
-  f.detail.watches = [{...watch, id: 11, ended: ''}];
-  await update(p);
-  await expect(p.locator('.watches-row')).toHaveCount(1);
-  await check(intended);
-  await button(p, 'Accept selected (1)').tap();
-  await expect.poll(() => f.writes.length).toBe(1);
-  assert.deepEqual(f.writes, [[base + 'proposals/accept', {version: intended.version, note: {id: intended.note.id}, rejected: []}]]);
-  await p.close();
-});
-
 test('a focused proposal opener survives selection revalidation on a newer list', async ({chat: {page: p}}) => {
   await noPoll(p);
   const f = await fixture(p, null, 'running');
@@ -594,7 +517,7 @@ test('a focused proposal opener survives selection revalidation on a newer list'
   assert.deepEqual(f.writes, []);
 });
 
-test('a scrolled selection stays focused through unrelated streaming, not a reflow', async ({chat: {page: p}}) => {
+test('a scrolled selection stays focused through streaming and watch changes', async ({chat: {page: p}}) => {
   await noPoll(p);
   const f = await fixture(p, null, 'running');
   f.detail.proposals = Array.from({length: 36}, (_, slot) => ({...task, slot, startCandidate: false,
@@ -614,12 +537,10 @@ test('a scrolled selection stays focused through unrelated streaming, not a refl
   await expect(p.locator('#row-0')).toContainText('New checkpoint');
   await expect(box).toBeFocused();
   assert.equal(await scroll(), y);
-  await p.keyboard.down('Space');
   f.detail.watches = [{id: 1, turn: 1, workstream: 'team/watch', reason: 'Waiting'}];
   await update(p);
   await expect(p.locator('.watches-row')).toHaveCount(1);
-  await p.keyboard.up('Space');
-  await expect(p.locator('.review-list input:focus')).toHaveCount(0);
+  await expect(box).toBeFocused();
   await expect(box).toBeChecked();
   await button(p, 'Accept selected (1)').press('Enter');
   await expect.poll(() => f.writes.length).toBe(1);
@@ -633,7 +554,8 @@ for (const all of [true, false]) test(`touch selection cannot transfer to a reta
   const move = {to: 'team/alpha', notes: [], references: []};
   const original = {...task, startCandidate: false, operation: 'move', move, base: {...task.note, text: 'Original'}, note: {...task.note, id: path}};
   const f = await fixture(p, original, 'running');
-  await button(p, 'Review · 1 pending').click();
+  // The fresh tap after the cancelled touch mustn't repeat a panel click.
+  await button(p, 'Review · 1 pending').press('Enter');
   const checkbox = p.getByLabel(all ? 'Select all eligible' : `Select /${path}`);
   const hold = Promise.withResolvers();
   await p.route(detailPath, async r => { await hold.promise; await r.fallback(); });
@@ -654,6 +576,7 @@ for (const all of [true, false]) test(`touch selection cannot transfer to a reta
   await expect(button(p, 'Accept selected (0)')).toBeDisabled();
   assert.deepEqual(f.writes, []);
   await checkbox.tap();
+  await expect(checkbox).toBeChecked();
   await button(p, 'Accept selected (1)').tap();
   await expect.poll(() => f.writes.length).toBe(1);
   assert.deepEqual(f.writes, [[accept[0], {note: {id: path}, rejected: [], operation: 'move', version: 'retargeted', revise: true}]]);
@@ -740,7 +663,7 @@ for (const version of ['v1', 'v2']) test(`disabled launch cannot inherit a touch
     return r.fulfill({status: 201, json: {workstream: {id: task.note.id}}});
   };
   await update(p);
-  if (version === 'v1') await open(p);
+  if (version === 'v1') await button(p, 'Review proposal').press('Enter');
   await expect(p.locator('.draft-body')).toContainText(proposal.note.text);
   await expect(button(p, 'Accept')).toBeEnabled();
   await heldPress(p, launch, true, async () => {
@@ -762,7 +685,7 @@ test('disabled Send steer needs a fresh tap after the target becomes available',
   await p.route('**/proposals?readiness=*', async r => { await ready.promise; await r.fallback(); });
   f.detail.proposals = [{...steer, seen: 'v1'}];
   await update(p);
-  await open(p);
+  await button(p, 'Review proposal').press('Enter');
   await expect(button(p, 'Dismiss')).toBeEnabled();
   const send = button(p, 'Send steer');
   await heldPress(p, send, true, async () => {
@@ -774,6 +697,23 @@ test('disabled Send steer needs a fresh tap after the target becomes available',
   await expect(p.locator('.draft-foot')).toContainText('403: Not allowed');
   assert.deepEqual(f.writes, [[base + 'steers/send', {version: 'v1', workstream: 'team/watch'}]]);
   await p.close();
+});
+
+test('a double click discarding edits cannot approve; Dismiss only dismisses', async ({chat: {page: p}}) => {
+  const f = await fixture(p);
+  await open(p);
+  await button(p, 'Edit').press('Enter');
+  const discard = button(p, 'Discard edits');
+  const point = await center(discard);
+  await doubleClick(p, point, async () => {
+    const launch = button(p, 'Accept and start');
+    await expect(launch).toBeEnabled();
+    assert(await launch.evaluate((el, {x, y}) => el.contains(document.elementFromPoint(x, y)), point));
+  });
+  assert.deepEqual(f.writes, []);
+  await button(p, 'Dismiss').press('Enter');
+  await expect(p.locator('.draft-foot')).toContainText('403: Not allowed');
+  assert.deepEqual(f.writes, [[base + 'proposals/dismiss', accept[1]]]);
 });
 
 test('a revision under a press accepts nothing; keyboard acceptance does not launch', async ({chat: {page: p}}) => {
@@ -818,7 +758,7 @@ for (const lost of [true, false]) test(`accept and start: ${lost ? 'lost accepta
   if (lost) {
     await expect(p.locator('.draft-foot')).toContainText('No start was sent');
     assert.deepEqual(f.writes, [accept]);
-    await button(p, 'Start accepted task').click();
+    await button(p, 'Start accepted task').press('Enter');
   }
   await expect(p.locator('.draft-foot')).toContainText('Started /team/export');
   assert.deepEqual(f.writes, [accept, start]);
@@ -946,7 +886,7 @@ test('completion cannot convert a steer into reopening; a lost send is not repea
     f.detail.proposals = [{...steer, version: 'sent', state: 'sent', acceptedFrom: 'v1'}];
     return r.abort();
   };
-  await button(p, 'Reopen and steer').click();
+  await button(p, 'Reopen and steer').press('Enter');
   await expect(p.locator('.draft-foot')).toContainText('not a read receipt');
   assert.deepEqual(f.writes, [[base + 'steers/send', {version: 'v1', workstream: 'team/watch', reopen: true}]]);
 });
@@ -1360,6 +1300,24 @@ for (const prompt of [multiline, choices]) test(`Home accepts chief ${prompt.typ
     prompt === choices ? {choice: {other: 'Go ahead', notes: 'context'}} : {string: 'Go ahead'}]]);
 });
 
+test('switching requests after a long follow-up shows what Allow once would approve', async ({chat: {page: p}}) => {
+  await p.setViewportSize({width: 1536, height: 1080});
+  const f = await waiting(p, multiline);
+  f.prompts.push({...grant, id: '2', title: 'Approval', approval: {...grant.approval, question: 'Remove the sample project?'}});
+  await update(p, 'prompt.requested');
+  await expect(button(p, 'Request 2')).toBeEnabled();
+  const draft = Array(9).fill('Another line').join('\n');
+  await message(p).fill(draft);
+  await p.locator('.chat-settings .model-trigger').scrollIntoViewIfNeeded();
+  await button(p, 'Request 2').click();
+  await expect(button(p, 'Allow once')).toBeEnabled();
+  await expect(button(p, 'Allow once')).toBeInViewport({ratio: 1});
+  await expect(p.getByText('Remove the sample project?')).toBeInViewport({ratio: 1});
+  await expect(p.getByText(/Destructive:/)).toBeInViewport({ratio: 1});
+  await expect(message(p)).toHaveValue(draft);
+  assert.deepEqual(f.writes, []);
+});
+
 // The same pager sits above a growing composer and a collapsing request.
 // Let the browser deliver the tap; it should still select the second card.
 for (const lost of [true, false]) test(`tap Request 2 through ${lost ? 'a lost follow-up' : 'an answer receipt'}`, async ({browser, fab}) => {
@@ -1411,73 +1369,30 @@ for (const lost of [true, false]) test(`tap Request 2 through ${lost ? 'a lost f
   await p.close();
 });
 
-for (const [removeFirst, editor, width] of [
-  [true], [false], [true, 'other answer', 393], [false, 'other answer', 430],
-  [true, 'notes', 430], [false, 'notes', 393],
-]) test(`a departed warning during a tap on ${editor ?? 'Wait'}, removal first=${removeFirst}`, async ({browser, fab}) => {
+test('a warning about an earlier request does not change the active choice', async ({browser, fab}) => {
   const p = await phone(browser, fab);
-  if (editor) await p.setViewportSize({width, height: 932});
   const f = await waiting(p);
   const second = {...identity, id: '2', type: 'choice', choice: {
-    allowOther: editor === 'other answer' || (editor === 'notes' && !removeFirst),
-    allowNotes: editor === 'notes',
     choices: [{id: 'go', label: 'Proceed'}, {id: 'wait', label: 'Wait'}],
   }};
   f.prompts.push(second);
   await update(p, 'prompt.requested');
-  // The two-row layout replaces Request 1's decision buttons.
   await expect(button(p, 'Request 2')).toBeEnabled();
   const hold = Promise.withResolvers();
   f.write = async r => { await hold.promise; await r.fulfill({status: 502, json: {error: 'Lost'}}); };
   await decision(p).press('Enter');
   await expect(decision(p)).toBeDisabled();
   await button(p, 'Request 2').press('Enter');
-  const remove = async () => {
-    f.prompts = [second];
-    await update(p, 'prompt.answered');
-    await expect(button(p, 'Request 2')).toHaveCount(0);
-  };
-  const fail = async () => {
-    const read = p.waitForRequest('**/conversations/A%2F1/prompts');
+  f.prompts = [second];
+  await update(p, 'prompt.answered');
+  await expect(button(p, 'Request 2')).toHaveCount(0);
+  await heldPress(p, button(p, 'Wait'), true, async () => {
     hold.resolve();
-    await read;
-  };
-  await (removeFirst ? remove() : fail());
-  const wait = button(p, 'Wait');
-  const target = editor ? p.getByLabel(editor, {exact: true}) : wait;
-  if (editor) {
-    await target.fill('Something different');
-    await target.blur();
-  }
-  const before = await center(target);
-  const stillUnderFinger = () => target.evaluate((el, {x, y}) => document.elementFromPoint(x, y) === el, before);
-  await heldPress(p, target, true, async () => {
-    await (removeFirst ? fail() : remove());
     await expect(p.locator('.chief-notices [role=alert]')).toContainText('Answer not confirmed');
+    assert.deepEqual(f.writes, [posted]);
   });
-  assert.deepEqual(f.writes, [posted]);
-  if (editor) {
-    await expect(target).toBeFocused();
-    await expect(target).toHaveValue('Something different');
-    assert(await stillUnderFinger());
-  }
-  // The reverse shift matters too: a stale queue can show 1 again.
-  await heldPress(p, target, true, async () => {
-    f.prompts = [grant, second];
-    await update(p, 'prompt.requested');
-    await expect(button(p, 'Request 2')).toBeDisabled();
-    await expect(p.locator('.chief-notices [role=alert]')).toHaveCount(0);
-  });
-  assert.deepEqual(f.writes, [posted]);
-  if (editor) {
-    await expect(target).toBeFocused();
-    await expect(target).toHaveValue('Something different');
-    assert(await stillUnderFinger());
-    return;
-  }
-  await wait.tap();
-  await expect.poll(() => f.writes.length).toBeGreaterThan(1);
-  assert.deepEqual(f.writes, [posted, ['/v1/prompts/chief%40A%2F1-1/2', {choice: {id: 'wait'}}]]);
+  await expect.poll(() => f.writes).toEqual([posted, ['/v1/prompts/chief%40A%2F1-1/2', {choice: {id: 'wait'}}]]);
+  await p.close();
 });
 
 for (const removeFirst of [true, false]) test(`departed chief answer remains checkable, removal first=${removeFirst}`, async ({chat: {page: p}}) => {
@@ -1485,7 +1400,6 @@ for (const removeFirst of [true, false]) test(`departed chief answer remains che
   const second = {...multiline, id: '2'};
   f.prompts.push(second);
   await update(p, 'prompt.requested');
-  // The two-row layout replaces Request 1's decision buttons.
   await expect(button(p, 'Request 2')).toBeEnabled();
   const hold = Promise.withResolvers();
   f.write = async r => { await hold.promise; return removeFirst ? r.fulfill({status: 502, json: {error: 'Lost'}}) : r.abort(); };

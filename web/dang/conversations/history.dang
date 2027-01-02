@@ -133,7 +133,7 @@ let proposalCard(page: Page!, p: Proposal!, turn: Int!): View[Msg!]! {
       else { recordedView(r, p.rev) }
     } else { div() },
     if (draft != null) {
-      button("Review proposal", class: "btn", key: draft!.key, onClick: Review(id, page.visit, Proposals.Open(p.slot, draft!.key)))
+      button("Review proposal", class: "btn", dataset: ["chat-action": "review"], key: draft!.key, onClick: Review(id, page.visit, Proposals.Open(p.slot, draft!.key)))
     } else { span() },
     a("Review proposal in Elm", class: "small", key: "elm-${turn}", href: Target(id, turn).actions),
   ]}

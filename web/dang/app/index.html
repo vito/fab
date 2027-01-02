@@ -66,11 +66,12 @@
 .conversation-reader .review-open:hover { background:var(--hover) }
 .conversation-reader .watches-rows { max-height:25%; overflow:auto }
 .conversation-reader .review .draft-foot { max-height:40%; overflow:auto }
-/* Keep the pager and request anchored while answers settle or the composer
-   grows warnings. The footer already scrolls and caps itself at 60%. */
+/* Keep the pager stable. Scroll long follow-ups separately so they
+   don't scroll the question and warning away from the decision. */
 .conversation-reader .chat-thread:has(.chief-prompts .need, .chief-notices .row button) .chat-foot {
   height:min(28rem, 25dvh + 13rem); overflow-anchor:none;
 }
+.conversation-reader .chief-prompts ~ .chat-composer { flex-shrink:1; min-height:6rem; overflow:auto }
 .conversation-reader .chief-prompts { max-height:25dvh; overflow:auto }
 .conversation-reader .chat-foot > .row { flex-wrap:wrap; margin-top:auto }
 @media (max-width:760px) { .conversation-reader.over > .review { height:calc(100dvh - 84px) } }
@@ -106,6 +107,7 @@
   .conversation-reader.listing > .chat-main { display:block; height:auto }
   .conversation-reader .chat-index { border:none; height:calc(100dvh - 84px); gap:12px }
   .conversation-reader .chat-group { padding:8px 12px 5px }
+  .conversation-reader-row .chat-subject { min-height:44px }
   .conversation-reader .chat-main, .conversation-reader .chat-thread { height:calc(100dvh - 84px); min-height:0 }
 }
 </style>

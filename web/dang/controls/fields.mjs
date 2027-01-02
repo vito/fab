@@ -51,7 +51,7 @@ export function begin() {
 // Never reflect a secret into HTML, a view or a draft. The one change
 // event is an explicit submission; the host forgets it synchronously.
 class PrivateEntry extends HTMLElement {
-  static observedAttributes = ['data-busy', 'data-layout'];
+  static observedAttributes = ['data-busy'];
   attributeChangedCallback(name, before, after) { if (before !== after) this.sync?.(); }
   connectedCallback() {
     if (this.shadowRoot) return;
