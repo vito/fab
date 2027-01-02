@@ -61,7 +61,8 @@ type Page implements Subscribing[Msg!] {
   # A write outlives a visit; its snapshot only belongs to the window
   # that requested it. A new Page or a window change retires this claim.
   windowPost: Compose.Attempt
-  accepted: Accepted
+  # Confirmation belongs to the thread even if its detail is unavailable.
+  accepted: Map[Accepted!]! = [:]
   records: Map[Recorded!]! = [:]
   checking: Map[Int!]! = [:]
   checkAgain: Boolean! = false
@@ -98,11 +99,31 @@ type Page implements Subscribing[Msg!] {
     let wasBusy = editor.busy
     editor = editor.update(msg) handle { cmd: Cmd! => emit cmd.map { m => Writing(m) } }
     if (!mounted) { return self }
-    if (!wasBusy and editor.busy and reveal == "" and omit == detail.omitted.committed) {
-      windowPost = editor.sending[editor.key]
+    # Pending Latest keeps the previous omit bound until its GET lands.
+    if (!wasBusy and editor.busy) {
+      windowPost = if (!reading and reveal == "" and omit == detail.omitted.committed) { editor.sending[editor.key] } else { null }
     }
     if (editor.created != "") { emit Kit.follow(link(editor.created)); return self }
     if (editor.refresh) {
+      case (msg) {
+        r: Compose.Receipt! => {
+          if (r.sent.action == "model" and r.sent.id == target.name) {
+            # Model writes don't advance the transcript base. Only a read
+            # begun after this receipt can supersede the acknowledged route.
+            let saved = r.result.choice
+            if (saved != null and detail != null) {
+              let current = detail!
+              current.thread.model = saved.model
+              current.thread.provider = saved.provider
+              current.thread.effort = saved.effort
+              detail = current
+            }
+            if (r.result.unknown) { editor.thread.failedRead = true }
+            return readList.readDetail
+          }
+        }
+        else => {}
+      }
       # A read of a newly requested window still has to land. Refresh it
       # afterwards, not by cancelling it with the POST's old window.
       if (reading) { dirty = true; return readList }
@@ -138,22 +159,20 @@ type Page implements Subscribing[Msg!] {
           ok: Ok[Detail!]! => {
             let d = ok.value
             let reply = Compose.Receipt(sent, Compose.Outcome(name: d.thread.id))
-            if (mounted and sent.id != "" and sent.id == target.name and !d.olderThan(detail)) {
-              if (windowPost == sent and d.omitted.committed == detail.omitted.committed) {
-                # Preserve a rename and fence reads started before the receipt.
-                d.thread.title = detail.thread.title ?? d.thread.title
-                serial += 1
-                reading = false
-                return accept(d).compose(reply)
-              }
-              # Confirmation is still useful if the current window can't
-              # show this snapshot and the next read fails.
-              let received = Accepted(d.base, d.sends)
-              if (sent.action == "send" and (detail == null or !detail!.includes(received))) {
-                accepted = received
-              }
+            let here = mounted and sent.id != "" and sent.id == target.name
+            let received = Accepted(d.base, d.sends)
+            if (sent.id != "" and sent.action == "send" and (!here or detail == null or !detail!.includes(received))) {
+              accepted = accepted.with(sent.id, received)
             }
-            return compose(reply)
+            if (!here or detail == null or d.olderThan(detail)) { return compose(reply) }
+            # A control changes the turn even if the owner has moved the
+            # window. Don't replace the rows or consume a pending reveal.
+            let sameWindow = windowPost == sent and d.omitted.committed == detail.omitted.committed
+            if (!sameWindow and sent.action == "send") { return compose(reply) }
+            d.thread.title = detail!.thread.title
+            serial += 1
+            reading = false
+            return accept(d, statusOnly: !sameWindow).compose(reply)
           }
         }
       }
@@ -163,12 +182,13 @@ type Page implements Subscribing[Msg!] {
       }
       v: Visit! => {
         if (!mounted or target.elm != v.target.elm) {
-          return Page(editor: editor, mounted: true, visit: visit + 1, threads: threads, listed: listed, search: search,
-            only: only, archived: archived, cursor: cursor, connected: connected, visibility: visibility, lost: lost).compose(Compose.Visit(v.target.composing)).arrive(v)
+          return Page(editor: editor, accepted: accepted, mounted: true, visit: visit + 1, threads: threads, listed: listed, search: search,
+            only: only, archived: archived, cursor: cursor, connected: connected, visibility: visibility, lost: lost)
+            .compose(Compose.Visit(v.target.composing)).arrive(v)
         }
         return arrive(v)
       }
-      l: Leave! => return Page(editor: editor, visit: visit + 1, search: Search(version: search.version + 1)).compose(Compose.Leave)
+      l: Leave! => return Page(editor: editor, accepted: accepted, visit: visit + 1, search: Search(version: search.version + 1)).compose(Compose.Leave)
       else => { if (!mounted) { return self } }
     }
     case (msg) {
@@ -468,9 +488,14 @@ type Page implements Subscribing[Msg!] {
     self
   }
 
+  let contextFor(d: Detail!, query: String!): Compose.Thread! {
+    let t = d.thread
+    Compose.Thread(t.id, t.state, t.updatedAt, d.turn, query, Controls.ModelChoice(t.model, t.provider, t.effort), failedRead: problem != "")
+  }
+
   # A preview belongs to exactly the next committed position. While a GET
   # catches up keep the outgoing reply and the newest ahead frame separately.
-  let accept(d: Detail!): Page! emits Cmd[Msg!]! {
+  let accept(d: Detail!, statusOnly: Boolean! = false): Page! emits Cmd[Msg!]! {
     if (d.thread.id != target.name or d.olderThan(detail)) {
       problem = "Stale conversation"
       editor.thread.failedRead = true
@@ -485,15 +510,24 @@ type Page implements Subscribing[Msg!] {
       preview = if (d.base == ahead.base) { ahead } else { null }
       if (d.base >= (ahead.base ?? 0)) { ahead = null }
     }
+    if (statusOnly) {
+      let current = detail!
+      current.thread = d.thread
+      current.turn = d.turn
+      current.error = d.error
+      detail = current
+      editor.thread = contextFor(d, editor.thread.query)
+      return self
+    }
     if (below and d.base > (detail.base ?? d.base)) { unread = true }
-    if (accepted != null and d.includes(accepted!)) { accepted = null }
+    let confirmation = accepted[target.name]
+    if (confirmation != null and d.includes(confirmation)) { accepted = accepted.without(target.name) }
     problem = ""
-    let t = d.thread
     let show = if (expanded) { target } else { Target(target.name) }
     let query = "?omit=${d.omitted.committed}" + (if (show.turn > 0) { "&turn=${show.turn}" } else { "" }) +
       (if (show.message >= 0) { "&message=${show.message}" } else { "" }) +
       (if (show.followup > 0) { "&followup=${show.followup}" } else { "" })
-    editor.thread = Compose.Thread(t.id, t.state, t.updatedAt, d.turn, query, Controls.ModelChoice(t.model, t.provider, t.effort))
+    editor.thread = contextFor(d, query)
     omit = d.omitted.committed
     let end = 0
     d.lines.each { l, i => if (!l.receipt) { end = i + 1 } }

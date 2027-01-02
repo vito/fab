@@ -401,6 +401,46 @@ async function holdSend(p, f, snapshot) {
   return hold.resolve;
 }
 
+for (const away of [false, true]) {
+  test(`acceptance survives an unavailable A detail when the receipt arrives on ${away ? 'B' : 'A'}`, async ({chat: {page: p}}) => {
+    const f = await fake(p, url('A'), 'waiting');
+    const release = await holdSend(p, f, {...f.a, messages: [...f.a.messages, followup('pending')]});
+    await switchTo(p, 'B');
+    await box(p).fill('Draft for B');
+    let fail = true;
+    await p.route(/\/v1\/conversations\/A(?:\?.*)?$/, r => fail ? r.fulfill({status: 503}) : r.fallback());
+    const confirmation = p.getByText(/Message accepted/);
+    if (away) {
+      release();
+      await expect.poll(async () => (await stored(p))[key('A')]).toBeUndefined();
+      await expect(confirmation).toHaveCount(0);
+      await expect(box(p)).toHaveValue('Draft for B');
+    }
+    await p.getByRole('link', {name: 'Alpha', exact: true}).click();
+    await expect(p.getByText(/Read failed/)).toBeVisible();
+    if (!away) {
+      // A different document replaced this submission before the reply.
+      await p.evaluate(([store, key]) => {
+        const drafts = JSON.parse(sessionStorage.getItem(store));
+        drafts[key] = {...drafts[key], submission: '', body: 'Newer A draft', uncertain: false};
+        sessionStorage.setItem(store, JSON.stringify(drafts));
+      }, [store, key('A')]);
+      release();
+    }
+    await expect(confirmation).toBeVisible();
+    await expect(button(p, 'Send')).toHaveCount(0);
+    await switchTo(p, 'B');
+    await expect(confirmation).toHaveCount(0);
+    await expect(box(p)).toHaveValue('Draft for B');
+    fail = false;
+    f.a.messages.push(followup('confirmed'));
+    await switchTo(p, 'A');
+    await expect(box(p)).toHaveValue(away ? '' : 'Newer A draft');
+    await expect(confirmation).toHaveCount(0);
+    assert.equal(f.writes.length, 1);
+  });
+}
+
 test('a delayed receipt cannot undo a later interruption at the same committed base', async ({chat: {page: p}}) => {
   const f = await fake(p, url('A'), 'waiting');
   const release = await holdSend(p, f, {
@@ -413,7 +453,7 @@ test('a delayed receipt cannot undo a later interruption at the same committed b
   await shown(p);
   const history = p.locator('.chat-history');
   await expect(history).toContainText('interrupted');
-  await p.route('**/v1/conversations/A?**', r => r.fulfill({status: 503}));
+  await p.route(/\/v1\/conversations\/A(?:\?.*)?$/, r => r.fulfill({status: 503}));
   release();
   await expect(box(p)).toHaveValue('');
   await expect(p.getByText(/Read failed/)).toBeVisible();
@@ -425,14 +465,15 @@ test('a delayed receipt cannot undo a later interruption at the same committed b
 
 // Two earlier messages are outside the default window. The reply reflects
 // the window at submit, not any changes made while the request was held.
-async function compacted(p) {
+async function compacted(p, state = 'waiting', choice = {}) {
   // Only the requested window changes should initiate a detail read here,
   // not the reader's periodic running-turn poll.
   await p.addInitScript(() => {
     const later = window.setTimeout;
     window.setTimeout = (fn, ms, ...args) => ms === 3000 ? 0 : later(fn, ms, ...args);
   });
-  const f = await fake(p, url('A'), 'waiting');
+  const f = await fake(p, url('A'), state);
+  Object.assign(f.a.conversation, choice);
   const compact = {conversation: f.a.conversation, omitted: {committed: 2, messages: 2, gap: 2},
     messages: [...f.a.messages, {role: 'SUMMARY', text: 'Compacted'}]};
   const full = {conversation: f.a.conversation, messages: [...compact.messages,
@@ -442,14 +483,95 @@ async function compacted(p) {
     const omit = new URL(r.request().url()).searchParams.get('omit');
     reads.push(omit);
     if (f.fail) return r.fulfill({status: 503});
+    const json = structuredClone(omit == null || +omit >= 2 ? compact : full);
     await f.gate;
-    await r.fulfill({json: omit == null || +omit >= 2 ? compact : full});
+    await r.fulfill({json});
   });
   await p.reload({waitUntil: 'domcontentloaded'});
   const earlier = p.getByRole('button', {name: /Show earlier/});
   await expect(earlier).toBeVisible();
   const send = snapshot => holdSend(p, f, {...snapshot, messages: [...snapshot.messages, followup('pending')]});
   return {f, compact, full, reads, earlier, send, old: p.getByText('Earlier context', {exact: true})};
+}
+
+for (const reselect of [false, true]) {
+  test(`a model receipt fences an older read before ${reselect ? 'reselecting low' : 'sending high'}`, async ({chat: {page: p}}) => {
+    const low = {model: 'sample', provider: 'fixture', effort: 'low'};
+    const high = {...low, effort: 'high'};
+    const {f, earlier, old, reads, full} = await compacted(p, 'idle', low);
+    const trigger = p.locator('.chat-composer .model-trigger');
+    await expect(trigger).toHaveAttribute('title', /effort: low/);
+    await box(p).fill('Use the chosen effort');
+    // A changed summary would start an unrelated detail read and mask
+    // the race. The list has not caught up to the model change yet.
+    const list = structuredClone({conversations: [f.a.conversation, f.b.conversation]});
+    await p.route('**/v1/conversations', r => r.fulfill({json: list}));
+    const stale = Promise.withResolvers(), later = Promise.withResolvers();
+    const start = reads.length;
+    f.gate = stale.promise;
+    await earlier.click();
+    await expect.poll(() => reads[start]).toBe('1');
+    f.gate = later.promise;
+    await trigger.click();
+    const effort = p.getByLabel('Effort', {exact: true});
+    await effort.selectOption('high');
+    await expect(button(p, 'Send')).toBeEnabled();
+    await expect(trigger).toHaveAttribute('title', /effort: high/);
+    const done = p.waitForResponse(/\/v1\/conversations\/A\?omit=1/);
+    stale.resolve();
+    await (await done).finished();
+    await expect.poll(() => reads[start + 1]).toBe('1');
+    await expect(trigger).toHaveAttribute('title', /effort: high/);
+    if (reselect) {
+      await effort.selectOption('low');
+      await expect(button(p, 'Send')).toBeEnabled();
+      await expect(trigger).toHaveAttribute('title', /effort: low/);
+    }
+    let used;
+    f.write = r => {
+      used = f.a.conversation.effort;
+      return r.fulfill({status: 202, json: full});
+    };
+    await box(p).press('Control+Enter');
+    await expect(box(p)).toHaveValue('');
+    later.resolve();
+    await expect(old).toBeVisible();
+    assert.equal(used, reselect ? 'low' : 'high');
+    const model = fields => ({path: '/v1/conversations/A/model', fields, types: undefined});
+    assert.deepEqual(f.writes, [model(high), ...(reselect ? [model(low)] : []),
+      {path: '/v1/conversations/A/messages', fields: {text: 'Use the chosen effort'}, types: undefined}]);
+  });
+}
+
+for (const newer of [false, true]) {
+  test(`a Resume receipt preserves Latest and ${newer ? 'a later interruption' : 'the resumed state'} when refresh fails`, async ({chat: {page: p}}) => {
+    const {f, full, earlier, old} = await compacted(p, 'paused');
+    await earlier.click();
+    await expect(old).toBeVisible();
+    const hold = Promise.withResolvers();
+    const resumed = {...full, conversation: {...full.conversation, state: 'running', updatedAt: '2026-12-20T12:00:00.123456790Z'}};
+    await p.route('**/v1/conversations/A/live', r => r.fulfill({status: 204}));
+    f.write = async r => { await hold.promise; await r.fulfill({json: resumed}); };
+    await button(p, 'Resume').click();
+    await expect.poll(() => f.writes.length).toBe(1);
+    if (newer) Object.assign(f.a.conversation, {state: 'interrupted', updatedAt: '2026-12-20T12:00:00.123456791Z'});
+    await p.getByRole('button', {name: /Latest/}).click();
+    await expect(earlier).toBeVisible();
+    f.fail = true;
+    hold.resolve();
+    await expect(p.getByText(/Read failed/)).toBeVisible();
+    const expected = newer ? 'interrupted' : 'running';
+    await expect(p.locator('.chat-heading')).toContainText(expected);
+    await expect(button(p, 'Resume')).toHaveCount(0);
+    await expect(old).toHaveCount(0);
+    await expect(earlier).toBeVisible();
+    // Even a successful subsequent read may still be one nanosecond behind.
+    f.fail = false;
+    await shown(p);
+    await expect(p.getByText(/Read failed/)).toHaveCount(0);
+    await expect(p.locator('.chat-heading')).toContainText(expected);
+    assert.deepEqual(f.writes, [{path: '/v1/conversations/A/resume', fields: {}, types: undefined}]);
+  });
 }
 
 test('a narrow receipt still confirms the send after expanding when refresh fails', async ({chat: {page: p}}) => {
@@ -483,7 +605,7 @@ test('a wide receipt cannot reopen earlier history after Latest finishes', async
   const start = reads.length;
   release();
   await expect(box(p)).toHaveValue('');
-  await expect.poll(() => reads[start]).toBe('2');
+  await expect.poll(() => reads[start]).toBeNull(); // following, no pinned omit bound
   await expect(old).toHaveCount(0);
   await expect(earlier).toBeVisible();
 });
@@ -517,7 +639,7 @@ test('an accepted follow-up is visible even when the next detail read fails', as
   const f = await fake(p, url('A'), 'waiting');
   f.write = async r => {
     f.a.messages.push({role: 'USER', sendState: 'pending', blocks: [{kind: 'TEXT', text: 'Also check the order'}]});
-    await p.route('**/v1/conversations/A?**', read => read.fulfill({status: 503}));
+    await p.route(/\/v1\/conversations\/A(?:\?.*)?$/, read => read.fulfill({status: 503}));
     await r.fulfill({status: 202, json: f.a});
   };
   await box(p).fill('Also check the order');
