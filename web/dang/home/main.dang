@@ -67,8 +67,7 @@ type Page implements Subscribing[Msg!] {
   folds: Map[Boolean!]! = [:]
 
   subscriptions: [Sub[Msg!]!]! {
-    let feed = hostSource("./events.mjs", "events", {{ws: ""}}, resume: cursor).map { s => Heard(s) }
-    [feed, hostSource("./events.mjs", "clock", {{}}).map { s => Tick(s) }]
+    [Kit.events(cursor).map { s => Heard(s) }, Kit.clock.map { s => Tick(s) }]
   }
 
   update(msg: Msg!): Page! {

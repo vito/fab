@@ -42,6 +42,35 @@
   .floor .back-list { display:block; margin-bottom:12px }
 }
 .floor-alert { color:var(--impact); font-weight:600 }
+.conversation-reader { overflow-wrap:anywhere }
+.conversation-reader .chat-history { overflow-anchor:none }
+.conversation-reader .chat-index, .conversation-reader .chat-main { min-width:0 }
+.conversation-reader .chat-list { flex:1; min-height:0; overflow:auto }
+.conversation-reader .chat-subject { color:var(--fg); font-size:15px; min-width:0 }
+.conversation-reader-row { padding:12px; border-radius:var(--radius); border-bottom:1px solid var(--border-soft) }
+.conversation-reader-row.current, .conversation-reader .current, .conversation-reader-filters button[aria-pressed=true] { background:color-mix(in srgb,var(--accent) 14%,transparent) }
+.conversation-reader-need { color:var(--impact) }
+.conversation-reader-filters, .conversation-reader-links, .conversation-reader-actions { display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px }
+.conversation-reader-filters { margin-bottom:10px }
+.conversation-reader-actions { padding:10px 0; justify-content:space-between; border-top:1px solid var(--border) }
+.conversation-reader-links { max-height:12dvh; overflow:auto }
+.conversation-reader-turn { margin-left:12px; font-weight:400 }
+.conversation-reader .private-gallery:empty, .conversation-reader .chat-preview:empty { display:none }
+.conversation-reader .chat-document { padding:14px; margin-block:12px }
+.conversation-reader .chat-document .prose { margin-block:8px }
+.conversation-reader-source { white-space:pre-wrap }
+.conversation-reader-activity { margin-block:6px; max-height:14rem; overflow:auto }
+.conversation-reader .chat-query input { width:100%; min-width:0 }
+.conversation-reader .chat-heading .row { flex-wrap:nowrap }
+.conversation-reader .chat-heading a, .conversation-reader .chat-heading button { flex:none }
+.conversation-reader .chat-results a.chat-link { padding:12px; display:block; color:var(--fg) }
+.conversation-reader .chat-results span { display:block }
+@media (max-width:800px) {
+  .conversation-reader.chats { display:block; height:auto; min-height:0 }
+  .conversation-reader.listing > .chat-main, .conversation-reader:not(.listing) > .chat-index { display:none }
+  .conversation-reader .chat-index { border:none; height:calc(100dvh - 84px) }
+  .conversation-reader .chat-main, .conversation-reader .chat-thread { height:calc(100dvh - 84px); min-height:0 }
+}
 </style>
 <script src="/static/themes.js"></script>
 <script src="/static/boot.js"></script>
@@ -49,6 +78,7 @@
 <body>
 <div id="app"></div>
 <script src="/static/dang/findings/app.js"></script>
+<script src="/static/markdown-it.js"></script>
 <script src="/static/dang/findings/commands.js"></script>
 <script src="/static/dang/findings/client.js"></script>
 </body>

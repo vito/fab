@@ -67,6 +67,7 @@ let webBuildScript: String! = '''
     --asset-names='fonts/[name]-[hash]' --public-path=/static --outfile=dist/app.css
   npx esbuild static/boot.js --bundle --minify --log-level=warning --outfile=dist/boot.js
   node build/themes.mjs /schemes dist/themes.js
+  cp node_modules/markdown-it/dist/browser/markdown-it.umd.min.js dist/markdown-it.js
   cp static/index.html dist/index.html
   ls -la dist
 '''

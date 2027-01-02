@@ -1,4 +1,5 @@
 import Controls
+import Conversations
 import Findings
 import HTML
 import History
@@ -15,11 +16,13 @@ import Web
 type AtFindings { filters: Findings.Filters! }
 type AtUsage { selection: Usage.Selection! }
 type AtHome { queue: String! }
-union Route = AtFindings | AtUsage | AtHome
+type AtConversations { target: Conversations.Target! }
+union Route = AtFindings | AtUsage | AtHome | AtConversations
 
 # Links from before there was another page name none.
 let routeOf(address: Address!): Route! {
   if (address.param("page") == "home") { return AtHome(address.param("queue") ?? "") }
+  if (address.param("page") == "conversations") { return AtConversations(Conversations.targetOf(address)) }
   let search = URL(address.text).rawQuery ?? ""
   if (address.param("page") == "usage") { AtUsage(Usage.selectionOf(search)) } else { AtFindings(Findings.filtersOf(search)) }
 }
@@ -33,6 +36,7 @@ let titleOf(r: Route!): String! {
   case (r) {
     f: AtFindings! => "Review findings · fab"
     h: AtHome! => "Factory floor · fab"
+    c: AtConversations! => "Conversations · fab"
     u: AtUsage! => "Token usage · fab"
   }
 }
@@ -52,12 +56,14 @@ union Msg {
   OfFindings { msg: Findings.Msg! }
   OfUsage { msg: Usage.Msg! }
   OfHome { msg: Home.Msg! }
+  OfConversations { msg: Conversations.Msg! }
 }
 
 type App implements Subscribing[Msg!] {
   subscriptions: [Sub[Msg!]!]! {
     case (route) {
       h: AtHome! => home.subscriptions.map { s => s.map { m => OfHome(m) } }
+      c: AtConversations! => chats.subscriptions.map { s => s.map { m => OfConversations(m) } }
       else => []
     }
   }
@@ -68,6 +74,7 @@ type App implements Subscribing[Msg!] {
   findings: Findings.Page! = Findings.Page
   usage: Usage.Page! = Usage.Page
   home: Home.Page! = Home.Page
+  chats: Conversations.Page! = Conversations.Page
 
   let route: Route { if (address == null) { null } else { routeOf(address!) } }
 
@@ -101,11 +108,13 @@ type App implements Subscribing[Msg!] {
       s: Shown! => {
         case (route) {
           h: AtHome! => return onHome(Home.Restored)
+          c: AtConversations! => return onChats(Conversations.Restored)
           f: AtFindings! => return onFindings(Findings.Kept)
           u: AtUsage! => return onUsage(Usage.Visit(u.selection, entering: true, returning: true))
           else => {}
         }
       }
+      c: OfConversations! => return onChats(c.msg)
       f: OfFindings! => return onFindings(f.msg)
       u: OfUsage! => return onUsage(u.msg)
       h: OfHome! => case (route) {
@@ -116,6 +125,11 @@ type App implements Subscribing[Msg!] {
         }
       }
     }
+    self
+  }
+
+  let onChats(msg: Conversations.Msg!): App! emits Cmd[Msg!]! {
+    chats = chats.update(msg) handle { cmd: Cmd! => emit cmd.map { m => OfConversations(m) } }
     self
   }
 
@@ -145,10 +159,15 @@ type App implements Subscribing[Msg!] {
       h: AtHome! => {}
       else => { home = home.leaving }
     }
+    case (to) {
+      c: AtConversations! => {}
+      else => { if (chats.mounted) { chats = onChats(Conversations.Leave).chats } }
+    }
     picker = picker.closed
     address = at
     emit titled(titleOf(to))
     case (to) {
+      c: AtConversations! => onChats(Conversations.Visit(c.target, returning))
       h: AtHome! => onHome(Home.Visit(h.queue, returning))
       f: AtFindings! => onFindings(Findings.Visit(f.filters, returning))
       u: AtUsage! => onUsage(Usage.Visit(u.selection, entering, returning))
@@ -166,6 +185,7 @@ type App implements Subscribing[Msg!] {
           f: AtFindings! => [embedView(findings) { m => OfFindings(m) }]
           u: AtUsage! => [embedView(usage) { m => OfUsage(m) }]
           h: AtHome! => [embedView(home) { m => OfHome(m) }]
+          c: AtConversations! => [embedView(chats) { m => OfConversations(m) }]
           null => []
         }
       },
