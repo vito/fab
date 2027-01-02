@@ -1,0 +1,174 @@
+import HTML
+import Kit
+import Web
+
+allStages: [String!]! = ["build", "gate", "deliver"]
+
+capital(s: String!): String! { s.truncate(1).toUpper + s.slice(1) }
+
+outcome(selected: [String!]!): String! {
+  if (selected.contains("deliver")) { "Done when the PR merges." }
+  else if (!selected.contains("build")) { "Reviews these PRs and reports. Changes nothing." }
+  else if (selected.contains("gate")) { "Done when review passes. PRs are left as they are." }
+  else { "Done when the builder finishes. PRs are left as they are, unreviewed." }
+}
+
+stages(selected: [String!]!, busy: Boolean!): View[[String!]!]! {
+  div(class: "stages", role: "group", aria: ["label": "Stages"]) {
+    allStages.map { stage =>
+      let on = selected.contains(stage)
+      let next = allStages.filter { s =>
+        if (on) { s != stage and s != "deliver" and selected.contains(s) }
+        else { stage == "deliver" or s == stage or selected.contains(s) }
+      }
+      let tone = ["build": "blue", "gate": "purple", "deliver": "cyan"][stage]!
+      label(class: "stage-choice tone-" + tone + (if (on) { " on" } else { "" }), title: if (next.isEmpty) { "Build or Gate must run" } else { "" }) {[
+        input(type: InputType.CHECKBOX, checked: on, disabled: busy or next.isEmpty, onCheck: { b => next }),
+        span(capital(stage)),
+      ]}
+    }
+  }
+}
+
+type ModelChoice {
+  model: String! = ""
+  provider: String! = ""
+  effort: String! = ""
+  fields: Map[String!]! {
+    let out: Map[String!]! = [:]
+    if (model != "") { out = out.with("model", model) }
+    if (provider != "") { out = out.with("provider", provider) }
+    if (effort != "") { out = out.with("effort", effort) }
+    out
+  }
+  description: String! {
+    (if (model == "") { "Default model" } else { model }) +
+      (if (provider == "") { "" } else { " via " + provider }) +
+      (if (effort == "") { "" } else { " · effort: " + effort })
+  }
+}
+
+type CatalogModel {
+  model: String!
+  provider: String! = ""
+  name: String! = ""
+  groupName: String! = ""
+  group: String! = ""
+  efforts: [String!] = null
+  recommended: Boolean! = false
+  contextWindow: Int! = 0
+  inputPrice: Float! = 0.0
+  outputPrice: Float! = 0.0
+  details: String! {
+    let context = if (contextWindow >= 1000000) { "${contextWindow / 1000000.0}M context" }
+      else if (contextWindow > 0) { "${contextWindow / 1000}K context" } else { "" }
+    let prices = if (inputPrice > 0 or outputPrice > 0) { "$${inputPrice} / $${outputPrice} per M" } else { "" }
+    [model, context, prices, if (recommended) { "recommended" } else { "" }].filter { x => x != "" }.join(" · ")
+  }
+  matches(words: [String!]!): Boolean! {
+    let hay = [model, name, groupName, group, provider].join(" ").toLower
+    words.all { word => hay.contains(word) }
+  }
+}
+
+type Picker { setting: String! = ""; query: String! = ""; index: Int! = 0 }
+union ModelMsg {
+  Menu { picker: Picker! }
+  Choose { setting: String!; choice: ModelChoice; picker: Picker! = Picker }
+}
+
+let levels = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+let effortName(s: String!): String! {
+  case (s) {
+    "" => "Default"
+    "xhigh" => "X-High"
+    else => capital(s)
+  }
+}
+
+# Keep explicit provider routes selectable even if the catalogue only
+# offers inference. Re-choosing one mustn't drop the provider.
+let offering(saved: ModelChoice!, catalog: [CatalogModel!]!): [CatalogModel!]! {
+  if (saved.model == "" or catalog.any { m => m.model == saved.model and m.provider == saved.provider }) { return catalog }
+  let inferred = catalog.find { m => m.model == saved.model and m.group == saved.provider }
+  let extra = inferred ?? CatalogModel(saved.model, name: saved.model, groupName: if (saved.provider == "") { "Inferred" } else { saved.provider }, efforts: levels)
+  extra.provider = saved.provider
+  if (inferred != null) { extra.groupName += " (explicit)" }
+  [extra] + catalog
+}
+
+modelRow(setting: String!, saved: ModelChoice!, choice: ModelChoice, catalog: [CatalogModel!]!, picker: Picker!, busy: Boolean!): View[ModelMsg!]! {
+  let inherited = if (saved.model == "" and saved.effort == "") { "Engine default" } else { "Fab default" }
+  div(key: setting, class: "model-row", dataset: ["setting": setting]) {[
+    span(capital(setting), class: "model-setting"),
+    span(class: "model-note") { if (choice == null) { [span(inherited)] } else { [
+      button("Use default", type: ButtonType.BUTTON, disabled: busy, class: "link-btn", onClick: Choose(setting, null)),
+    ] } },
+    modelPicker(setting, capital(setting) + " model", choice ?? saved, offering(saved, catalog), picker, busy),
+  ]}
+}
+
+modelPicker(setting: String!, caption: String!, current: ModelChoice!, catalog: [CatalogModel!]!, picker: Picker!, busy: Boolean!, canReset: Boolean! = true): View[ModelMsg!]! {
+  let showing = picker.setting == setting and !busy
+  let picked = catalog.find { m => m.model == current.model and m.provider == current.provider } ??
+    catalog.find { m => m.model == current.model and m.provider == "" and m.group == current.provider }
+  let title = current.description
+  div(class: "model-compact") {[
+    button(type: ButtonType.BUTTON, class: "model-trigger", title: title, disabled: busy,
+      aria: ["label": caption + " and effort: " + title, "haspopup": "dialog", "expanded": toString(showing)],
+      onClick: Menu(if (showing) { Picker } else { Picker(setting) })) {[
+        span(if (current.model == "") { "Default model" } else { picked.name ?? current.model }, class: "ellipsis"),
+        span(if (current.provider == "") { "" } else { picked.groupName ?? current.provider }, class: "muted ellipsis"),
+        span(if (current.effort == "") { "Default effort" } else { effortName(current.effort) }, class: "muted"), Kit.icon(Kit.chevronDown),
+      ]},
+    if (showing) { menu(caption, current, catalog, picker, picked, canReset) } else { span() },
+  ]}
+}
+
+let menu(caption: String!, current: ModelChoice!, catalog: [CatalogModel!]!, picker: Picker!, picked: CatalogModel, canReset: Boolean!): View[ModelMsg!]! {
+  let setting = picker.setting
+  let q = picker.query
+  let available = if (picked != null) { picked.efforts ?? [] } else if (current.model != "" and catalog.isEmpty) { [] } else { levels }
+  let unsupported = current.effort != "" and !available.contains(current.effort)
+  let words = q.toLower.trimSpace.split(" ")
+  let results = if (q == "" and picked != null) { [picked] + catalog.filter { m => m != picked } } else { catalog.filter { m => m.matches(words) } }
+  let index = picker.index
+  let choose(m: CatalogModel!): ModelMsg! {
+    let effort = if ((m.efforts ?? []).contains(current.effort)) { current.effort } else { "" }
+    Choose(setting, ModelChoice(m.model, if (m == picked) { current.provider } else { m.provider }, effort))
+  }
+  let keys: Map[ModelMsg!]! = [
+    "ArrowDown": Menu(Picker(setting, q, if (index + 1 < results.length) { index + 1 } else { index })),
+    "ArrowUp": Menu(Picker(setting, q, if (index > 0) { index - 1 } else { 0 })),
+    "Enter": if (index < results.length) { choose(results[index]!) } else { Menu(picker) },
+  ]
+  Element("model-menu", attrs: [Attr("role", "dialog"), Attr("aria-label", caption + " and effort")],
+    children: [
+      button(type: ButtonType.BUTTON, class: "dismiss-menu", hidden: true, onClick: Menu(Picker)),
+      input(class: "input", role: "combobox", autocomplete: "off", value: q, placeholder: "Filter by name, ID or provider…",
+        aria: ["label": caption, "expanded": "true", "autocomplete": "list", "controls": "model-options", "activedescendant": if (results.isEmpty) { "" } else { "model-option-${index}" }],
+        onKeydown: keys) { s => Menu(Picker(setting, s)) },
+      Element("model-options", attrs: [Attr("id", "model-options"), Attr("role", "listbox"), Attr("aria-label", "Models"), Attr("data-index", toString(index)), Attr("data-query", q)],
+        children: if (results.isEmpty) { [div(if (catalog.isEmpty) { "No models available" } else { "No matching models" }, role: "status")] }
+          else { Int.range(0, results.length).map { i =>
+            let m = results[i]!
+            div(key: JSON.encode([m.model, m.provider]), id: "model-option-${i}", role: "option", title: m.model + " · " + m.groupName,
+              aria: ["selected": toString(i == index)], onClick: choose(m)) {[
+              div(class: "model-name") {[span(m.name, class: "ellipsis"), span(m.groupName, class: "model-provider")]},
+              div(m.details, class: "model-detail"),
+            ]}
+          } }),
+      div(class: "model-settings") {[
+        label("Effort", class: "model-effort") {[
+          select(class: "select", aria: ["label": "Effort"], disabled: available.isEmpty and !(unsupported and picked != null),
+            onChange: { s => Choose(setting, ModelChoice(current.model, current.provider, s), picker) }) {
+            ([""] + available + (if (unsupported) { [current.effort] } else { [] })).map { s =>
+              option(effortName(s), key: s, attrs: ["value": s], selected: s == current.effort, disabled: unsupported and s == current.effort)
+            }
+          },
+        ]},
+        button("Reset", type: ButtonType.BUTTON, class: "link-btn", hidden: !canReset or current.fields.keys.isEmpty,
+          aria: ["label": "Reset model and effort"], onClick: Choose(setting, ModelChoice)),
+      ]},
+    ])
+}
