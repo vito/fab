@@ -125,17 +125,22 @@ let cards(g: Group!, page: Page!): View[Msg!]! {
         } else { div() },
         a("Review proposal in Elm", href: actions),
       ]}
-    } + g.cards.map { c =>
-      section(class: "chat-document card") {
-        [strong(c.title), a(" /" + c.path, href: Kit.wsHref(c.path)), div(c.text)] +
-        (if (c.to > 0) { [a("Turn ${c.to}", href: link(page.target.name, c.to))] } else { [] })
-      }
+    } + (if (l.turn == page.detail.turn) { [] } else { turnCards(g.cards, page.target.name) })
+  }
+}
+let turnCards(cards: [Card!]!, name: String!): [View[Msg!]!]! {
+  cards.map { c =>
+    section(class: "chat-document card") {
+      [strong(c.title), a(" /" + c.path, href: Kit.wsHref(c.path)), div(c.text)] +
+      (if (c.to > 0) { [a("Turn ${c.to}", href: link(name, c.to))] } else { [] })
     }
   }
 }
-let tail(frame: Frame, running: Boolean!): View[Msg!]! {
+let tail(frame: Frame, d: Detail!): View[Msg!]! {
+  let running = d.thread.state == "running"
   let base = if (running) { toString(frame.base ?? -1) } else { "ended" }
-  div(class: "chat-preview chat-message", dataset: ["base": base]) {
+  let next = if (running) { toString(d.base) } else { "ended" }
+  div(class: "chat-preview chat-message", dataset: ["base": base, "next": next]) {
     if (frame == null or (frame!.blocks.length == 0 and frame!.tools == 0 and frame!.compacting == "")) { [] }
     else {
       [strong("Chief")] + frame!.blocks.map { b => body(b) } +
@@ -154,7 +159,10 @@ let transcript(page: Page!, d: Detail!): View[Msg!]! {
       div { page.groups.map { g =>
         if (g.interactive != null) { cards(g, page) } else { savedRun(g.rows) @memoize }
       } },
-      tail(page.preview, d.thread.state == "running"),
+      tail(page.preview, d),
+      # Turn summaries follow the live reply too: they must not cross a
+      # native selection between two messages when the second is saved.
+      div { turnCards(d.cards.filter { c => c.turn == d.turn }, page.target.name) },
       div { page.receipts.map { l => line(l) } },
     ]},
     Element("chat-position", attrs: [Attr("id", "position-${page.visit}")],

@@ -7,8 +7,8 @@ description: fab's web UI — pages, the live SSE feed, the workstream controls 
 
 One Elm application in `web/`, written so it can be translated to Dang's
 frontend architecture later. `server.go` serves its `index.html` for every
-page and its assets at `/static/`, from `web/dist`, embedded. Home, Findings
-and Usage also have a [version in Dang](#the-app-in-dang).
+page and its assets at `/static/`, from `web/dist`, embedded. Home,
+Conversations, Findings and Usage also have a [version in Dang](#the-app-in-dang).
 
 ## Building
 
@@ -50,12 +50,13 @@ and Usage also have a [version in Dang](#the-app-in-dang).
 
 `web/dang/app` lives at `/static/dang/findings/`: one document, one header,
 the same endpoints. `?page=home` is the live floor (`queue` selects a queue),
-`?page=usage` is Usage, with the same query as `/usage` after it; anything
-else is Findings. Elm stays the default. Dang Home has the floor, queues,
-Start, Notify, factory answers and session prompts. It links out for note
-answers and owner-only PR opening. A note answer must not restart finished
-work: don't wire that POST until the server enforces this even if a queued
-steer races completion.
+`?page=conversations` opens the conversation reader (`thread` and `turn`
+select a passage), and `?page=usage` is Usage, with the same query as
+`/usage` after it. Anything else is Findings. Elm stays the default.
+Dang Home has the floor, queues, Start, Notify, factory answers and
+session prompts. It links out for note answers and owner-only PR opening.
+A note answer must not restart finished work: don't wire that POST until
+the server enforces this even if a queued steer races completion.
 A change to what `Page/Findings.elm` or `Page/Usage.elm`
 shows needs the same change in `web/dang/findings` or `web/dang/usage`, and one to
 `Main.elm`'s header in `web/dang/app/header.dang`, or the `dang-*` specs fail.
@@ -67,10 +68,15 @@ Links and layout that differ on purpose are not compared.
   still complete while away. The app wraps child messages (`OfUsage`) and tells
   a page of a new address with its `Visit`. For another page: its module, then a line or so each in
   `Route`, `routeOf`, `titleOf`, `Msg`, `update`, `arriving`, `view` and the header.
-- Only on Home, the parent maps `home.subscriptions`: a global feed and a
-  clock for activity and periodic refresh. Leave retires the read tags as well
-  as the sources. A notification asks for fresh snapshots, not a new connection;
-  the cursor advances on a successful read, not on receipt of an event.
+- The parent maps the active page's subscriptions: Home and Conversations
+  use Kit's global feed and clock for activity and periodic refresh. Leaving
+  retires read tags and sources. On Home, a notification asks for fresh
+  snapshots, not a new connection; the cursor advances on a successful read,
+  not on receipt of an event.
+- Conversations also subscribes to the running thread's live tail. The feed
+  and tail reconnect independently. The tail previews the next committed
+  position; refresh durable detail to catch up. Hidden readers suspend all
+  subscriptions. Keep saved messages in the DOM for native Find and selection.
 - `update` asks the mounted Findings or Usage for its `holding`: what the reader
   typed or opened is only in the document, and the next view may take it away.
 - Links and the search form are plain ones, with real addresses. `fab-following`

@@ -33,9 +33,9 @@ export function place({visit, action}) {
         this.restoreSelection();
         // Observe the clamp now: a checkpoint can expand the range again
         // before the browser delivers either scroll or ResizeObserver.
-        if (this.anchor?.base) this.restore();
+        if (this.anchor) this.restore();
       });
-      this.changes.observe(this.preview, {subtree: true, characterData: true, childList: true, attributeFilter: ['data-base']});
+      this.changes.observe(this.preview, {subtree: true, characterData: true, childList: true, attributeFilter: ['data-base', 'data-next']});
       document.addEventListener('selectionchange', this);
     }
     disconnectedCallback() {
@@ -47,75 +47,88 @@ export function place({visit, action}) {
       this.port.removeEventListener('click', this, true);
       document.removeEventListener('selectionchange', this);
     }
-    // Replacing a single growing text node collapses a browser selection
-    // even if the selected passage hasn't changed. Remember text offsets
-    // only within this preview. Never map them to a different reply.
+    // The browser adjusts a live Range for patches (even removing a whole
+    // row), but not for a new selection. Never restore over a user edit.
+    unchanged(s) {
+      const saved = this.selection;
+      if (!saved || s.rangeCount !== 1) return false;
+      const {range: r, reverse} = saved;
+      const current = s.getRangeAt(0);
+      const backwards = current.startContainer !== s.anchorNode || current.startOffset !== s.anchorOffset;
+      return (s.isCollapsed || backwards === reverse) && r.startContainer === current.startContainer &&
+        r.startOffset === current.startOffset && r.endContainer === current.endContainer && r.endOffset === current.endOffset;
+    }
     rememberSelection() {
       const s = getSelection(), p = this.preview;
-      // Removing the preview can itself fire selectionchange. Keep the
-      // original offsets only while that interim range is untouched.
-      const gap = this.selection?.gap;
-      if (gap && gap.anchor === s.anchorNode && gap.a === s.anchorOffset &&
-          gap.focus === s.focusNode && gap.b === s.focusOffset) return;
+      if (this.unchanged(s)) return;
       this.selection = null;
-      if (s.isCollapsed || !this.port.contains(s.anchorNode) || !this.port.contains(s.focusNode) ||
+      if (s.rangeCount !== 1 || s.isCollapsed || !this.port.contains(s.anchorNode) || !this.port.contains(s.focusNode) ||
           !p.contains(s.anchorNode) && !p.contains(s.focusNode)) return;
       const endpoint = (node, i) => {
-        if (!p.contains(node)) return {node, i};
+        const live = p.contains(node);
+        const element = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+        const row = live ? p : element.closest('article');
+        if (!row) return {node, i};
         const r = new Range();
-        r.selectNodeContents(p);
+        r.selectNodeContents(row);
         r.setEnd(node, i);
-        return {offset: r.toString().length};
+        // End of the previous paragraph and start of the next have the
+        // same text offset but copy different text (a newline).
+        const right = i === 0 || (node.nodeType !== Node.TEXT_NODE && i < node.childNodes.length);
+        return {offset: r.toString().length, right, live, id: row.id, text: live ? null : row.textContent};
       };
       const a = endpoint(s.anchorNode, s.anchorOffset), b = endpoint(s.focusNode, s.focusOffset);
-      this.selection = {a, b, base: p.dataset.base, prefix: p.textContent.slice(0, Math.max(a.offset || 0, b.offset || 0))};
+      const range = s.getRangeAt(0).cloneRange();
+      const reverse = range.startContainer !== s.anchorNode || range.startOffset !== s.anchorOffset;
+      const prefix = p.textContent.slice(0, Math.max(a.live ? a.offset : 0, b.live ? b.offset : 0));
+      this.selection = {a, b, range, reverse, base: p.dataset.base, prefix};
     }
     restoreSelection() {
       if (!this.selection) return;
       const {a, b, base, prefix} = this.selection, p = this.preview;
-      const s = getSelection();
-      const matches = (pt, node, i) => pt.node ? pt.node === node && pt.i === i && this.port.contains(node) : p.contains(node);
-      const target = this.replyAt(base);
-      if (!p.isConnected || !matches(a, s.anchorNode, s.anchorOffset) || !matches(b, s.focusNode, s.focusOffset)) {
+      const s = getSelection(), target = this.replyAt(base);
+      if (!p.isConnected || !this.unchanged(s)) {
         this.selection = null;
         return;
       }
-      // A preview may vanish or shrink before its checkpoint arrives.
-      // Never carry its offsets into the next step's reused preview.
+      // Wait through a temporary gap, never into another reply.
       const text = target?.textContent ?? '';
-      if ((!target && p.dataset.base === '-1') || (target === p && text.length < prefix.length && prefix.startsWith(text))) {
-        this.selection.gap = {anchor: s.anchorNode, a: s.anchorOffset, focus: s.focusNode, b: s.focusOffset};
-        return;
-      }
-      if (!target || !text.startsWith(prefix)) {
-        this.selection = null;
-        return;
-      }
-      if (target === p) this.selection.gap = null;
-      else this.selection = null;
-      const point = pt => {
-        if (pt.node) return [pt.node, pt.i];
+      if ((!target && p.dataset.next === base) || (target === p && text.length < prefix.length && prefix.startsWith(text))) return;
+      this.selection = null;
+      if (!target || !text.startsWith(prefix)) return;
+      const point = (pt, node, i) => {
+        if (pt.node) return pt.node === node && pt.i === i && this.port.contains(node) && [node, i];
+        const row = pt.live ? target : document.getElementById(pt.id);
+        if (!this.port.contains(row) || (!pt.live && row.textContent !== pt.text)) return;
         let n = pt.offset;
-        const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+        const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
         while (walker.nextNode()) {
           const node = walker.currentNode;
-          if (n <= node.length) return [node, n];
+          if (n < node.length || (n === node.length && !pt.right)) return [node, n];
           n -= node.length;
         }
       };
-      const start = point(a), end = point(b);
-      if (start && end) s.setBaseAndExtent(...start, ...end);
+      const start = point(a, s.anchorNode, s.anchorOffset), end = point(b, s.focusNode, s.focusOffset);
+      if (start && end) {
+        s.setBaseAndExtent(...start, ...end);
+        if (target === p) this.rememberSelection();
+      }
     }
     replyAt(base) {
       return base === this.preview.dataset.base ? this.preview : this.port.querySelector(`article.committed-${base}`);
     }
     report(h, force = false) {
-      // A same-base frame can be empty or shorter even though the reader
-      // never scrolled. Only navigation or a checkpoint releases that pin.
-      const pinned = this.anchor?.base && this.anchor.pinned;
-      const below = pinned || h.scrollHeight - h.clientHeight - h.scrollTop > 24 || this.engaged();
+      // The row being read and the live tail supporting the scroll range
+      // are independent. A shorter frame can clamp even a *saved* row to
+      // the bottom. Remember that range only until navigation or commit.
+      const away = h.scrollHeight - h.clientHeight - h.scrollTop > 24;
+      const p = this.preview, next = p.dataset.next;
+      if (this.tail?.next !== next) this.tail = null;
+      if (away && this.anchor && next !== 'ended') this.tail = {next, height: p.offsetHeight};
+      const clamped = this.tail && p.offsetHeight < this.tail.height;
+      const below = away || clamped || this.engaged();
       if (!force && below === this.below) return;
-      if (!below) this.anchor = null;
+      if (!below) this.anchor = this.tail = null;
       this.below = below;
       this.value = below ? 'below' : 'end';
       this.dispatchEvent(new Event('change', {bubbles: true}));
@@ -138,19 +151,20 @@ export function place({visit, action}) {
         // A compaction can leave its opener above a gap: anchor the
         // first reply, never the opener that precedes the insertion.
         if (e.target.closest('#earlier')) {
+          this.tail = null;
           const row = h.querySelectorAll('article')[1];
           if (row) this.anchor = {row, dy: row.getBoundingClientRect().top - h.getBoundingClientRect().top};
         }
         return;
       }
       if (h.scrollTop === this.top) return;
-      // Losing the stream can temporarily remove several screens of
-      // preview. The browser clamping the scroll range isn't user input.
-      if (this.anchor?.base && this.top > h.scrollTop && h.scrollHeight - h.clientHeight - h.scrollTop <= 1) {
+      // The old offset no longer fits and the browser stopped exactly
+      // at the new limit. Any other movement establishes a new intent.
+      if (this.anchor && this.top > h.scrollTop && h.scrollHeight - h.clientHeight - h.scrollTop <= 1) {
         this.top = h.scrollTop;
         return;
       }
-      this.anchor = null;
+      this.anchor = this.tail = null;
       if (h.scrollHeight - h.clientHeight - h.scrollTop > 24 || this.reviewing()) this.remember();
       this.top = h.scrollTop;
       this.report(h);
@@ -163,14 +177,11 @@ export function place({visit, action}) {
         row = Array.from(h.querySelectorAll('article,section,.chat-preview')).find(x => x.getBoundingClientRect().bottom > r.top);
       }
       if (row) this.anchor = {row, dy: row.getBoundingClientRect().top - r.top,
-        pinned: h.scrollHeight - h.clientHeight - h.scrollTop > 24,
         base: row === this.preview && row.dataset.base !== '-1' ? row.dataset.base : null};
     }
     restore() {
       if (!this.isConnected) return;
       const h = this.port;
-      // A checkpoint can arrive while disconnected, with no preview mutation.
-      if (this.selection?.gap && this.preview.dataset.base === '-1') this.restoreSelection();
       // A scroll may already have happened but its event not yet fired.
       this.handleEvent();
       if (this.anchor) {
@@ -180,7 +191,7 @@ export function place({visit, action}) {
         if (base === this.preview.dataset.base && !this.preview.hasChildNodes()) return;
         if (base && base !== this.preview.dataset.base) {
           row = this.replyAt(base);
-          if (!row && this.preview.dataset.base === '-1') return;
+          if (!row && this.preview.dataset.next === base) return;
           if (!row) return this.seek('latest');
           this.anchor.base = null;
         }
@@ -198,6 +209,7 @@ export function place({visit, action}) {
     }
     seek(action) {
       const h = this.port;
+      this.tail = null;
       if (action === 'latest' || action === 'follow') {
         if (action === 'follow') {
           // Explicit Latest exits review. A button click need not clear
@@ -215,7 +227,8 @@ export function place({visit, action}) {
         if (!row || !h.contains(row)) return;
         const target = row.querySelector('mark') || row;
         target.focus({preventScroll: true});
-        h.scrollTop += target.getBoundingClientRect().top - h.getBoundingClientRect().top - 12;
+        if (target.matches('mark')) target.scrollIntoView({block: 'center', inline: 'nearest'});
+        else h.scrollTop += target.getBoundingClientRect().top - h.getBoundingClientRect().top - 12;
         this.remember();
       }
       this.top = h.scrollTop;

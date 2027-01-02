@@ -236,6 +236,61 @@ test('selection across saved and streaming text survives appends and commitment 
   }
 });
 
+test('a selected paragraph opener keeps its boundary on commit', async ({ open }) => {
+  const p = await openReader(open);
+  const words = 'Alpha\n\nBravo\n\nCharlie';
+  await p.evaluate(text => demo.frame(101, text), words);
+  await preview(p).getByText('Bravo').dblclick();
+  await p.waitForFunction(() => getSelection().toString() === 'Bravo' && document.querySelector('chat-position').value === 'below');
+  await p.evaluate(text => { demo.messages.push(demo.row(text, 101)); demo.frame(102, 'next step'); }, words);
+  await expect(preview(p)).toContainText('next step');
+  assert.equal(await p.evaluate(() => getSelection().toString()), 'Bravo');
+});
+
+test('a new selection during a preview gap wins over the old one', async ({ open }) => {
+  const p = await openReader(open);
+  await p.evaluate(() => demo.frame(101, 'First choice'));
+  await preview(p).getByText('First choice').dblclick();
+  await p.waitForFunction(() => !getSelection().isCollapsed && document.querySelector('chat-position').value === 'below');
+  await p.evaluate(() => demo.replies.at(-1)({ base: 101, blocks: [], tools: 0 }));
+  await expect(preview(p)).toBeEmpty();
+  await rows(p).nth(98).locator('p strong').dblclick();
+  await p.evaluate(() => { demo.messages.push(demo.row('First choice', 101)); demo.frame(102, 'next step'); });
+  await expect(preview(p)).toContainText('next step');
+  assert.equal(await p.evaluate(() => getSelection().toString()), 'Row98');
+});
+
+for (const reverse of [false, true]) test(`selection across a watch survives commit, reverse=${reverse}`, async ({ open }) => {
+  const p = await openReader(open, {}, reader);
+  await p.evaluate(() => {
+    demo.messages.push(demo.row('Watching', 101), { role: 'USER', blocks: [{ kind: 'TOOL_RESULT', text: 'Saved result' }] });
+    demo.extra = { watches: [{ turn: 51, workstream: 'team/task', reason: 'Wait for completion' }] };
+  });
+  await byTitle(p, 'Alpha').click();
+  await expect(transcript(p)).toContainText('Wait for completion');
+  await p.waitForFunction(() => demo.active);
+  const text = 'I am watching team/task for you. More words.';
+  await p.evaluate(text => demo.frame(103, text), text);
+  const before = await preview(p).locator('p span').evaluate((node, reverse) => new Promise(resolve => {
+    const saved = document.querySelector('#row-102 code').firstChild;
+    const end = 'I am watching team/task'.length;
+    document.addEventListener('selectionchange', () => resolve(getSelection().toString()), { once: true });
+    if (reverse) getSelection().setBaseAndExtent(node.firstChild, end, saved, 0);
+    else getSelection().setBaseAndExtent(saved, 0, node.firstChild, end);
+  }), reverse);
+  assert.match(before, /^Saved result[^]*I am watching team\/task$/);
+  assert.doesNotMatch(before, /Wait for completion/);
+  await p.evaluate(text => { demo.messages.push(demo.row(text, 103)); demo.a.state = 'idle'; demo.replies.at(-1)(null); }, text);
+  await expect(rows(p)).toHaveCount(104);
+  await expect(preview(p)).toBeEmpty();
+  await expect(transcript(p).getByText('Wait for completion')).toHaveCount(1);
+  assert.equal(await p.evaluate(() => getSelection().toString()), before);
+  assert.deepEqual(await p.evaluate(() => {
+    const s = getSelection();
+    return [s.anchorNode, s.focusNode].map(n => n.parentElement.closest('article').id);
+  }), reverse ? ['row-103', 'row-102'] : ['row-102', 'row-103']);
+});
+
 const hide = (p, value) => p.evaluate(hidden => {
   Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
   document.dispatchEvent(new Event('visibilitychange'));
@@ -355,6 +410,92 @@ for (const [finish, engine] of [
   await expect.poll(async () => Math.abs(await y() - start)).toBeLessThanOrEqual(2);
   await p.getByRole('button', { name: /New · Latest/ }).click();
   await expect.poll(() => gap(p)).toBeLessThanOrEqual(2);
+});
+
+for (const engine of engines) test(`a saved anchor survives a shrinking live tail in ${engine}`, async ({ open }) => {
+  const p = await openReader(open, { engine });
+  for (const mode of ['direct', 'empty', 'wheel', 'short']) {
+    if (mode !== 'direct') {
+      await p.reload();
+      await p.waitForFunction(() => demo.active === 1);
+    }
+    const base = 101;
+    const long = Array.from({ length: mode === 'wheel' ? 30 : 80 }, (_, j) => `${mode} paragraph ${j}`).join('\n\n');
+    await p.evaluate(([base, text]) => demo.frame(base, text), [base, long]);
+    const paragraph = transcript(p).getByText(`${mode} paragraph 3`, { exact: true });
+    await expect(paragraph).toBeAttached();
+    await expect.poll(() => gap(p)).toBeLessThanOrEqual(2);
+    if (mode === 'wheel') {
+      await transcript(p).hover();
+      // Firefox caps one wheel event at a page.
+      if (engine === 'firefox') {
+        await p.mouse.wheel(0, -400);
+        await p.mouse.wheel(0, -400);
+      } else await p.mouse.wheel(0, -800);
+      await expect.poll(() => gap(p)).toBeGreaterThanOrEqual(798);
+    } else await paragraph.evaluate(x => x.scrollIntoView({ block: 'center' }));
+    await p.waitForFunction(() => document.querySelector('chat-position').value === 'below');
+    const y = () => paragraph.evaluate(x => x.getBoundingClientRect().top);
+    const start = await y();
+    await expect(rows(p).last()).toBeInViewport();
+    if (mode !== 'direct') {
+      await p.evaluate(([base, mode]) => demo.replies.at(-1)({ base, tools: 0,
+        blocks: mode === 'short' ? [{ kind: 'TEXT', text: 'short paragraph 0' }] : [] }), [base, mode]);
+      await expect.poll(() => gap(p)).toBeLessThanOrEqual(2);
+      await expect(p.getByRole('button', { name: /New · Latest/ })).toBeVisible();
+    }
+    await p.evaluate(([base, text]) => { demo.messages.push(demo.row(text, 101)); demo.frame(base + 1, 'next step'); }, [base, long]);
+    await expect(preview(p)).toContainText('next step');
+    await expect.poll(async () => Math.abs(await y() - start)).toBeLessThanOrEqual(2);
+    await p.getByRole('button', { name: /New · Latest/ }).click();
+    await expect.poll(() => gap(p)).toBeLessThanOrEqual(2);
+  }
+});
+
+for (const action of ['scroll', 'Latest', 'finish']) test(`a clamped tail yields to ${action}`, async ({ open }) => {
+  const p = await openReader(open);
+  const text = Array.from({ length: 80 }, (_, i) => `Line ${i}`).join('\n\n');
+  await p.evaluate(text => demo.frame(101, text), text);
+  const line = preview(p).getByText('Line 3', { exact: true });
+  await expect(line).toBeAttached();
+  await expect.poll(() => gap(p)).toBeLessThanOrEqual(2);
+  await line.evaluate(x => x.scrollIntoView({ block: 'center' }));
+  await p.waitForFunction(() => document.querySelector('chat-position').value === 'below');
+  await p.evaluate(() => demo.replies.at(-1)({ base: 101, blocks: [], tools: 0 }));
+  await expect(preview(p)).toBeEmpty();
+  const latest = p.getByRole('button', { name: /New · Latest/ });
+  await expect(latest).toBeVisible();
+  const row = rows(p).nth(15);
+  if (action === 'scroll') await row.evaluate(x => x.scrollIntoView({ block: 'center' }));
+  if (action === 'Latest') await latest.click();
+  if (action === 'finish') {
+    await p.evaluate(() => { demo.a.state = 'idle'; demo.replies.at(-1)(null); });
+    await expect(p.locator('.chat-counts')).toContainText('idle');
+  } else {
+    await p.evaluate(text => { demo.messages.push(demo.row(text, 101)); demo.frame(102, 'more'); }, text);
+    await expect(preview(p)).toContainText('more');
+  }
+  if (action === 'scroll') {
+    await expect(row).toBeInViewport();
+    await expect(latest).toBeVisible();
+  } else {
+    await expect.poll(() => gap(p)).toBeLessThanOrEqual(2);
+    await expect(latest).toHaveCount(0);
+  }
+});
+
+for (const kind of ['TOOL_RESULT', 'THINKING']) test(`search reveals a deep ${kind} hit through both scrollers`, async ({ open }) => {
+  const p = await openReader(open, {}, reader);
+  await p.evaluate(kind => {
+    demo.messages[4].blocks = [{ kind, text: 'some output\n'.repeat(60) + 'FoundHere\nlast line' }];
+  }, kind);
+  await p.getByRole('checkbox').check();
+  await p.getByRole('searchbox').fill('FoundHere');
+  await p.locator('.chat-results a').click();
+  const hit = transcript(p).locator('.conversation-reader-activity mark');
+  await expect(hit).toHaveText('FoundHere');
+  await expect(hit).toBeInViewport({ ratio: 0.99 });
+  assert.ok(await hit.evaluate(x => x.closest('.conversation-reader-activity').scrollTop > 0 && x.closest('.chat-history').scrollTop > 0));
 });
 
 test('search by keyboard, stale hits, reveal, grouping and archive', async ({ open }) => {
