@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { dang, engines, expect, test } from '../dang.mjs';
 
 const reader = dang + '?page=conversations';
@@ -51,10 +52,10 @@ test.describe('stored conversations', () => {
   });
 });
 
-async function openReader(open, options = {}, start = alpha) {
+async function openReader(open, options = {}, start = alpha, cursor = 0) {
   const p = await open(options);
   // Keep obsolete producers callable even after cancellation, independent of GETs.
-  await p.addInitScript(() => {
+  await p.addInitScript(cursor => {
     const fetch = window.fetch;
     const updatedAt = '2026-12-20T12:00:00Z';
     const a = { id: 'A/1', title: 'Alpha', updatedAt, pinned: true, state: 'running', sidebar: {
@@ -62,7 +63,7 @@ async function openReader(open, options = {}, start = alpha) {
     const b = { id: 'B', title: 'Beta', updatedAt, state: 'idle' };
     const row = (text, i) => ({ role: i % 2 ? 'ASSISTANT' : 'USER', turnState: i % 2 ? '' : 'complete', blocks: [{ kind: 'TEXT', text }] });
     const messages = Array.from({ length: 101 }, (_, i) => row(`**Row${i}** Read the actual record before applying a change.`, i));
-    const d = window.demo = { a, messages, replies: [], reads: [], active: 0, feeds: 0, writes: [], row };
+    const d = window.demo = { a, messages, cursor, lists: 0, replies: [], reads: [], active: 0, feeds: 0, writes: [], row };
     d.frame = (base, text) => d.replies.at(-1)({ base, blocks: [{ kind: 'TEXT', text }] });
     window.fetch = async (path, opts) => {
       const u = new URL(path, location.href);
@@ -77,16 +78,20 @@ async function openReader(open, options = {}, start = alpha) {
         return new Response(new ReadableStream({ cancel: close, start(c) {
           const write = text => c.enqueue(new TextEncoder().encode(text));
           if (live) {
+            d.initial ??= [d.lists, d.reads.length];
             d.replies.push(frame => write(`data: ${JSON.stringify(frame)}\n\n`));
             d.cut = () => c.close();
           } else {
             d.event = (type, n, extra) => write(`id: ${n}\nevent: ${type}\ndata: ${JSON.stringify({ type, seq: n, ...extra })}\n\n`);
-            d.event('cursor', 0);
+            d.disconnect = () => c.close();
+            if (d.cursor !== null) d.event(d.cursor > +u.searchParams.get('seen') ? 'resume' : 'cursor', d.cursor);
           }
         } }), { headers: { 'Content-Type': 'text/event-stream' } });
       }
       switch (u.pathname) {
-        case '/v1/conversations': return Response.json({ conversations: [a, b, { ...b, id: 'C', title: 'Gamma', archived: true }] });
+        case '/v1/conversations':
+          d.lists++;
+          return Response.json({ conversations: [a, b, { ...b, id: 'C', title: 'Gamma', archived: true }] });
         case '/v1/conversations/B': return Response.json({ conversation: b, messages: [row('Other thread', 0)] });
         case '/v1/conversations/search': {
           const term = u.searchParams.get('q');
@@ -95,15 +100,15 @@ async function openReader(open, options = {}, start = alpha) {
         }
         case '/v1/conversations/A%2F1': {
           d.reads.push(u.search);
-          const body = Response.json(d.window && (!u.searchParams.has('omit') || +u.searchParams.get('omit') >= 2) ? d.window : { conversation: a, messages, ...d.extra });
+          const body = Response.json(d.window && (!u.searchParams.has('omit') || +u.searchParams.get('omit') >= d.window.omitted.committed) ? d.window : { conversation: a, messages, ...d.extra });
           if (d.hold) { d.hold = false; await new Promise(resolve => d.release = resolve); }
           return body;
         }
-        case '/v1/notes/team%2Fq': return Response.json({ note: { id: 'team/q', kind: 'QUESTION', status: 'OPEN', text: d.question || 'Pick a path' } });
+        case '/v1/notes/team%2Fq': return Response.json(d.noteHistory || { note: { id: 'team/q', kind: 'QUESTION', status: 'OPEN', text: d.question || 'Pick a path' } });
         default: throw Error('Unexpected read: ' + path);
       }
     };
-  });
+  }, cursor);
   await p.goto(start);
   await expect(byTitle(p, 'Alpha')).toHaveCount(1);
   if (start === alpha) {
@@ -112,6 +117,22 @@ async function openReader(open, options = {}, start = alpha) {
   }
   return p;
 }
+
+test('a populated ledger opens with one snapshot; reconnects still resync', async ({ open }) => {
+  const p = await openReader(open, {}, alpha, 89);
+  assert.deepEqual(await p.evaluate(() => demo.initial), [1, 1]);
+  await p.evaluate(() => { demo.messages[0] = demo.row('resumed', 0); demo.cursor++; demo.disconnect(); });
+  await expect(rows(p).first()).toContainText('resumed');
+  await p.evaluate(() => { demo.messages[0] = demo.row('unchanged cursor', 0); demo.disconnect(); });
+  await expect(rows(p).first()).toContainText('unchanged cursor');
+});
+
+test('a stalled handshake cannot prevent reading or suppress a late resume', async ({ open }) => {
+  const p = await openReader(open, {}, alpha, null);
+  await expect(p.getByText('Reconnecting…')).toBeVisible();
+  await p.evaluate(() => { demo.messages[0] = demo.row('late resume', 0); demo.event('resume', 89); });
+  await expect(rows(p).first()).toContainText('late resume');
+});
 
 test('old reads and late frames cannot re-enter a new visit, even to the same name', async ({ open }) => {
   const p = await openReader(open);
@@ -179,6 +200,128 @@ test('a growing preview keeps the selected passage and a turn reveal stops follo
   assert.equal(await p.evaluate(() => demo.replies.length), 1);
 });
 
+test('selection across saved and streaming text survives appends in both directions', async ({ open }) => {
+  const p = await openReader(open);
+  await p.evaluate(() => demo.frame(101, 'this selection will be real'));
+  for (const reverse of [false, true]) {
+    const before = await preview(p).locator('p span').evaluate((node, reverse) => new Promise(resolve => {
+      const saved = document.querySelector('#row-100 p strong span').firstChild;
+      document.addEventListener('selectionchange', () => resolve(getSelection().toString()), { once: true });
+      if (reverse) getSelection().setBaseAndExtent(node.firstChild, 14, saved, 0);
+      else getSelection().setBaseAndExtent(saved, 0, node.firstChild, 14);
+    }), reverse);
+    assert.match(before, /^Row100[^]*this selection$/);
+    const longer = 'this selection will be real' + (reverse ? ' even longer' : ' long');
+    await p.evaluate(text => demo.frame(101, text), longer);
+    await expect(preview(p)).toContainText(longer);
+    assert.equal(await p.evaluate(() => getSelection().toString()), before);
+  }
+});
+
+const hide = (p, value) => p.evaluate(hidden => {
+  Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+  document.dispatchEvent(new Event('visibilitychange'));
+}, value);
+
+test('hidden readers leave the HTTP/1.1 pool free, including the list and a delayed detail', async ({ browser, fab }) => {
+  const context = await browser.newContext();
+  const conversation = { id: 'A/1', title: 'Alpha', updatedAt: new Date().toISOString(), state: 'running' };
+  const messages = [{ role: 'USER', text: 'Saved', turnState: 'running' }];
+  const feeds = new Set(), replies = new Set();
+  const counts = () => [feeds.size, replies.size];
+  let hold, release;
+  const server = createServer(async (req, res) => {
+    const path = req.url.split('?')[0];
+    if (path === '/v1/events' || path.endsWith('/live')) {
+      const set = path.endsWith('/live') ? replies : feeds;
+      set.add(res);
+      res.on('close', () => set.delete(res));
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(set === feeds ? 'id: 89\nevent: resume\ndata: {}\n\n' :
+        'data: {"base":1,"blocks":[{"kind":"TEXT","text":"Streaming"}]}\n\n');
+    } else if (path.startsWith('/v1/conversations')) {
+      const list = path === '/v1/conversations';
+      if (hold && !list) await new Promise(resolve => { release = resolve; });
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify(list ? { conversations: [conversation] } : { conversation, messages }));
+    } else {
+      const upstream = await fetch(fab + req.url);
+      res.writeHead(upstream.status, { 'Content-Type': upstream.headers.get('content-type') || 'application/octet-stream' });
+      res.end(Buffer.from(await upstream.arrayBuffer()));
+    }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  try {
+    for (const route of [alpha, alpha, alpha, reader]) {
+      const tab = await context.newPage();
+      await tab.addInitScript(() => Object.defineProperty(document, 'hidden', { configurable: true, value: true }));
+      await tab.goto(url + route);
+      await expect(byTitle(tab, 'Alpha')).toBeVisible();
+      if (route === alpha) await expect(transcript(tab)).toContainText('Saved');
+    }
+    assert.deepEqual(counts(), [0, 0]);
+    const tab = await context.newPage();
+    hold = true;
+    await tab.goto(url + alpha);
+    await expect.poll(() => !!release).toBe(true);
+    await hide(tab, true);
+    hold = false;
+    release();
+    await expect(transcript(tab)).toContainText('Saved');
+    await expect.poll(counts).toEqual([0, 0]);
+    await tab.getByRole('link', { name: '← List' }).click();
+    await byTitle(tab, 'Alpha').click();
+    await expect(transcript(tab)).toContainText('Saved');
+    assert.deepEqual(counts(), [0, 0]);
+    await hide(tab, false);
+    await expect(preview(tab)).toContainText('Streaming');
+    assert.deepEqual(counts(), [1, 1]);
+    assert.equal(await tab.evaluate(async () => (await fetch('/v1/conversations')).status), 200);
+    await tab.getByRole('link', { name: '← List' }).click();
+    await expect.poll(counts).toEqual([1, 0]);
+    await hide(tab, true);
+    await expect.poll(counts).toEqual([0, 0]);
+  } finally {
+    await context.close();
+    server.close();
+    server.closeAllConnections();
+  }
+});
+
+for (const finish of ['next step', 'terminal']) test(`reading halfway through a reply survives commit: ${finish}`, async ({ open }) => {
+  const p = await openReader(open);
+  const long = Array.from({ length: 80 }, (_, i) => `Paragraph ${i}`).join('\n\n');
+  await p.evaluate(text => demo.frame(101, text), long);
+  const paragraph = transcript(p).getByText('Paragraph 30', { exact: true });
+  await expect(paragraph).toBeAttached();
+  await expect.poll(() => gap(p)).toBeLessThanOrEqual(2);
+  await paragraph.evaluate(x => x.scrollIntoView({ block: 'center' }));
+  await p.waitForFunction(() => document.querySelector('chat-position').value === 'below');
+  const y = () => paragraph.evaluate(x => x.getBoundingClientRect().top);
+  const start = await y();
+  if (finish === 'next step') {
+    await hide(p, true);
+    await expect(preview(p)).toBeEmpty();
+    await hide(p, false);
+    await p.waitForFunction(() => demo.active && demo.replies.length >= 2);
+    await p.evaluate(text => demo.frame(101, text), long);
+    await expect.poll(async () => Math.abs(await y() - start)).toBeLessThanOrEqual(2);
+    await p.evaluate(text => { demo.messages.push(demo.row(text, 101)); demo.frame(102, 'next step'); }, long);
+    await expect(preview(p)).toContainText('next step');
+    await expect.poll(async () => Math.abs(await y() - start)).toBeLessThanOrEqual(2);
+    await p.evaluate(() => demo.frame(102, 'next step '.repeat(500)));
+    await expect(preview(p)).toContainText('next step next step');
+  } else {
+    await p.evaluate(text => { demo.a.state = 'idle'; demo.messages.push(demo.row(text, 101)); demo.replies.at(-1)(null); }, long);
+    await expect(preview(p)).toBeEmpty();
+  }
+  await expect(rows(p)).toHaveCount(102);
+  await expect.poll(async () => Math.abs(await y() - start)).toBeLessThanOrEqual(2);
+  await p.getByRole('button', { name: /New · Latest/ }).click();
+  await expect.poll(() => gap(p)).toBeLessThanOrEqual(2);
+});
+
 test('search by keyboard, stale hits, reveal, grouping and archive', async ({ open }) => {
   const p = await openReader(open);
   const box = p.getByRole('searchbox');
@@ -205,6 +348,53 @@ test('search by keyboard, stale hits, reveal, grouping and archive', async ({ op
   await p.getByRole('button', { name: /Back to conversations/ }).click();
   await expect(p.getByRole('heading', { name: 'Pinned' })).toBeVisible();
   await expect(p.getByRole('link', { name: /Reply and manage/ })).toHaveAttribute('href', '/conversations/A%2F1');
+});
+
+const compact = (p, hold = false) => p.evaluate(hold => {
+  demo.hold = hold;
+  demo.messages.push({ role: 'SUMMARY', text: 'private' }, demo.row('After compaction', 103));
+  demo.window = { conversation: demo.a, omitted: { messages: 100, committed: 100, turns: 50 }, messages: demo.messages.slice(100) };
+  demo.frame(103, 'After checkpoint');
+}, hold);
+
+test('following the end picks up a new compaction without a return visit', async ({ open }) => {
+  const p = await openReader(open);
+  await compact(p);
+  await expect(preview(p)).toContainText('After checkpoint');
+  await expect(rows(p)).toHaveCount(3);
+  await expect(transcript(p)).toContainText('Show earlier messages · 100');
+  await expect.poll(() => gap(p)).toBeLessThanOrEqual(2);
+});
+
+test('a selection reaching into history pins it even at the bottom', async ({ open }) => {
+  const p = await openReader(open);
+  await expect.poll(() => gap(p)).toBeLessThanOrEqual(2);
+  const selected = await rows(p).evaluateAll(xs => {
+    getSelection().setBaseAndExtent(xs[10].querySelector('p'), 0, xs[100].querySelector('p'), 1);
+    return getSelection().toString();
+  });
+  await p.waitForFunction(() => document.querySelector('chat-position').value === 'below');
+  await compact(p);
+  await expect(preview(p)).toContainText('After checkpoint');
+  await expect(rows(p)).toHaveCount(103);
+  assert.equal(await p.evaluate(() => getSelection().toString()), selected);
+});
+
+test('a scroll racing compaction pins the earlier window only until Latest', async ({ open }) => {
+  const p = await openReader(open);
+  await compact(p, true);
+  await p.waitForFunction(() => demo.release);
+  const row = rows(p).nth(20);
+  await row.evaluate(x => x.scrollIntoView({ block: 'center' }));
+  await p.waitForFunction(() => document.querySelector('chat-position').value === 'below');
+  await p.evaluate(() => demo.release());
+  await expect(preview(p)).toContainText('After checkpoint');
+  await expect(row).toBeInViewport();
+  await expect(rows(p)).toHaveCount(103);
+  assert.equal(await p.evaluate(() => demo.reads.at(-1)), '?omit=0');
+  await p.getByRole('button', { name: /New · Latest/ }).click();
+  await expect(rows(p)).toHaveCount(3);
+  await expect.poll(() => gap(p)).toBeLessThanOrEqual(2);
 });
 
 test('a compaction preserves the opener and counts pending receipts outside the live base', async ({ open }) => {
@@ -242,6 +432,35 @@ test('an image resizing above a manual anchor does not take the reader with it',
   await img.evaluate(x => { x.closest('.private-gallery').style.height = '246px'; });
   assert.ok(height < 200);
   await expect.poll(() => row.evaluate((x, y) => Math.abs(y - x.getBoundingClientRect().top), start)).toBeLessThanOrEqual(2);
+});
+
+test('a decision belongs to the question revision answered, not the proposal or a later edit', async ({ open }) => {
+  const p = await openReader(open, {}, reader);
+  await p.evaluate(() => {
+    const original = { id: 'team/q', createdAt: demo.a.updatedAt, kind: 'QUESTION', status: 'OPEN', rev: 1, text: 'Include formatting?' };
+    const revised = { ...original, rev: 2, text: 'Exclude formatting?' };
+    const answer = { ...original, kind: 'DECISION', rev: 3, text: 'Yes' };
+    demo.extra = { proposals: [{ version: 'one', turns: [1], state: 'accepted', note: original }] };
+    demo.noteHistory = { note: { ...answer, answeredQuestion: revised.text }, history: [original, revised, answer] };
+  });
+  await byTitle(p, 'Alpha').click();
+  const card = transcript(p).locator('.chat-document');
+  const pair = /Include formatting\?[^]*Question answered · r2[^]*Exclude formatting\?[^]*Answered · r3[^]*Yes/;
+  await expect(card).toHaveText(pair);
+  await p.evaluate(() => {
+    const h = demo.noteHistory;
+    h.note = { ...h.history.at(-1), rev: 4, text: 'Later policy change' };
+    h.history.push(h.note);
+    demo.event('note', 1);
+  });
+  await expect(card).toContainText('Decision updated since · r4');
+  await expect(card).toHaveText(pair);
+  await expect(card).not.toContainText('Later policy change');
+  await p.evaluate(() => { demo.noteHistory.history.splice(1, 1); demo.event('note', 2); });
+  await expect(card).toContainText('Check the answer in Elm');
+  await expect(card).not.toContainText('Yes');
+  await p.evaluate(() => { demo.noteHistory.note.createdAt = 'another'; demo.event('note', 3); });
+  await expect(card).toContainText('Original question no longer available');
 });
 
 test('cards refresh without activating hostile Markdown or fetching its images', async ({ open }) => {

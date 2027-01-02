@@ -109,10 +109,24 @@ export async function related({name}) {
   return [...d.related || [], ...d.workstreams || []];
 }
 export async function recorded({path}) {
-  const {note} = await get('notes/' + segment(path));
+  const {note, history = []} = await get('notes/' + segment(path));
   if (note.id !== path || !['QUESTION', 'DECISION'].includes(note.kind)) throw Error('Question unavailable');
-  return {id: note.id, rev: note.rev, createdAt: note.createdAt, kind: note.kind, status: note.status,
-    parts: parse(note.text), images: images(note.images), options: note.options, recommended: note.recommended};
+  const current = {id: note.id, rev: note.rev, createdAt: note.createdAt, kind: note.kind, status: note.status};
+  if (note.kind === 'QUESTION') return {...current, parts: parse(note.text), images: images(note.images),
+    options: note.options, recommended: note.recommended};
+
+  // Only the head has NoteView context. For a later edit find the last
+  // adjacent question → decision pair in this instance's stored history.
+  const answer = (r, question) => ({...current, answerRev: r.rev, answer: r.text,
+    parts: parse(question), images: images(r.images)});
+  if (note.answeredQuestion) return answer(note, note.answeredQuestion);
+  const same = r => r.id === path && r.createdAt === note.createdAt;
+  for (let i = history.length - 1; i > 0; i--) {
+    const r = history[i], q = history[i - 1];
+    if (r.rev < note.rev && same(r) && same(q) && r.kind === 'DECISION' &&
+        q.rev + 1 === r.rev && q.kind === 'QUESTION' && q.status === 'OPEN') return answer(r, q.text);
+  }
+  return {...current, parts: []};
 }
 
 export async function detail({name, omit, turn, message, followup, block: selected, match}) {
@@ -145,14 +159,14 @@ export async function detail({name, omit, turn, message, followup, block: select
     const blocks = summary ? [] : m.blocks?.length ? m.blocks : [{kind: 'TEXT', text: m.text}];
     return {id, turn: number, turnLabel: `Turn ${number}`, turnId: `turn-${number}`, opener, author, receipt, images: images(m.images),
       href: opener ? `?page=conversations&thread=${encode(name)}&turn=${number}` : '',
-      style: 'chat-message' + (m.event ? ' fab-event' : mine ? ' mine' : summary ? ' muted' : ''),
+      style: 'chat-message' + (receipt ? '' : ` committed-${base - 1}`) + (m.event ? ' fab-event' : mine ? ' mine' : summary ? ' muted' : ''),
       blocks: blocks.map((b, j) => block(b, refs, hit && j === selected && match))};
   }).filter(Boolean);
   const proposals = (d.proposals || []).map((p, slot) => {
     const content = p.steer || p.note;
     return {slot: p.slot ?? slot, version: p.version, state: p.state, turns: p.turns || [],
       kind: p.operation || p.note.kind, path: p.steer?.workstream || p.note.id,
-      createdAt: p.note.createdAt, options: p.note.options, recommended: p.note.recommended,
+      createdAt: p.note.createdAt, rev: p.note.rev, options: p.note.options, recommended: p.note.recommended,
       parts: parse([content.text, p.move?.to, p.reason].filter(Boolean).join('\n\n'), refs),
       images: images(content.images), unread: p.state === 'pending' && p.seen !== p.version};
   });

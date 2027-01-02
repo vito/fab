@@ -1,3 +1,17 @@
+// Visibility owns both subscriptions even on the index or during a GET.
+export function visibility({visit, restored}) {
+  if (!customElements.get('chat-visibility')) customElements.define('chat-visibility', class extends HTMLElement {
+    connectedCallback() { document.addEventListener('visibilitychange', this); }
+    disconnectedCallback() { document.removeEventListener('visibilitychange', this); }
+    handleEvent() { this.sample(false); }
+    sample(restored) {
+      this.value = document.hidden ? 'hidden' : restored ? 'restored' : 'visible';
+      this.dispatchEvent(new Event('change', {bubbles: true}));
+    }
+  });
+  document.getElementById('visibility-' + visit)?.sample(restored);
+}
+
 // A child of the scrollport, so observation lives exactly as long as it
 // does. Keep a real DOM anchor; no scroll messages or document reads in view.
 export function place({visit, action}) {
@@ -10,21 +24,27 @@ export function place({visit, action}) {
       this.observer.observe(h);
       this.observer.observe(h.querySelector('.chat-transcript'));
       h.addEventListener('scroll', this);
+      h.addEventListener('focusin', this);
+      h.addEventListener('focusout', this);
       h.addEventListener('click', this, true);
       this.port = h;
       this.preview = h.querySelector('.chat-preview');
-      this.changes = new MutationObserver(() => this.restoreSelection());
-      this.changes.observe(this.preview, {subtree: true, characterData: true, childList: true});
+      this.changes = new MutationObserver(records => {
+        this.restoreSelection();
+        // A commit can move the preview without resizing the transcript.
+        if (this.anchor?.base && records.some(r => r.attributeName === 'data-base')) this.restore();
+      });
+      this.changes.observe(this.preview, {subtree: true, characterData: true, childList: true, attributeFilter: ['data-base']});
       document.addEventListener('selectionchange', this);
-      document.addEventListener('visibilitychange', this);
     }
     disconnectedCallback() {
       this.observer.disconnect();
       this.changes.disconnect();
       this.port.removeEventListener('scroll', this);
+      this.port.removeEventListener('focusin', this);
+      this.port.removeEventListener('focusout', this);
       this.port.removeEventListener('click', this, true);
       document.removeEventListener('selectionchange', this);
-      document.removeEventListener('visibilitychange', this);
     }
     // Replacing a single growing text node collapses a browser selection
     // even if the selected passage hasn't changed. Remember text offsets
@@ -32,15 +52,17 @@ export function place({visit, action}) {
     rememberSelection() {
       const s = getSelection(), p = this.preview;
       this.selection = null;
-      if (s.isCollapsed || !p.contains(s.anchorNode) || !p.contains(s.focusNode)) return;
-      const offset = (node, i) => {
+      if (s.isCollapsed || !this.port.contains(s.anchorNode) || !this.port.contains(s.focusNode) ||
+          !p.contains(s.anchorNode) && !p.contains(s.focusNode)) return;
+      const endpoint = (node, i) => {
+        if (!p.contains(node)) return {node, i};
         const r = new Range();
         r.selectNodeContents(p);
         r.setEnd(node, i);
-        return r.toString().length;
+        return {offset: r.toString().length};
       };
-      const a = offset(s.anchorNode, s.anchorOffset), b = offset(s.focusNode, s.focusOffset);
-      this.selection = {a, b, base: p.dataset.base, prefix: p.textContent.slice(0, Math.max(a, b))};
+      const a = endpoint(s.anchorNode, s.anchorOffset), b = endpoint(s.focusNode, s.focusOffset);
+      this.selection = {a, b, base: p.dataset.base, prefix: p.textContent.slice(0, Math.max(a.offset || 0, b.offset || 0))};
     }
     restoreSelection() {
       if (!this.selection) return;
@@ -49,7 +71,12 @@ export function place({visit, action}) {
         this.selection = null;
         return;
       }
-      const point = n => {
+      const s = getSelection();
+      const matches = (pt, node, i) => pt.node ? pt.node === node && pt.i === i && this.port.contains(node) : p.contains(node);
+      if (!matches(a, s.anchorNode, s.anchorOffset) || !matches(b, s.focusNode, s.focusOffset)) return;
+      const point = pt => {
+        if (pt.node) return [pt.node, pt.i];
+        let n = pt.offset;
         const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
         while (walker.nextNode()) {
           const node = walker.currentNode;
@@ -57,28 +84,32 @@ export function place({visit, action}) {
           n -= node.length;
         }
       };
-      if (p.contains(getSelection().anchorNode)) getSelection().setBaseAndExtent(...point(a), ...point(b));
+      const start = point(a), end = point(b);
+      if (start && end) s.setBaseAndExtent(...start, ...end);
     }
     report(h) {
-      const below = h.scrollHeight - h.clientHeight - h.scrollTop > 24;
+      if (this.anchor?.base && this.preview.dataset.base === '-1') return;
+      const below = h.scrollHeight - h.clientHeight - h.scrollTop > 24 || this.engaged();
       if (below === this.below) return;
+      if (!below) this.anchor = null;
       this.below = below;
       this.value = below ? 'below' : 'end';
       this.dispatchEvent(new Event('change', {bubbles: true}));
     }
-    reviewing() {
+    engaged() {
       const h = this.port, sel = getSelection();
       return h.contains(document.activeElement) && h !== document.activeElement ||
-        !sel.isCollapsed && h.contains(sel.anchorNode) || h.querySelector('.chat-document:hover');
+        !sel.isCollapsed && h.contains(sel.anchorNode);
     }
+    reviewing() { return this.engaged() || this.port.querySelector('.chat-document:hover'); }
     handleEvent(e) {
-      if (e?.type === 'selectionchange') return this.rememberSelection();
-      if (e?.type === 'visibilitychange') {
-        this.value = document.visibilityState;
-        this.dispatchEvent(new Event('change', {bubbles: true}));
-        return;
-      }
       const h = this.port;
+      if (e?.type === 'selectionchange' || e?.type === 'focusin' || e?.type === 'focusout') {
+        if (e.type === 'selectionchange') this.rememberSelection();
+        // A selected passage or focused link can extend into history even
+        // with the scrollbar at the bottom. Protect it from compaction.
+        return this.report(h);
+      }
       if (e?.type === 'click') {
         // A compaction can leave its opener above a gap: anchor the
         // first reply, never the opener that precedes the insertion.
@@ -89,6 +120,12 @@ export function place({visit, action}) {
         return;
       }
       if (h.scrollTop === this.top) return;
+      // Losing the stream can temporarily remove several screens of
+      // preview. The browser clamping the scroll range isn't user input.
+      if (this.anchor?.base && this.top > h.scrollTop && h.scrollHeight - h.clientHeight - h.scrollTop <= 1) {
+        this.top = h.scrollTop;
+        return;
+      }
       this.anchor = null;
       if (h.scrollHeight - h.clientHeight - h.scrollTop > 24 || this.reviewing()) this.remember();
       this.top = h.scrollTop;
@@ -101,7 +138,8 @@ export function place({visit, action}) {
       if (!row || !h.contains(row)) {
         row = Array.from(h.querySelectorAll('article,section,.chat-preview')).find(x => x.getBoundingClientRect().bottom > r.top);
       }
-      if (row) this.anchor = {row, dy: row.getBoundingClientRect().top - r.top};
+      if (row) this.anchor = {row, dy: row.getBoundingClientRect().top - r.top,
+        base: row === this.preview && row.dataset.base !== '-1' ? row.dataset.base : null};
     }
     restore() {
       if (!this.isConnected) return;
@@ -109,7 +147,15 @@ export function place({visit, action}) {
       // A scroll may already have happened but its event not yet fired.
       this.handleEvent();
       if (this.anchor) {
-        let {row, dy} = this.anchor;
+        let {row, dy, base} = this.anchor;
+        // The preview node is reused for the next reply. Follow its
+        // committed position instead, including across a gap in streaming.
+        if (base && base !== this.preview.dataset.base) {
+          row = h.querySelector(`article.committed-${base}`);
+          if (!row && this.preview.dataset.base === '-1') return;
+          if (!row) return this.seek('latest');
+          this.anchor.base = null;
+        }
         // A newly inserted card can split a run and move the row to a
         // different parent. Its absolute transcript position stays put.
         if (!h.contains(row) && row.id) row = document.getElementById(row.id);

@@ -132,6 +132,7 @@ type Proposal {
   parts: [Part!]!
   images: [Image!]! = []
   unread: Boolean! = false
+  rev: Int! = 0
   createdAt: String! = ""
   options: [String!] = null
   recommended: String! = ""
@@ -166,6 +167,8 @@ type Detail {
 type Frame { base: Int!; blocks: [Block!]!; tools: Int! = 0; compacting: String! = "" }
 type Recorded {
   id: String!
+  answerRev: Int! = 0
+  answer: String! = ""
   createdAt: String! = ""
   rev: Int! = 0
   kind: String!

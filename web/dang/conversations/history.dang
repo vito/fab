@@ -84,10 +84,19 @@ let line(l: Line!): View[Msg!]! {
 }
 let savedRun(rows: [Line!]!): View[Msg!]! { div { rows.map { l => line(l) } } }
 
-let recordedView(record: Recorded): View[Msg!]! {
+let recordedView(record: Recorded, original: Int! = 0): View[Msg!]! {
   if (record == null) { return div("Check the current question in Elm.", class: "small muted") }
   let r = record!
-  div { [strong((if (r.kind == "DECISION") { "Decision" } else { r.status }) + " · r${r.rev}"),
+  if (r.kind == "DECISION") {
+    if (r.answerRev <= original) { return div("Check the answer in Elm.", class: "small muted") }
+    return div {
+      (if (r.answerRev == original + 1) { [] } else {
+        [strong("Question answered · r${r.answerRev - 1}"), prose(r.parts), gallery(r.images)]
+      }) + [strong("Answered · r${r.answerRev}"), div(r.answer, class: "answer-quote conversation-reader-source")] +
+      (if (r.answerRev == r.rev) { [] } else { [div("Decision updated since · r${r.rev}", class: "small muted")] })
+    }
+  }
+  div { [strong(r.status + " · r${r.rev}"),
     prose(r.parts), gallery(r.images), div((r.options ?? []).join(" · "))] +
     (if (r.recommended == "") { [] } else { [div("Recommended: " + r.recommended)] }) }
 }
@@ -112,7 +121,7 @@ let cards(g: Group!, page: Page!): View[Msg!]! {
         if (p.kind == "QUESTION" and p.state == "accepted") {
           let r = page.records[p.path]
           if (r != null and p.createdAt != "" and p.createdAt != r.createdAt) { div("Original question no longer available.") }
-          else { recordedView(r) }
+          else { recordedView(r, p.rev) }
         } else { div() },
         a("Review proposal in Elm", href: actions),
       ]}
@@ -124,8 +133,9 @@ let cards(g: Group!, page: Page!): View[Msg!]! {
     }
   }
 }
-let tail(frame: Frame): View[Msg!]! {
-  div(class: "chat-preview chat-message", dataset: ["base": toString(frame.base ?? -1)]) {
+let tail(frame: Frame, running: Boolean!): View[Msg!]! {
+  let base = if (running) { toString(frame.base ?? -1) } else { "ended" }
+  div(class: "chat-preview chat-message", dataset: ["base": base]) {
     if (frame == null or (frame!.blocks.length == 0 and frame!.tools == 0 and frame!.compacting == "")) { [] }
     else {
       [strong("Chief")] + frame!.blocks.map { b => body(b) } +
@@ -144,7 +154,7 @@ let transcript(page: Page!, d: Detail!): View[Msg!]! {
       div { page.groups.map { g =>
         if (g.interactive != null) { cards(g, page) } else { savedRun(g.rows) @memoize }
       } },
-      tail(page.preview),
+      tail(page.preview, d.thread.state == "running"),
       div { page.receipts.map { l => line(l) } },
     ]},
     Element("chat-position", attrs: [Attr("id", "position-${page.visit}")],

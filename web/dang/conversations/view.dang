@@ -127,6 +127,8 @@ let thread(page: Page!, d: Detail!): View[Msg!]! {
 }
 let reader(page: Page!): View[Msg!]! {
   div(class: "chats conversation-reader" + (if (page.target.name == "") { " listing" } else { "" })) {[
+    Element("chat-visibility", attrs: [Attr("hidden", ""), Attr("id", "visibility-${page.visit}")],
+      on: [Handler("change") { e => Visibility(page.visit, e.value) }]),
     sidebar(page),
     div(class: "chat-main") {
       if (page.target.name == "") {
