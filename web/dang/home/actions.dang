@@ -271,7 +271,7 @@ type Actions {
     self
   }
 
-  refreshed(f: Floor!, selected: String!, turn: Int!, restoring: Map[String!]!): Actions! {
+  refreshed(f: Floor!, selected: String!, turn: Int!, restoring: Map[Restoration!]!): Actions! {
     if (notice != null) { notice = notice!.verified(f.created) }
     let open = (f.needs + f.otherQuestions).map { n => n.key }
     if (preview != null and !open.contains(preview!.key)) { preview = null }

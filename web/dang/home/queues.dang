@@ -32,9 +32,11 @@ let rows(f: Floor!, q: String!): [Row!]! {
 let queues(page: Page!): View[Msg!]! {
   let q = page.queue
   let entries = rows(page.floor, q)
-  let visible = page.restoring[page.selected] ?? page.selected
+  let restoration = page.restoration
+  let visible = restoration.placeholder ?? page.selected
   let selected = entries.find { r => r.key == visible }
-  let receipt = page.answers.outcomes[page.departedPrompt].text ?? page.actions.receipts[page.selected].text ?? (if (page.actions.departed == page.selected) { page.actions.departure } else { "" })
+  let receipt = page.answers.outcomes[restoration.livePrompt ?? page.departedPrompt].text ??
+    page.actions.receipts[page.selected].text ?? (if (page.actions.departed == page.selected) { page.actions.departure } else { "" })
   let tab(k: String!): View[Msg!]! {
     button(key: k, dataset: ["tab": name(k)], aria: ["pressed": toString(k == q)], onClick: Browse(k)) {[
       symbol(k), span(name(k)), count(page, rows(page.floor, k).length),
@@ -64,7 +66,7 @@ let queues(page: Page!): View[Msg!]! {
       div(class: "inbox-pane", key: "pane:" + page.selected, id: "inbox-pane", tabindex: -1) {[
         div(page.problem, hidden: page.problem == "", class: "floor-alert"),
         if (!page.actions.editing and page.actions.answering == page.selected) { feedback(page.actions) } else { span() },
-        div(receipt, class: "hint", hidden: selected != null or receipt == ""),
+        div(receipt, class: "hint", hidden: (selected != null and restoration == null) or receipt == ""),
         button("← Back to list", class: "link-btn back-list", onClick: Inspect("")),
         if (selected != null) { reader(selected, page) } else if (page.selected != "") { div("No longer in this queue. Select another item.", class: "muted") } else { span() },
       ]},

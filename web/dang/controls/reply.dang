@@ -148,12 +148,12 @@ type Prompt {
   }
 }
 
-prompt(p: Prompt!, draft: Draft!, locked: Boolean!, chief: Boolean!, stale: Boolean! = false): View[Reply!]! {
+prompt(p: Prompt!, draft: Draft!, locked: Boolean!, chief: Boolean!, stale: Boolean! = false, layout: String! = ""): View[Reply!]! {
   # A refresh can fence a submit without blurring an ordinary editor.
   let busy = locked or stale
   # A touch belongs to the control as it was at press, not to a newly
   # available decision at release. Keep ordinary inputs out of this key.
-  let action = if (chief) { "${busy}:" } else { "" }
+  let action = if (chief) { "${layout}:${busy}:" } else { "" }
   let a = p.approval
   let c = p.choice
   let r = p.requester ?? Requester
@@ -186,7 +186,8 @@ prompt(p: Prompt!, draft: Draft!, locked: Boolean!, chief: Boolean!, stale: Bool
         button("Send", key: action + "send", type: ButtonType.BUTTON, class: "btn", disabled: busy, onClick: Send),
       ]}
       "secret" => div {[
-        Element("private-entry", key: action + "private", attrs: [Attr("data-lines", toString(p.secret.multiline == true)), Attr("data-busy", toString(busy))],
+        Element("private-entry", attrs: [Attr("data-lines", toString(p.secret.multiline == true)),
+          Attr("data-busy", toString(busy)), Attr("data-layout", layout)],
           on: [Handler("change") { e => Secret(e.value) }]),
         div("Goes to the session only; fab never stores or logs it.", class: "hint"),
       ]}

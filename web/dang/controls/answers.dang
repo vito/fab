@@ -82,7 +82,7 @@ type Answers {
     self
   }
 
-  card(p: Prompt!, draft: Draft!, stale: Boolean!): View[Reply!]! {
+  card(p: Prompt!, draft: Draft!, stale: Boolean!, layout: String! = ""): View[Reply!]! {
     let sending = pending[p.endpoint]
     let result = outcomes[p.key]
     if (sending == null and !available(p)) {
@@ -92,7 +92,7 @@ type Answers {
     let waiting = sending != null and sending.key != p.key
     div(key: "${generation(p)}:" + p.key) {[
       div(if (waiting) { "Waiting for the previous answer…" } else { result.text ?? "" }, role: "status"),
-      prompt(p, draft, sending != null, true, stale),
+      prompt(p, draft, sending != null, true, stale, layout),
     ]}
   }
 }

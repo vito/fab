@@ -33,6 +33,8 @@ let activity: Task[[Change!]!]! {
   hostCommand("./snapshot.mjs", "activity", {{}}, rendered: false) { r => r :: [Change!]! }
 }
 
+type Restoration { placeholder: String!; livePrompt: String! }
+
 type Page implements Subscribing[Msg!] {
   actions: Actions! = Actions
   visit: Int! = 0
@@ -71,14 +73,19 @@ type Page implements Subscribing[Msg!] {
   detailAgain: Boolean! = false
   # Keep an ordinary draft under the full live key, never the tombstone's.
   # Only a consecutive run of the same pending record bridges the gap.
-  restoring: Map[String!]! = [:]
-  let suspended(next: Floor!): Map[String!]! {
-    let keep: Map[String!]! = [:]
+  restoring: Map[Restoration!]! = [:]
+  # The same receipt belongs with the placeholder even if the reader
+  # selected another row in between and came back to the placeholder.
+  restoration: Restoration {
+    restoring[selected] ?? restoring.values.find { r => r.placeholder == selected }
+  }
+  let suspended(next: Floor!): Map[Restoration!]! {
+    let keep: Map[Restoration!]! = [:]
     next.needs.filter { n => n.restoring }.each { n =>
       let before = floor.needs.find { old => old.liveChief and old.prompt.instance == n.prompt.instance and
         old.prompt.seenAt == n.prompt.seenAt and old.prompt.type == n.prompt.type }
-      if (before != null) { keep = keep.with(before.key, n.key) }
-      restoring.keys.each { k => if (restoring[k] == n.key) { keep = keep.with(k, n.key) } }
+      if (before != null) { keep = keep.with(before.key, Restoration(n.key, before.prompt!.key)) }
+      restoring.keys.each { k => if (restoring[k].placeholder == n.key) { keep = keep.with(k, restoring[k]!) } }
     }
     keep
   }
@@ -236,7 +243,8 @@ type Page implements Subscribing[Msg!] {
         if (recheckAfter != null and turn > recheckAfter!) { recheckAfter = null }
         if (queue == "needs" and selected != "") {
           let was = floor.needs.find { n => n.key == selected }
-          if (was.prompt.chief == true) { departedPrompt = was.prompt!.key }
+          if (restoration != null) { departedPrompt = restoration!.livePrompt }
+          else if (was.prompt.chief == true) { departedPrompt = was.prompt!.key }
         }
         restoring = suspended(l.floor)
         floor = l.floor

@@ -1039,7 +1039,8 @@ for (const multiline of [true, false]) test(`an ordinary prompt survives wake an
     return fail ? r.fulfill({status: 503}) : r.fallback();
   });
   await shown(p);
-  await expect(send).not.toBeVisible();
+  await expect(send).toBeDisabled();
+  await expect(send).toBeVisible();
   await expect(field).toBeFocused();
   await p.keyboard.type(' continues');
   if (!multiline) await p.keyboard.press('Enter');
@@ -1256,6 +1257,7 @@ for (const [where, disabled, prompt, name, answer] of [
   ['Needs', true, grant, 'Allow once', {approval: 'once'}],
   ['Needs', false, grant, 'Allow once', {approval: 'once'}],
   ['chat', false, grant, 'Allow once', {approval: 'once'}],
+  ['chat', true, grant, 'Allow once', {approval: 'once'}],
   ['Needs', true, {...identity, type: 'boolean', boolean: {default: false}}, 'Yes', {boolean: true}],
   ['Needs', true, choices, 'a', {choice: {id: 'a'}}],
   ['Needs', true, choices, 'Answer', {choice: {other: 'Another'}}],
@@ -1273,9 +1275,9 @@ for (const [where, disabled, prompt, name, answer] of [
     await p.route(where === 'Needs' ? '**/v1/needs' : detailPath, async r => { await hold.promise; await r.fallback(); });
     const pause = async () => {
       await shown(p);
-      if (where === 'chat') await expect(allow).not.toBeVisible();
-      else if (prompt.type === 'secret') await expect(p.getByLabel('secret')).toBeDisabled();
-      else await expect(allow).toBeDisabled();
+      if (prompt.type === 'secret') await expect(p.getByLabel('secret')).toBeDisabled();
+      await expect(allow).toBeDisabled();
+      await expect(allow).toBeVisible();
     };
     if (disabled) await pause();
     await heldPress(p, allow, true, async () => {
@@ -1353,6 +1355,49 @@ for (const prompt of [multiline, choices]) test(`Home accepts chief ${prompt.typ
     prompt === choices ? {choice: {other: 'Go ahead', notes: 'context'}} : {string: 'Go ahead'}]]);
 });
 
+for (const removeFirst of [true, false]) test(`a departed warning retires a held choice, removal first=${removeFirst}`, async ({browser, fab}) => {
+  const p = await phone(browser, fab);
+  const f = await waiting(p);
+  const second = {...identity, id: '2', type: 'choice', choice: {choices: [
+    {id: 'go', label: 'Proceed'}, {id: 'wait', label: 'Wait'},
+  ]}};
+  f.prompts.push(second);
+  await update(p, 'prompt.requested');
+  const hold = Promise.withResolvers();
+  f.write = async r => { await hold.promise; await r.fulfill({status: 502, json: {error: 'Lost'}}); };
+  await decision(p).press('Enter');
+  await expect(decision(p)).toBeDisabled();
+  await button(p, 'Request 2').press('Enter');
+  const remove = async () => {
+    f.prompts = [second];
+    await update(p, 'prompt.answered');
+    await expect(button(p, 'Request 2')).toHaveCount(0);
+  };
+  const fail = async () => {
+    const read = p.waitForRequest('**/conversations/A%2F1/prompts');
+    hold.resolve();
+    await read;
+  };
+  await (removeFirst ? remove() : fail());
+  const wait = button(p, 'Wait');
+  await heldPress(p, wait, true, async () => {
+    await (removeFirst ? fail() : remove());
+    await expect(p.locator('.chief-prompts [role=alert]')).toContainText('Answer not confirmed');
+  });
+  assert.deepEqual(f.writes, [posted]);
+  // The reverse shift matters too: a stale queue can show 1 again.
+  await heldPress(p, wait, true, async () => {
+    f.prompts = [grant, second];
+    await update(p, 'prompt.requested');
+    await expect(button(p, 'Request 2')).toBeDisabled();
+    await expect(p.locator('.chief-prompts [role=alert]')).toHaveCount(0);
+  });
+  assert.deepEqual(f.writes, [posted]);
+  await wait.tap();
+  await expect.poll(() => f.writes.length).toBeGreaterThan(1);
+  assert.deepEqual(f.writes, [posted, ['/v1/prompts/chief%40A%2F1-1/2', {choice: {id: 'wait'}}]]);
+});
+
 for (const removeFirst of [true, false]) test(`departed chief answer remains checkable, removal first=${removeFirst}`, async ({chat: {page: p}}) => {
   const f = await waiting(p);
   const second = {...multiline, id: '2'};
@@ -1402,6 +1447,64 @@ for (const removeFirst of [true, false]) test(`departed chief answer remains che
 });
 
 const tombstone = {...identity, type: 'string', message: 'Private chief prompt'};
+for (const restoreFirst of [true, false]) test(`a chief tombstone keeps the visible receipt, restore first=${restoreFirst}`, async ({chat: {page: p}}) => {
+  const f = await waiting(p);
+  const hold = Promise.withResolvers();
+  f.write = async r => { await hold.promise; await r.abort(); };
+  await needs(p);
+  await decision(p).press('Enter');
+  await expect(decision(p)).toBeDisabled();
+  const pane = p.locator('.inbox-pane');
+  const warning = pane.getByText(/Answer not confirmed.*Check this request in Elm/).filter({visible: true});
+  if (!restoreFirst) { hold.resolve(); await expect(warning).toBeVisible(); }
+  f.needs = [{...tombstone, type: 'approval'}, {...grant, id: '2'}];
+  await shown(p);
+  await expect(pane).toContainText('Restoring request');
+  hold.resolve();
+  await expect(warning).toBeVisible();
+  await expect(pane.locator('[data-decision]')).toHaveCount(0);
+  await p.locator('[data-item="chief@A/1-1:2"]').press('Enter');
+  await expect(warning).not.toBeVisible();
+  await p.locator('[data-item="chief@A/1-1:1"]').press('Enter');
+  await expect(warning).toBeVisible();
+  assert.deepEqual(f.writes, [posted]);
+});
+
+test('a background read failure retires private Send, not the Home field', async ({browser, fab}) => {
+  const p = await phone(browser, fab);
+  const f = await waiting(p, {...identity, type: 'secret', secret: {multiline: true}});
+  await needs(p);
+  const field = p.getByLabel('secret');
+  const send = button(p.locator('private-entry'), 'Send');
+  await field.fill('synthetic-input');
+  await expect(send).toBeEnabled();
+  let offline = true;
+  await p.route('**/v1/needs', r => offline ? r.fulfill({status: 503}) : r.fallback());
+  await update(p, 'prompt.requested');
+  await expect(field).toBeDisabled();
+  await heldPress(p, send, true, async () => {
+    offline = false;
+    await update(p, 'prompt.requested');
+    await expect(field).toBeEditable();
+    assert.equal(await field.evaluate(el => el.value.length), 15);
+    await expect(send).toBeEnabled();
+  }, {disabled: true});
+  assert.deepEqual(f.writes, []);
+  await heldPress(p, send, true, async () => {
+    offline = true;
+    await update(p, 'prompt.requested');
+    await expect(field).toBeDisabled();
+    offline = false;
+    await update(p, 'prompt.requested');
+    await expect(send).toBeEnabled();
+  });
+  assert.deepEqual(f.writes, []);
+  await p.evaluate(() => dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true})));
+  assert.equal(await field.evaluate(el => el.value.length), 0);
+  await expect(send).toBeDisabled();
+  assert.deepEqual(f.writes, []);
+});
+
 test('Home keeps the exact chief draft through repeated restart records', async ({chat: {page: p}}) => {
   const f = await waiting(p, multiline);
   await needs(p);

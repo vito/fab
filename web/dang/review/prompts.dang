@@ -119,6 +119,9 @@ type Prompts implements Component[PromptMsg!] {
     }
     let status = if (p == null and !departed.contains(shown)) { answers.outcomes[shown].text ?? "" } else { "" }
     if (rows.isEmpty and !failed and !restoring and status == "" and departed.isEmpty) { return div("", key: "chief-${visit}") }
+    # Warnings above and the pager below can move a different decision
+    # under a held touch, even on a completely unchanged request.
+    let layout = JSON.encode({{warnings: departed.map { k => answers.outcomes[k]!.attempt }, count: rows.length}})
     div(key: "chief-${visit}", class: "chief-prompts", role: "region", dataset: ["stale": toString(stale)], aria: ["label": "Requests from the chief"]) {[
       div { departed.map { k =>
         let outcome = answers.outcomes[k]!
@@ -132,9 +135,9 @@ type Prompts implements Component[PromptMsg!] {
       if (stale and p.type == "secret") { div() }
       else if (p == null and !rows.isEmpty) { div("That request went away. Choose another.") }
       else if (p == null) { div("") }
-      else { answers.card(p!, drafts[shown] ?? p!.draft, stale).map { m => Card(visit, p!.key, if (stale) { -1 } else { answers.generation(p!) }, m) } },
+      else { answers.card(p!, drafts[shown] ?? p!.draft, stale, layout).map { m => Card(visit, p!.key, if (stale) { -1 } else { answers.generation(p!) }, m) } },
       div(class: "row") { if (rows.length > 1 or p == null) { rows.map { row, index =>
-        button("Request ${index + 1}", key: row.key, class: "btn btn-sm", disabled: row.key == shown, onClick: Reveal(row.key))
+        button("Request ${index + 1}", key: "${layout}:${stale}:${index}:" + row.key, class: "btn btn-sm", disabled: row.key == shown, onClick: Reveal(row.key))
       } } else { [] } },
     ]}
   }

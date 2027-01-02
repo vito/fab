@@ -51,8 +51,8 @@ export function begin() {
 // Never reflect a secret into HTML, a view or a draft. The one change
 // event is an explicit submission; the host forgets it synchronously.
 class PrivateEntry extends HTMLElement {
-  static observedAttributes = ['data-busy'];
-  attributeChangedCallback() { this.sync?.(); }
+  static observedAttributes = ['data-busy', 'data-layout'];
+  attributeChangedCallback(name, before, after) { if (before !== after) this.sync?.(); }
   connectedCallback() {
     if (this.shadowRoot) return;
     const multiline = this.dataset.lines === 'true';
@@ -62,25 +62,35 @@ class PrivateEntry extends HTMLElement {
     field.autocomplete = multiline ? 'off' : 'new-password';
     if (!multiline) field.type = 'password';
     else field.rows = 3;
-    const send = document.createElement('button');
-    send.textContent = 'Send';
-    send.type = 'button';
+    let send;
+    const submit = e => {
+      if (e.currentTarget !== send || !field.value) return;
+      this.value = field.value;
+      this.clear();
+      try { this.dispatchEvent(new Event('change', {bubbles:true})); }
+      finally { this.value = ''; }
+    };
     this.sync = () => {
       field.disabled = this.dataset.busy === 'true';
-      send.disabled = field.disabled || !field.value;
+      // Retire the press, not the editor. The document sees only the
+      // shadow host, so cancel a retired Send's touch here as well.
+      const next = document.createElement('button');
+      next.textContent = 'Send';
+      next.type = 'button';
+      const disabled = field.disabled || !field.value;
+      next.disabled = disabled;
+      if (!disabled) next.onclick = submit;
+      next.addEventListener('touchend', e => {
+        if (next !== send) e.preventDefault();
+      }, {passive: false});
+      send?.replaceWith(next);
+      send = next;
     };
     this.clear = () => { field.value = ''; this.sync(); };
     this.sync();
     field.oninput = this.sync;
     field.onkeydown = e => {
       if (!multiline && e.key === 'Enter' && !e.isComposing) send.click();
-    };
-    send.onclick = () => {
-      if (!field.value) return;
-      this.value = field.value;
-      this.clear();
-      try { this.dispatchEvent(new Event('change', {bubbles:true})); }
-      finally { this.value = ''; }
     };
     const style = document.createElement('style');
     style.textContent = `:host{display:flex;gap:8px} input,textarea,button{font:inherit;color:var(--fg);background:var(--bg);padding:9px;border:1px solid var(--border);border-radius:8px}input,textarea{min-width:0;flex:1}textarea{-webkit-text-security:disc}button:disabled{opacity:.45}`;
