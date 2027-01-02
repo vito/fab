@@ -6,6 +6,8 @@ union Msg {
   Visit { target: Target!; returning: Boolean! }
   Leave
   Restored
+  Visibility { visit: Int!; state: String! }
+  Fallback { visit: Int! }
   Refresh
   Earlier
   AllLinks
@@ -18,7 +20,7 @@ union Msg {
   Fetch { version: Int!; reset: Boolean! = false }
   Found { version: Int!; result: Result[Results!]! }
   Listed { visit: Int!; serial: Int!; result: Result[[Thread!]!]! }
-  Loaded { visit: Int!; serial: Int!; result: Result[Detail!]! }
+  Loaded { visit: Int!; serial: Int!; following: Boolean!; result: Result[Detail!]! }
   Answer { visit: Int!; serial: Int!; path: String!; result: Result[Recorded!]! }
   Pulse { signal: Signal! }
   Tick { signal: Signal! }
@@ -62,7 +64,8 @@ type Page implements Subscribing[Msg!] {
   problem: String! = ""
   omit: Int! = -1
   expanded: Boolean! = false
-  hidden: Boolean! = false
+  visibility: String! = ""
+  waiting: Boolean! = false
   below: Boolean! = false
   unread: Boolean! = false
   reveal: String! = ""
@@ -73,7 +76,7 @@ type Page implements Subscribing[Msg!] {
   ahead: Frame
 
   subscriptions: [Sub[Msg!]!]! {
-    if (hidden) { return [] }
+    if (visibility != "visible") { return [] }
     let n = visit
     let g = stream
     let feed = Kit.events(cursor, page: "conversations").map { s => Pulse(s) }
@@ -87,7 +90,7 @@ type Page implements Subscribing[Msg!] {
       v: Visit! => {
         if (!mounted or target.elm != v.target.elm) {
           return Page(mounted: true, visit: visit + 1, threads: threads, listed: listed, search: search,
-            only: only, archived: archived, cursor: cursor, connected: connected).arrive(v)
+            only: only, archived: archived, cursor: cursor, connected: connected, visibility: visibility, lost: lost).arrive(v)
         }
         return arrive(v)
       }
@@ -95,7 +98,24 @@ type Page implements Subscribing[Msg!] {
       else => { if (!mounted) { return self } }
     }
     case (msg) {
-      r: Restored! => return restored
+      r: Restored! => { emit hostNotify("./scroll.mjs", "visibility", {{visit, restored: true}}) }
+      v: Visibility! => {
+        if (v.visit != visit or visibility == v.state) { return self }
+        let first = visibility == ""
+        if (v.state == "hidden") {
+          visibility = "hidden"
+          connected = false
+          stream += 1
+          preview = null
+          ahead = null
+          if (first or waiting) { return snapshot }
+        } else {
+          visibility = "visible"
+          if (first) { return start }
+          return restored
+        }
+      }
+      f: Fallback! => { if (f.visit == visit and waiting) { return snapshot } }
       r: Refresh! => { return readList.readDetail }
       a: Archive! => { archived = !archived }
       f: Filter! => { only = if (only == f.only) { "" } else { f.only } }
@@ -135,27 +155,18 @@ type Page implements Subscribing[Msg!] {
       }
       b: Reading! => {
         if (b.visit != visit) { return self }
-        if (b.state == "hidden") {
-          hidden = true
-          connected = false
-          stream += 1
-          preview = null
-          ahead = null
-          return self
-        }
-        if (b.state == "visible") { return restored }
         below = b.state == "below"
         if (!below) { unread = false }
       }
       l: Latest! => {
         emit place("latest")
+        let pinned = below or expanded
         below = false
         unread = false
         reveal = ""
-        if (expanded) {
+        if (pinned) {
           expanded = false
           match = ""
-          omit = -1
           return readDetail
         }
       }
@@ -180,11 +191,11 @@ type Page implements Subscribing[Msg!] {
           cursor = e.id!
           connected = true
           lost = false
-          if (resume) {
+          if (resume or waiting) {
             listing = false
             checkAgain = true
             phases = [:]
-            return readList.readDetail
+            return snapshot
           }
           if (!handshake) {
             let moved = kind == "scope.moved" or kind == "deleted"
@@ -204,8 +215,8 @@ type Page implements Subscribing[Msg!] {
             if (!queued) { queued = true; emit after(250, CatchUp(visit)) }
           }
         }
-        l: SourceLost! => { connected = false; lost = true }
-        e: SourceEnded! => { connected = false }
+        l: SourceLost! => { connected = false; lost = true; if (waiting) { return snapshot } }
+        e: SourceEnded! => { connected = false; if (waiting) { return snapshot } }
         else => {}
       }
       c: CatchUp! => {
@@ -237,6 +248,9 @@ type Page implements Subscribing[Msg!] {
         reading = false
         case (d.result) {
           ok: Ok[Detail!]! => {
+            # A default read can race a manual scroll. Pin before retiring
+            # any live frame or accepting a newly compacted window.
+            if (d.following and below and omit >= 0 and ok.value.omitted.committed > omit) { return readDetail }
             if (dirty and !queued) { return accept(ok.value).readDetail }
             return accept(ok.value)
           }
@@ -286,8 +300,20 @@ type Page implements Subscribing[Msg!] {
     self
   }
 
+  # Start the snapshot after the feed's cursor (or resume), not once
+  # before and once after it. Never depend on the stream to get a read.
+  let start: Page! emits Cmd[Msg!]! {
+    if (visibility == "") { return self }
+    if (visibility == "hidden" or connected or lost) { return snapshot }
+    waiting = true
+    emit after(250, Fallback(visit))
+    self
+  }
+  let snapshot: Page! emits Cmd[Msg!]! {
+    waiting = false
+    readList.readDetail
+  }
   let restored: Page! emits Cmd[Msg!]! {
-    hidden = false
     phases = [:]
     listing = false
     checkAgain = true
@@ -296,17 +322,18 @@ type Page implements Subscribing[Msg!] {
     ending = false
     preview = null
     ahead = null
-    readList.readDetail
+    start
   }
 
   let active: Boolean! { ["running", "waiting", "paused"].contains(detail.thread.state ?? "") }
 
   let arrive(v: Visit!): Page! emits Cmd[Msg!]! {
     target = v.target
+    emit hostNotify("./scroll.mjs", "visibility", {{visit, restored: false}})
     if (v.returning) { emit Kit.toPlace } else { emit Kit.toTop }
     if (target.path != "" and target.name == "") {
       search = Search(version: search.version + 1, path: target.path)
-      return findMore.readList
+      return findMore.start
     }
     let hit = search.hits.filter { h => h.selected(target) }[0]
     match = hit.match ?? ""
@@ -314,7 +341,7 @@ type Page implements Subscribing[Msg!] {
       else if (target.followup > 0) { "send-${target.followup}" }
       else if (target.message >= 0) { "row-${target.message}" } else { "latest" }
     if (reveal != "latest") { expanded = true }
-    readList.readDetail
+    start
   }
 
   let findMore: Page! emits Cmd[Msg!]! {
@@ -354,8 +381,10 @@ type Page implements Subscribing[Msg!] {
     let n = visit
     let k = serial
     let show = if (expanded) { target } else { Target(target.name) }
-    emit hostCommand("./read.mjs", "detail", {{name: target.name, omit, turn: show.turn, message: show.message,
-      followup: show.followup, block: show.block, match}}, rendered: false) { x => x :: Detail! }.result { r => Loaded(n, k, r) }
+    let following = !expanded and !below
+    let bound = if (following) { -1 } else { omit }
+    emit hostCommand("./read.mjs", "detail", {{name: target.name, omit: bound, turn: show.turn, message: show.message,
+      followup: show.followup, block: show.block, match}}, rendered: false) { x => x :: Detail! }.result { r => Loaded(n, k, following, r) }
     self
   }
 
@@ -371,10 +400,6 @@ type Page implements Subscribing[Msg!] {
     } else if (d.base != detail.base) {
       preview = if (d.base == ahead.base) { ahead } else { null }
       if (d.base >= (ahead.base ?? 0)) { ahead = null }
-    }
-    if (below and d.omitted.committed > (detail.omitted.committed ?? d.omitted.committed)) {
-      omit = detail!.omitted.committed
-      return readDetail
     }
     if (below and d.base > (detail.base ?? d.base)) { unread = true }
     problem = ""
