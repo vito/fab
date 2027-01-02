@@ -1,0 +1,107 @@
+import HTML
+import HTTP
+import Kit
+import Web
+
+# Browser offsets (including the suffix to replace) travel with the split
+# text. Slicing a Dang string at a textarea's UTF-16 offsets isn't safe.
+type Token {
+  start: Int!; caret: Int!; end: Int!
+  before: String!; path: String!; right: String!
+  query: String! { path.trimPrefix("/").toLower }
+  punctuation: Boolean! { end == caret and query.hasSuffix(".") }
+}
+type Note { path: String!; kind: String! = ""; title: String! = "" }
+type Scopes { scopes: [Note!]! }
+
+# One match per segment, in order. As in NoteCompletion.elm, prefer the
+# basename and then its prefix over a substring or a hit on an ancestor.
+let rank(parts: [String!]!, names: [String!]!): Int! {
+  let part = parts[0]!
+  let name = names[0]!
+  if (parts.length == 1) {
+    let last = names[names.length - 1]!
+    if (last == part) { return 0 }
+    if (last.hasPrefix(part)) { return 1 }
+    if (last.contains(part)) { return 2 }
+    return if (names.any { n => n.contains(part) }) { 3 } else { 4 }
+  }
+  if (names.length < parts.length) { return 4 }
+  rank(if (name.contains(part)) { parts.dropFirst } else { parts }, names.dropFirst)
+}
+
+type Paths {
+  serial: Int! = 0
+  token: Token = null
+  notes: [Note!]! = []
+  hits: [Note!]! = []
+  index: Int! = 0
+
+  closed: Paths! { Paths(serial: serial) }
+  let suggest(t: Token!): Paths! emits Cmd[Msg!]! {
+    token = t
+    index = 0
+    hits = []
+    if (!t.punctuation) {
+      let query = t.query
+      let parts = query.split("/")
+      hits = notes.map { n =>
+        let score = if (query == n.path) { -1 } else { rank(parts, n.path.split("/")) }
+        {{score, note: n}}
+      }.filter { x => x.score < 4 }.sortBy { x => x.score }.takeFirst(20).map { x => x.note }
+    }
+    emit hostNotify("./editor.mjs", "reveal", {{}})
+    self
+  }
+
+  cursor(t: Token): Paths! emits Cmd[Msg!]! {
+    if (t == null) { return closed }
+    if (t == token) { return self }
+    if (token != null) { return suggest(t) }
+    if (t.punctuation) { return self }
+    serial += 1
+    let n = serial
+    token = t
+    emit HTTP.get("/v1/scopes").map { r => JSON.decode(Kit.bodyOf(r)) :: Scopes! }.attempt(
+      onSuccess: { x => Suggested(n, x.scopes) }, onError: { e => Suggested(n, []) })
+    self
+  }
+
+  loaded(s: Suggested!): Paths! emits Cmd[Msg!]! {
+    if (token == null or serial != s.serial) { return self }
+    notes = s.notes.filter { x => x.kind != "" and x.path != "" }
+    suggest(token!)
+  }
+
+  move(delta: Int!): Paths! emits Cmd[Msg!]! {
+    if (hits.isEmpty) { return self }
+    index = (index + delta + hits.length) % hits.length
+    emit hostNotify("./editor.mjs", "reveal", {{}})
+    self
+  }
+
+  field(body: String!, fresh: Boolean!, busy: Boolean!): View[Msg!]! {
+    let info = ["label": "Message to chief", "autocomplete": "list"]
+    if (!hits.isEmpty) { info = info.with("controls", "note-options").with("activedescendant", "note-option-${index}") }
+    span(key: "body", class: "growing", dataset: ["value": body]) {[
+      textarea("\n" + body, rows: 2, disabled: busy, aria: info, dataset: if (token != null) { ["suggesting": ""] } else { [:] },
+        placeholder: if (fresh) { "What’s on your mind?" } else { "Continue this conversation…" }),
+    ] + options }
+  }
+
+  let options: [View[Msg!]!]! {
+    if (hits.isEmpty) { return [] }
+    let t = token!
+    [
+      span(class: "note-mirror", aria: ["hidden": "true"]) { [text(t.before), span(t.path, class: "chat-object"), text(t.right)] },
+      span(id: "note-options", role: "listbox", aria: ["label": "Note paths"],
+        dataset: ["start": toString(t.start), "end": toString(t.end), "caret": toString(t.caret)]) {
+        hits.map { note, i =>
+          span(id: "note-option-${i}", role: "option", aria: ["selected": toString(index == i)], dataset: ["note": "/" + note.path]) {[
+            span("/" + note.path, class: "chat-object"), span(note.title, class: "small muted ellipsis"),
+          ]}
+        }
+      },
+    ]
+  }
+}

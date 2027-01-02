@@ -4,7 +4,8 @@ import { rememberPopupClick } from './repeat-click.js';
 // but the sources and captions must survive polling replacing a revision.
 document.addEventListener('click', event => {
   const button = event.target.closest('.private-thumb');
-  if (!button || button.closest('.chat-composer')) return;
+  // A composer can remove its preview synchronously before we hear the click.
+  if (!button?.isConnected || button.closest('.chat-composer')) return;
   event.preventDefault();
   const series = Array.from(button.parentElement.querySelectorAll('.private-thumb img'),
     thumb => ({ thumb, src: thumb.src, caption: thumb.alt }));
