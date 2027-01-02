@@ -806,6 +806,11 @@ func TestAbandonSharedQuestion(t *testing.T) {
 	if err != nil || !x.Blocked("sample/other") || !x.Notes[abandonWS+"/which"].NeedsAnswer() {
 		t.Fatal("lost shared decision", err)
 	}
+	var relay NoteRelay
+	call(t, srv, "POST", noteURL(abandonWS+"/which")+"/answer", map[string]any{"answer": "CSV", "reopen": true}, 200, &relay)
+	if len(relay.Steered)+len(relay.SentTo) != 0 || !slices.Equal(relay.Ready, []string{"sample/other"}) || phaseOf(t, r, abandonWS) != "abandoned" {
+		t.Fatal(relay)
+	}
 }
 
 func TestAbandonParkedAfterSteer(t *testing.T) {

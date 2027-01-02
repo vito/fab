@@ -1375,8 +1375,8 @@ func deleteError(w http.ResponseWriter, err error) {
 	}
 }
 
-// answerNote answers a QUESTION note: a DECISION by USER, sent on to the
-// agents holding on it.
+// answerNote records a DECISION and reports queued steers separately
+// from direct sends and newly ready tasks.
 func (s *server) answerNote(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Answer   string

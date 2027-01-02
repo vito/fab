@@ -376,7 +376,7 @@ func (r *Runner) step(ctx context.Context, ev Event) error {
 	}
 	// An earlier event can finish the work after the answer was queued.
 	// Check before even asking for the machine: that can open a session.
-	if ev.Kind == "steer" && (w.Phase == "done" || w.Phase == "abandoned") {
+	if ev.Kind == "steer" && w.finished() {
 		var steer struct{ IfUnfinished bool }
 		if err := json.Unmarshal(ev.Body, &steer); err != nil {
 			return err
@@ -1350,6 +1350,11 @@ func (r *Runner) AnswerNote(ctx context.Context, id, answer string) (Note, NoteR
 	return r.answerNote(ctx, id, answer, nil, false)
 }
 
+// Unlike active, this leaves failed builds eligible for an answer.
+func (w Workstream) finished() bool {
+	return w.Phase == "done" || w.Phase == "abandoned"
+}
+
 // answerNote also records a chief's own decision (keepgoing.go): the
 // DECISION is by AGENT, and what it is relayed to is told so.
 func (r *Runner) answerNote(ctx context.Context, id, answer string, expected *questionVersion, reopen bool) (Note, NoteRelay, error) {
@@ -1370,6 +1375,7 @@ func (r *Runner) answerNote(ctx context.Context, id, answer string, expected *qu
 	if err != nil {
 		return d, relay, err
 	}
+	defer r.publish()
 	decider := ctx
 	ctx = asFab(ctx)
 	if why != "" {
@@ -1400,11 +1406,11 @@ func (r *Runner) answerNote(ctx context.Context, id, answer string, expected *qu
 		log.Printf("answer %s: what it readied: %v", id, err)
 	}
 	for _, t := range targets {
-		phase := x.WS[t.ws].Phase
+		w := x.WS[t.ws]
 		// Only a chief's authorized own decision can opt into reopening
 		// here. A regular answer isn't a request for more work.
-		restart := phase == "done" && why != "" && reopen
-		if phase == "abandoned" || (phase == "done" && !restart) {
+		restart := w.Phase == "done" && why != "" && reopen
+		if w.finished() && !restart {
 			continue
 		}
 		body := map[string]any{"kind": "steer", "text": t.msg, "ifUnfinished": !restart}
@@ -1426,17 +1432,19 @@ func (r *Runner) answerNote(ctx context.Context, id, answer string, expected *qu
 		// Even outside the tree a note can name a workstream agent.
 		// Exclude steps between the phase check and the direct send.
 		if a, lookup := r.Store.Agent(ctx, q.Agent); lookup == nil {
+			if x.WS[a.WS].finished() {
+				return d, relay, nil
+			}
 			use := r.sessionLock(a.WS)
 			use.Lock()
 			defer use.Unlock()
-			w, _, lookup := r.Store.Workstream(ctx, a.WS)
-			err = lookup
-			if w.Phase == "done" || w.Phase == "abandoned" {
-				r.publish()
+			var w Workstream
+			w, _, err = r.Store.Workstream(ctx, a.WS)
+			if w.finished() {
 				return d, relay, nil
 			}
-			if w.ModelUncertain {
-				err = errModelUncertain
+			if err == nil {
+				err = w.canMessage()
 			}
 		} else if !errors.Is(lookup, ErrNotFound) {
 			err = lookup
@@ -1455,7 +1463,6 @@ func (r *Runner) answerNote(ctx context.Context, id, answer string, expected *qu
 			r.recordSend(ctx, q.WS(), q.Agent, msg, sender, receipt)
 		}
 	}
-	r.publish()
 	return d, relay, nil
 }
 
@@ -1574,6 +1581,10 @@ func (r *Runner) canMessage(ctx context.Context, ws string) error {
 	if err != nil {
 		return err
 	}
+	return w.canMessage()
+}
+
+func (w Workstream) canMessage() error {
 	if w.Phase == "abandoned" {
 		return errAbandoned
 	}

@@ -432,7 +432,12 @@ func TestKeepGoingRelay(t *testing.T) {
 	if d := f.note("b/y/later"); d.Kind != "DECISION" || d.By != "AGENT" || !strings.Contains(d.Text, "not worth it") {
 		t.Fatal(d)
 	}
-	if status, out = p.post("/v1/notes/b%2Fy%2Fmore/answer", map[string]any{"answer": "Yes", "reopen": true}, "a/x needs it"); status != 200 {
+	const more = "/v1/notes/b%2Fy%2Fmore/answer"
+	restart := map[string]any{"answer": "Yes", "reopen": true}
+	if status, out = p.postAs(p.n-1, more, restart, "old request"); status != 403 || f.note("b/y/more").Kind != "QUESTION" {
+		t.Fatal(status, out)
+	}
+	if status, out = p.post(more, restart, "a/x needs it"); status != 200 {
 		t.Fatal(status, out)
 	}
 	f.settled("b/y")

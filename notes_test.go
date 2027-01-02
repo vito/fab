@@ -439,7 +439,6 @@ func TestAnswerCompletedWork(t *testing.T) {
 	ctx := t.Context()
 	f := newWatchFixture(t, nil)
 	const ws = "atlas/study"
-	f.start(ws)
 	put := func(n NoteInput) Note {
 		t.Helper()
 		saved, err := f.r.Store.PutNote(ctx, n)
@@ -451,6 +450,10 @@ func TestAnswerCompletedWork(t *testing.T) {
 	ask := func(id, agent string) Note {
 		return put(NoteInput{ID: id, Kind: "QUESTION", Text: "Which format?", Agent: agent})
 	}
+	// A legacy label, not a path, associates this question with the study.
+	put(NoteInput{ID: "other", Kind: "TASK", Text: "Other"})
+	legacy := put(NoteInput{ID: "other/q", Kind: "QUESTION", Text: "Which?", Labels: []string{"ws:" + ws}, Agent: "solo"})
+	f.start(ws)
 	first := ask(ws+"/format", "old-builder")
 	f.do(ws, played{To: []string{"done"}, Set: map[string]any{"agents": []any{map[string]string{"role": "builder", "handle": "old-builder"}}}})
 	task := f.note(ws)
@@ -471,7 +474,7 @@ func TestAnswerCompletedWork(t *testing.T) {
 	}
 	f.settled("client")
 	outside := ask("docs/check", "old-builder")
-	for _, q := range []Note{first, child, outside} {
+	for _, q := range []Note{first, child, outside, legacy} {
 		path := noteURL(q.ID) + "/answer"
 		body := map[string]any{"answer": "CSV", "expected": questionVersion{q.Rev + 1, q.CreatedAt}, "reopen": true}
 		call(t, f.srv, "POST", path, body, 409, nil)
@@ -494,6 +497,12 @@ func TestAnswerCompletedWork(t *testing.T) {
 	f.settled("client")
 	if told := f.told("client"); len(told) != 1 || !strings.Contains(told[0], child.ID) {
 		t.Fatal(told)
+	}
+	if sent := f.feed("", "agent.sent"); len(sent) != 0 {
+		t.Fatal("direct send", sent)
+	}
+	if ready := f.feed("", "note.ready"); len(ready) != 1 || !strings.Contains(ready[0], child.ID) {
+		t.Fatal("missing ready announcement", ready)
 	}
 	_, after, _ := f.r.Store.Workstream(ctx, ws)
 	if string(after) != string(before) || f.note(ws).Rev != task.Rev {
@@ -534,6 +543,11 @@ func TestAnswerQueuedBehindCompletion(t *testing.T) {
 	}
 	if err := r.step(ctx, evs[0]); err != nil {
 		t.Fatal(err)
+	}
+	// Another relay that read the same index but hasn't enqueued yet
+	// must not even record an event after completion.
+	if _, err := st.AppendEvent(ctx, ws, map[string]any{"kind": "steer", "ifUnfinished": true}); !errors.Is(err, errAnswerFinished) {
+		t.Fatal("queued after completion", err)
 	}
 	r = &Runner{Store: st} // no factory: even Machine would fail
 	if err := r.Drain(ctx, ws); err != nil {
