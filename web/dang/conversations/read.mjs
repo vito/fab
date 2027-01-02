@@ -59,7 +59,11 @@ function parse(source, refs) {
           n.kind = !href ? 'span' : href.startsWith('http') || href.startsWith('/r/') ? 'a' : 'inside';
           n.value = href || '';
         }
-        if (t.tag === 'ol') n.value = t.attrGet('start') || '1';
+        if (t.tag === 'ol') {
+          const start = String(t.attrGet('start') ?? 1);
+          if (!/^\d{1,9}$/.test(start)) throw Error('Invalid list start');
+          n.start = Number(start);
+        }
         out.push(n); stack.push(n); continue;
       }
       switch (t.type) {
@@ -164,7 +168,7 @@ export async function detail({name, omit, turn, message, followup, block: select
   }).filter(Boolean);
   const proposals = (d.proposals || []).map((p, slot) => {
     const content = p.steer || p.note;
-    return {slot: p.slot ?? slot, version: p.version, state: p.state, turns: p.turns || [],
+    return {slot: p.slot ?? slot, version: p.version, state: p.state, turns: p.turns || [], earlier: p.earlier,
       kind: p.operation || p.note.kind, path: p.steer?.workstream || p.note.id,
       createdAt: p.note.createdAt, rev: p.note.rev, options: p.note.options, recommended: p.note.recommended,
       parts: parse([content.text, p.move?.to, p.reason].filter(Boolean).join('\n\n'), refs),

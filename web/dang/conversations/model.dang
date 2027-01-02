@@ -110,7 +110,14 @@ type Thread {
 
 type Change { kind: String!; ws: String!; phase: String! }
 type Related { turn: Int! = 0; path: String!; relation: String! = ""; kind: String! = ""; phase: String! = "" }
-type Part { kind: String!; value: String!; kids: [Part!]! }
+type Part {
+  kind: String!
+  value: String!
+  kids: [Part!]!
+  start: Int = null
+  # The memoized renderer can reuse a stored value, not a negation.
+  markTabIndex: Int! = -1
+}
 type Image { src: String!; caption: String!; label: String! }
 type Block {
   kind: String!
@@ -127,6 +134,7 @@ type Proposal {
   version: String!
   state: String!
   turns: [Int!]! = []
+  earlier: Boolean! = false
   kind: String!
   path: String!
   parts: [Part!]!

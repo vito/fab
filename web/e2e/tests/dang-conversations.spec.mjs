@@ -96,10 +96,11 @@ async function openReader(open, options = {}, start = alpha, cursor = 0) {
         case '/v1/conversations/search': {
           const term = u.searchParams.get('q');
           if (term === 'old') await new Promise(resolve => d.releaseSearch = resolve);
-          return Response.json({ hits: [{ id: a.id, title: a.title, message: 4, block: 0, kind: 'user', match: term, before: '**', after: '**' }], more: false });
+          return Response.json({ hits: [{ id: a.id, title: a.title, message: d.searchRow ?? 4, block: 0, kind: 'user', match: term, before: '**', after: '**' }], more: false });
         }
         case '/v1/conversations/A%2F1': {
           d.reads.push(u.search);
+          if (d.fail) return new Response(null, { status: 503 });
           const body = Response.json(d.window && (!u.searchParams.has('omit') || +u.searchParams.get('omit') >= d.window.omitted.committed) ? d.window : { conversation: a, messages, ...d.extra });
           if (d.hold) { d.hold = false; await new Promise(resolve => d.release = resolve); }
           return body;
@@ -121,6 +122,46 @@ async function openReader(open, options = {}, start = alpha, cursor = 0) {
   }
   return p;
 }
+
+const continuation = '4. Confirm accounts\n5. Process invoices';
+const assertList = async (root, start, items) => {
+  const list = root.locator('ol').first();
+  await expect(list).toHaveJSProperty('start', start);
+  await expect(list.locator(':scope > li')).toHaveText(items);
+};
+
+test('a saved continuation list leaves surrounding messages readable', async ({ open }) => {
+  const p = await openReader(open, {}, reader);
+  await p.evaluate(text => {
+    demo.messages[3] = demo.row(text, 3);
+    demo.messages[5] = demo.row('0. Zero\n1. One', 5);
+    demo.messages[7] = demo.row('1. Outer\n\n   8. Inner\n   9. More', 7);
+  }, continuation);
+  await byTitle(p, 'Alpha').click();
+  await expect(rows(p)).toHaveCount(101);
+  await expect(rows(p).nth(2)).toContainText('Row2');
+  await assertList(rows(p).nth(3), 4, ['Confirm accounts', 'Process invoices']);
+  await expect(rows(p).nth(4)).toContainText('Row4');
+  await assertList(rows(p).nth(5), 0, ['Zero', 'One']);
+  await expect(rows(p).nth(7).locator('ol').first()).toHaveJSProperty('start', 1);
+  await assertList(rows(p).nth(7).locator('li').first(), 8, ['Inner', 'More']);
+});
+
+test('a live continuation list keeps its numbering through commit and Retry', async ({ open }) => {
+  const p = await openReader(open);
+  const items = ['Confirm accounts', 'Process invoices'];
+  await p.evaluate(text => demo.frame(101, text), continuation);
+  await assertList(preview(p), 4, items);
+  await p.evaluate(text => { demo.messages.push(demo.row(text, 101)); demo.frame(102, 'next'); }, continuation);
+  await assertList(rows(p).last(), 4, items);
+  await byTitle(p, 'Beta').click();
+  await expect(transcript(p)).toContainText('Other thread');
+  await p.evaluate(() => { demo.fail = true; });
+  await byTitle(p, 'Alpha').click();
+  await p.getByRole('button', { name: 'Retry' }).evaluate(button => { demo.fail = false; button.click(); });
+  await assertList(rows(p).last(), 4, items);
+  await expect(rows(p).nth(100)).toContainText('Row100');
+});
 
 test('a populated ledger opens with one snapshot; reconnects still resync', async ({ open }) => {
   const p = await openReader(open, {}, alpha, 89);
@@ -280,8 +321,15 @@ for (const reverse of [false, true]) test(`selection across a watch survives com
   }), reverse);
   assert.match(before, /^Saved result[^]*I am watching team\/task$/);
   assert.doesNotMatch(before, /Wait for completion/);
-  await p.evaluate(text => { demo.messages.push(demo.row(text, 103)); demo.a.state = 'idle'; demo.replies.at(-1)(null); }, text);
+  await p.evaluate(text => { demo.messages.push(demo.row(text, 103)); demo.frame(104, 'tool step'); }, text);
   await expect(rows(p)).toHaveCount(104);
+  assert.equal(await p.evaluate(() => getSelection().toString()), before);
+  await p.evaluate(() => {
+    demo.messages.push({ role: 'USER', blocks: [{ kind: 'TOOL_RESULT', arguments: 'list arguments', text: 'Next result' }] });
+    demo.a.state = 'idle';
+    demo.replies.at(-1)(null);
+  });
+  await expect(rows(p)).toHaveCount(105);
   await expect(preview(p)).toBeEmpty();
   await expect(transcript(p).getByText('Wait for completion')).toHaveCount(1);
   assert.equal(await p.evaluate(() => getSelection().toString()), before);
@@ -289,6 +337,66 @@ for (const reverse of [false, true]) test(`selection across a watch survives com
     const s = getSelection();
     return [s.anchorNode, s.focusNode].map(n => n.parentElement.closest('article').id);
   }), reverse ? ['row-103', 'row-102'] : ['row-102', 'row-103']);
+});
+
+test('a watch does not replace a selected saved result at the next checkpoint', async ({ open }) => {
+  const p = await openReader(open, {}, reader);
+  await p.evaluate(() => {
+    demo.messages.push(demo.row('Watching', 101), { role: 'USER', blocks: [{ kind: 'TOOL_RESULT', text: 'Saved result' }] });
+    demo.extra = { watches: [{ turn: 51, workstream: 'team/task', reason: 'Wait for completion' }] };
+  });
+  await byTitle(p, 'Alpha').click();
+  await p.waitForFunction(() => demo.active);
+  await p.locator('#row-102 code').evaluate(x => getSelection().setBaseAndExtent(x.firstChild, 0, x.firstChild, 5));
+  await p.waitForFunction(() => document.querySelector('chat-position').value === 'below');
+  await p.evaluate(() => { demo.messages.push(demo.row('Watching now', 103)); demo.frame(104, 'next'); });
+  await expect(preview(p)).toContainText('next');
+  assert.equal(await p.evaluate(() => getSelection().toString()), 'Saved');
+});
+
+for (const [width, height, count] of [[375, 720, 3], [1320, 900, 6]]) test(`Latest keeps live text above ${count} watches at ${width}px`, async ({ open }) => {
+  const p = await openReader(open, { viewport: { width, height } }, reader);
+  await p.evaluate(count => {
+    const watches = Array.from({ length: count }, (_, i) => ({ turn: 51, workstream: `team/w${i}`, reason: `Reason ${i} ` + 'Wait for the review. '.repeat(6) }));
+    watches.push({ turn: 4, workstream: 'team/past', reason: 'Earlier watch' });
+    demo.extra = { watches, grants: [{ actions: [
+      { turn: 51, verb: 'started', workstream: 'team/task', target: 'Export', reason: 'Started task' },
+      { turn: 51, verb: 'answered', target: 'team/q', reason: 'Granted action' },
+    ] }] };
+  }, count);
+  await byTitle(p, 'Alpha').click();
+  await p.waitForFunction(() => demo.active);
+  const latest = p.getByRole('button', { name: /Latest/ });
+  await p.evaluate(() => demo.frame(101, 'Live answer'));
+  await latest.click();
+  await expect(preview(p).getByText('Live answer')).toBeInViewport({ ratio: 0.99 });
+  await p.evaluate(() => demo.frame(101, 'Live answer\n\nNewest line'));
+  await expect(preview(p).getByText('Newest line')).toBeInViewport({ ratio: 0.99 });
+  const footer = transcript(p).getByRole('region', { name: 'Turn 51 activity' });
+  await expect(footer.getByRole('link', { name: /team\/w/ })).toHaveCount(count);
+  await expect(footer.getByRole('link', { name: '/team/task' })).toHaveAttribute('href', '/ws/team/task');
+  await expect(footer.getByRole('link')).toHaveCount(count + 1);
+  await expect(transcript(p).getByText('Earlier watch')).toHaveCount(1);
+  await footer.focus();
+  await p.keyboard.press('End');
+  await expect(footer.getByText('Granted action')).toBeInViewport();
+  await latest.click();
+  await p.evaluate(() => demo.frame(101, 'Long answer\n\n'.repeat(60) + 'Last line'));
+  await expect(preview(p).getByText('Last line')).toBeInViewport({ ratio: 0.99 });
+  const row = rows(p).nth(16);
+  await row.evaluate(x => x.scrollIntoView({ block: 'center' }));
+  await p.waitForFunction(() => document.querySelector('chat-position').value === 'below');
+  const y = await row.evaluate(x => x.getBoundingClientRect().top);
+  await p.evaluate(() => demo.replies.at(-1)({ base: 101, blocks: [], tools: 0 }));
+  await expect(preview(p)).toBeEmpty();
+  await p.evaluate(() => { demo.messages.push(demo.row('Last line', 101)); demo.frame(102, 'next'); });
+  await expect(preview(p)).toContainText('next');
+  await expect.poll(() => row.evaluate((x, y) => Math.abs(x.getBoundingClientRect().top - y), y)).toBeLessThanOrEqual(2);
+  await latest.click();
+  await expect(preview(p).getByText('next')).toBeInViewport();
+  await p.evaluate(() => { demo.messages.push(demo.row('finished', 103)); demo.a.state = 'idle'; demo.replies.at(-1)(null); });
+  await expect(rows(p).last().getByText('finished')).toBeInViewport();
+  await expect(transcript(p).getByText(/^Reason /)).toHaveCount(count);
 });
 
 const hide = (p, value) => p.evaluate(hidden => {
@@ -487,7 +595,9 @@ for (const action of ['scroll', 'Latest', 'finish']) test(`a clamped tail yields
 for (const kind of ['TOOL_RESULT', 'THINKING']) test(`search reveals a deep ${kind} hit through both scrollers`, async ({ open }) => {
   const p = await openReader(open, {}, reader);
   await p.evaluate(kind => {
-    demo.messages[4].blocks = [{ kind, text: 'some output\n'.repeat(60) + 'FoundHere\nlast line' }];
+    demo.searchRow = 102;
+    demo.messages.push(demo.row('Watching', 101), { role: 'USER', blocks: [{ kind, text: 'some output\n'.repeat(60) + 'FoundHere\nlast line' }] });
+    demo.extra = { watches: [{ turn: 51, workstream: 'team/task', reason: 'Wait for completion' }] };
   }, kind);
   await p.getByRole('checkbox').check();
   await p.getByRole('searchbox').fill('FoundHere');
@@ -496,6 +606,13 @@ for (const kind of ['TOOL_RESULT', 'THINKING']) test(`search reveals a deep ${ki
   await expect(hit).toHaveText('FoundHere');
   await expect(hit).toBeInViewport({ ratio: 0.99 });
   assert.ok(await hit.evaluate(x => x.closest('.conversation-reader-activity').scrollTop > 0 && x.closest('.chat-history').scrollTop > 0));
+  await p.waitForFunction(() => demo.active);
+  const y = await hit.evaluate(x => x.getBoundingClientRect().top);
+  await p.evaluate(() => { demo.messages.push(demo.row('Watching now', 103)); demo.frame(104, 'next'); });
+  await expect(preview(p)).toContainText('next');
+  await expect(hit).toBeInViewport({ ratio: 0.99 });
+  await expect(hit).toBeFocused();
+  await expect.poll(() => hit.evaluate((x, y) => Math.abs(x.getBoundingClientRect().top - y), y)).toBeLessThanOrEqual(2);
 });
 
 test('search by keyboard, stale hits, reveal, grouping and archive', async ({ open }) => {
@@ -516,6 +633,11 @@ test('search by keyboard, stale hits, reveal, grouping and archive', async ({ op
   await p.keyboard.press('Enter');
   await expect(transcript(p).locator('mark')).toHaveText('Row4');
   await expect(transcript(p).locator('mark')).toBeInViewport();
+  await expect(transcript(p).locator('mark')).toBeFocused();
+  await expect(transcript(p).locator('mark')).toHaveAttribute('tabindex', '-1');
+  const start = await transcript(p).evaluate(h => h.scrollTop);
+  await p.keyboard.press('PageDown');
+  await expect.poll(() => transcript(p).evaluate(h => h.scrollTop)).toBeGreaterThan(start + 100);
   await box.fill('');
   await p.getByText('1 updated', { exact: true }).first().click();
   await expect(byTitle(p, 'Beta')).toHaveCount(0);
@@ -532,6 +654,54 @@ const compact = (p, hold = false) => p.evaluate(hold => {
   demo.window = { conversation: demo.a, omitted: { messages: 100, committed: 100, turns: 50 }, messages: demo.messages.slice(100) };
   demo.frame(103, 'After checkpoint');
 }, hold);
+
+for (const [turn, engine] of [[40, 'chromium'], [51, 'chromium'], [51, 'webkit']]) test(`an earlier pending proposal stays at the gap until its turn ${turn} is shown in ${engine}`, async ({ open }) => {
+  const p = await openReader(open, { engine }, reader);
+  await p.evaluate(turn => {
+    const text = Array.from({ length: 6 }, (_, i) => `Review section ${i}. ` + 'Check this proposal. '.repeat(6)).join('\n\n');
+    const proposal = { slot: 7, version: 'draft-v2', turns: [turn], state: 'pending', note: { kind: 'TASK', id: 'team/draft', text } };
+    demo.messages.push(demo.row('Hidden step', 101), { role: 'SUMMARY' },
+      { role: 'USER', blocks: [{ kind: 'TOOL_RESULT', text: 'Saved result' }] });
+    demo.messages[turn === 40 ? 79 : 101].blocks.push({ kind: 'TOOL_CALL', activity: { proposal: proposal.version } });
+    demo.extra = { proposals: [proposal] };
+    demo.window = { conversation: demo.a, omitted: { messages: 101, committed: 101, turns: 50, gap: 1 },
+      messages: [demo.messages[100], ...demo.messages.slice(102)], proposals: [{ ...proposal, earlier: true }] };
+  }, turn);
+  await byTitle(p, 'Alpha').click();
+  await p.waitForFunction(() => demo.active);
+  const text = Array.from({ length: 60 }, (_, i) => `Paragraph ${i}`).join('\n\n');
+  await p.evaluate(text => demo.frame(104, text), text);
+  const h = transcript(p), paragraph = h.getByText('Paragraph 3', { exact: true });
+  await expect(paragraph).toBeAttached();
+  await expect.poll(() => gap(p)).toBeLessThanOrEqual(2);
+  await paragraph.evaluate(x => x.scrollIntoView({ block: 'center' }));
+  await p.waitForFunction(() => document.querySelector('chat-position').value === 'below');
+  const top = () => paragraph.evaluate(x => x.getBoundingClientRect().top);
+  const y = await top();
+  const before = await preview(p).locator('p span').nth(3).evaluate(x => new Promise(resolve => {
+    document.addEventListener('selectionchange', () => resolve(getSelection().toString()), { once: true });
+    getSelection().setBaseAndExtent(document.querySelector('#row-103 code').firstChild, 0, x.firstChild, 11);
+  }));
+  await p.evaluate(text => {
+    const saved = demo.row(text, 105);
+    demo.messages.push(saved); demo.window.messages.push(saved); demo.frame(105, 'next');
+  }, text);
+  await expect(preview(p)).toContainText('next');
+  await expect.poll(async () => Math.abs(await top() - y)).toBeLessThanOrEqual(2);
+  assert.equal(await p.evaluate(() => getSelection().toString()), before);
+  assert.match(before, /^Saved result[^]*Paragraph 3$/);
+  assert.doesNotMatch(before, /Review section/);
+  const review = h.getByRole('link', { name: 'Review proposal in Elm' });
+  const path = `/conversations/A%2F1?turn=${turn}`;
+  await expect(review).toHaveAttribute('href', path);
+  assert.ok(await review.evaluate(a => !!(a.compareDocumentPosition(document.querySelector('#row-100')) & Node.DOCUMENT_POSITION_FOLLOWING)));
+  await h.getByRole('button', { name: /Show earlier messages/ }).evaluate(button => button.click());
+  await expect(rows(p)).toHaveCount(105);
+  await expect.poll(async () => Math.abs(await top() - y)).toBeLessThanOrEqual(2);
+  assert.equal(await p.evaluate(() => getSelection().toString()), before);
+  await expect(review).toHaveAttribute('href', path);
+  await expect(h.getByText(/^Review section/)).toHaveCount(6);
+});
 
 test('following the end picks up a new compaction without a return visit', async ({ open }) => {
   const p = await openReader(open);

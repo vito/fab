@@ -22,7 +22,9 @@ export function place({visit, action}) {
       this.below = false;
       this.observer = new ResizeObserver(() => this.restore());
       this.observer.observe(h);
-      this.observer.observe(h.querySelector('.chat-transcript'));
+      // Saved rows and preview, turn summaries, and trailing receipts
+      // each contribute independently to the outer scroll extent.
+      for (const child of h.children) if (child !== this) this.observer.observe(child);
       h.addEventListener('scroll', this);
       h.addEventListener('focusin', this);
       h.addEventListener('focusout', this);
@@ -35,7 +37,7 @@ export function place({visit, action}) {
         // before the browser delivers either scroll or ResizeObserver.
         if (this.anchor) this.restore();
       });
-      this.changes.observe(this.preview, {subtree: true, characterData: true, childList: true, attributeFilter: ['data-base', 'data-next']});
+      this.changes.observe(h, {subtree: true, characterData: true, childList: true, attributeFilter: ['data-base', 'data-next']});
       document.addEventListener('selectionchange', this);
     }
     disconnectedCallback() {
@@ -62,8 +64,7 @@ export function place({visit, action}) {
       const s = getSelection(), p = this.preview;
       if (this.unchanged(s)) return;
       this.selection = null;
-      if (s.rangeCount !== 1 || s.isCollapsed || !this.port.contains(s.anchorNode) || !this.port.contains(s.focusNode) ||
-          !p.contains(s.anchorNode) && !p.contains(s.focusNode)) return;
+      if (s.rangeCount !== 1 || s.isCollapsed || !this.port.contains(s.anchorNode) || !this.port.contains(s.focusNode)) return;
       const endpoint = (node, i) => {
         const live = p.contains(node);
         const element = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
@@ -75,29 +76,38 @@ export function place({visit, action}) {
         // End of the previous paragraph and start of the next have the
         // same text offset but copy different text (a newline).
         const right = i === 0 || (node.nodeType !== Node.TEXT_NODE && i < node.childNodes.length);
-        return {offset: r.toString().length, right, live, id: row.id, text: live ? null : row.textContent};
+        return {node, i, offset: r.toString().length, right, live, id: row.id, text: live ? null : row.textContent};
       };
       const a = endpoint(s.anchorNode, s.anchorOffset), b = endpoint(s.focusNode, s.focusOffset);
       const range = s.getRangeAt(0).cloneRange();
       const reverse = range.startContainer !== s.anchorNode || range.startOffset !== s.anchorOffset;
-      const prefix = p.textContent.slice(0, Math.max(a.live ? a.offset : 0, b.live ? b.offset : 0));
-      this.selection = {a, b, range, reverse, base: p.dataset.base, prefix};
+      const base = a.live || b.live ? p.dataset.base : null;
+      const prefix = base && p.textContent.slice(0, Math.max(a.live ? a.offset : 0, b.live ? b.offset : 0));
+      this.selection = {a, b, range, reverse, base, prefix};
     }
     restoreSelection() {
       if (!this.selection) return;
       const {a, b, base, prefix} = this.selection, p = this.preview;
-      const s = getSelection(), target = this.replyAt(base);
+      const s = getSelection();
       if (!p.isConnected || !this.unchanged(s)) {
         this.selection = null;
         return;
       }
-      // Wait through a temporary gap, never into another reply.
-      const text = target?.textContent ?? '';
-      if ((!target && p.dataset.next === base) || (target === p && text.length < prefix.length && prefix.startsWith(text))) return;
+      // A saved range normally needs no work. Revealing an earlier card
+      // can split a run and replace even rows that haven't changed.
+      const intact = (pt, node, i) => pt.node === node && pt.i === i;
+      if (!base && intact(a, s.anchorNode, s.anchorOffset) && intact(b, s.focusNode, s.focusOffset)) return;
+      const target = base && this.replyAt(base);
+      if (base) {
+        // Wait through a temporary gap, never into another reply.
+        const text = target?.textContent ?? '';
+        if ((!target && p.dataset.next === base) || (target === p && text.length < prefix.length && prefix.startsWith(text))) return;
+        if (!target || !text.startsWith(prefix)) { this.selection = null; return; }
+      }
       this.selection = null;
-      if (!target || !text.startsWith(prefix)) return;
       const point = (pt, node, i) => {
-        if (pt.node) return pt.node === node && pt.i === i && this.port.contains(node) && [node, i];
+        if (!pt.live && intact(pt, node, i)) return [node, i];
+        if (!pt.live && !pt.id) return;
         const row = pt.live ? target : document.getElementById(pt.id);
         if (!this.port.contains(row) || (!pt.live && row.textContent !== pt.text)) return;
         let n = pt.offset;
@@ -111,7 +121,7 @@ export function place({visit, action}) {
       const start = point(a, s.anchorNode, s.anchorOffset), end = point(b, s.focusNode, s.focusOffset);
       if (start && end) {
         s.setBaseAndExtent(...start, ...end);
-        if (target === p) this.rememberSelection();
+        this.rememberSelection();
       }
     }
     replyAt(base) {
@@ -124,7 +134,10 @@ export function place({visit, action}) {
       const away = h.scrollHeight - h.clientHeight - h.scrollTop > 24;
       const p = this.preview, next = p.dataset.next;
       if (this.tail?.next !== next) this.tail = null;
-      if (away && this.anchor && next !== 'ended') this.tail = {next, height: p.offsetHeight};
+      if (away && this.anchor && next !== 'ended') {
+        const height = p.offsetHeight;
+        this.tail = {next, height, without: h.scrollHeight - h.clientHeight - height};
+      }
       const clamped = this.tail && p.offsetHeight < this.tail.height;
       const below = away || clamped || this.engaged();
       if (!force && below === this.below) return;
@@ -158,11 +171,16 @@ export function place({visit, action}) {
         return;
       }
       if (h.scrollTop === this.top) return;
-      // The old offset no longer fits and the browser stopped exactly
-      // at the new limit. Any other movement establishes a new intent.
-      if (this.anchor && this.top > h.scrollTop && h.scrollHeight - h.clientHeight - h.scrollTop <= 1) {
-        this.top = h.scrollTop;
-        return;
+      // WebKit can also clamp partway through one patch: the shorter
+      // preview is in place but its predecessor isn't a saved row yet.
+      // Only treat movement to an actual scroll limit as a clamp.
+      if (this.anchor && this.top > h.scrollTop) {
+        const atLimit = max => Math.abs(Math.max(0, max) - h.scrollTop) <= 1;
+        const handoff = this.tail && this.tail.next !== this.preview.dataset.next;
+        if (atLimit(h.scrollHeight - h.clientHeight) || (handoff && atLimit(this.tail.without + this.preview.offsetHeight))) {
+          this.top = h.scrollTop;
+          return;
+        }
       }
       this.anchor = this.tail = null;
       if (h.scrollHeight - h.clientHeight - h.scrollTop > 24 || this.reviewing()) this.remember();

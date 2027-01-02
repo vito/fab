@@ -13,11 +13,13 @@ let split(d: Detail!, end: Int!): [Group!]! {
     let last = i + 1 == end or d.lines[i + 1].turn != l.turn
     let versions = l.blocks.map { b => b.proposal }
     let proposals = d.proposals.filter { p =>
-      !placed.contains(p.slot) and (versions.contains(p.version) or
+      !p.earlier and !placed.contains(p.slot) and (versions.contains(p.version) or
         (last and p.turns.contains(l.turn)) or (i + 1 == end and p.state == "pending"))
     }
     placed += proposals.map { p => p.slot }
-    let cards = if (last) { d.cards.filter { c => c.turn == l.turn } } else { [] }
+    # Current-turn summaries belong to the footer. Attaching them here
+    # too would reparent the last saved row on every checkpoint.
+    let cards = if (last and l.turn != d.turn) { d.cards.filter { c => c.turn == l.turn } } else { [] }
     if (l.images.length > 0 or proposals.length > 0 or cards.length > 0 or l.blocks.any { b => b.question != "" }) {
       if (run.length > 0) { groups += [Group(run)]; run = [] }
       groups += [Group(interactive: l, proposals: proposals, cards: cards)]
@@ -32,7 +34,7 @@ let showPart(x: Part!): View[Msg!]! {
   case (x.kind) {
     "text" => span(x.value)
     "literal" => div(x.value, class: "conversation-reader-source") { children(x.kids) }
-    "mark" => mark(x.value, id: "chat-match")
+    "mark" => mark(x.value, id: "chat-match", tabindex: x.markTabIndex)
     "pre" => pre(class: "chat-code") {[code(x.value)]}
     "code" => code { children(x.kids) }
     "p" => p { children(x.kids) }
@@ -49,7 +51,7 @@ let showPart(x: Part!): View[Msg!]! {
     "h6" => h6 { children(x.kids) }
     "blockquote" => blockquote { children(x.kids) }
     "ul" => ul { children(x.kids) }
-    "ol" => ol { children(x.kids) }
+    "ol" => ol(start: x.start) { children(x.kids) }
     "li" => li { children(x.kids) }
     "table" => div(class: "chat-table") {[table { children(x.kids) }]}
     "thead" => thead { children(x.kids) }
@@ -112,26 +114,27 @@ let cards(g: Group!, page: Page!): View[Msg!]! {
   let actions = Target(page.target.name, l.turn).actions
   div(key: "cards-" + l.id) {
     [line(l), gallery(l.images)] + l.blocks.filter { b => b.question != "" }.map { b => question(b, page.records[b.path], actions) } +
-    g.proposals.map { p =>
-      section(class: "chat-document card", key: "proposal-${p.slot}") {[
-        strong(p.kind + " · /" + p.path),
-        span(" · " + p.state + (if (p.unread) { " · unread" } else { "" }), class: "small muted"),
-        prose(p.parts), gallery(p.images), div((p.options ?? []).join(" · ")),
-        if (p.recommended == "") { div() } else { div("Recommended: " + p.recommended) },
-        if (p.kind == "QUESTION" and p.state == "accepted") {
-          let r = page.records[p.path]
-          if (r != null and p.createdAt != "" and p.createdAt != r.createdAt) { div("Original question no longer available.") }
-          else { recordedView(r, p.rev) }
-        } else { div() },
-        a("Review proposal in Elm", href: actions),
-      ]}
-    } + (if (l.turn == page.detail.turn) { [] } else { turnCards(g.cards, page.target.name) })
+    g.proposals.map { p => proposalCard(page, p, l.turn) } + turnCards(g.cards, page.target.name)
   }
+}
+let proposalCard(page: Page!, p: Proposal!, turn: Int!): View[Msg!]! {
+  section(class: "chat-document card", key: "proposal-${p.slot}") {[
+    strong(p.kind + " · /" + p.path),
+    span(" · " + p.state + (if (p.unread) { " · unread" } else { "" }), class: "small muted"),
+    prose(p.parts), gallery(p.images), div((p.options ?? []).join(" · ")),
+    if (p.recommended == "") { div() } else { div("Recommended: " + p.recommended) },
+    if (p.kind == "QUESTION" and p.state == "accepted") {
+      let r = page.records[p.path]
+      if (r != null and p.createdAt != "" and p.createdAt != r.createdAt) { div("Original question no longer available.") }
+      else { recordedView(r, p.rev) }
+    } else { div() },
+    a("Review proposal in Elm", href: Target(page.target.name, turn).actions),
+  ]}
 }
 let turnCards(cards: [Card!]!, name: String!): [View[Msg!]!]! {
   cards.map { c =>
     section(class: "chat-document card") {
-      [strong(c.title), a(" /" + c.path, href: Kit.wsHref(c.path)), div(c.text)] +
+      [strong(c.title)] + (if (c.path == "") { [] } else { [a(" /" + c.path, href: Kit.wsHref(c.path))] }) + [div(c.text)] +
       (if (c.to > 0) { [a("Turn ${c.to}", href: link(name, c.to))] } else { [] })
     }
   }
@@ -150,21 +153,28 @@ let tail(frame: Frame, d: Detail!): View[Msg!]! {
   }
 }
 let transcript(page: Page!, d: Detail!): View[Msg!]! {
+  let current = d.cards.filter { c => c.turn == d.turn }
   div(class: "chat-history", key: "visit-${page.visit}", role: "region", tabindex: 0, aria: ["label": "Transcript"]) {[
     div(class: "chat-transcript") {[
       div { if (d.omitted.messages == 0) { [] } else {
         [button("Show earlier messages · ${d.omitted.messages}", class: "btn", id: "earlier", onClick: Earlier,
           aria: ["disabled": toString(page.reading)])]
       } },
+      div { d.proposals.filter { p => p.earlier }.map { p =>
+        let turn = if (p.turns.length > 0) { p.turns[p.turns.length - 1]! } else { 0 }
+        proposalCard(page, p, turn)
+      } },
       div { page.groups.map { g =>
         if (g.interactive != null) { cards(g, page) } else { savedRun(g.rows) @memoize }
       } },
       tail(page.preview, d),
-      # Turn summaries follow the live reply too: they must not cross a
-      # native selection between two messages when the second is saved.
-      div { turnCards(d.cards.filter { c => c.turn == d.turn }, page.target.name) },
-      div { page.receipts.map { l => line(l) } },
     ]},
+    # Summaries follow the reply so they never cross a selection on
+    # commit. As a direct child their height is bounded by the scrollport.
+    div(class: "conversation-turn-activity", role: "region", tabindex: 0, aria: ["label": "Turn ${d.turn} activity"]) {
+      turnCards(current, page.target.name)
+    },
+    div { page.receipts.map { l => line(l) } },
     Element("chat-position", attrs: [Attr("id", "position-${page.visit}")],
       on: [Handler("change") { e => Reading(page.visit, e.value) }]),
   ]}
