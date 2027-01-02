@@ -558,6 +558,34 @@ for (const reflow of ['parked move', 'ended watch']) test(`unchanged eligibility
   await p.close();
 });
 
+test('a focused proposal opener survives selection revalidation on a newer list', async ({chat: {page: p}}) => {
+  await noPoll(p);
+  const f = await fixture(p, null, 'running');
+  f.detail.proposals = [{...task, slot: 2, version: 'other', note: {...task.note, id: 'team/other', text: 'Other task'}}, task];
+  await update(p);
+  await button(p, 'Review · 2 pending').click();
+  const opener = p.locator('.review-open').filter({hasText: '/team/export'});
+  const selection = p.getByLabel('Select /team/export');
+  await expect(selection).toBeEnabled();
+  await opener.focus();
+  const original = await opener.elementHandle();
+  const hold = Promise.withResolvers();
+  await p.route(detailPath, async r => { await hold.promise; await r.fallback(); });
+  f.detail.conversation.updatedAt = '2026-12-20T10:00:02Z';
+  f.detail.messages.push({role: 'ASSISTANT', text: 'Next checkpoint'});
+  await update(p, 'prompt.answered');
+  await expect(selection).toBeDisabled();
+  assert(await original.evaluate(el => el === document.activeElement));
+  hold.resolve();
+  await expect(p.locator('#row-1')).toContainText('Next checkpoint');
+  await expect(selection).toBeEnabled();
+  assert(await original.evaluate(el => el === document.activeElement));
+  await p.keyboard.press('Enter');
+  await expect(p.locator('.draft-body')).toContainText('Export orders');
+  await expect.poll(() => f.seen).toEqual([{slot: task.slot, version: task.version}]);
+  assert.deepEqual(f.writes, []);
+});
+
 test('a scrolled selection stays focused through unrelated streaming, not a reflow', async ({chat: {page: p}}) => {
   await noPoll(p);
   const f = await fixture(p, null, 'running');
@@ -674,6 +702,69 @@ for (const touch of [true, false]) test(`one cancellation cannot cancel the next
   await cancel(11).press('Enter');
   await expect(cancel(11)).toHaveCount(0);
   assert.deepEqual(f.writes, [10, 11].map(id => [base + `watches/${id}/cancel`, {}]));
+  await p.close();
+});
+
+for (const version of ['v1', 'v2']) test(`disabled launch cannot inherit a touch when readiness arrives (${version})`, async ({browser, fab}) => {
+  const p = await phone(browser, fab);
+  await noPoll(p);
+  const f = await fixture(p, null, 'running');
+  const launch = button(p, 'Accept and start');
+  if (version === 'v2') {
+    f.detail.proposals = [{...task, seen: 'v1'}];
+    await update(p);
+    await open(p);
+    await expect(launch).toBeEnabled();
+  }
+  const ready = Promise.withResolvers();
+  await p.route('**/proposals?readiness=*', async r => {
+    await ready.promise;
+    await r.fulfill({json: {reasons: {[version]: ''}, targets: {}}});
+  });
+  const proposal = {...task, version, seen: version, note: {...task.note, text: `Review ${version}`}};
+  f.detail.proposals = [proposal];
+  f.write = (r, path) => {
+    if (path === accept[0]) {
+      const receipt = {...proposal, state: 'accepted', version: 'recorded', acceptedFrom: version, startCandidate: false};
+      f.detail.proposals = [receipt];
+      return r.fulfill({json: receipt});
+    }
+    return r.fulfill({status: 201, json: {workstream: {id: task.note.id}}});
+  };
+  await update(p);
+  if (version === 'v1') await open(p);
+  await expect(p.locator('.draft-body')).toContainText(proposal.note.text);
+  await expect(button(p, 'Accept')).toBeEnabled();
+  await heldPress(p, launch, true, async () => {
+    ready.resolve();
+    await expect(launch).toBeEnabled();
+  }, {disabled: true});
+  assert.deepEqual([f.seen, f.writes], [[], []]);
+  await launch.tap();
+  await expect(p.locator('.draft-foot')).toContainText('Started /team/export');
+  assert.deepEqual(f.writes, [[accept[0], {...accept[1], version}], start]);
+  await p.close();
+});
+
+test('disabled Send steer needs a fresh tap after the target becomes available', async ({browser, fab}) => {
+  const p = await phone(browser, fab);
+  await noPoll(p);
+  const f = await fixture(p, null, 'running');
+  const ready = Promise.withResolvers();
+  await p.route('**/proposals?readiness=*', async r => { await ready.promise; await r.fallback(); });
+  f.detail.proposals = [{...steer, seen: 'v1'}];
+  await update(p);
+  await open(p);
+  await expect(button(p, 'Dismiss')).toBeEnabled();
+  const send = button(p, 'Send steer');
+  await heldPress(p, send, true, async () => {
+    ready.resolve();
+    await expect(send).toBeEnabled();
+  }, {disabled: true});
+  assert.deepEqual([f.seen, f.writes], [[], []]);
+  await send.tap();
+  await expect(p.locator('.draft-foot')).toContainText('403: Not allowed');
+  assert.deepEqual(f.writes, [[base + 'steers/send', {version: 'v1', workstream: 'team/watch'}]]);
   await p.close();
 });
 

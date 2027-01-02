@@ -49,6 +49,7 @@ type Review implements Component[Msg!] {
   previews: Map[Preview!]! = [:]
   revised: [String!]! = []
   generation: Int! = 0
+  layoutGeneration: Int! = 0
   selected: [String!]! = []
   queue: [Proposal!]! = []
   serial: Int! = 0
@@ -119,9 +120,11 @@ type Review implements Component[Msg!] {
         s: Show! => s.watchesChanged
         else => false
       }
-      if (moved or current != null or selectable != next.selectable or layout != next.layout) {
-        next.generation += 1
-      }
+      # A list refresh can suspend selection without moving a row. Keep
+      # its opener focused unless the actual presentation changed.
+      let reflow = moved or current != null or layout != next.layout
+      if (reflow) { next.layoutGeneration += 1 }
+      if (reflow or selectable != next.selectable) { next.generation += 1 }
     }
     next
   }

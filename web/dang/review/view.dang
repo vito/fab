@@ -56,7 +56,7 @@ let listing(m: Review!): View[Msg!]! {
           input(type: CHECKBOX, key: "${generation}:" + p.key, checked: chosen.contains(p.key), disabled: !m.selectable,
             aria: ["label": "Select /" + p.path], onCheck: { c => Choose(generation, p.key, c) })
         } else { span("") },
-        button(class: "review-open", key: "open:${generation}:" + p.key, onClick: Open(p.slot, p.key)) {[
+        button(class: "review-open", key: "open:${m.layoutGeneration}:" + p.key, onClick: Open(p.slot, p.key)) {[
           span {[
             span("/" + p.path),
             if (p.move != null and p.pending) {
@@ -80,7 +80,8 @@ let actions(m: Review!, p: Proposal!, edit: Local): View[Msg!]! {
   let preview = m.previews[p.key]
   let token = preview.token ?? ""
   let act(a: Action!, title: String!, style: String! = ""): View[Msg!]! {
-    button(title, class: "btn " + style, key: title, disabled: !m.allowed(p, a), onClick: Act(p.key, a, token))
+    let enabled = m.allowed(p, a)
+    button(title, class: "btn " + style, key: JSON.encode({{a, title, enabled}}), disabled: !enabled, onClick: Act(p.key, a, token))
   }
   let done = m.ready.targets[p.version].phase == "done"
   let key = p.key + ":" + toString(done) + ":" + token
@@ -89,7 +90,7 @@ let actions(m: Review!, p: Proposal!, edit: Local): View[Msg!]! {
       let save: [View[Msg!]!]! = if (p.pending) {
         [act(EDIT, if (p.key == edit!.from.key) { "Save draft" } else { "Save mine on top" }, "btn-primary")]
       } else { [] }
-      save + [button("Discard edits", key: "discard", class: "btn btn-ghost", disabled: m.pending != null, onClick: Discard(p.slot))]
+      save + [button("Discard edits", key: "discard:${m.pending != null}", class: "btn btn-ghost", disabled: m.pending != null, onClick: Discard(p.slot))]
     }
   }
   if (!p.pending) {
@@ -112,7 +113,7 @@ let actions(m: Review!, p: Proposal!, edit: Local): View[Msg!]! {
     else => []
   }
   let other: [View[Msg!]!]! = if (p.operation == "deletion") { [] } else {
-    [button("Edit", class: "btn", key: "edit", disabled: m.busy, onClick: Begin(p.key))]
+    [button("Edit", class: "btn", key: "edit:${m.busy}", disabled: m.busy, onClick: Begin(p.key))]
   }
   div(class: "draft-acts", key: key) { main + other + [act(DISMISS, "Dismiss", "btn-ghost")] }
 }
