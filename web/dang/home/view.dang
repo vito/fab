@@ -49,7 +49,7 @@ let dashboard(page: Page!): View[Msg!]! {
   div(class: "inbox floor") {[
     div(class: "inbox-tools") {[
       h1("Factory floor", class: "grow"),
-      button(id: "find-work", class: "btn", aria: ["label": "Find work"], onClick: Search("")) {[Kit.icon(Kit.search), span("Find work…"), kbd("/")]},
+      button(id: "find-work", class: "btn", aria: ["label": "Find work"], onClick: Search(page.lastQuery)) {[Kit.icon(Kit.search), span("Find work…"), kbd("/")]},
       button(class: "btn", aria: ["label": "Notify…"], disabled: page.actions.busy or targets(f).isEmpty, onClick: Act(page.actions.serial, OpenNotify)) {[
         Kit.icon('<path d="M6 9a6 6 0 1 1 12 0c0 6 3 8 3 8H3s3-2 3-8M10 21h4"/>'), span("Notify…"),
       ]},
@@ -166,7 +166,7 @@ let hit(w: Work!): View[Msg!]! {
 let search(page: Page!, q: String!): View[Msg!]! {
   let matches = page.floor.workstreams.filter { w => (w.title + " " + w.id + " " + w.repo).toLower.contains(q.trimSpace.toLower) }
   modal("All workstreams", "", Search(null), false) {[
-    input(type: InputType.SEARCH, class: "input", placeholder: "Find work…", autofocus: true, aria: ["label": "Find work"], value: q) { v => Search(v) },
+    input(role: "searchbox", autocomplete: "off", class: "input", placeholder: "Find work…", autofocus: true, aria: ["label": "Find work"], value: q) { v => Search(v) },
     div("${matches.length} matches · Last updated ↓", class: "inbox-line"), div(class: "inbox-hits") { matches.map { w => hit(w) } },
   ]}
 }

@@ -124,7 +124,9 @@ test('filtering schemes during a live reorder keeps both searches and the disclo
   await enter(p);
   const button = first(p).getByRole('button');
   await button.press('Enter');
-  await p.getByLabel('Find work').fill('Job');
+  await (await findWork(p)).fill('Job');
+  await p.keyboard.press('Escape');
+  await expect(p.locator('dialog')).toHaveCount(0);
   await p.getByLabel('colour scheme').click();
   const search = p.getByLabel('search schemes');
   await expect(search).toBeFocused();
@@ -138,7 +140,9 @@ test('filtering schemes during a live reorder keeps both searches and the disclo
   await expect(p.locator('.picker-group button')).toHaveText(['Rosé Pine Moon']);
   await p.mouse.click(100, 250);
   await expect(search).toBeHidden();
-  await expect(p.getByLabel('Find work')).toHaveValue('Job');
+  await expect(await findWork(p)).toHaveValue('Job');
+  await p.keyboard.press('Escape');
+  await expect(p.locator('dialog')).toHaveCount(0);
   await expect(button).toHaveAttribute('aria-expanded', 'true');
   await button.click();
   await expect(button).toHaveAttribute('aria-expanded', 'false');
@@ -196,7 +200,7 @@ test('advance during a burst, then one trailing read; reconnect from the applied
   assert.deepEqual(await p.evaluate(() => demo.seen), ['0', '2']);
   await p.evaluate(() => { demo.hold = false; demo.holds.shift()(); });
   await expect(first(p)).toContainText('Job 3');
-  await expect(first(p)).toContainText('gate');
+  await expect(p.locator('.floor-lane[aria-label="Gate"] [data-card="work/first"]')).toContainText('Reviewing');
   await expect(p.locator('[data-need]')).toContainText('Choice 3');
   assert.deepEqual(await p.evaluate(() => demo.reads), [0, 1, 2, 3]);
   // Gap, suspension, then a ledger restored behind the last applied cursor.

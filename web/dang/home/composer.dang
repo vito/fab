@@ -56,8 +56,9 @@ type Composer {
     modelled.each { s =>
       if (overrides.has(s)) { models = models.with(s, overrides[s]!.fields) }
     }
+    let unique = path == null
     let fields = {{title: title.trimSpace, repo: repo.trimSpace, path: destination.trimSpace, brief: brief.trimSpace,
-      base: if (!prs.isEmpty and base.trimSpace == "main") { "" } else { base.trimSpace }, unique: path == null, stages, prs, models}}
+      base: if (!prs.isEmpty and base.trimSpace == "main") { "" } else { base.trimSpace }, unique, stages, prs, models}}
     if (settings.cloudEngine == null) { return JSON.encode(fields) }
     JSON.encode({{title: fields.title, repo: fields.repo, path: fields.path, brief: fields.brief, base: fields.base,
       unique: fields.unique, stages, prs, models, engine: if (cloud) { "cloud" } else { "default" }}})

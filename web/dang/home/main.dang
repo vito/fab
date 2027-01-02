@@ -45,6 +45,7 @@ type Page implements Subscribing[Msg!] {
   floor: Floor! = Floor
   queue: String! = ""
   query: String = null
+  lastQuery: String! = ""
   selected: String! = ""
   pending: String! = ""
   inspecting: Boolean! = false
@@ -89,7 +90,10 @@ type Page implements Subscribing[Msg!] {
         live = "Reconnecting"
         return refresh
       }
-      s: Search! => { query = s.q }
+      s: Search! => {
+        lastQuery = s.q ?? lastQuery
+        query = s.q
+      }
       b: Browse! => {
         pending = b.key
         emit Kit.follow(if (b.queue == "") { "?page=home" } else { "?page=home&queue=" + b.queue })
