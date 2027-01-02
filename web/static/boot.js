@@ -620,11 +620,12 @@ function insertNotePath(event, option) {
 document.addEventListener('click', e => {
   // A fast receipt can replace Send with Interrupt or Resume (or offer
   // the same Send again) under the second click of a double-click.
-  // Keep the opener's whole hit area too: a second tap can drift along
-  // the title or search result and still land on the incoming action.
-  const control = e.target.closest('model-menu button, model-menu [role=option], ' +
-    '.conversation-reader :is([data-chat-action], a[href^="?page=conversations"])');
+  const control = e.target.closest('model-menu button, model-menu [role=option], .conversation-reader [data-chat-action]');
   if (control) rememberPopupClick(e, control);
+  // Guard both sides of a conversation navigation: the outgoing link
+  // and an action that appears over the original tap.
+  const link = e.target.closest('.conversation-reader a[href^="?page=conversations"]');
+  if (link) rememberPopupClick(e, link, '.conversation-reader [data-chat-action]');
   // A reader or composer appearing under a second click must not submit.
   if (e.target.closest('.floor :is(.floor-need, .inbox-row, [data-queue], [data-shortcut], [data-floor-popup])')) rememberPopupClick(e);
 }, true);

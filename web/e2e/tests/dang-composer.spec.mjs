@@ -395,23 +395,22 @@ for (const origin of ['model failure', 'watch turn', 'detail failure']) {
 
 // WebKit has no CDP touch timestamps. Fix the interval seen by the click
 // guard, leaving both taps, their hit testing and click counts native.
-async function driftTap(p, first, second, between) {
-  await p.evaluate(() => {
+async function driftTap(p, first, second, between, {interval = 180, blocked = true} = {}) {
+  await p.evaluate(interval => {
     window.taps = [];
     const start = performance.now() + 1000;
     for (const type of ['mousedown', 'click']) window.addEventListener(type, e => {
-      Object.defineProperty(e, 'timeStamp', {value: start + 180 * window.taps.length});
+      Object.defineProperty(e, 'timeStamp', {value: start + interval * window.taps.length});
       if (type === 'click') window.taps.push(e);
     }, true);
-  });
+  }, interval);
   await p.touchscreen.tap(first.x, first.y);
   await between();
   await p.touchscreen.tap(second.x, second.y);
   await p.waitForFunction(() => window.taps.length >= 2);
-  const taps = await p.evaluate(() => window.taps.map(e => [e.detail, e.clientX, e.defaultPrevented]));
-  assert.deepEqual(taps.map(t => t[0]), [1, 1]);
-  assert.equal(taps[1][1] - taps[0][1], 14);
-  assert(taps[1][2]);
+  const taps = await p.evaluate(() => window.taps.map(e => ({detail: e.detail, x: e.clientX, y: e.clientY, prevented: e.defaultPrevented})));
+  assert.deepEqual(taps.map(({detail, x, y}) => [detail, x, y]), [[1, first.x, first.y], [1, second.x, second.y]]);
+  assert.equal(taps[1].prevented, blocked);
 }
 
 for (const drift of [false, true]) test.describe(drift ? 'WebKit touch drift' : 'Chromium touch', () => {
@@ -420,44 +419,67 @@ for (const drift of [false, true]) test.describe(drift ? 'WebKit touch drift' : 
     test.beforeAll(async () => { webkitBrowser = await webkit.launch({channel: undefined}); });
     test.afterAll(async () => { await webkitBrowser?.close(); });
   }
-  for (const opener of ['draft', 'paused', 'search']) test(`a phone double-tap opening a thread cannot activate ${opener === 'paused' ? 'Resume' : 'Send'} (${opener})`, async ({browser, fab}) => {
+  const cases = ['draft', 'paused', 'search'];
+  if (drift) cases.push('title edge', 'paused edge', 'search edge', 'icon edge', 'distinct', 'later');
+  for (const opener of cases) test(`a phone tap opening a thread respects action boundaries (${opener})`, async ({browser, fab}) => {
     const p = await (webkitBrowser ?? browser).newPage({baseURL: fab, viewport: {width: 360, height: 800}, hasTouch: true, isMobile: true});
-    const f = await fake(p, url('A'), opener === 'paused' ? 'paused' : 'idle');
-    const draft = opener === 'paused' ? '' : 'Please hold off until I';
+    const state = opener.startsWith('paused') ? 'paused' : opener === 'icon edge' ? 'waiting' : 'idle';
+    const f = await fake(p, url('A'), state);
+    const draft = state === 'idle' ? 'Please hold off until I' : '';
     if (draft) await box(p).fill(draft);
-    const action = button(p, draft ? 'Send' : 'Resume');
+    const action = button(p, draft ? 'Send' : state === 'paused' ? 'Resume' : 'Interrupt');
     await expect(action).toBeEnabled();
     await p.evaluate(() => document.fonts.ready);
     const dest = await action.boundingBox();
+    if (opener === 'title edge') f.a.conversation.title = 'Can we run the integration suite today?';
     await p.getByRole('link', {name: '← List'}).click();
-    const search = opener === 'search';
+    const search = opener.startsWith('search');
     if (search) {
       await p.route('**/v1/conversations/search?*', r => r.fulfill({json: {hits: [
         {id: 'A', title: 'Alpha', message: 0, block: 0, kind: 'user', match: 'Read', before: '', after: ' A'},
       ], more: false}}));
       await p.getByRole('searchbox').fill('Read');
     }
-    const link = search ? p.locator('.chat-results a') : p.getByRole('link', {name: 'Alpha', exact: true});
+    const link = search ? p.locator('.chat-results a') : p.getByRole('link', {name: f.a.conversation.title, exact: true});
     await expect(link).toBeVisible();
-    // Scroll the list so the opener covers a point inside the incoming action.
-    const spot = {x: Math.round(dest.x + dest.width / 2), y: Math.round(dest.y + dest.height / 2)};
-    await link.evaluate((el, {y}) => {
-      const r = el.getBoundingClientRect();
-      window.scrollBy(0, r.top + r.height / 2 - y);
-    }, spot);
-    const first = {...spot, x: spot.x - (drift ? 7 : 0)};
-    const second = {...spot, x: spot.x + (drift ? 7 : 0)};
-    const covers = el => el.evaluate((node, points) => points.every(({x, y}) => node.contains(document.elementFromPoint(x, y))), [first, second]);
-    assert(await covers(link), JSON.stringify({spot, rect: await link.boundingBox()}));
+    const edge = opener.endsWith('edge') || opener === 'distinct' || opener === 'later';
+    const blocked = opener !== 'distinct' && opener !== 'later';
+    // Reproduce the unscrolled title overlap. For the other controls,
+    // line up the center or lower edge of the opener with the action.
+    const title = opener === 'title edge';
+    const x = title ? 289 : Math.round(dest.x + dest.width / 2);
+    const y = title ? 716 : Math.round(dest.y + dest.height / 2) - (opener === 'icon edge' ? 5 : 0);
+    const dx = drift && !edge ? 7 : 0, dy = edge ? 7 : 0;
+    const first = {x: opener === 'distinct' ? 60 : x - dx, y: y - dy};
+    const second = {x: x + dx, y: y + dy};
+    if (!title) {
+      await link.evaluate((el, {y, edge}) => {
+        const r = el.getBoundingClientRect();
+        window.scrollBy(0, (edge ? r.bottom : r.top + r.height / 2) - y);
+      }, {y, edge});
+    }
+    const covers = (el, point) => el.evaluate((node, {x, y}) => node.contains(document.elementFromPoint(x, y)), point);
+    assert(await covers(link, first), JSON.stringify({first, rect: await link.boundingBox()}));
+    assert.equal(await covers(link, second), !edge, JSON.stringify({second, rect: await link.boundingBox()}));
     const opened = async () => {
       await expect(action).toBeEnabled();
-      assert(await covers(action), JSON.stringify({spot, rect: await action.boundingBox()}));
+      assert.equal(await covers(action, first), opener !== 'distinct');
+      assert(await covers(action, second), JSON.stringify({second, rect: await action.boundingBox()}));
+      if (opener === 'icon edge') {
+        assert(!await covers(action.locator('svg'), first));
+        assert(await covers(action.locator('svg'), second));
+      }
     };
-    if (drift) await driftTap(p, first, second, opened);
-    else await doubleClick(p, spot, opened, {touch: true});
-    assert.deepEqual(f.writes, []);
-    await expect(box(p)).toHaveValue(draft);
-    if (draft) assert.equal((await stored(p))[key('A')].body, draft);
+    if (drift) await driftTap(p, first, second, opened, {blocked, interval: opener === 'later' ? 650 : 205});
+    else await doubleClick(p, first, opened, {touch: true});
+    if (blocked) {
+      assert.deepEqual(f.writes, []);
+      await expect(box(p)).toHaveValue(draft);
+      if (draft) assert.equal((await stored(p))[key('A')].body, draft);
+    } else {
+      await expect(box(p)).toHaveValue('');
+      assert.deepEqual(f.writes, [{path: '/v1/conversations/A/messages', fields: {text: draft}, types: undefined}]);
+    }
     await p.close();
   });
 });
@@ -748,8 +770,8 @@ for (const away of [false, true]) {
   });
 }
 
-for (const early of [false, true]) {
-  test(`a newer list status arriving ${early ? 'before' : 'after'} return supersedes the control fallback`, async ({chat: {page: p}}) => {
+for (const order of ['before receipt', 'before return', 'after return']) {
+  test(`a newer list status arriving ${order} survives Usage and stale replies`, async ({chat: {page: p}}) => {
     await noPoll(p);
     const f = await fake(p, url('A'), 'paused');
     const hold = Promise.withResolvers();
@@ -758,32 +780,54 @@ for (const early of [false, true]) {
     await button(p, 'Resume').click();
     await expect.poll(() => f.writes.length).toBe(1);
     await switchTo(p, 'B');
-    hold.resolve();
     const row = p.locator('[data-thread="A"]');
-    await expect(row).not.toContainText('Sending');
-    let unavailable = true;
+    let unavailable = true, listing = f.a.conversation;
     await p.route(/\/v1\/conversations\/A(?:\?.*)?$/, r => unavailable ? r.fulfill({status: 503}) : r.fallback());
+    await p.route('**/v1/conversations', r => listing ? r.fulfill({json: {conversations: [listing, f.b.conversation]}}) : r.fulfill({status: 503}));
     const finish = async () => {
-      const idle = {...resumed.conversation, state: 'idle', updatedAt: '2026-12-20T12:00:01.000000002Z'};
-      await p.route('**/v1/conversations', r => r.fulfill({json: {conversations: [idle, f.b.conversation]}}));
+      listing = {...resumed.conversation, state: 'idle', updatedAt: '2026-12-20T12:00:01.000000002Z'};
       await shown(p);
       await expect(row).toContainText('idle');
     };
-    if (early) await finish();
+    if (order === 'before receipt') await finish();
+    hold.resolve();
+    await expect(row).not.toContainText('Sending');
+    await expect(p.locator('.chat-heading')).toContainText('Beta');
+    if (order === 'before return') await finish();
     await p.getByRole('link', {name: 'Alpha', exact: true}).click();
     await expect(p.getByText(/Read failed/)).toBeVisible();
     const heading = p.locator('.chat-heading');
-    if (!early) {
+    if (order === 'after return') {
       await expect(heading).toContainText('running · Turn 1');
       await finish();
     }
     await expect(heading).toHaveText('Last confirmed: idle');
-    // A newer list status is not permission to accept pre-Resume rows.
+    await p.locator('.topbar').getByRole('link', {name: 'Usage'}).click();
+    await expect(p).toHaveURL(/page=usage/);
+    listing = null;
+    await p.goBack();
+    await expect(p.getByText(/Read failed/)).toHaveCount(2);
+    await expect(heading).toHaveText('Last confirmed: idle');
+    await expect(box(p)).toHaveCount(0);
+    await expect(p.locator('.chat-history')).toHaveCount(0);
+    // An old list cannot roll back the heading. A newer list status is
+    // not permission to accept pre-Resume rows.
+    listing = resumed.conversation;
     unavailable = false;
+    // One late GET even covers the receipt but predates the list update.
+    if (order === 'before receipt') Object.assign(f.a.conversation, resumed.conversation);
     await shown(p);
     await expect(p.getByText('Stale conversation')).toBeVisible();
+    await expect(row).toContainText('idle');
     await expect(heading).toHaveText('Last confirmed: idle');
+    await expect(box(p)).toHaveCount(0);
     await expect(button(p, 'Resume')).toHaveCount(0);
+    f.a.conversation.state = 'idle';
+    f.a.conversation.updatedAt = '2026-12-20T12:00:01.000000002Z';
+    listing = f.a.conversation;
+    await shown(p);
+    await expect(box(p)).toBeEditable();
+    await expect(heading).toContainText('idle · Turn 1');
     assert.deepEqual(f.writes.map(w => w.path), ['/v1/conversations/A/resume']);
   });
 }

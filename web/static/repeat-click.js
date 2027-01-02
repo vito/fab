@@ -15,22 +15,27 @@ document.addEventListener('click', e => {
 // A second click can land on Send (or another action) as a popup vanishes.
 // Leave keyboard clicks alone.
 let popupClick;
-export function rememberPopupClick(e, control) {
+export function rememberPopupClick(e, control, incoming) {
   if (e.detail) {
-    popupClick = { x: e.clientX, y: e.clientY, at: e.timeStamp, bounds: control?.getBoundingClientRect() };
+    popupClick = { x: e.clientX, y: e.clientY, at: e.timeStamp, bounds: control?.getBoundingClientRect(), incoming };
   }
 }
+// WebKit can report two single taps, including integer coordinates just
+// outside a control's fractional layout bounds.
+const covers = (r, x, y) => r && x >= Math.floor(r.left) && x <= Math.ceil(r.right) &&
+  y >= Math.floor(r.top) && y <= Math.ceil(r.bottom);
 for (const name of ['mousedown', 'click']) {
   document.addEventListener(name, e => {
     if (!popupClick || !e.detail || e.timeStamp - popupClick.at >= 600) return;
     const r = popupClick.bounds;
     // Neither the message field nor a reopened menu can submit the draft.
     if (r && e.target.closest('model-menu, .chat-composer textarea')) return;
-    // WebKit can report two single taps inside Reset, including integer
-    // coordinates just outside its fractional layout bounds.
-    const exposed = r && e.clientX >= Math.floor(r.left) && e.clientX <= Math.ceil(r.right) &&
-      e.clientY >= Math.floor(r.top) && e.clientY <= Math.ceil(r.bottom);
-    if (!exposed && e.detail === 1 && !near(popupClick, e)) return;
+    if (e.detail === 1 && !near(popupClick, e) && !covers(r, e.clientX, e.clientY)) {
+      // A tap can cross the opener's edge but both taps still fall on
+      // the newly exposed action. Measure the button, not its icon.
+      const action = popupClick.incoming && e.target.closest(popupClick.incoming);
+      if (!action || !covers(action.getBoundingClientRect(), popupClick.x, popupClick.y)) return;
+    }
     e.preventDefault();
     e.stopImmediatePropagation();
   }, true);

@@ -19,12 +19,15 @@ let threadRow(t: Thread!, page: Page!): View[Msg!]! {
   let e = t.sidebar
   let need = e.need
   let updates = e.updates ?? []
-  let status = [badge, t.state, if (t.automatic) { "Fab started" } else { "" }, if (t.keepGoing) { "Keep going" } else { "" },
+  let newer = page.newerList(t.id)
+  let receipt = page.controls[t.id]
+  let state = newer.state ?? receipt.state ?? t.state
+  let status = [badge, state, if (t.automatic) { "Fab started" } else { "" }, if (t.keepGoing) { "Keep going" } else { "" },
     if (t.pending > 0) { "${t.pending} pending" } else { "" }, if (t.watching > 0) { "Watching ${t.watching}" } else { "" }]
   div(key: "thread-" + t.id, class: "conversation-reader-row" + (if (current) { " current" } else { "" }), dataset: ["thread": t.id]) {
     [a(t.title, href: link(t.id), class: "chat-subject", aria: ["current": toString(current)]),
      div(status.filter { s => s != "" }.join(" · "), class: "small muted"),
-     div(when(t.updatedAt), class: "small muted")] +
+     div(when(newer.revision ?? receipt.revision ?? t.updatedAt), class: "small muted")] +
     (if (need == null) { [] } else {
       [div(need!.kind + " · " + need!.text + (if (need!.more > 0) { " +${need!.more}" } else { "" }), class: "conversation-reader-need")]
     }) +
@@ -118,11 +121,7 @@ let confirmation(page: Page!): View[Msg!]! {
 let lastConfirmed(page: Page!): View[Msg!]! {
   let status = page.controls[page.target.name]
   if (status == null) { return span() }
-  # The index may have seen a later turn, but it has no turn number.
-  let summary = page.threads.find { t => t.id == page.target.name }
-  let label = if (summary != null and summary.updatedAt.trimSuffix("Z") > status.revision.trimSuffix("Z")) {
-    summary.state
-  } else { "${status.state} · Turn ${status.turn}" }
+  let label = page.newerList(page.target.name).state ?? "${status.state} · Turn ${status.turn}"
   div("Last confirmed: " + label, class: "chat-heading", role: "status")
 }
 let thread(page: Page!, d: Detail!): View[Msg!]! {
