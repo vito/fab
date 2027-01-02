@@ -180,6 +180,38 @@ test('a stalled handshake cannot prevent reading or suppress a late resume', asy
   await expect(rows(p).first()).toContainText('late resume');
 });
 
+test('a delayed same-thread search reveal cannot interrupt composition in the editor', async ({ open }) => {
+  const p = await openReader(open);
+  await p.getByRole('searchbox').fill('Row4');
+  await p.evaluate(() => { demo.hold = true; });
+  await p.locator('.chat-results a').click();
+  await p.waitForFunction(() => demo.release);
+  const box = p.getByRole('textbox', { name: 'Message to chief' });
+  await box.fill('Read: ');
+  const ime = await p.context().newCDPSession(p);
+  await ime.send('Input.imeSetComposition', { text: 'よむ', selectionStart: 2, selectionEnd: 2 });
+  await expect(box).toHaveValue('Read: よむ');
+  await p.evaluate(() => demo.release());
+  await expect(transcript(p).locator('mark')).toBeInViewport();
+  await p.evaluate(() => demo.frame(101, 'Streaming during composition'));
+  await expect(preview(p)).toContainText('Streaming during composition');
+  await expect(box).toBeFocused();
+  await p.evaluate(() => {
+    demo.extra = { watches: [{ turn: 51, workstream: 'team/task', reason: 'Wait for completion',
+      returns: [{ turn: 52, phase: 'done', label: 'Review finished' }] }] };
+    demo.messages.push(demo.row('Watching now', 101), { ...demo.row('Review finished', 102), event: true });
+    demo.frame(103, 'next turn');
+  });
+  await expect(p.locator('.chat-heading')).toContainText('Turn 52');
+  await expect(box).toBeFocused();
+  await ime.send('Input.insertText', { text: '読む' });
+  await p.keyboard.type('!');
+  await expect(box).toHaveValue('Read: 読む!');
+  await expect.poll(() => p.evaluate(() => Object.entries(JSON.parse(sessionStorage.getItem('fab-conversation-drafts')))
+    .map(([key, draft]) => [key, draft.body]))).toEqual([['/conversations/A%2F1', 'Read: 読む!']]);
+  assert.deepEqual(await p.evaluate(() => demo.writes), []);
+});
+
 test('typing through live replacements keeps the selection and the thread key', async ({ open }) => {
   const p = await openReader(open);
   const box = p.getByRole('textbox', { name: 'Message to chief' });

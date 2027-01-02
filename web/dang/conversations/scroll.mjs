@@ -244,7 +244,12 @@ export function place({visit, action}) {
         const row = document.getElementById(action);
         if (!row || !h.contains(row)) return;
         const target = row.querySelector('mark') || row;
-        target.focus({preventScroll: true});
+        // A same-thread reveal can finish after the user has moved on to
+        // composing. Still show the match, but don't end an IME session
+        // or redirect the next keystroke away from a composer control.
+        if (!document.activeElement?.closest('.conversation-reader .chat-foot')) {
+          target.focus({preventScroll: true});
+        }
         if (target.matches('mark')) target.scrollIntoView({block: 'center', inline: 'nearest'});
         else h.scrollTop += target.getBoundingClientRect().top - h.getBoundingClientRect().top - 12;
         this.remember();
