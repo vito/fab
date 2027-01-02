@@ -17,6 +17,9 @@ path = "../findings"
 [imports.Controls]
 path = "../controls"
 
+[imports.Conversations]
+path = "../conversations"
+
 [imports.Home]
 path = "../home"
 

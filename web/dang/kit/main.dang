@@ -42,6 +42,9 @@ bodyOf(res: Response!): String! {
   res.body
 }
 
+events(cursor: String!): Sub[Signal!]! { hostSource("./events.mjs", "events", {{ws: ""}}, resume: cursor) }
+clock: Sub[Signal!]! { hostSource("./events.mjs", "clock", {{}}) }
+
 why(e: Error!): String! {
   case (e) {
     h: HostError! => case (h.name) {

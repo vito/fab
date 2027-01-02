@@ -1,0 +1,289 @@
+import HTML
+import Kit
+import Web
+
+union Msg {
+  Visit { target: Target!; returning: Boolean! }
+  Leave
+  Restored
+  Refresh
+  Earlier
+  Latest
+  Filter { only: String! }
+  Archive
+  Edit { query: String!; activity: Boolean! }
+  Fetch { version: Int! }
+  Found { version: Int!; result: Result[Results!]! }
+  Listed { visit: Int!; result: Result[[Thread!]!]! }
+  Loaded { visit: Int!; serial: Int!; result: Result[Detail!]! }
+  Answer { visit: Int!; serial: Int!; path: String!; result: Result[Recorded!]! }
+  Pulse { signal: Signal! }
+  Tick { signal: Signal! }
+  CatchUp { visit: Int! }
+  Reply { visit: Int!; stream: Int!; signal: Signal! }
+}
+
+type Page implements Subscribing[Msg!] {
+  mounted: Boolean! = false
+  visit: Int! = 0
+  target: Target! = Target
+  threads: [Thread!]! = []
+  listed: Boolean! = false
+  listing: Boolean! = false
+  listError: String! = ""
+  only: String! = ""
+  archived: Boolean! = false
+  search: Search! = Search
+  cursor: String! = "0"
+  connected: Boolean! = false
+  queued: Boolean! = false
+  dirty: Boolean! = false
+  detail: Detail
+  groups: [Group!]! = []
+  receipts: [Line!]! = []
+  records: Map[Recorded!]! = [:]
+  serial: Int! = 0
+  reading: Boolean! = false
+  problem: String! = ""
+  omit: Int! = -1
+  reveal: String! = ""
+  match: String! = ""
+  stream: Int! = 0
+  stopped: Boolean! = false
+  preview: Frame
+  ahead: Frame
+
+  subscriptions: [Sub[Msg!]!]! {
+    let n = visit
+    let g = stream
+    let feed = Kit.events(cursor).map { s => Pulse(s) }
+    let clock = Kit.clock.map { s => Tick(s) }
+    if (detail.thread.state != "running" or stopped) { return [feed, clock] }
+    [feed, clock, hostSource("./read.mjs", "live", {{name: target.name, visit: n, stream: g, turn: detail!.turn}}).map { s => Reply(n, g, s) }]
+  }
+
+  update(msg: Msg!): Page! {
+    case (msg) {
+      v: Visit! => {
+        if (!mounted or target.elm != v.target.elm) {
+          return Page(mounted: true, visit: visit + 1, threads: threads, listed: listed, search: search,
+            only: only, archived: archived, cursor: cursor, connected: connected).arrive(v)
+        }
+        return arrive(v)
+      }
+      l: Leave! => return Page(visit: visit + 1, search: Search(version: search.version + 1))
+      else => { if (!mounted) { return self } }
+    }
+    case (msg) {
+      r: Restored! => {
+        stream += 1
+        stopped = true
+        preview = null
+        ahead = null
+        return readList.readDetail
+      }
+      r: Refresh! => { return readList.readDetail }
+      a: Archive! => { archived = !archived }
+      f: Filter! => { only = if (only == f.only) { "" } else { f.only } }
+      e: Edit! => {
+        search = Search(version: search.version + 1, query: e.query, activity: e.activity)
+        if (search.active) { search.loading = true; emit after(250, Fetch(search.version)) }
+      }
+      f: Fetch! => { if (f.version == search.version and search.active) { return findMore } }
+      f: Found! => {
+        if (f.version != search.version) { return self }
+        search.loading = false
+        case (f.result) {
+          ok: Ok[Results!]! => { search.hits += ok.value.hits; search.more = ok.value.more }
+          e: Err! => { search.error = Kit.why(e.error) }
+        }
+      }
+      e: Earlier! => {
+        if (reading or detail == null) { return self }
+        omit = detail!.omitted.committed - 1
+        if (omit < 0) { omit = 0 }
+        reveal = "earlier"
+        return readDetail
+      }
+      l: Latest! => {
+        emit place("latest")
+        reveal = ""
+      }
+      t: Tick! => case (t.signal) {
+        e: SourceEvent! => {
+          if (!reading and (e.data == "refresh" or problem != "" or active)) { return readList.readDetail }
+          return readList
+        }
+        else => {}
+      }
+      p: Pulse! => case (p.signal) {
+        e: SourceEvent! => {
+          cursor = e.id!
+          let resume = e.data == "resume" or (e.data == "cursor" and !connected and listed)
+          connected = true
+          if (resume) { return readList.readDetail }
+          if (e.data != "cursor") {
+            # Refresh phases, paths and recorded answers even if the conversation
+            # summary hasn't changed. Never rebuild an unrelated history per tick.
+            if (e.data != "transition" or (detail.related.length ?? 0) > 0) { dirty = true }
+            if (!queued) { queued = true; emit after(250, CatchUp(visit)) }
+          }
+        }
+        l: SourceLost! => { connected = false }
+        e: SourceEnded! => { connected = false }
+        else => {}
+      }
+      c: CatchUp! => {
+        if (c.visit != visit) { return self }
+        queued = false
+        if (dirty and !reading) { return readList.readDetail }
+        return readList
+      }
+      l: Listed! => {
+        if (l.visit != visit or !listing) { return self }
+        listing = false
+        case (l.result) {
+          e: Err! => { listError = Kit.why(e.error) }
+          ok: Ok[[Thread!]!]! => {
+            listError = ""
+            let previous = threads.filter { t => t.id == target.name }[0]
+            threads = ok.value
+            if (!threads.any { t => t.matches(only) }) { only = "" }
+            let current = threads.filter { t => t.id == target.name }[0]
+            let changed = listed and current != previous
+            listed = true
+            if (target.name != "" and changed) { return readDetail }
+          }
+        }
+        emit Kit.toPlace
+      }
+      d: Loaded! => {
+        if (d.visit != visit or d.serial != serial or !reading) { return self }
+        reading = false
+        case (d.result) {
+          ok: Ok[Detail!]! => {
+            if (dirty and !queued) { return accept(ok.value).readDetail }
+            return accept(ok.value)
+          }
+          e: Err! => { problem = Kit.why(e.error) }
+        }
+        if (dirty and !queued) { return readDetail }
+      }
+      a: Answer! => {
+        if (a.visit != visit or a.serial != serial) { return self }
+        case (a.result) {
+          ok: Ok[Recorded!]! => { records = records.with(a.path, ok.value) }
+          else => { records = records.without(a.path) }
+        }
+      }
+      r: Reply! => {
+        if (r.visit != visit or r.stream != stream or stopped or detail.thread.state != "running") { return self }
+        case (r.signal) {
+          e: SourceEvent! => {
+            let f: Frame = ((JSON.decode(e.data) :: Frame!) rescue null)
+            if (f == null or f!.base < detail!.base or f!.base < (ahead.base ?? 0)) { return self }
+            if (f!.base > detail!.base) {
+              let newer = f!.base != ahead.base
+              ahead = f
+              if (newer) { return readDetail }
+            } else { preview = f }
+          }
+          e: SourceEnded! => {
+            stopped = true
+            ahead = null
+            return readDetail
+          }
+          l: SourceLost! => {
+            preview = null
+            ahead = null
+            return readDetail
+          }
+          else => {}
+        }
+      }
+      else => {}
+    }
+    self
+  }
+
+  let active: Boolean! { ["running", "waiting", "paused"].contains(detail.thread.state ?? "") }
+
+  let arrive(v: Visit!): Page! emits Cmd[Msg!]! {
+    target = v.target
+    if (v.returning) { emit Kit.toPlace } else { emit Kit.toTop }
+    if (target.path != "" and target.name == "") {
+      search = Search(version: search.version + 1, path: target.path)
+      return findMore.readList
+    }
+    let hit = search.hits.filter { h => h.selected(target) }[0]
+    match = hit.match ?? ""
+    reveal = if (target.turn > 0) { "turn-${target.turn}" }
+      else if (target.followup > 0) { "send-${target.followup}" }
+      else if (target.message >= 0) { "row-${target.message}" } else { "latest" }
+    readList.readDetail
+  }
+
+  let findMore: Page! emits Cmd[Msg!]! {
+    search.version += 1
+    search.loading = true
+    search.error = ""
+    let n = search.version
+    emit hostCommand("./read.mjs", "search", {{query: search.query.trimSpace, path: search.path,
+      activity: search.activity, offset: search.hits.length}}, rendered: false) { x => x :: Results! }.result { r => Found(n, r) }
+    self
+  }
+
+  let readList: Page! emits Cmd[Msg!]! {
+    if (listing) { return self }
+    listing = true
+    let n = visit
+    emit hostCommand("./read.mjs", "list", {{}}, rendered: false) { x => x :: [Thread!]! }.result { r => Listed(n, r) }
+    self
+  }
+
+  let readDetail: Page! emits Cmd[Msg!]! {
+    dirty = false
+    if (target.name == "") { return self }
+    reading = true
+    serial += 1
+    let n = visit
+    let k = serial
+    emit hostCommand("./read.mjs", "detail", {{name: target.name, omit, turn: target.turn, message: target.message,
+      followup: target.followup, block: target.block, match}}, rendered: false) { x => x :: Detail! }.result { r => Loaded(n, k, r) }
+    self
+  }
+
+  # A preview belongs to exactly the next committed position. While a GET
+  # catches up keep the outgoing reply and the newest ahead frame separately.
+  let accept(d: Detail!): Page! emits Cmd[Msg!]! {
+    if (d.thread.id != target.name or d.base < (detail.base ?? 0)) { problem = "Stale conversation"; return self }
+    if (stopped or d.turn != detail.turn or d.thread.state != "running" or !active) {
+      stream += 1
+      stopped = false
+      preview = null
+      ahead = null
+    } else if (d.base != detail.base) {
+      preview = if (d.base == ahead.base) { ahead } else { null }
+      if (d.base >= (ahead.base ?? 0)) { ahead = null }
+    }
+    problem = ""
+    omit = d.omitted.committed
+    let end = 0
+    d.lines.each { l, i => if (!l.receipt) { end = i + 1 } }
+    receipts = Int.range(end, d.lines.length).map { i => d.lines[i]! }
+    groups = split(d, end)
+    let paths = d.lines.flatMap { l => l.blocks.filter { b => b.question != "" and !b.later }.map { b => b.path } }.uniq
+    let n = visit
+    let k = serial
+    paths.each { path =>
+      emit hostCommand("./read.mjs", "recorded", {{path}}, rendered: false) { x => x :: Recorded! }.result { r => Answer(n, k, path, r) }
+    }
+    d.lines = []
+    detail = d
+    if (reveal != "") { emit place(reveal); reveal = "" }
+    self
+  }
+
+  let place(action: String!): Cmd[Msg!]! { hostNotify("./scroll.mjs", "place", {{visit, action}}) }
+  view: View[Msg!]! { reader(self) }
+}
