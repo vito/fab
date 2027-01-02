@@ -1,0 +1,114 @@
+import Controls
+import HTML
+import HTTP
+import Kit
+import Web
+
+let request(segments: [String!]!, body: String): Task[Response!]! {
+  hostCommand("./answer.mjs", "request", {{segments, body}}, rendered: false) { r => r :: Response! }
+}
+
+type Rule { path: String! = ""; toml: String!; scope: String!; saved: Boolean! = false; error: String! = "" }
+type DraftPR { repo: String!; number: Int! = 0; state: String!; branch: String!; closable: Boolean! = false }
+type Abandon {
+  token: String!
+  questions: [String!] = null
+  shared: [String!] = null
+  pulls: [DraftPR!]!
+  blocked: Boolean! { pulls.any { p => p.state == "OPEN" and !p.closable } }
+}
+type Preview { key: String!; rule: Rule = null; abandon: Abandon = null; close: Boolean! = false }
+
+let retires(q: Question!, answer: String!): Boolean! {
+  let first = (answer.trimSpace.split("\n")[0] ?? "").trimSpace.toLower
+  if (q.kind == "failed") { return ["abandon", "b"].contains(first) }
+  if (["dispatch-lost", "changed"].contains(q.kind)) { return first == "abandon" }
+  if (!["gate-cap", "unlinked", "pr-closed"].contains(q.kind)) { return false }
+  let options = q.options ?? []
+  let index = "abcdefghijklmnopqrstuvwxyz".split("").indexOf(first)
+  ["abandon", "stop"].contains(first) or (index != null and ["Abandon", "Stop"].contains(options[index] ?? ""))
+}
+
+let ruleBox(n: Need!, p: Controls.Prompt!, page: Page!): View[Msg!]! {
+  let state = page.actions
+  let r = p.requester ?? Controls.Requester
+  let preview = state.preview.rule
+  let busy = state.busy or page.stale
+  if (!p.ruleable) { return span() }
+  if (preview == null) {
+    return button("Always allow requests like this…", class: "link-btn always", disabled: busy, onClick: Act(state.serial, PreviewRule(n.key, "")))
+  }
+  let scopes = ["source", "function", "moduleRef", "name"].filter { s =>
+    if (s == "function") { r.function != "" } else { s == "name" or r.moduleRef != "" }
+  }
+  div(class: "rulebox") {[
+    strong("Write a rule, and allow this for the session"),
+    div(class: "radios") { scopes.map { s =>
+      let caption = case (s) {
+        "source" => "module ${r.module} from its source, any version"
+        "function" => "… and only its function ${r.function}"
+        "moduleRef" => "… and only this exact version of it"
+        else => "any module named ${r.module}, from any source"
+      }
+      label(key: s, class: "radio") {[
+        input(type: InputType.RADIO, name: "rule-scope", disabled: busy, checked: preview.scope == s, onCheck: { on => Act(state.serial, PreviewRule(n.key, s)) }),
+        span(caption),
+      ]}
+    } },
+    div("Appends to " + preview.path, class: "hint"), pre(preview.toml, class: "code"),
+    div(class: "options") {[
+      button("Cancel", class: "btn", disabled: state.busy, onClick: Act(state.serial, DismissPreview)),
+      button("Save rule and allow", key: preview.scope, class: "btn btn-primary", disabled: busy or !scopes.contains(preview.scope) or preview.toml == "",
+        onClick: Act(state.serial, SaveRule(n.key, preview.scope))),
+    ]},
+  ]}
+}
+
+let abandoning(n: Need!, preview: Abandon!, page: Page!): View[Msg!]! {
+  let state = page.actions
+  let cancel = Act(state.serial, DismissPreview)
+  let drafts = preview.pulls.filter { p => p.closable }.length
+  let disabled = state.busy or page.stale or preview.blocked
+  modal("Abandon workstream", "", cancel, state.busy) {[
+    div(class: "composer") {[
+      strong(n.ws), div("The session ends and the TASK is dropped. Unsaved work is lost. You can’t retry or steer this workstream. History, findings, results and branches stay."),
+      div("Your answer: " + (state.drafts[n.key].pick ?? "")),
+      div("Drop without answering: " + (preview.questions ?? []).join(", "), hidden: (preview.questions ?? []).isEmpty),
+      div("Keep open for other work: " + (preview.shared ?? []).join(", "), hidden: (preview.shared ?? []).isEmpty),
+      div { preview.pulls.map { p => div("${p.repo} #${p.number} · ${p.state} · ${p.branch} kept") } },
+      label(hidden: drafts == 0) {[
+        input(type: InputType.CHECKBOX, checked: state.preview.close ?? false, disabled: disabled, onCheck: { b => Act(state.serial, ClosePRs(n.key, b)) }),
+        span("Close open draft pull requests (${drafts})"),
+      ]},
+      div("Close ready PRs first, then preview again. No drafts will close yet.", hidden: !preview.blocked),
+      div(class: "options") {[
+        button("Cancel", class: "btn", disabled: state.busy, onClick: cancel),
+        button("Abandon", class: "btn btn-danger", disabled: disabled, onClick: Act(state.serial, Retire(n.key, preview.token))),
+      ]},
+    ]},
+  ]}
+}
+
+let ask(n: Need!, page: Page!): View[Msg!]! {
+  let state = page.actions
+  let p = n.prompt
+  let q = n.question
+  let draft = state.drafts[n.key] ?? p.draft ?? Controls.Draft
+  let busy = state.busy or page.stale or state.preview != null
+  let send(m: Controls.Reply!): Msg! { Act(state.serial, ReplyTo(n.key, m)) }
+  if (state.receipts.has(n.key)) { return div(state.receipts[n.key]!, class: "need-sent") }
+  if (p != null) {
+    return div {[Controls.prompt(p, draft, busy, false).map { m => send(m) }, ruleBox(n, p, page)]}
+  }
+  if (q != null and q.kind != "opening") {
+    return div(dataset: ["q": n.id]) {[
+      span("design", class: "pill tone-purple", hidden: !q.design),
+      Controls.choices(n.key, q.options ?? [], q.recommended, draft, q.guidance, busy, "Send answer").map { m => send(m) },
+      a("Change stages…", href: Kit.wsHref(n.ws) + "?stages=edit", hidden: !["gate-cap", "gate-incomplete"].contains(q.kind)),
+    ]}
+  }
+  div {[
+    div(n.note.recommended ?? "", class: "hint"),
+    a(if (q.kind == "opening") { "Review and open pull request in Elm →" } else { "Review question in Elm →" }, href: "/#answer-" + escaped(n.id)),
+  ]}
+}

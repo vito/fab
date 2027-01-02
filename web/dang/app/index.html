@@ -15,6 +15,14 @@
 /* The top bar's backdrop-filter contains even fixed descendants. */
 .topbar .menu-backdrop { height:100dvh }
 .floor { overflow-wrap:anywhere }
+.floor [hidden] { display:none !important }
+.floor .composer > :empty { display:none }
+.floor .inbox-choices input { min-height:initial }
+.floor .inbox-pane .need [data-prompt] .input { min-height:34px }
+.floor .inbox-pane .need-holds { flex-wrap:wrap }
+.floor .inbox-queues .inbox-line.ellipsis { display:block }
+.floor .need .need { animation:none }
+.floor .inbox-dialog .code { white-space:pre-wrap; overflow-wrap:anywhere }
 .floor-status { display:flex; align-items:center; gap:14px; margin-bottom:12px; flex-wrap:wrap; font-size:13px }
 .floor-grid { overflow-anchor:none }
 .floor-card :empty { display:none }

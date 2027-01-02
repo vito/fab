@@ -49,9 +49,14 @@ let dashboard(page: Page!): View[Msg!]! {
   div(class: "inbox floor") {[
     div(class: "inbox-tools") {[
       h1("Factory floor", class: "grow"),
-      button(id: "find-work", class: "btn", aria: ["label": "Find work"], onClick: Search("")) {[Kit.icon(Kit.circleQuestionMark), span("Find work…"), kbd("/")]},
+      button(id: "find-work", class: "btn", aria: ["label": "Find work"], onClick: Search("")) {[Kit.icon(Kit.search), span("Find work…"), kbd("/")]},
+      button(class: "btn", aria: ["label": "Notify…"], disabled: page.actions.busy or targets(f).isEmpty, onClick: Act(page.actions.serial, OpenNotify)) {[
+        Kit.icon('<path d="M6 9a6 6 0 1 1 12 0c0 6 3 8 3 8H3s3-2 3-8M10 21h4"/>'), span("Notify…"),
+      ]},
       a(class: "btn", aria: ["label": "Talk to a chief"], href: "/conversations?new=1") {[Kit.icon(Kit.messageCircle), span("Talk to a chief")]},
-      a("New & notify", class: "btn btn-primary", href: "/"),
+      button(class: "btn btn-primary", aria: ["label": "New workstream"], disabled: page.actions.busy, onClick: Act(page.actions.serial, NewWork)) {[
+        Kit.icon('<path d="M5 12h14M12 5v14"/>'), span("New workstream"),
+      ]},
     ]},
     div(class: "floor-status") {[
       span(status, role: "status", class: if (page.problem == "" and page.live == "Live") { "muted" } else { "floor-alert" }),
@@ -59,6 +64,7 @@ let dashboard(page: Page!): View[Msg!]! {
       button("Recent activity", class: "link-btn", onClick: Browse("activity")),
       button("All work", class: "link-btn", onClick: Browse("needs")),
     ]},
+    div { if (page.actions.started == "") { [] } else { [div("Started ", class: "composer-status") {[a(page.actions.started, href: Kit.wsHref(page.actions.started))]}] } },
     nav(class: "floor-shortcuts", aria: ["label": "Queues"]) { ["needs", "pulls", "ready"].map { q =>
       button(dataset: ["shortcut": name(q)], onClick: Browse(q)) {[span(name(q), class: "ellipsis"), count(page, rows(f, q).length)]}
     } },
@@ -95,9 +101,9 @@ let dashboard(page: Page!): View[Msg!]! {
           div(class: "floor-rows") { if (f.ready.isEmpty) { [empty(page, "Nothing is ready to start.")] } else { f.ready.map { t =>
             div(class: "floor-ready-row", key: t.key) {[
               button(class: "floor-ready-main", title: t.id, onClick: Browse("ready", t.key)) {[
-                strong(t.title), span(t.id + " · ${t.waiting} waiting", class: "mono floor-line"),
+                span(t.id, class: "mono floor-line"), strong(t.title), span("${t.waiting} waiting", class: "inbox-impact", hidden: t.waiting == 0),
               ]},
-              startTask(t),
+              startTask(t, page),
             ]}
           } } },
         ]},
@@ -112,6 +118,14 @@ let dashboard(page: Page!): View[Msg!]! {
     ]},
     div { if (page.queue == "") { [] } else { [queues(page)] } },
     div { if (page.query != null) { [search(page, page.query!)] } else { [] } },
+    div {
+      let state = page.actions
+      let current = f.needs.find { n => n.key == page.selected }
+      if (state.composer != null) { [compose(page, state.composer!)] }
+      else if (state.notice != null) { [notify(state, state.notice!)] }
+      else if (current != null and state.preview.key == page.selected and state.preview.abandon != null) { [abandoning(current, state.preview!.abandon!, page)] }
+      else { [] }
+    },
   ]}
 }
 
@@ -131,7 +145,7 @@ let needsRail(page: Page!): View[Msg!]! {
       needs.filter { n => n.question.kind != "failed" }.map { n =>
         let hint = if (!(n.idle ?? []).isEmpty) { "Agent waiting" } else if (n.question.kind == "opening") { "Yours to open" } else { n.prompt.type ?? n.kind }
         button(key: n.key, class: "floor-need", dataset: ["need": n.id], title: n.id, onClick: Browse("needs", n.key)) {[
-          span(class: "floor-line") {[span(n.id, class: "mono ellipsis grow"), span(n.when, class: "time")]},
+          span(class: "floor-line") {[span(if (n.prompt == null) { n.id } else { n.ws }, class: "mono ellipsis grow"), span(n.when, class: "time")]},
           strong(n.summary, class: "floor-clamp"),
           span(class: "floor-line") {[span("${n.waiting} waiting · " + hint, class: "ellipsis grow"), span("Answer →", class: "floor-answer")]},
         ]}
@@ -141,8 +155,8 @@ let needsRail(page: Page!): View[Msg!]! {
     div { if (questions == 0) { [] } else { [button("Open questions", class: "floor-row", dataset: ["queue": "Questions"], onClick: Browse("questions")) {[count(page, questions)]}] } },
   ]}
 }
-let startTask(t: ReadyTask!): View[Msg!]! {
-  a("Review…", class: "btn btn-sm", href: "/notes#note=" + escaped(t.id))
+let startTask(t: ReadyTask!, page: Page!): View[Msg!]! {
+  button("Start…", key: t.key, class: "btn btn-sm", disabled: page.stale or page.actions.busy, onClick: Act(page.actions.serial, NewWork(t.key)))
 }
 let hit(w: Work!): View[Msg!]! {
   a(key: w.id, href: Kit.wsHref(w.id), title: w.id) {[
@@ -169,7 +183,7 @@ let card(w: Work!, expanded: Boolean!): View[Msg!]! {
       span(if (w.blocked) { "Blocked" } else { "" }, class: "pill tone-red", title: (w.blockedOn ?? []).join(", ")),
       span(state, class: "pill tone-" + tint),
     ]},
-    div(class: "floor-states") { w.pulls.map { p => span(p.label + " · " + w.verdict, class: "pill floor-pr tone-" + (if (w.verdict == "PASS") { "cyan" } else { "orange" })) } },
+    div(class: "floor-states", hidden: w.phase != "deliver") { w.pulls.map { p => span(p.label + " · " + w.verdict, class: "pill floor-pr tone-" + (if (w.verdict == "PASS") { "cyan" } else { "orange" })) } },
     span(if ((w.stages ?? []) == Controls.allStages) { "" } else { (w.stages ?? []).map { s => name(s) }.join(" → ") }, class: "floor-route"),
     div { if (expanded) { [detail(w)] } else { [] } },
   ]}

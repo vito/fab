@@ -48,6 +48,7 @@ let queues(page: Page!): View[Msg!]! {
       div(class: "inbox-list", key: q) {[
         div(class: "inbox-heading") {[
           span(label), count(page, entries.length), span(class: "grow"),
+          button("Refresh", class: "link-btn", hidden: page.problem == "", onClick: Refresh),
           span(if (q == "questions") { "Active first" } else if (q == "needs" or q == "ready") { "By impact" } else { "Latest first" }, class: "muted small"),
         ]},
         div { if (entries.isEmpty) { [empty(page, if (q == "needs") { "Nothing needs you." } else { "Nothing here yet." })] } else {
@@ -59,6 +60,8 @@ let queues(page: Page!): View[Msg!]! {
         } },
       ]},
       div(class: "inbox-pane", key: "pane:" + page.selected, id: "inbox-pane") {[
+        div(page.problem, hidden: page.problem == "", class: "floor-alert"),
+        if (!page.actions.editing) { feedback(page.actions) } else { span() },
         button("← Back to list", class: "link-btn back-list", onClick: Inspect("")),
         if (selected != null) { reader(selected, page) } else if (page.selected != "") { div("No longer in this queue. Select another item.", class: "muted") } else { span() },
       ]},
@@ -78,12 +81,12 @@ let reader(r: Row!, page: Page!): View[Msg!]! {
   let n = r.need
   div(class: "need inbox-question") {[
     div(r.id, class: "mono"), div(r.hint, class: "muted"),
-    div(r.title, class: "need-text"),
+    div(r.title, class: "need-text", hidden: n.prompt != null),
     div(class: "need-holds", hidden: direct.isEmpty) { direct.map { id => a(id, key: id, href: "/notes#note=" + escaped(id)) } },
     div(if ((n.idle ?? []).isEmpty) { "" } else { "Agent waiting · " + n.idle!.join(", ") }),
     if (r.task != null) {
       div(class: "ready-card") {[
-        div(r.task!.brief, class: "prose"), div((r.task!.repos ?? []).join(" or ")), startTask(r.task!),
+        div(r.task!.brief, class: "prose"), div((r.task!.repos ?? []).join(" or ")), startTask(r.task!, page),
       ]}
     } else { ask(n!, page) },
     div(class: "inbox-destination") {[
@@ -93,6 +96,3 @@ let reader(r: Row!, page: Page!): View[Msg!]! {
   ]}
 }
 
-let ask(n: Need!, page: Page!): View[Msg!]! {
-  a("Review in Elm →", href: "/#answer-" + escaped(n.id))
-}

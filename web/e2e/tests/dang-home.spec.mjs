@@ -5,7 +5,12 @@ import { painted } from '../fixtures.mjs';
 const home = dang + '?page=home';
 const nav = (p, name) => p.locator('.topbar').getByRole('link', { name, exact: true });
 const first = p => p.locator('[data-card="work/first"]');
-const live = p => p.getByRole('status');
+const live = p => p.locator('.floor-status [role=status]');
+const selected = p => p.locator('.inbox-tabs [aria-pressed=true] .inbox-count');
+async function findWork(p) {
+  await p.locator('#find-work').click();
+  return p.getByRole('searchbox');
+}
 
 // Only replace the transport. Feed real frames into the packaged reader;
 // keep the visit answer independent of the opening frame.
@@ -74,31 +79,31 @@ test('a connected stream is not a count of outstanding needs', async ({ open }) 
   await p.waitForFunction(() => demo.holds.length && demo.write);
   await p.evaluate(() => demo.send(1, 'resume'));
   await expect(live(p)).toContainText('Loading');
-  await expect(p.locator('.queues .on')).toHaveText('Needs you · …');
-  await expect(p.locator('.queues')).not.toContainText('· 0');
-  await expect(p.locator('.floor-main section')).toContainText('Loading');
+  await expect(selected(p)).toHaveText('…');
+  await expect(p.locator('.inbox-tabs')).not.toContainText('0');
+  await expect(p.locator('.inbox-list')).toContainText('Loading');
   await p.evaluate(() => { demo.hold = false; demo.holds.shift()(); });
   await expect(p.locator('[data-need]')).toContainText('Choice 1');
-  await expect(p.locator('.queues .on')).toHaveText('Needs you · 1');
+  await expect(selected(p)).toHaveText('1');
 });
 
 test('an unavailable queue is not empty until a successful read says so', async ({ open }) => {
   const p = await floor(open, { initial: { fail: true, empty: true } });
   await p.goto(home + '&queue=needs');
   await expect(live(p)).toContainText('ready: 503');
-  await expect(p.locator('.queues .on')).toHaveText('Needs you · —');
-  await expect(p.locator('.floor-main section')).toContainText('Unavailable');
+  await expect(selected(p)).toHaveText('—');
+  await expect(p.locator('.inbox-list')).toContainText('Unavailable');
   await p.evaluate(() => { demo.fail = false; });
-  await p.getByText('Refresh', { exact: true }).click();
-  await expect(p.locator('.queues .on')).toHaveText('Needs you · 0');
-  await expect(p.locator('.floor-heading .muted')).toHaveText('0');
+  await p.locator('dialog').getByText('Refresh', { exact: true }).click();
+  await expect(selected(p)).toHaveText('0');
+  await expect(p.locator('.floor-needs .floor-heading .inbox-count')).toHaveText('0');
 });
 
 test('restore rechecks before the new handshake without losing the mounted view', async ({ open }) => {
   const p = await floor(open);
   await enter(p);
-  await p.getByLabel('Find work').fill('Job');
   await first(p).getByRole('button').press('Enter');
+  await (await findWork(p)).fill('Job');
   await p.evaluate(() => dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
   await p.waitForFunction(() => demo.active === 0);
   await p.evaluate(() => { demo.version = 2; });
@@ -106,8 +111,8 @@ test('restore rechecks before the new handshake without losing the mounted view'
   await p.waitForFunction(() => demo.seen.length >= 2);
   await expect(live(p)).toHaveText('Reconnecting');
   await expect(first(p)).toContainText('Job 2');
-  await expect(p.getByLabel('Find work')).toHaveValue('Job');
-  await expect(first(p).getByRole('button')).toHaveAttribute('aria-expanded', 'true');
+  await expect(p.getByRole('searchbox')).toHaveValue('Job');
+  await expect(first(p).locator('button')).toHaveAttribute('aria-expanded', 'true');
   await p.evaluate(() => demo.send(3, 'resume'));
   await expect(first(p)).toContainText('Job 3');
   await expect(live(p)).toHaveText('Live');
@@ -225,24 +230,30 @@ test('failed ready waits for workstreams, keeps the last floor and can be retrie
   await expect(live(p)).toHaveText('Live');
 });
 
-test('queues have addresses; links keep actions and their targets in the current UI', async ({ open }) => {
+test('queues have addresses; actions keep their targets but no brief in history', async ({ open }) => {
   const p = await floor(open);
   await enter(p);
-  await expect(p.getByText('Reply ready', { exact: false })).toBeVisible();
-  await expect(p.locator('[data-need]')).toHaveAttribute('href', '/#answer-work%2Ffirst%3Aq');
-  const start = new URL(await p.getByText('Start…').evaluate(a => a.href));
-  assert.equal(start.pathname, '/');
-  assert.equal(start.searchParams.get('brief'), 'A & B');
-  assert.equal(start.searchParams.get('start'), 'work/task');
-  await p.locator('.queues').getByText('Done · 1').press('Enter');
-  const done = p.locator('[data-card="work/done"]');
+  await p.getByText('Recent activity').click();
+  await expect(p.locator('.inbox-pane')).toContainText('Reply ready');
+  await p.keyboard.press('Escape');
+  await p.locator('[data-need]').click();
+  await expect(p.locator('.inbox-pane [data-q]')).toHaveAttribute('data-q', 'work/first:q');
+  await p.keyboard.press('Escape');
+  await p.getByText('Start…').click();
+  await expect(p.getByLabel('Brief')).toHaveValue('A & B');
+  await expect(p.getByLabel('Path')).toHaveValue('work/task');
+  assert.ok(p.url().endsWith(home));
+  await p.keyboard.press('Escape');
+  await p.locator('[data-queue="Done"]').press('Enter');
+  const done = p.locator('[data-item="work/done"]');
   await expect(done).toContainText('#43 · PASS');
   assert.equal(new URL(p.url()).searchParams.get('queue'), 'done');
-  await p.locator('.queues').getByText('Open PRs · 1').press('Enter');
-  await done.getByRole('button').press('Enter');
-  await expect(done.locator('a[href^="https:"]')).toHaveAttribute('href', 'https://github.com/sample/project/pull/43');
+  await p.locator('[data-tab="Open PRs"]').press('Enter');
+  await expect(p.locator('[data-tab="Open PRs"]')).toHaveAttribute('aria-pressed', 'true');
+  await done.press('Enter');
+  await expect(p.locator('.inbox-pane a[href^="https:"]')).toHaveAttribute('href', 'https://github.com/sample/project/pull/43');
   await p.goBack();
-  await expect(p.locator('.queues .on')).toHaveText('Done · 1');
+  await expect(p.locator('[data-tab="Done"]')).toHaveAttribute('aria-pressed', 'true');
   assert.deepEqual(await p.evaluate(() => demo.seen), ['0']);
 });
 
@@ -274,7 +285,7 @@ for (const engine of engines) test(`keyboard disclosure, insertion and a pending
   const button = first(p).getByRole('button');
   await button.press('Enter');
   await expect(first(p).locator('[href*="agent=A"]')).toBeVisible();
-  const search = p.getByLabel('Find work');
+  const search = await findWork(p);
   await search.focus();
   await p.keyboard.type('Job');
   await search.evaluate(el => el.setSelectionRange(1, 2));
@@ -282,6 +293,8 @@ for (const engine of engines) test(`keyboard disclosure, insertion and a pending
   await expect(first(p)).toContainText('Job 2');
   await expect(search).toBeFocused();
   assert.deepEqual(await search.evaluate(el => [el.value, el.selectionStart, el.selectionEnd]), ['Job', 1, 2]);
+  await p.keyboard.press('Escape');
+  await expect(p.locator('dialog')).toHaveCount(0);
   await expect(button).toHaveAttribute('aria-expanded', 'true');
   assert.ok(await p.evaluate(() => document.body.scrollWidth <= innerWidth));
   // Remove the preceding card, then put it back between press and release.
@@ -309,7 +322,7 @@ test('a lost Findings answer is checked, not posted again, while Home is mounted
   const post = await writes();
   await nav(p, 'Home').click();
   await expect(first(p)).toBeVisible();
-  const search = p.getByLabel('Find work');
+  const search = await findWork(p);
   await search.fill('Job');
   const checked = p.waitForResponse(r => new URL(r.url()).searchParams.has('ref'));
   await post.abort();

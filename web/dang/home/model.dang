@@ -64,7 +64,7 @@ type Work {
   stage: String! {
     let n = case (phase) {
       "gate" => round.gate + (if (hasGateWork) { 1 } else { 0 })
-      "build" => round.build
+      "build" => if (round.build > 1) { round.build } else { 0 }
       else => 0
     }
     if (n > 0) { "${phase} · R${n}" } else { phase }
@@ -113,8 +113,7 @@ type Need {
   idle: [String!] = null
   key: String! { "${kind}:${id}@${question.instance ?? 0}:${note.createdAt ?? ""}:${note.rev ?? 0}:${prompt.key ?? ""}" }
   summary: String! {
-    let message = [prompt.title, prompt.message].compact.filter { t => t != "" }.join(" · ")
-    question.text ?? note.text ?? (if (message == "") { prompt.approval.question ?? id } else { message })
+    question.text ?? note.text ?? ([prompt.approval.question, prompt.title, prompt.message].compact.find { t => t != "" } ?? id)
   }
 }
 type ReadyTask {
