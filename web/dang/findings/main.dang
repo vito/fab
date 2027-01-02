@@ -1,71 +1,335 @@
 import HTML
 import Web
 
-# Review findings, read only: web/src/Page/Findings.elm's page in Dang. A search
-# is the form's own GET, and every link a document of its own, so the browser
-# owns the address, the history and where the reader was.
+# Review findings: web/src/Page/Findings.elm's page in Dang. A search is the
+# form's own GET, and every link a document of its own, so the browser owns the
+# address, the history and where the reader was. What is written is in
+# followup.dang.
 
 type Start {}
 type Retry {}
 type Kept {}
-# What came of a read, by the number of the attempt.
-type Loaded { attempt: Int!; found: Findings! }
-type Failed { attempt: Int!; why: String! }
-union Msg = Start | Retry | Kept | Loaded | Failed
+# What came of a read of the list, by the number of the read.
+type Loaded { read: Int!; found: Findings! }
+type Failed { read: Int!; why: String! }
+union Msg = Start | Retry | Kept | Loaded | Failed | Edit | Cancel | Reviewed | Submit | CheckAgain | Resume | Saved | Refused | Unsure | Checked | Unchecked
 
 type Page implements Component[Msg!] {
   applied: Filters! = Filters
-  attempt: Int! = 0
+  # How many reads were begun, of the list or of one finding, and which of them
+  # is the list's: two ask for the same thing, so only the number tells them apart.
+  clock: Int! = 0
+  listing: Int! = 0
   loading: Boolean! = false
+  # Whether what the read on its way finds may be from before something changed.
+  again: Boolean! = false
   problem: String! = ""
   # The last list there was. It stays through a read that is on its way or failed.
   found: Findings = null
+  # Its findings in their order, with those of the draft and of saves, if they are
+  # gone from the list, still where they were.
+  rows: [Finding!]! = []
+
+  followUp: FollowUp = null
+  saves: [Save!]! = []
+  # How many were submitted.
+  turn: Int! = 0
+  # The fold this one view opens, whatever the reader has open.
+  opening: String! = ""
 
   update(msg: Msg!): Page! {
+    opening = ""
+    let w = followUp
+    let d = drafted
+    if (w != null and d != null) {
+      w = w.holding(d)
+      followUp = w
+    }
     case (msg) {
       s: Start! => {
         applied = filtersOf(locationSearch)
         emit kept(applied).map { again => Kept }
+        emit requiring
         return look
       }
       k: Kept! => {
         emit kept(applied).map { again => Kept }
-        # However often the reader comes back, one read at a time: a browser has
-        # few connections, and Http refuses a page more than three.
-        attempt += 1
-        if (!loading) { return look }
+        return refresh
       }
       r: Retry! => {
-        if (!loading) {
-          attempt += 1
-          return look
-        }
+        if (!loading) { return look }
       }
-      # Two attempts ask for the same thing, so only the number tells them apart.
-      # The reader has come back since an earlier one's: that asks again.
       l: Loaded! => {
-        if (l.attempt != attempt) { return look }
-        # "Try again" goes now, and so may the row it was in.
-        if (focusInResults) { emit keepFocus }
+        if (l.read != listing) { return self }
+        if (again) { return look }
+        # "Try again" goes now.
+        if (retryFocused) { emit keepFocus }
         loading = false
         problem = ""
-        found = l.found
+        if (d.top != null) { emit steady(d.top!) }
+        return listed(l)
       }
       f: Failed! => {
-        if (f.attempt != attempt) { return look }
+        if (f.read != listing) { return self }
+        if (again) { return look }
         loading = false
         problem = f.why
+        # The notice comes above the draft.
+        if (d.top != null) { emit steady(d.top!) }
+      }
+
+      e: Edit! => {
+        let f = rows.find { f => f.ref == e.ref }
+        if (f == null) { return self }
+        if (!f.tasks.isEmpty or saving(e.ref) != null) { return self }
+        if (w != null) {
+          # What was sent isn't dropped before it is known what came of it.
+          if (w.sent != null) { return self }
+          if (w.finding.ref == e.ref and w.creating == e.creating) { return self }
+        }
+        let same = w != null and w.finding.ref == e.ref
+        let next = FollowUp(
+          finding: f,
+          rank: if (same) { w!.rank } else { f.priority },
+          creating: e.creating,
+          task: if (e.creating) { "" } else { f.suggested[0] ?? "" },
+          text: f.claim,
+          reviewed: f.suggested,
+        )
+        if (same) {
+          next.asOf = w!.asOf
+          next.away = w!.away
+          followUp = next
+        } else {
+          let p = done
+          # Its card is the draft's to keep, if it was a save's.
+          next.away = saves.any { s => s.ref == e.ref and s.away }
+          p.saves = p.saves.reject { s => s.ref == e.ref }
+          p.followUp = next
+          return p
+        }
+      }
+      c: Cancel! => {
+        if (w != null and !w.sending) { return done }
+      }
+      r: Reviewed! => {
+        if (w != null and w.sent == null) {
+          w.reviewed = r.paths
+          w.refusal = ""
+          followUp = w
+        }
+      }
+      s: Submit! => {
+        if (w == null or s.turn != turn) { return self }
+        # Whatever the page showed when it was asked for.
+        if (w.blank or w.barred or saving(w.finding.ref) != null) { return self }
+        turn += 1
+        let sent = Submission(turn, w.finding.ref, creating: w.creating, task: w.task, text: w.text, rejected: w.reviewed)
+        w.sent = sent
+        w.refusal = ""
+        w.unsure = ""
+        w.known = false
+        w.unread = ""
+        followUp = w
+        emit posting(sent).map { res => outcome(sent, res) }.rescuing { e => noOutcome(sent.turn, e) }
+      }
+      # Whatever becomes of the read that follows, what was saved is.
+      s: Saved! => {
+        if (w != null and w.sent.turn == s.turn) {
+          let sent = w.sent!
+          saves = saves.reject { s => s.ref == sent.ref } + [Save(sent.ref, asOf: clock, away: w.away)]
+          w.sent = null
+          # What was typed since is not what was saved.
+          let more = w.creating != sent.creating or w.task != sent.task or (w.creating and w.text != sent.text)
+          followUp = if (more) { w } else { null }
+        }
+        return refresh
+      }
+      r: Refused! => {
+        if (w != null and w.sent.turn == r.turn) {
+          w.sent = null
+          w.refusal = r.why
+          followUp = w
+          # The suggestions may have changed. Or it is linked, by this very
+          # submission too: a browser may send one twice, and hear of the second.
+          if (r.sent) { return check(w.finding.ref) }
+        }
+      }
+      u: Unsure! => {
+        if (w != null and w.sent.turn == u.turn) {
+          w.unsure = u.why
+          followUp = w
+          return refresh.check(w.finding.ref)
+        }
+        return refresh
+      }
+
+      c: CheckAgain! => {
+        let s = saving(c.ref)
+        let idle = if (s != null) { s.checking == 0 } else { w != null and w.finding.ref == c.ref and w.checking == 0 }
+        if (idle) { return check(c.ref) }
+      }
+      r: Resume! => {
+        if (w != null and w.known and w.checking == 0 and w.finding.tasks.isEmpty) {
+          w.sent = null
+          w.unsure = ""
+          followUp = w
+        }
+      }
+      c: Checked! => {
+        let ref = if (w != null and w.checking == c.read) { w.finding.ref } else { saves.find { s => s.checking == c.read }.ref }
+        if (ref == null) { return self }
+        let f = c.finding
+        let p = checked(c.read, if (f == null) { "fab doesn’t have this finding" } else { "" })
+        if (f == null) { return p }
+        # It may be part of another finding by now. The card stays its own.
+        f.ref = ref
+        if (d.top != null) { emit steady(d.top!) }
+        return p.seen(f, c.read)
+      }
+      u: Unchecked! => {
+        return checked(u.read, u.why)
       }
     }
     self
   }
 
-  # Reads for the attempt there is.
+  # What was saved for a finding, while the page can't say what it is linked to.
+  let saving(ref: String!): Save { saves.find { s => s.ref == ref and !s.known } }
+
+  # With the read of one finding done, and why it failed, if it did.
+  let checked(read: Int!, unread: String!): Page! {
+    let w = followUp
+    if (w != null and w.checking == read) {
+      w.checking = 0
+      w.unread = unread
+      followUp = w
+    }
+    saves = saves.map { s =>
+      if (s.checking == read) { s.checking = 0 }
+      s
+    }
+    self
+  }
+
+  # With one finding as a read has it.
+  let seen(f: Finding!, read: Int!): Page! emits Cmd[Msg!]! {
+    let now = f
+    let w = followUp
+    if (w != null and w.finding.ref == f.ref) {
+      let before = w.finding.settled
+      w = w.reading(f, read, clock)
+      followUp = w
+      now = w.finding
+      if (now.settled != before) {
+        # It is another card now, folded if settled. The draft and what is said of
+        # it stay in sight, and what had the focus in it has it there.
+        if (now.settled) { opening = "finding ${f.ref}" }
+        let at = drafted.at
+        if (at != null) { emit refocus(at) }
+      }
+    }
+    rows = rows.map { r => if (r.ref == f.ref) { now } else { r } }
+    saves = saves.map { s =>
+      if (s.ref == f.ref and (read > s.asOf or !f.tasks.isEmpty)) { s.known = true }
+      s
+    }
+    self
+  }
+
+  # Reads the list, now or once the read on its way is done: one at a time, as a
+  # browser has few connections, and Http refuses a page more than three.
+  let refresh: Page! emits Cmd[Msg!]! {
+    if (loading) {
+      again = true
+      self
+    } else {
+      look
+    }
+  }
+
   let look: Page! emits Cmd[Msg!]! {
+    clock += 1
+    listing = clock
     loading = true
-    let n = attempt
+    again = false
+    let n = clock
     emit fetching(applied).map { res => Loaded(n, foundIn(res)) }.rescuing { e => Failed(n, why(e)) }
     self
+  }
+
+  # Reads one finding, of a save or else of the draft, whatever the list is of.
+  let check(ref: String!): Page! emits Cmd[Msg!]! {
+    clock += 1
+    let n = clock
+    let w = followUp
+    if (saving(ref) != null) {
+      saves = saves.map { s =>
+        if (s.ref == ref) { s.checking = n }
+        s
+      }
+    } else if (w != null) {
+      w.checking = n
+      w.unread = ""
+      followUp = w
+    }
+    emit checkingOn(ref).map { res => Checked(n, foundIn(res).findings[0]) }.rescuing { e => Unchecked(n, why(e)) }
+    self
+  }
+
+  # The page with no draft, nor the card kept for it alone. One that kept its place
+  # for the draft goes to its own.
+  let done: Page! {
+    let w = followUp
+    if (w != null) {
+      let ref = w.finding.ref
+      if (w.away and !saves.any { s => s.ref == ref }) {
+        rows = rows.reject { f => f.ref == ref }
+      } else if (w.finding.priority != w.rank) {
+        let refs = found.findings.map { f => f.ref } ?? []
+        rows = rows.sortBy { f => f.priority + [refs.indexOf(f.ref) ?? 0] }
+      }
+      # A list from before what was read of the finding doesn't have it.
+      if (loading and w.asOf >= listing) { again = true }
+    }
+    followUp = null
+    self
+  }
+
+  # The page with a new list. The finding of the draft, or of a save, is the one of
+  # the same ref in it, or stays as it was: never another in its place.
+  let listed(l: Loaded!): Page! emits Cmd[Msg!]! {
+    let before = rows
+    found = l.found
+    let w = followUp
+    let ref = w.finding.ref ?? ""
+    let now = l.found.findings.sortBy { f => if (w != null and f.ref == ref) { w.rank } else { f.priority } }
+    let refs = now.map { f => f.ref }
+    # What of a save this list says, or a read since it, needs no more saying.
+    saves = saves.reject { s => l.read > s.asOf and (s.known or refs.contains(s.ref)) }.map { s =>
+      s.away = !refs.contains(s.ref)
+      s
+    }
+    let looks = saves.filter { s => s.away and s.checking == 0 }.map { s => s.ref }
+    if (w != null) {
+      let away = !refs.contains(ref)
+      if (away and !w.away and w.checking == 0 and saving(ref) == null) { looks += [ref] }
+      w.away = away
+      followUp = w
+    }
+    # Each kept is after what it was after.
+    let kept = before.filter { f => !refs.contains(f.ref) and (f.ref == ref or saves.any { s => s.ref == f.ref }) }
+    rows = kept.reduce(now) { all, f =>
+      let above = before.takeWhile { b => b.ref != f.ref }.reverse
+      let there = all.map { a => a.ref }
+      let last = above.find { b => there.contains(b.ref) }
+      let at = if (last == null) { 0 } else { (there.indexOf(last.ref) ?? 0) + 1 }
+      all.takeFirst(at) + [f] + all.dropFirst(at)
+    }
+    let p = self
+    let f = now.find { f => f.ref == ref }
+    if (f != null) { p = p.seen(f, l.read) }
+    looks.reduce(p) { p, ref => p.check(ref) }
   }
 
   view: View[Msg!]! {
@@ -100,7 +364,8 @@ type Page implements Component[Msg!] {
           input(name: "all", value: "1", type: InputType.CHECKBOX, checked: filled.all),
           text(" Include settled"),
         ]},
-        button("Search", type: ButtonType.SUBMIT, class: "btn btn-primary"),
+        # It would leave before the page hears what came of a submission.
+        button("Search", type: ButtonType.SUBMIT, class: "btn btn-primary", disabled: followUp.sending ?? false),
       ]},
       review,
     ]}
@@ -125,7 +390,7 @@ type Page implements Component[Msg!] {
         notice,
         div { coverage(shown.gaps, folds) },
         div(count + asOf, class: "finding-count", role: "status", tabindex: -1),
-        div(class: "finding-list") { shown.findings.sortBy { f => f.priority }.map { f => row(f, folds) } },
+        div(class: "finding-list") { rows.map { f => row(f, folds) } },
       ]}
     }
   }
@@ -170,28 +435,56 @@ type Page implements Component[Msg!] {
     let body: [View[Msg!]!]! = [
       div("Last observed · ${f.last}", class: "small muted finding-last"),
       fold("evidence ${f.ref}", folds, "finding-evidence", [text("Evidence and round history")], [div(f.detail, class: "prose")]),
-      div { [div(class: "scope-actions") { actions(f) }] },
+      following(f),
     ]
     if (f.settled) {
-      fold("finding ${f.ref}", folds, "finding card settled", summing, body)
+      let key = "finding ${f.ref}"
+      fold(key, if (key == opening) { [key] } else { folds }, "finding card settled", summing, body)
     } else {
       div(key: f.ref, class: "finding card") { summing + body }
     }
   }
 
-  let actions(f: Finding!): [View[Msg!]!]! {
-    if (f.tasks.isEmpty) {
-      links("Check deferral · ", f.suggested) + [
-        a("Follow up in the current UI", key: "follow up", class: "btn btn-ghost btn-sm", href: "/findings" + applied.search),
-      ]
-    } else {
+  let following(f: Finding!): View[Msg!]! {
+    let w = followUp
+    let held: Map[String!]! = ["disabled": toString(w.sent != null)]
+    let own = if (w != null and w.finding.ref == f.ref) { w } else { null }
+    let save = saving(f.ref)
+    let act(label: String!, creating: Boolean!): View[Msg!]! {
+      button(label, key: label, type: ButtonType.BUTTON, class: "btn btn-ghost btn-sm", aria: held, onClick: Edit(f.ref, creating))
+    }
+    let acts: [View[Msg!]!]! = if (!f.tasks.isEmpty) {
       links("Linked · ", f.tasks)
+    } else if (save != null) {
+      saved(save)
+    } else {
+      links("Check deferral · ", f.suggested) + [act("Link existing", creating: false), act("Promote to TASK", creating: true)]
+    }
+    div {
+      let away: [View[Msg!]!]! = if ((own.away ?? false) or saves.any { s => s.ref == f.ref and s.away }) {
+        [div("Not in the latest list. It stays here for your follow-up.", key: "away", class: "hint", role: "status")]
+      } else { [] }
+      away
+        + [div(key: "acts", class: "scope-actions") { acts }]
+        + (if (own != null) { [editor(own, turn, saved: save != null)] } else { [] })
     }
   }
 
+  # It is saved, whether or not the link can be read yet.
+  let saved(s: Save!): [View[Msg!]!]! {
+    let reading = loading or s.checking != 0
+    let words = if (reading) { "Saved. Reading the link…" } else { "Saved. The link can’t be shown, as reading it failed." }
+    let again: [View[Msg!]!]! = if (reading) { [] } else {
+      [button("Check again", key: "check", type: ButtonType.BUTTON, class: "btn btn-ghost btn-sm", onClick: CheckAgain(s.ref))]
+    }
+    [span(words, key: "saved", role: "status")] + again
+  }
+
   let links(prefix: String!, ids: [String!]!): [View[Msg!]!]! {
-    ids.map { id =>
-      a(prefix, key: "TASK ${id}", href: noteHref(id, over: applied)) {[
+    ids.map { id, i =>
+      # fab may suggest one twice, by its former path too.
+      let again = if (ids.takeFirst(i).contains(id)) { " ${i}" } else { "" }
+      a(prefix, key: "TASK ${id}${again}", href: noteHref(id, over: applied)) {[
         span(class: "note-ref mono", title: "TASK ${id}") {[raw(taskMark), span(id, class: "note-path")]},
       ]}
     }

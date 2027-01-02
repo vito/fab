@@ -1,6 +1,7 @@
 // What the specs of the Findings page in Dang (web/dang/findings) share: `open`,
-// a page that must only ever read, its answers held for a test to give, and what
-// a reader sees of the page, the same of Elm's.
+// a page that must only ever read unless the test asks for its `posts`, its
+// answers held for a test to give, and what a reader sees of the page, the same of
+// Elm's.
 import assert from 'node:assert/strict';
 import { expect as playwright } from '@playwright/test';
 import { painted, test as base } from './fixtures.mjs';
@@ -13,18 +14,30 @@ export const endpoint = '**/v1/findings*';
 
 export const test = base.extend({
   // Gate histories, 46 findings of them, seeded by fab-dev/testdata/findings_test.go.
-  demo: [{ settle: '2s', seed: 'findings', manual: true }, { option: true }],
-  open: async ({ browser, fab }, use) => {
-    const errors = [], writes = [];
+  // Held, for what works to change only if a page makes it.
+  demo: [{ held: true, seed: 'findings', manual: true }, { option: true }],
+  wrote: async ({}, use) => use({ posts: [], expected: false }),
+  // What the pages post, in order: the bodies. A browser may deliver one twice.
+  posts: async ({ wrote }, use) => {
+    wrote.expected = true;
+    await use(wrote.posts);
+  },
+  open: async ({ browser, fab, wrote }, use) => {
+    const errors = [], others = [];
     await use(async (options = {}) => {
       const page = await browser.newPage({ baseURL: fab, viewport: { width: 1320, height: 900 }, ...options });
       page.setDefaultTimeout(10000);
       page.on('pageerror', e => errors.push(e.message));
-      page.on('request', r => { if (r.method() !== 'GET') writes.push(`${r.method()} ${r.url()}`); });
+      page.on('request', r => {
+        if (r.method() === 'GET') return;
+        if (r.method() === 'POST' && r.url() === `${options.baseURL ?? fab}/v1/findings`) wrote.posts.push(r.postDataJSON());
+        else others.push(`${r.method()} ${r.url()}`);
+      });
       return page;
     });
     assert.deepEqual(errors, []);
-    assert.deepEqual(writes, []);
+    assert.deepEqual(others, []);
+    if (!wrote.expected) assert.deepEqual(wrote.posts, []);
   },
 });
 
@@ -52,7 +65,7 @@ export const around = page => page.locator('.findings').evaluate(el => {
 // The browser shows this same document again, from its back/forward cache.
 export const shown = page => page.evaluate(() => dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
 
-// Everything there is to read of the results, but for what follows one up.
+// Everything there is to read of the results.
 export async function results(page) {
   await count(page).waitFor();
   return page.evaluate(() => {
@@ -68,19 +81,27 @@ export async function results(page) {
         workstream: decodeURIComponent(f.querySelector('a.mono').pathname),
         claim: texts(f, '.finding-claim'),
         last: texts(f, '.finding-last'),
+        fold: texts(f, '.finding-evidence > summary'),
         evidence: texts(f, '.finding-evidence .prose'),
+        actions: texts(f, '.scope-actions button'),
         tasks: texts(f, 'a:has(.note-ref)'),
       })),
     };
   });
 }
 
-// Holds the page's reads: each call gives the next one's route, to fulfill. Not
-// those of a workstream's page, which are exact.
-export async function hold(page) {
+// Holds the page's reads of the list, or with `of: 'ref'` those of one finding, or
+// with `of: 'post'` its writes: each call gives the next one's route, to fulfill.
+// Not those of a workstream's page, which are exact.
+const kind = request => {
+  if (request.method() === 'POST') return 'post';
+  const { searchParams } = new URL(request.url());
+  return ['exact', 'ref'].find(name => searchParams.has(name)) ?? 'list';
+};
+export async function hold(page, { of = 'list' } = {}) {
   const asked = [], waiting = [];
   await page.route(endpoint, route => {
-    if (new URL(route.request().url()).searchParams.has('exact')) return route.fallback();
+    if (kind(route.request()) !== of) return route.fallback();
     const next = waiting.shift();
     if (next) next(route);
     else asked.push(route);
@@ -98,6 +119,22 @@ export async function answered(page, route, response) {
 }
 
 export const seeded = async (fab, query = '?all=1') => (await fetch(`${fab}/v1/findings${query}`)).json();
+
+// The finding saying `words`.
+export const card = (page, words) => page.locator('.finding', { hasText: words });
+
+// What fab keeps of follow-ups: each finding's links, every TASK, and what works.
+export async function ledger(fab) {
+  const get = async path => (await fetch(fab + path)).json();
+  const { findings } = await seeded(fab);
+  const { notes } = await get('/v1/notes?kind=TASK');
+  const { workstreams } = await get('/v1/workstreams');
+  return {
+    links: Object.fromEntries(findings.map(f => [f.ref, f.tasks])),
+    tasks: Object.fromEntries(notes.map(({ id, rev, text, status, evidence }) => [id, { rev, text, status, evidence }])),
+    workstreams: workstreams.map(w => [w.id, w.phase]),
+  };
+}
 
 // As many findings as asked for, all different.
 export const many = ({ findings, gaps }, n) => ({

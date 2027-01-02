@@ -30,17 +30,58 @@ and rendering would close one the view doesn't say is open.
 @js(module: "./page.mjs")
 unfolded: [String!]! { [] }
 
+# What the follow-up form holds. text is null where it has no field for it, and at
+# is null where the focus isn't in it. top is how far down the window the form is,
+# or null if the reader has gone on: it is out of the window or folded away, or the
+# focus is outside its card. "Try again" isn't going on, nor is the count, where
+# that leaves the focus.
+type Drafted { task: String!; text: String = null; at: Place = null; top: Float = null }
+
+# Where the focus is in the form: on which of its fields or buttons, and what is
+# selected there.
+type Place { on: String!; from: Int = null; to: Int = null; way: String = null }
+
 """
-Whether the keyboard focus is in the results: their notice, count or list.
+What is typed in the follow-up form, or null without one. The browser owns it, as
+it does the search form's. Read as each message is taken, it is in the state
+before anything can take the form away.
 """
 @js(module: "./page.mjs")
-focusInResults: Boolean! { false }
+drafted: Drafted { null }
+
+"""
+Whether "Try again" has the keyboard focus.
+"""
+@js(module: "./page.mjs")
+retryFocused: Boolean! { false }
 
 """
 The command giving the count the focus, if what had it is gone with the last
-view: the next key would be the document's.
+view. For what is at the top of the page: Tab goes on from the count, whereas from
+what else is gone, a finding say, the browser itself goes on from where it was.
 """
 keepFocus[m]: Cmd[m]! { hostNotify("./page.mjs", "keepFocus", {{}}) }
+
+"""
+The command giving the focus back to what had it in the follow-up form, once the
+view has that form in another card. To the same field or button, or to none.
+"""
+refocus[m](at: Place!): Cmd[m]! {
+  hostNotify("./page.mjs", "refocus", {{on: at.on, from: at.from, to: at.to, way: at.way}})
+}
+
+"""
+The command scrolling the follow-up form back to where it was in the window, if the
+view moved it: what is above it came, went or grew. The browser itself does so for
+some of that, and not where the form is in another card.
+"""
+steady[m](top: Float!): Cmd[m]! { hostNotify("./page.mjs", "steady", {{top}}) }
+
+"""
+The command having the follow-up form's submit button disabled while a field it
+requires is blank, as the reader types.
+"""
+let requiring[m]: Cmd[m]! { hostNotify("./page.mjs", "requiring", {{}}, rendered: false) }
 
 """
 The command answering once the browser shows this same document again, kept from

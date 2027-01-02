@@ -1,0 +1,65 @@
+import Findings
+import Http
+import Web
+
+# The Findings page played without a browser, for what its buttons no longer ask by
+# the time it comes. web/e2e has the page itself.
+
+let answered(status: Int!, body: String!): String! {
+  hostReply({{status, statusText: "", body}})
+}
+let locked = answered(500, '{"error": "database is locked"}')
+
+let finding(ref: String!, tasks: [String!]!): Findings.Finding! {
+  Findings.Finding(
+    ref: ref,
+    ws: "sample/ws",
+    phase: "done",
+    claim: "Claim ${ref}",
+    status: "Open",
+    severity: "NIT",
+    last: "",
+    detail: "",
+    tasks: tasks,
+    suggested: ["sample/${ref}"],
+    open: true,
+  )
+}
+let listed(tasks: [String!]!): String! {
+  answered(200, JSON.encode({{findings: [finding("a", tasks), finding("b", [])], gaps: [] :: [String!]!}}))
+}
+
+let begun = start(Findings.Page, init: Findings.Start)
+let list = begun.sent.find { s => s.cmd.name == "get" }!.id
+let shown = begun.answer(list, listed([]))
+
+# Linked to the first suggestion.
+let sending = shown.dispatch(Findings.Edit("a", creating: false)).dispatch(Findings.Submit(0))
+assert { sending.sent.map { s => s.cmd.name } == ["post"] }
+assert { sending.dispatch(Findings.Submit(0)).sent.isEmpty }
+assert { sending.dispatch(Findings.Submit(1)).sent.isEmpty }
+let saved = sending.answer(sending.sent[0]!.id, answered(200, '"sample/a"'))
+assert { saved.sent.map { s => s.cmd.name } == ["get"] }
+let read = saved.sent[0]!.id
+
+# Saved, it is asked for again by nothing, before the list is read or after that
+# failed, and with another taken up or not.
+[saved, saved.answer(read, locked)].each { page =>
+  [page, page.dispatch(Findings.Edit("b", creating: false))].each { p =>
+    assert { p.html.contains("Saved. ") }
+    [false, true].each { creating =>
+      let late = p.dispatch(Findings.Edit("a", creating: creating))
+      assert { late.app.view.render == p.app.view.render and late.sent.isEmpty }
+    }
+  }
+}
+
+# Another's draft is still the one that is sent.
+let other = saved.answer(read, locked).dispatch(Findings.Edit("b", creating: false)).dispatch(Findings.Submit(1))
+assert { other.sent.map { s => s.cmd.name } == ["post"] }
+assert { other.sent[0]!.cmd.args.contains("sample/b") }
+
+# Read since, the link is what the list says.
+assert { !saved.answer(read, listed(["sample/a"])).html.contains("Saved. ") }
+let gone = saved.answer(read, listed([]))
+assert { !gone.html.contains("Saved. ") and gone.dispatch(Findings.Edit("a", creating: true)).html.contains("New TASK path") }

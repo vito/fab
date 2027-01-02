@@ -103,7 +103,7 @@ let filtersOf(search: String!): Filters! {
   Filters(scope: one("scope"), words: one("q"), all: one("all") == "1")
 }
 
-# The page's one request. Its path is fixed: the filters only fill in the query.
+# The list's request. Its path is fixed: the filters only fill in the query.
 let fetching(f: Filters!): Cmd[Response!]! {
   let query: Map[[String!]!]! = ["scope": [f.scope], "q": [f.words]]
   Http.get("/v1/findings", query: if (f.all) { query.with("all", ["1"]) } else { query })
@@ -111,12 +111,18 @@ let fetching(f: Filters!): Cmd[Response!]! {
 
 type Refusal { error: String! }
 
+# Why fab says no, "" where it doesn't: its errors are JSON; a proxy's needn't be.
+let refusalOf(res: Response!): String! {
+  let said: Refusal! = ((JSON.decode(res.body) :: Refusal!) rescue Refusal(""))
+  said.error
+}
+
 # What was found, all of it, or an error saying why not: the list is never
-# missing what couldn't be read. fab's own errors are JSON; a proxy's needn't be.
+# missing what couldn't be read.
 let foundIn(res: Response!): Findings! {
   if (res.status < 200 or res.status > 299) {
-    let said: Refusal! = ((JSON.decode(res.body) :: Refusal!) rescue Refusal(""))
-    raise if (said.error == "") { "${res.status} ${res.statusText}".trimSpace } else { said.error }
+    let said = refusalOf(res)
+    raise if (said == "") { "${res.status} ${res.statusText}".trimSpace } else { said }
   }
   let answer: Findings! = JSON.decode(res.body)
   answer.findings.each { f =>

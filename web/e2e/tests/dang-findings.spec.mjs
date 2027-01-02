@@ -72,11 +72,6 @@ test('each version leads to the other over the search it shows, and Back returns
   await page.goBack();
   await at(dang, query);
   await count(page).waitFor();
-  await page.locator('.finding:not(.settled)').getByRole('link', { name: 'Follow up in the current UI' }).first().click();
-  await at(elm, query);
-  await page.getByRole('button', { name: 'Promote to TASK' }).first().waitFor();
-  await page.goBack();
-  await at(dang, query);
   await page.goBack();
   await at(elm, query);
   await count(page).waitFor();

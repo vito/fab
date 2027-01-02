@@ -1,0 +1,277 @@
+import HTML
+import Http
+import Web
+
+# Following a finding up, one at a time: a link to a TASK there is, or a new one.
+# followups.go saves both and decides; web/src/Page/Findings.elm has the words.
+
+# What the reader does.
+type Edit { ref: String!; creating: Boolean! }
+type Cancel {}
+# paths are the suggested TASKs the reader was shown.
+type Reviewed { paths: [String!]! }
+# turn is the page's when this was on it: an event from before a submission, a
+# second click say, isn't another one.
+type Submit { turn: Int! }
+type CheckAgain { ref: String! }
+type Resume {}
+# What came of a submission. Only fab's own word is that it saved or refused it,
+# or that nothing was sent. Anything else is Unsure.
+type Saved { turn: Int! }
+type Refused { turn: Int!; why: String!; sent: Boolean! }
+type Unsure { turn: Int!; why: String! }
+# What came of reading the one finding, by the number of the read.
+type Checked { read: Int!; finding: Finding }
+type Unchecked { read: Int!; why: String! }
+
+# What was sent, as it was sent.
+type Submission {
+  turn: Int!
+  ref: String!
+  creating: Boolean!
+  task: String!
+  text: String!
+  rejected: [String!]!
+}
+
+# What fab said it saved for a finding. The page has it until a read begun since
+# says what the finding is linked to, whatever else is followed up meanwhile: what
+# the page has of the finding till then is from before.
+type Save {
+  ref: String!
+  asOf: Int!
+  # Whether the last list was without the finding. Its card stays, to say so.
+  away: Boolean!
+  # Whether the finding was read since, and the number of the read on its way.
+  known: Boolean! = false
+  checking: Int! = 0
+}
+
+# The draft of one, and what is known of its finding.
+type FollowUp {
+  # As last read, and the clock then: a read begun by then is no news of it.
+  finding: Finding!
+  asOf: Int! = 0
+  # Whether the last list was without it. Its card stays, for the draft in it.
+  away: Boolean! = false
+  # Its finding's priority when it was begun, which places the card until it is
+  # done: a finding that settles would leave the reader's sight with it.
+  rank: [Int!]!
+
+  creating: Boolean!
+  task: String!
+  text: String!
+  reviewed: [String!]!
+  # Why it was refused.
+  refusal: String! = ""
+
+  # On its way, or, once unsure says why, saved or not.
+  sent: Submission = null
+  unsure: String! = ""
+  # Whether the finding was read since, the number of the read on its way, and
+  # why the last one failed.
+  known: Boolean! = false
+  checking: Int! = 0
+  unread: String! = ""
+
+  sending: Boolean! { sent != null and unsure == "" }
+
+  """
+  The TASK's path as fab keeps it.
+  """
+  path: String! { task.trimSpace.trim("/") }
+
+  blank: Boolean! { task.trimSpace == "" or (creating and text.trimSpace == "") }
+
+  """
+  Whether there are other suggestions than those reviewed. fab refuses a new TASK
+  then, and the reader is asked before it has to.
+  """
+  stale: Boolean! { creating and finding.suggested != reviewed }
+
+  """
+  Whether anything but a blank field, or a save, is in the way of submitting it.
+  """
+  barred: Boolean! { sent != null or stale or !finding.tasks.isEmpty }
+
+  """
+  With what the reader typed, which the document has.
+  """
+  holding(d: Drafted!): FollowUp! {
+    task = d.task
+    text = d.text ?? text
+    self
+  }
+
+  """
+  With the finding as a read has it. Reads overlap, so a link in any is one there
+  is: without, the older of two could take it away again.
+  """
+  reading(f: Finding!, read: Int!, clock: Int!): FollowUp! {
+    if (read > asOf or !f.tasks.isEmpty) {
+      finding = f
+    } else {
+      let before = finding
+      finding = f
+      finding.tasks = before.tasks
+      finding.suggested = before.suggested
+    }
+    asOf = clock
+    if (sent != null and unsure != "") {
+      known = true
+      unread = ""
+    }
+    self
+  }
+}
+
+let posting(s: Submission!): Cmd[Response!]! {
+  Http.post(
+    "/v1/findings",
+    bodyJSON: JSON.encode({{
+      rejected: s.rejected,
+      ref: s.ref,
+      action: if (s.creating) { "create" } else { "link" },
+      task: s.task,
+      text: s.text,
+    }}),
+  )
+}
+
+let checkingOn(ref: String!): Cmd[Response!]! {
+  Http.get("/v1/findings", query: ["ref": [ref]])
+}
+
+# A 5xx may come of what was saved, and a proxy's 4xx isn't fab's word.
+let outcome(s: Submission!, res: Response!): Msg! {
+  let said = refusalOf(res)
+  if (res.status == 200) {
+    let echoed: String! = JSON.decode(res.body)
+    if (echoed == s.task) { Saved(s.turn) } else { Unsure(s.turn, "fab’s answer is about another TASK") }
+  } else if (res.status >= 400 and res.status < 500 and said != "") {
+    Refused(s.turn, said, sent: true)
+  } else {
+    Unsure(s.turn, "fab answered ${res.status} ${said}".trimSpace)
+  }
+}
+
+let noOutcome(turn: Int!, e: Error!): Msg! {
+  case (e) {
+    h: HostError! => case (h.name) {
+      "RequestError" => Refused(turn, "Not sent: ${h.message}", sent: false)
+      "TimeoutError" => Unsure(turn, "fab didn’t answer in time")
+      "NetworkError" => Unsure(turn, "the connection was lost")
+      else => Unsure(turn, h.message)
+    }
+    else => Unsure(turn, "fab’s answer can’t be read")
+  }
+}
+
+# The draft and what is known of it. The document has what is typed (Drafted), so
+# a keystroke renders nothing. Nothing has a name, and "dialog" goes nowhere, for
+# what is typed to be in no address, whatever becomes of the event. What can't be
+# used says so and stays: disabled, it would lose the focus. saved is whether an
+# earlier one of the finding was.
+let editor(w: FollowUp!, turn: Int!, saved: Boolean!): View[Msg!]! {
+  let held = w.sent != null
+  let linked = !w.finding.tasks.isEmpty
+  let off(is: Boolean!): Map[String!]! { ["disabled": toString(is)] }
+  let brief: [View[Msg!]!]! = if (w.creating) {
+    # A parser drops the first line break of a textarea.
+    [label("Title and brief", key: "brief") {[
+      textarea("\n" + w.text, class: "input", rows: 3, required: true, readonly: held),
+    ]}]
+  } else { [] }
+  let refusal: [View[Msg!]!]! = if (w.refusal == "") { [] } else {
+    [div(key: "refusal", class: "banner banner-error", role: "alert") {[raw(alertIcon), div(w.refusal, class: "prose")]}]
+  }
+  let stale: [View[Msg!]!]! = if (w.stale and !held and !linked) {
+    let now = if (w.finding.suggested.isEmpty) { "none" } else { w.finding.suggested.map { id => "/" + id }.join(", ") }
+    [div(key: "stale", class: "banner banner-warn", role: "status") {[
+      div("The suggested TASKs changed since you began. Now: ${now}.", class: "grow"),
+      button("I checked these", type: ButtonType.BUTTON, class: "btn btn-sm", onClick: Reviewed(w.finding.suggested)),
+    ]}]
+  } else { [] }
+  let resume: [View[Msg!]!]! = if (w.unsure != "" and w.known and w.checking == 0 and w.unread == "" and !linked) {
+    [button("Edit and submit again", key: "resume", type: ButtonType.BUTTON, class: "btn", onClick: Resume)]
+  } else { [] }
+  let again: [View[Msg!]!]! = if (w.unsure != "") {
+    [button("Check again", key: "check", type: ButtonType.BUTTON, class: "btn", aria: off(w.checking != 0), onClick: CheckAgain(w.finding.ref))]
+  } else { [] }
+  form(
+    key: if (w.creating) { "create" } else { "link" },
+    class: "field follow-up",
+    method: FormMethod.DIALOG,
+    autocomplete: OnOff.OFF,
+    onSubmit: Submit(turn),
+  ) {
+    [
+      label(if (w.creating) { "New TASK path" } else { "Existing TASK path" }, key: "path") {[
+        input(class: "input mono", placeholder: "scope/short-slug", value: w.task, required: true, readonly: held),
+      ]},
+    ] + brief + [
+      div(
+        if (w.creating) { "Includes review evidence. Creates an open TASK without starting work." } else { "Links this finding without changing the TASK." },
+        key: "hint",
+        class: "hint",
+      ),
+    ] + refusal + stale + standing(w) + [
+      div(key: "acts", class: "scope-actions") {
+        [
+          button(
+            if (w.sending) { "Saving…" } else if (!w.creating) { "Link TASK" } else if (w.reviewed.isEmpty) { "Create TASK" } else { "Reject matches and create separate TASK" },
+            key: "submit",
+            type: ButtonType.SUBMIT,
+            class: "btn btn-primary",
+            # page.mjs says so too, as the reader types.
+            disabled: w.blank,
+            aria: off(w.barred or saved),
+          ),
+        ] + again + resume + [
+          button(
+            if (w.unsure != "" or linked) { "Discard draft" } else { "Cancel" },
+            key: "cancel",
+            type: ButtonType.BUTTON,
+            class: "btn btn-ghost",
+            aria: off(w.sending),
+            onClick: Cancel,
+          ),
+        ]
+      },
+    ]
+  }
+}
+
+# What is known of the finding's link while there is a draft for one: what is there
+# now, never which save made it.
+let standing(w: FollowUp!): [View[Msg!]!]! {
+  let tasks = w.finding.tasks
+  let now = tasks.map { id => "/" + id }.join(", ")
+  let link = if (tasks.contains(w.path)) {
+    "This finding is now linked to ${now}, the path in this draft."
+  } else {
+    "This finding is now linked to ${now}, not to /${w.path} as in this draft."
+  }
+  if (w.unsure == "") {
+    if (tasks.isEmpty) { return [] }
+    return [div(key: "standing", class: "banner banner-warn", role: "status") {[div(link + " The draft stays until you discard it.")]}]
+  }
+  let found = if (w.checking != 0) {
+    "Checking the current link…"
+  } else if (w.unread != "") {
+    "The link couldn’t be checked: ${w.unread}."
+  } else if (!tasks.isEmpty) {
+    link
+  } else if (w.known) {
+    "No link at the last check. A late save can still appear."
+  } else {
+    "The link isn’t checked yet."
+  }
+  [div(key: "standing", class: "banner banner-warn") {[
+    div {[
+      strong("Save outcome unknown. Check the current link before submitting again.", role: "alert"),
+      div("Why: ${w.unsure}."),
+      div(found, role: "status"),
+    ]},
+  ]}]
+}
