@@ -17,6 +17,11 @@ export function begin() {
     if (e.target.closest('model-options')) e.preventDefault();
   });
   document.addEventListener('keydown', e => {
+    // Holding Enter across a focus change isn't a second activation. Cover
+    // implicit form submission as well as buttons, but leave newlines alone.
+    if (e.key === 'Enter' && e.repeat && e.target.closest('.floor button, .floor form.composer input')) {
+      e.preventDefault();
+    }
     if (e.isComposing && e.key === 'Enter' && e.target.closest('.need,model-menu')) e.stopPropagation();
     if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing &&
         !document.querySelector('dialog[open]') && !e.target.closest('input,textarea,select,[contenteditable]')) {

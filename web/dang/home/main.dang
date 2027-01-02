@@ -56,6 +56,9 @@ type Page implements Subscribing[Msg!] {
   loaded: Boolean! = false
   floor: Floor! = Floor
   queue: String! = ""
+  # A new modal would stack above the draft. Leave an already mounted
+  # reader in place so the browser can return focus and keep its scroll.
+  queueDeferred: Boolean! = false
   query: String = null
   lastQuery: String! = ""
   selected: String! = ""
@@ -73,6 +76,7 @@ type Page implements Subscribing[Msg!] {
       a: Act! => {
         if (!mounted or a.serial != actions.serial) { return self }
         actions = actions.act(a.action, floor, selected, stale)
+        if (!actions.editing) { queueDeferred = false }
       }
       f: Finished! => {
         if (f.serial != actions.serial) { return self }
@@ -87,6 +91,7 @@ type Page implements Subscribing[Msg!] {
         return refresh
       }
       v: Visit! => {
+        if (!mounted or queue != v.queue) { queueDeferred = actions.editing }
         mounted = true
         actions = actions.interrupted
         if (!v.returning or queue != v.queue) {

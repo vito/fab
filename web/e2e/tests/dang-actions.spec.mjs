@@ -14,23 +14,31 @@ const enter = async (browser, fab, path = home) => {
   return p;
 };
 
+// Force overlap independent of fonts, viewport and the number of tasks.
+async function doubleClickAcross(p, from, to, selectors) {
+  await p.addStyleTag({content: `
+    .floor * { animation:none !important; }
+    ${selectors} { position:fixed; top:320px; left:800px; z-index:100; }
+  `});
+  const spot = {x:820, y:335};
+  const atSpot = el => el.evaluate((e, {x,y}) => e === document.elementFromPoint(x,y), spot);
+  assert(await atSpot(from));
+  await doubleClick(p, spot, async () => {
+    await expect(to).toBeEnabled();
+    assert(await atSpot(to));
+  });
+}
+
 for (const queue of [false, true]) {
   test(`double-clicking Start… in the Ready ${queue ? 'reader' : 'lane'} never submits`, async ({browser, fab}) => {
     const p = await enter(browser, fab, home + (queue ? '&queue=ready' : ''));
     const opener = button(p.locator(queue ? '.inbox-pane' : '.floor-ready'), 'Start…').first();
     await expect(opener).toBeVisible();
-    // Force overlap independent of fonts, viewport and the number of tasks.
     await p.evaluate(() => {
       window.submits = 0;
       document.addEventListener('submit', () => window.submits++, true);
     });
     const selector = queue ? '.ready-card button' : '.floor-ready-row:first-child .btn';
-    await p.addStyleTag({content: `
-      .floor * { animation:none !important; }
-      ${selector}, #composer-start { position:fixed; top:320px; left:800px; z-index:100; }
-    `});
-    const spot = {x:820, y:335};
-    const atSpot = el => el.evaluate((e, {x,y}) => e === document.elementFromPoint(x,y), spot);
     const writes = [];
     await p.route('**/v1/workstreams', r => {
       if (r.request().method() !== 'POST') return r.continue();
@@ -38,11 +46,7 @@ for (const queue of [false, true]) {
       return r.fulfill({status:409,json:{error:'Fixture only'}});
     });
     const start = p.locator('#composer-start');
-    assert(await atSpot(opener));
-    await doubleClick(p, spot, async () => {
-      await expect(start).toBeEnabled();
-      assert(await atSpot(start));
-    });
+    await doubleClickAcross(p, opener, start, `${selector}, #composer-start`);
     await expect(start).toBeEnabled();
     assert.equal(await p.evaluate(() => window.submits), 0);
     assert.deepEqual(writes, []);
@@ -51,6 +55,62 @@ for (const queue of [false, true]) {
     assert.equal(writes.length, 1);
   });
 }
+
+test('holding Enter through Ready prefill never launches the draft', async ({browser, fab}) => {
+  const p = await browser.newPage({baseURL:fab});
+  const task = {id:'probe/held',title:'Test',brief:'Review first',repos:['one/test','two/test'],rev:1};
+  await p.route('**/v1/ready', r => r.fulfill({json:{ready:[task]}}));
+  const writes = [];
+  await p.route('**/v1/workstreams', r => {
+    if (r.request().method() !== 'POST') return r.continue();
+    writes.push(r.request().postDataJSON());
+    return r.fulfill({status:409,json:{error:'Fixture only'}});
+  });
+  await p.goto(home);
+  await button(p,'Start…').focus();
+  await p.keyboard.down('Enter');
+  const repo = p.getByLabel('Repo',{exact:true});
+  const start = p.locator('#composer-start');
+  await expect(start).toBeEnabled();
+  await expect(repo).toBeFocused();
+  await p.evaluate(() => {
+    window.submits = 0;
+    document.addEventListener('submit', () => window.submits++, true);
+  });
+  await p.keyboard.down('Enter');
+  await start.focus();
+  await p.keyboard.down('Enter');
+  await p.keyboard.up('Enter');
+  await painted(p);
+  assert.equal(await p.evaluate(() => window.submits), 0);
+  assert.deepEqual(writes, []);
+  await repo.fill('two/test');
+  await repo.press('Enter');
+  await expect(p.locator('form.composer')).toContainText('Fixture only');
+  assert.deepEqual(writes.map(w => w.repo), ['two/test']);
+});
+
+test('Escape returns to the same Ready action and scroll positions', async ({browser, fab}) => {
+  const p = await enter(browser, fab, home + '&queue=ready');
+  await p.setViewportSize({width:1280,height:640});
+  // Exercise both scroll containers even with a small seed.
+  await p.addStyleTag({content: '.inbox-row { min-height:220px } .ready-card .prose { min-height:650px }'});
+  const row = p.locator('.inbox-row').last();
+  await row.click();
+  await expect(row).toHaveAttribute('aria-pressed','true');
+  const start = button(p.locator('.inbox-pane'),'Start…');
+  await start.scrollIntoViewIfNeeded();
+  await start.focus();
+  const positions = () => p.locator('.inbox-list,.inbox-pane').evaluateAll(els => els.map(el => el.scrollTop));
+  const before = await positions();
+  assert(before.length === 2 && before.every(y => y > 0));
+  await p.keyboard.press('Enter');
+  await expect(p.locator('#composer-start')).toBeEnabled();
+  await p.keyboard.press('Escape');
+  await expect(start).toBeFocused();
+  await expect(row).toHaveAttribute('aria-pressed','true');
+  assert.deepEqual(await positions(),before);
+});
 
 test('clearing a custom path resumes suggestions and unique starts as in Elm', async ({browser, fab}) => {
   for (const path of ['/', home]) {
@@ -246,6 +306,42 @@ test('a factory question can reopen between reads without inheriting the accepte
   await expect(send).toBeDisabled();
   assert.deepEqual(writes,[{answer:'Retry',expected:73}]);
 });
+
+for (const [action, dismiss, selector] of [
+  ['Notify…', 'Cancel', 'form.composer > .row > button[type=button]'],
+  ['New workstream', 'Cancel', 'form.composer > .row > button[type=button]'],
+  ['New workstream', 'Close', 'dialog:not(.inbox-queues) .inbox-close'],
+  ['Notify…', 'Done', '.composer[role=status] > button'],
+]) {
+  test(`double-clicking ${action} ${dismiss} after Back cannot approve the revealed request`, async ({browser,fab}) => {
+    const p = await enter(browser,fab);
+    const grants = [];
+    await p.route('**/v1/prompts/**', r => {
+      grants.push(r.request().postDataJSON());
+      return r.fulfill({status:409,json:{error:'Fixture only'}});
+    });
+    await button(p,'All work').press('Enter');
+    const approve = p.locator('.inbox-pane [data-decision=forever]');
+    await expect(approve).toBeEnabled();
+    await button(p,'Close').press('Enter');
+    await button(p,action).press('Enter');
+    if (dismiss === 'Done') {
+      await p.locator('dialog textarea').fill('Demo only');
+      await p.locator('[data-choice] input').first().check();
+      await button(p,'Notify').press('Enter');
+    }
+    const exit = button(p,dismiss);
+    await expect(exit).toBeEnabled();
+    await p.goBack();
+    await expect(p).toHaveURL(/queue=needs/);
+    await painted(p);
+    await doubleClickAcross(p, exit, approve, `${selector}, [data-decision=forever]`);
+    assert.deepEqual(grants, []);
+    await button(p,'Allow once').press('Enter');
+    await expect(p.locator('.inbox-pane')).toContainText('Fixture only');
+    assert.deepEqual(grants, [{approval:'once'}]);
+  });
+}
 
 for (const action of ['New workstream','Notify…']) {
   test(`Back keeps ${action} above All work until the draft is dismissed`, async ({browser,fab}) => {

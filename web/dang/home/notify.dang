@@ -56,7 +56,7 @@ let notify(a: Actions!, n: Notice!): View[Msg!]! {
         } },
         div("Skipped, already finished:", hidden: skipped.isEmpty),
         div { skipped.map { s => HTML.a(s.ws + " · " + name(s.reason), class: "floor-line", href: Kit.wsHref(s.ws)) } },
-        button("Done", class: "btn btn-primary", onClick: close),
+        button("Done", class: "btn btn-primary", dataset: ["floor-popup": ""], onClick: close),
       ]}
     } else {
       form(class: "composer", method: FormMethod.DIALOG, autocomplete: OnOff.OFF, onSubmit: Act(a.serial, Notify)) {[
@@ -82,7 +82,7 @@ let notify(a: Actions!, n: Notice!): View[Msg!]! {
         div("A selected workstream was deleted or replaced. Review recipients before sending.", hidden: !n.invalid, class: "floor-alert", role: "alert"),
         feedback(a),
         div(class: "row") {[
-          span(class: "grow"), button("Cancel", type: ButtonType.BUTTON, class: "btn", disabled: a.busy, onClick: close),
+          span(class: "grow"), button("Cancel", type: ButtonType.BUTTON, class: "btn", dataset: ["floor-popup": ""], disabled: a.busy, onClick: close),
           button(if (n.was == null) { "Notify" } else { "Replace" }, type: ButtonType.SUBMIT, class: "btn btn-primary", disabled: busy or n.blank),
         ]},
       ]}

@@ -35,7 +35,7 @@ let empty(page: Page!, s: String!): View[Msg!]! {
 let modal(title: String!, classes: String!, close: Msg!, busy: Boolean!, &body: [View[Msg!]!]!): View[Msg!]! {
   Element("floor-dialog", key: title, children: [
     dialog(open: true, class: "inbox-dialog " + classes, aria: ["label": title]) {[
-      button("×", class: "btn inbox-close", aria: ["label": "Close"], disabled: busy, onClick: close),
+      button("×", class: "btn inbox-close", dataset: ["floor-popup": ""], aria: ["label": "Close"], disabled: busy, onClick: close),
       div(title, class: "inbox-heading"),
     ] + body},
   ])
@@ -116,9 +116,7 @@ let dashboard(page: Page!): View[Msg!]! {
         ]},
       ]},
     ]},
-    # History can restore a queue while a draft is open. Mount its answer
-    # controls only when actions can accept them, never above the draft.
-    div { if (page.queue == "" or page.actions.editing) { [] } else { [queues(page)] } },
+    div { if (page.queue == "" or page.queueDeferred) { [] } else { [queues(page)] } },
     div { if (page.query != null) { [search(page, page.query!)] } else { [] } },
     div {
       let state = page.actions

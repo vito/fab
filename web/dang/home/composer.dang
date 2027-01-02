@@ -156,7 +156,7 @@ let compose(page: Page!, c: Composer!): View[Msg!]! {
       button("Retry settings and models", type: ButtonType.BUTTON, class: "btn", hidden: c.loadingError == "", onClick: Act(a.serial, ReloadOptions)),
       feedback(a),
       div(class: "row") {[
-        span(class: "grow"), button("Cancel", type: ButtonType.BUTTON, class: "btn", onClick: close, disabled: a.busy),
+        span(class: "grow"), button("Cancel", type: ButtonType.BUTTON, class: "btn", dataset: ["floor-popup": ""], onClick: close, disabled: a.busy),
         button("Start", type: ButtonType.SUBMIT, id: "composer-start", class: "btn btn-primary", title: why, disabled: busy or stale or why != "", autofocus: c.source != null and repos.length == 1),
       ]},
     ]},

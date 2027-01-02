@@ -57,7 +57,7 @@ let ruleBox(n: Need!, p: Controls.Prompt!, page: Page!): View[Msg!]! {
     } },
     div("Appends to " + preview.path, class: "hint"), pre(preview.toml, class: "code"),
     div(class: "options") {[
-      button("Cancel", class: "btn", disabled: state.busy, onClick: Act(state.serial, DismissPreview)),
+      button("Cancel", class: "btn", dataset: ["floor-popup": ""], disabled: state.busy, onClick: Act(state.serial, DismissPreview)),
       button("Save rule and allow", key: preview.scope, class: "btn btn-primary", disabled: busy or !scopes.contains(preview.scope) or preview.toml == "",
         onClick: Act(state.serial, SaveRule(n.key, preview.scope))),
     ]},
@@ -82,7 +82,7 @@ let abandoning(n: Need!, preview: Abandon!, page: Page!): View[Msg!]! {
       ]},
       div("Close ready PRs first, then preview again. No drafts will close yet.", hidden: !preview.blocked),
       div(class: "options") {[
-        button("Cancel", class: "btn", disabled: state.busy, onClick: cancel),
+        button("Cancel", class: "btn", dataset: ["floor-popup": ""], disabled: state.busy, onClick: cancel),
         button("Abandon", class: "btn btn-danger", disabled: disabled, onClick: Act(state.serial, Retire(n.key, preview.token))),
       ]},
     ]},
