@@ -623,7 +623,7 @@ function endChatTouch(e) {
   if (!this.isConnected) e.preventDefault();
 }
 document.addEventListener('touchstart', e => {
-  if (e.target.closest?.('.conversation-reader :is(button, label, input)')) {
+  if (e.target.closest?.('.conversation-reader :is(button, label, input), .floor [data-prompt] button')) {
     e.target.addEventListener('touchend', endChatTouch, {once: true, passive: false});
   }
 }, {capture: true, passive: true});

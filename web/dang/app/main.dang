@@ -52,6 +52,7 @@ union Msg {
   # The browser shows this same document again, kept from before the reader left it.
   Shown
   OfPicker { msg: Picker.Msg! }
+  Answered { result: Controls.Completed! }
   # A page's own, whichever is shown.
   OfFindings { msg: Findings.Msg! }
   OfUsage { msg: Usage.Msg! }
@@ -73,6 +74,7 @@ type App implements Subscribing[Msg!] {
   picker: Picker.Menu! = Picker.Menu
   findings: Findings.Page! = Findings.Page
   usage: Usage.Page! = Usage.Page
+  answers: Controls.Answers! = Controls.Answers
   home: Home.Page! = Home.Page
   chats: Conversations.Page! = Conversations.Page
 
@@ -116,16 +118,31 @@ type App implements Subscribing[Msg!] {
           else => {}
         }
       }
-      c: OfConversations! => return onChats(c.msg)
+      a: Answered! => {
+        let sent = a.result.attempt
+        if (answers.pending[sent.endpoint] != sent) { return self }
+        answers = answers.finish(a.result)
+        # The other queue is read afresh on entry.
+        if (home.mounted) { return onHome(Home.Refresh) }
+        if (chats.mounted) { return onChats(Conversations.PromptFinished(sent.session)) }
+      }
+      c: OfConversations! => return submitting(chats.intent(c.msg)).onChats(c.msg)
       f: OfFindings! => return onFindings(f.msg)
       u: OfUsage! => return onUsage(u.msg)
       h: OfHome! => case (route) {
-        mounted: AtHome! => return onHome(h.msg)
+        mounted: AtHome! => return submitting(home.intent(h.msg)).onHome(h.msg)
         else => case (h.msg) {
           done: Home.Finished! => return onHome(done)
           else => {}
         }
       }
+    }
+    self
+  }
+
+  let submitting(intent: Controls.Intent): App! emits Cmd[Msg!]! {
+    if (intent != null) {
+      answers = answers.submit(intent) handle { cmd: Cmd! => emit cmd.map { c => Answered(c) } }
     }
     self
   }
@@ -186,8 +203,8 @@ type App implements Subscribing[Msg!] {
         case (r) {
           f: AtFindings! => [embedView(findings) { m => OfFindings(m) }]
           u: AtUsage! => [embedView(usage) { m => OfUsage(m) }]
-          h: AtHome! => [embedView(home) { m => OfHome(m) }]
-          c: AtConversations! => [embedView(chats) { m => OfConversations(m) }]
+          h: AtHome! => [embedView(home.showing(answers)) { m => OfHome(m) }]
+          c: AtConversations! => [embedView(chats.showing(answers)) { m => OfConversations(m) }]
           null => []
         }
       },

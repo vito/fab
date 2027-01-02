@@ -215,7 +215,7 @@ type Actions {
         if (e.key != n.key or showing != null) { return self }
         drafts = drafts.with(n.key, d.editing(e.reply))
         if (stale) { return self }
-        if (p != null and n.kind == "prompt" and p.ws == n.ws and p.ws != "" and n.id == p.ws + ":" + p.id) {
+        if (p != null and !p.chief and n.kind == "prompt" and p.ws == n.ws and p.ws != "" and n.id == p.ws + ":" + p.id) {
           let body = p.body(e.reply, d, p.chief)
           if (body != null) {
             return post(if (p.type == "secret") { "secret" } else { "answer" }, request(["prompts", p.ws, p.id], body))

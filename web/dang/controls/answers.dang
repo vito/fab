@@ -1,0 +1,94 @@
+import HTML
+import Web
+
+# Only an event, never a field of Answers: even an ordinary draft belongs
+# to its own editor. The command consumes the body in the same update.
+type Intent { prompt: Prompt!; reply: Reply!; draft: Draft!; generation: Int! }
+type Attempt {
+  serial: Int!
+  endpoint: String!
+  instance: String!
+  key: String!
+  session: String!
+  secret: Boolean!
+}
+type Completed { attempt: Attempt!; status: Int! }
+type Outcome {
+  message: String!
+  retry: Boolean! = false
+  check: Boolean! = false
+  text: String! { if (check) { message + " Check this request in Elm before answering again." } else { message } }
+}
+
+let answer(p: Prompt!, body: String!): Task[Int!]! {
+  hostCommand("./answer.mjs", "answer", {{ws: p.ws, id: p.id, createdAt: p.createdAt, seenAt: p.seenAt, type: p.type, body}}, rendered: false) { v => v :: Int! }
+}
+
+# Exclude by wire address, even when the two queues disagree about the
+# card. Keep outcomes for this document: neither a late GET nor a round
+# trip through an empty queue proves that it's safe to send again.
+type Answers {
+  serial: Int! = 0
+  pending: Map[Attempt!]! = [:]
+  generations: Map[Int!]! = [:]
+  closed: Map[Boolean!]! = [:]
+  outcomes: Map[Outcome!]! = [:]
+
+  generation(p: Prompt!): Int! {
+    if (pending.has(p.endpoint)) { -1 } else { generations[p.endpoint] ?? 0 }
+  }
+
+  available(p: Prompt!): Boolean! {
+    let suffix = p.ws.trimPrefix("chief@${p.conversation}-")
+    let turn = suffix.toInt rescue 0
+    p.chief and p.conversation != "" and turn > 0 and suffix == toString(turn) and
+      !["", ".", ".."].contains(p.id) and p.resolution == "" and
+      !pending.has(p.endpoint) and !closed.has(p.instance)
+  }
+
+  submit(i: Intent!): Answers! emits Cmd[Completed!]! {
+    let p = i.prompt
+    if (!available(p) or i.generation != generation(p)) { return self }
+    let body = p.body(i.reply, i.draft, true)
+    if (body == null) { return self }
+    serial += 1
+    let a = Attempt(serial, p.endpoint, p.instance, p.key, p.ws, p.type == "secret")
+    pending = pending.with(p.endpoint, a)
+    outcomes = outcomes.with(p.key, Outcome("Sending…"))
+    emit answer(p, body!).attempt(onSuccess: { code => Completed(a, code) }, onError: { e => Completed(a, 0) })
+    self
+  }
+
+  finish(c: Completed!): Answers! {
+    let a = c.attempt
+    if (pending[a.endpoint] != a) { return self }
+    pending = pending.without(a.endpoint)
+    generations = generations.with(a.endpoint, a.serial)
+    let result = case (c.status) {
+      200 => Outcome(if (a.secret) { "Sent, not kept" } else { "Answer received." })
+      400 => Outcome("Answer refused (400). Check your answer.", retry: true)
+      404 => Outcome("Request not found (404). Answer not confirmed.", check: true)
+      409 => Outcome("Request no longer pending or being answered (409). Answer not confirmed.", check: true)
+      502 => Outcome("Session error (502). Answer not confirmed.", check: true)
+      else => if (c.status >= 400 and c.status < 500) { Outcome("Answer refused (${c.status}).", check: true) }
+        else { Outcome("Answer not confirmed.", check: true) }
+    }
+    if (!result.retry) { closed = closed.with(a.instance, true) }
+    outcomes = outcomes.with(a.key, result)
+    self
+  }
+
+  card(p: Prompt!, draft: Draft!, stale: Boolean!): View[Reply!]! {
+    let sending = pending[p.endpoint]
+    let result = outcomes[p.key]
+    if (sending == null and !available(p)) {
+      let status = if (result == null or result.retry) { Outcome("Request changed.", check: true) } else { result! }
+      return div(status.text, class: "need-sent", role: "status")
+    }
+    let waiting = sending != null and sending.key != p.key
+    div(key: "${generation(p)}:" + p.key) {[
+      div(if (waiting) { "Waiting for the previous answer…" } else { result.text ?? "" }, role: "status"),
+      prompt(p, draft, sending != null, true, stale),
+    ]}
+  }
+}

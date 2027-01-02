@@ -54,7 +54,9 @@ async function fixture(p, proposal = task, state = 'idle', url = thread) {
     if (req.method() !== 'GET') {
       const body = req.postDataJSON();
       if (path === base + 'proposals/seen') { f.seen.push(body); return send({seen: body.version}); }
-      f.writes.push([path, body]);
+      if (body?.secret !== undefined) {
+        f.writes.push([path, {onlySyntheticInput: body.secret === 'synthetic-input' && Object.keys(body).length === 1}]);
+      } else f.writes.push([path, body]);
       if (f.write) return f.write(r, path, body);
       return r.fulfill({status: 403, json: {error: 'Not allowed'}});
     }
@@ -63,6 +65,12 @@ async function fixture(p, proposal = task, state = 'idle', url = thread) {
     if (path === '/v1/conversations/B') return send({conversation: b, messages});
     if (path === base + 'proposals') return send(f.ready);
     if (path === base + 'prompts') return send({turn: 1, prompts: f.prompts});
+    if (path === '/v1/workstreams') return send({workstreams: []});
+    if (path === '/v1/ready') return send({ready: []});
+    if (path === '/v1/activity') return send([]);
+    if (path === '/v1/needs') return send({needs: (f.needs ?? f.prompts).map(prompt => ({
+      id: prompt.ws + ':' + prompt.id, kind: 'prompt', ws: prompt.ws, at, prompt,
+    }))});
     if (path === '/v1/notes/team%2Fq') return send(f.history);
     if (path === '/v1/models') return send({models: [
       {model: 'sample', provider: 'fixture', group: 'fixture', groupName: 'Fixture', name: 'Sample', efforts: ['low']},
@@ -1081,7 +1089,7 @@ test('a disappearing chief prompt cannot transfer approval or private input', as
   await field.press('Enter');
   await expect(p.locator('.chief-prompts')).toContainText('Answer refused');
   await expect(message(p)).toHaveValue('Chat only');
-  assert.deepEqual(f.writes, [['/v1/prompts/chief%40A%2F1-1/second', {secret: 'synthetic-input'}]]);
+  assert.deepEqual(f.writes, [['/v1/prompts/chief%40A%2F1-1/second', {onlySyntheticInput: true}]]);
   assert.equal(await p.evaluate(() => [document.body.innerHTML, location.href, JSON.stringify(history.state),
     JSON.stringify(localStorage), JSON.stringify(sessionStorage)].some(s => s.includes('synthetic-input'))), false);
 });
@@ -1100,13 +1108,194 @@ test('a chief approval in flight cannot be offered again on return', async ({cha
   await p.getByRole('link', {name: 'Beta', exact: true}).click();
   await expect(p.locator('.chat-title')).toContainText('Beta');
   await p.goBack();
+  await expect(button(p, 'Allow once')).toBeDisabled();
+  hold.resolve();
   await expect(p.locator('.chief-prompts')).toContainText('Check this request in Elm');
   await expect(button(p, 'Allow once')).toHaveCount(0);
   f.prompts = [];
-  hold.resolve();
   await update(p, 'prompt.answered');
-  await expect(p.locator('.chief-prompts')).toHaveCount(0);
+  await expect(p.locator('[data-prompt]')).toHaveCount(0);
   assert.deepEqual(f.writes, [['/v1/prompts/chief%40A%2F1-1/1', {approval: 'once'}]]);
+});
+
+const grant = {ws: 'chief@A/1-1', id: '1', createdAt: at, seenAt: at, type: 'approval',
+  approval: {danger: true, decisions: ['once', 'deny', 'forever', 'session']}};
+const posted = ['/v1/prompts/chief%40A%2F1-1/1', {approval: 'once'}];
+// The resolved record has lost the live approval and its options.
+const receipt = {prompt: {ws: grant.ws, id: grant.id, createdAt: at, seenAt: at, type: grant.type,
+  resolvedAt: at, answeredBy: 'you', resolution: 'answered', message: 'Private chief prompt'}};
+const decision = (p, d = 'once') => p.locator(`[data-prompt="1"] [data-decision=${d}]`);
+async function waiting(p, prompt = grant) {
+  await noPoll(p);
+  const f = await fixture(p, null, 'waiting');
+  f.prompts = [prompt];
+  await update(p, 'prompt.requested');
+  await expect(p.locator('[data-prompt="1"]')).toBeVisible();
+  return f;
+}
+async function needs(p) {
+  await p.locator('.topbar a[href="?page=home"]').press('Enter');
+  await p.locator('[data-need="chief@A/1-1:1"]').press('Enter');
+  await expect(p.locator('.inbox-pane')).toBeVisible();
+}
+async function backToThread(p) {
+  await p.goBack();
+  await expect(p.locator('.inbox-pane')).toHaveCount(0);
+  await p.goBack();
+  await expect(p.locator('.chat-title')).toContainText('Alpha');
+}
+
+for (const homeFirst of [false, true]) test(`one held chief answer from ${homeFirst ? 'Home' : 'chat'} across both queues`, async ({chat: {page: p, posts}}) => {
+  const f = await waiting(p);
+  const held = Promise.withResolvers();
+  f.write = async r => { await held.promise; await r.fulfill({json: receipt}); };
+  if (homeFirst) await needs(p);
+  await expect(p.locator('[data-decision]')).toHaveCount(2);
+  const post = p.waitForRequest(r => r.method() === 'POST');
+  if (homeFirst) await decision(p).click(); else await decision(p).press('Enter');
+  assert.equal((await post).postData(), '{"approval":"once"}');
+  await expect(decision(p)).toBeDisabled();
+  if (homeFirst) await backToThread(p); else await needs(p);
+  for (const d of ['once', 'deny']) {
+    await expect(decision(p, d)).toBeDisabled();
+    // Bypass native disabled to exercise update too.
+    await decision(p, d).dispatchEvent('click');
+  }
+  const pane = p.locator(homeFirst ? '.chief-prompts' : '.inbox-pane');
+  await expect(pane).toContainText('Sending…');
+  held.resolve();
+  await expect(pane).toContainText('Answer received.');
+  // Both reads keep returning the old queue even after confirmation.
+  if (homeFirst) await needs(p); else await backToThread(p);
+  await expect(p.locator(homeFirst ? '.inbox-pane' : '.chief-prompts')).toContainText('Answer received.');
+  await expect(p.locator('[data-decision]')).toHaveCount(0);
+  assert.deepEqual(posts, [posted[0]]);
+  assert.deepEqual(f.writes, [posted]);
+});
+
+for (const [status, expected] of [[400, 'refused'], [404, 'not found'], [409, 'no longer pending'],
+  [502, 'not confirmed'], [200, 'not confirmed'], [0, 'not confirmed']]) {
+  test(`chief receipt ${status || 'lost after commit'} cannot be bypassed via Needs`, async ({chat: {page: p}}) => {
+    const f = await waiting(p);
+    f.write = r => {
+      if (!status) { f.prompts = []; f.needs = [grant]; return r.abort(); }
+      return r.fulfill({status, json: status === 200 ? {prompt: {...receipt.prompt, id: 'other'}} : {error: 'test'}});
+    };
+    await decision(p).click();
+    await expect(p.locator('.chief-prompts')).toContainText(expected);
+    await needs(p);
+    const pane = p.locator('.inbox-pane');
+    await expect(pane).toContainText(expected);
+    assert.deepEqual(f.writes, [posted]);
+    if (status === 400) {
+      await decision(p, 'deny').press('Enter');
+      await expect.poll(() => f.writes.length).toBeGreaterThan(1);
+      assert.deepEqual(f.writes, [posted, [posted[0], {approval: 'deny'}]]);
+    } else {
+      await expect(pane).toContainText('Check this request in Elm');
+      await expect(p.locator('[data-decision]')).toHaveCount(0);
+    }
+  });
+}
+
+test('held address excludes a changed projection but not a different prompt', async ({chat: {page: p}}) => {
+  const f = await waiting(p);
+  const held = Promise.withResolvers();
+  f.write = async r => { await held.promise; await r.fulfill({json: receipt}); };
+  await decision(p).click();
+  await expect(decision(p)).toBeDisabled();
+  const replacement = {...grant, createdAt: '2026-12-20T10:00:01Z', approval: {danger: true, decisions: ['deny']}};
+  const second = {...grant, id: '2'};
+  f.needs = [replacement, second];
+  await needs(p);
+  await expect(decision(p, 'deny')).toBeDisabled();
+  f.needs.reverse();
+  await shown(p);
+  await expect(p.locator('.inbox-row').first()).toHaveAttribute('data-item', 'chief@A/1-1:2');
+  await expect(decision(p, 'deny')).toBeDisabled();
+  await p.locator('.inbox-row').first().click();
+  await p.locator('[data-prompt="2"] [data-decision=deny]').press('Enter');
+  await expect.poll(() => f.writes.length).toBeGreaterThan(1);
+  await p.locator('[data-item="chief@A/1-1:1"]').click();
+  await expect(decision(p, 'deny')).toBeDisabled();
+  held.resolve();
+  await expect(decision(p, 'deny')).toBeEnabled();
+  await expect(decision(p)).toHaveCount(0);
+  await expect(p.locator('.inbox-pane')).not.toContainText('Answer received.');
+  await decision(p, 'deny').click();
+  await expect.poll(() => f.writes.length).toBeGreaterThan(2);
+  assert.deepEqual(f.writes, [posted, ['/v1/prompts/chief%40A%2F1-1/2', {approval: 'deny'}], [posted[0], {approval: 'deny'}]]);
+});
+
+for (const home of [true, false]) test(`a held touch cannot retry a refused chief answer in ${home ? 'Needs' : 'chat'}`, async ({browser, fab}) => {
+  const p = await phone(browser, fab);
+  const f = await waiting(p);
+  const held = Promise.withResolvers();
+  f.write = async r => { await held.promise; await r.fulfill({status: 400, json: {error: 'Refused'}}); };
+  if (!home) await needs(p);
+  await decision(p).press('Enter');
+  await expect(decision(p)).toBeDisabled();
+  if (home) await needs(p); else await backToThread(p);
+  const deny = decision(p, 'deny');
+  await deny.scrollIntoViewIfNeeded();
+  await heldPress(p, deny, true, async () => {
+    held.resolve();
+    await expect(deny).toBeEnabled();
+  }, {disabled: true});
+  assert.deepEqual(f.writes, [posted]);
+  await deny.tap();
+  await expect.poll(() => f.writes.length).toBeGreaterThan(1);
+  assert.deepEqual(f.writes, [posted, [posted[0], {approval: 'deny'}]]);
+});
+
+test('a pending chief answer does not freeze a normal session or own its receipt', async ({chat: {page: p}}) => {
+  const f = await waiting(p);
+  const held = Promise.withResolvers();
+  f.write = async (r, path) => {
+    if (path === posted[0]) { await held.promise; return r.fulfill({json: receipt}); }
+    return r.fulfill({status: 400, json: {error: 'Normal session refused'}});
+  };
+  f.needs = [grant, {...grant, ws: 'other/ws'}];
+  await decision(p).click();
+  await expect(decision(p)).toBeDisabled();
+  await needs(p);
+  await p.locator('[data-item="other/ws:1"]').click();
+  await decision(p, 'deny').press('Enter');
+  const pane = p.locator('.inbox-pane');
+  await expect(pane).toContainText('Normal session refused');
+  held.resolve();
+  await p.locator('[data-item="chief@A/1-1:1"]').click();
+  await expect(pane).toContainText('Answer received.');
+  assert.deepEqual(f.writes, [posted, ['/v1/prompts/other%2Fws/1', {approval: 'deny'}]]);
+});
+
+test('ordinary chief drafts stay with their respective visits', async ({chat: {page: p}}) => {
+  const f = await waiting(p, {ws: grant.ws, id: grant.id, type: 'string', string: {multiline: true}});
+  const field = p.locator('[data-prompt="1"] textarea');
+  await field.fill('thread');
+  await needs(p);
+  await expect(field).toHaveValue('');
+  await field.fill('floor');
+  await backToThread(p);
+  await expect(field).toHaveValue('');
+  await needs(p);
+  await expect(field).toHaveValue('floor');
+  await field.focus();
+  await field.evaluate(el => el.setSelectionRange(2, 4, 'backward'));
+  let offline = true;
+  await p.route('**/v1/needs', r => offline ? r.fulfill({status: 503}) : r.fallback());
+  await shown(p);
+  const send = button(p.locator('[data-prompt]'), 'Send');
+  await expect(p.locator('.inbox-pane')).toContainText('Stale');
+  await expect(send).toBeDisabled();
+  await send.dispatchEvent('click');
+  offline = false;
+  await shown(p);
+  await expect(send).toBeEnabled();
+  await expect(field).toBeFocused();
+  assert.deepEqual(await field.evaluate(el => [el.value, el.selectionStart, el.selectionEnd, el.selectionDirection]),
+    ['floor', 2, 4, 'backward']);
+  assert.deepEqual(f.writes, []);
 });
 
 test('a held chief gets just its own approval and leaves the chat draft intact', async ({chat, clock}) => {

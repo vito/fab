@@ -17,12 +17,6 @@ export async function prompts({thread}) {
   return res.json();
 }
 
-// No response content (even errors) crosses back into page state.
-export async function answer({ws, id, body}) {
-  const res = await send(`/v1/prompts/${segment(ws)}/${segment(id)}`, 'POST', body);
-  return res.status;
-}
-
 export function newKey() {
   return Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
 }

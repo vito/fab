@@ -1,4 +1,5 @@
 import Controls
+import Web
 
 let options = ["Retry", "Abandon"]
 let free = Controls.choices("test", ["Yes", "No", ""], "", Controls.Draft, false, false, "Send").render
@@ -15,3 +16,29 @@ assert { chief.chief and chief.conversation == "test-thread" and !chief.ruleable
 assert { chief.body(Controls.Decide("forever"), Controls.Draft, chief.chief) == null }
 let dangerous = Controls.Prompt(id: "request", type: "approval", approval: Controls.Approval(danger: true, decisions: ["once", "session"]))
 assert { dangerous.body(Controls.Decide("session"), Controls.Draft, false) == null }
+
+# An old handler and even a late completion of the first attempt have no
+# authority over the next. The turn is part of the actual wire address.
+let tryAnswer(state: Controls.Answers!, p: Controls.Prompt!, generation: Int!, value: String! = "once"): Controls.Answers! {
+  state.submit(Controls.Intent(p, Controls.Decide(value), Controls.Draft, generation)) handle { cmd: Cmd! => {} }
+}
+let changed = Controls.Prompt(ws: chief.ws, id: chief.id, type: chief.type, approval: dangerous.approval)
+let later = Controls.Prompt(ws: chief.ws, id: chief.id, type: chief.type, createdAt: "later", approval: chief.approval)
+let nextTurn = Controls.Prompt(ws: "chief@test-thread-13", id: chief.id, type: chief.type, approval: chief.approval)
+assert { tryAnswer(Controls.Answers, chief, 0, "forever").serial == 0 }
+assert { tryAnswer(Controls.Answers, chief, 0, "deny").serial == 0 }
+let first = tryAnswer(Controls.Answers, chief, 0)
+let attempt = first.pending[chief.endpoint]!
+assert { changed.key != chief.key and !first.available(changed) and !first.available(later) }
+assert { tryAnswer(first, chief, 0, "session") == first }
+assert { tryAnswer(first, nextTurn, 0).pending.keys.length == 2 }
+let refused = first.finish(Controls.Completed(attempt, 400))
+assert { tryAnswer(refused, chief, 0) == refused }
+let second = tryAnswer(refused, chief, refused.generation(chief))
+assert { second.serial == 2 and second.finish(Controls.Completed(attempt, 200)) == second }
+[0, 200, 404, 409, 502].each { code =>
+  let done = first.finish(Controls.Completed(attempt, code))
+  assert { !done.available(chief) and !done.available(changed) and !done.outcomes.has(changed.key) }
+  assert { done.available(later) and done.available(nextTurn) }
+  assert { tryAnswer(done, later, 0) == done and tryAnswer(done, later, done.generation(later)).serial == 2 }
+}

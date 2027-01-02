@@ -19,7 +19,7 @@ export function begin() {
   document.addEventListener('keydown', e => {
     // Holding Enter across a focus change isn't a second activation. Cover
     // implicit form submission as well as buttons, but leave newlines alone.
-    if (e.key === 'Enter' && e.repeat && e.target.closest('.floor button, .floor form.composer input')) {
+    if (e.key === 'Enter' && e.repeat && e.target.closest('.floor button, .floor form.composer input, .chief-prompts button, [data-prompt] input, private-entry[data-lines=false]')) {
       e.preventDefault();
       e.stopPropagation(); // The model picker also selects on keydown.
     }
