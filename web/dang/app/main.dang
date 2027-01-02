@@ -106,6 +106,8 @@ type App implements Subscribing[Msg!] {
       w: Went! => return arriving(w.address, returning: false)
       s: Stayed! => { emit load(s.to) }
       s: Shown! => {
+        # The tab's drafts may have changed even when another page was cached.
+        if (!chats.mounted) { chats = onChats(Conversations.Restored).chats }
         case (route) {
           h: AtHome! => return onHome(Home.Restored)
           c: AtConversations! => return onChats(Conversations.Restored)

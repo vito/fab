@@ -143,6 +143,7 @@ type Editor implements Component[Msg!] {
       v: Visit! => {
         mounted = true
         target = v.target
+        thread = Thread
         visit += 1
         paths = paths.closed
         picker = Controls.Picker
@@ -231,7 +232,6 @@ type Editor implements Component[Msg!] {
     }
     drafts = merged
     paths = paths.closed
-    refresh = true
     self
   }
 

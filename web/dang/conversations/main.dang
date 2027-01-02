@@ -1,8 +1,11 @@
+import Compose
+import Controls
 import HTML
 import Kit
 import Web
 
 union Msg {
+  Writing { msg: Compose.Msg! }
   Visit { target: Target!; returning: Boolean! }
   Leave
   Restored
@@ -29,6 +32,7 @@ union Msg {
 }
 
 type Page implements Subscribing[Msg!] {
+  editor: Compose.Editor! = Compose.Editor
   mounted: Boolean! = false
   visit: Int! = 0
   target: Target! = Target
@@ -85,16 +89,30 @@ type Page implements Subscribing[Msg!] {
     [feed, clock, hostSource("./read.mjs", "live", {{name: target.name, visit: n, stream: g, turn: detail!.turn}}).map { s => Reply(n, g, s) }]
   }
 
+  let compose(msg: Compose.Msg!): Page! emits Cmd[Msg!]! {
+    editor = editor.update(msg) handle { cmd: Cmd! => emit cmd.map { m => Writing(m) } }
+    if (!mounted) { return self }
+    if (editor.created != "") { emit Kit.follow(link(editor.created)); return self }
+    # Fence any older detail read without ending a same-turn stream.
+    if (editor.refresh) { return readList.readDetail }
+    self
+  }
+
   update(msg: Msg!): Page! {
     case (msg) {
+      w: Writing! => return compose(w.msg)
+      r: Restored! => {
+        if (editor.documentId != "") { editor = compose(Compose.Shown).editor }
+        if (!mounted) { return self }
+      }
       v: Visit! => {
         if (!mounted or target.elm != v.target.elm) {
-          return Page(mounted: true, visit: visit + 1, threads: threads, listed: listed, search: search,
-            only: only, archived: archived, cursor: cursor, connected: connected, visibility: visibility, lost: lost).arrive(v)
+          return Page(editor: editor, mounted: true, visit: visit + 1, threads: threads, listed: listed, search: search,
+            only: only, archived: archived, cursor: cursor, connected: connected, visibility: visibility, lost: lost).compose(Compose.Visit(v.target.composing)).arrive(v)
         }
         return arrive(v)
       }
-      l: Leave! => return Page(visit: visit + 1, search: Search(version: search.version + 1))
+      l: Leave! => return Page(editor: editor, visit: visit + 1, search: Search(version: search.version + 1)).compose(Compose.Leave)
       else => { if (!mounted) { return self } }
     }
     case (msg) {
@@ -257,7 +275,7 @@ type Page implements Subscribing[Msg!] {
             if (dirty and !queued) { return accept(ok.value).readDetail }
             return accept(ok.value)
           }
-          e: Err! => { problem = Kit.why(e.error) }
+          e: Err! => { problem = Kit.why(e.error); editor.thread.failedRead = true }
         }
         if (dirty and !queued) { return readDetail }
       }
@@ -394,7 +412,11 @@ type Page implements Subscribing[Msg!] {
   # A preview belongs to exactly the next committed position. While a GET
   # catches up keep the outgoing reply and the newest ahead frame separately.
   let accept(d: Detail!): Page! emits Cmd[Msg!]! {
-    if (d.thread.id != target.name or d.base < (detail.base ?? 0)) { problem = "Stale conversation"; return self }
+    if (d.thread.id != target.name or d.base < (detail.base ?? 0)) {
+      problem = "Stale conversation"
+      editor.thread.failedRead = true
+      return self
+    }
     if (stopped or d.turn != detail.turn or d.thread.state != "running" or detail.thread.state != "running") {
       stream += 1
       stopped = ending and d.turn == detail.turn and d.thread.state == "running"
@@ -406,6 +428,12 @@ type Page implements Subscribing[Msg!] {
     }
     if (below and d.base > (detail.base ?? d.base)) { unread = true }
     problem = ""
+    let t = d.thread
+    let show = if (expanded) { target } else { Target(target.name) }
+    let query = "?omit=${d.omitted.committed}" + (if (show.turn > 0) { "&turn=${show.turn}" } else { "" }) +
+      (if (show.message >= 0) { "&message=${show.message}" } else { "" }) +
+      (if (show.followup > 0) { "&followup=${show.followup}" } else { "" })
+    editor.thread = Compose.Thread(t.id, t.state, t.updatedAt, d.turn, query, Controls.ModelChoice(t.model, t.provider, t.effort))
     omit = d.omitted.committed
     let end = 0
     d.lines.each { l, i => if (!l.receipt) { end = i + 1 } }

@@ -1,3 +1,4 @@
+import Compose
 import HTML
 import Kit
 import Web
@@ -8,11 +9,17 @@ let warning(why: String!): View[Msg!]! {
   } }
 }
 let when(at: String!): String! { at.truncate(16).replace("T", " ") + (if (at.hasSuffix("Z")) { " UTC" } else { "" }) }
-let threadRow(t: Thread!, current: Boolean!): View[Msg!]! {
+let threadRow(t: Thread!, page: Page!): View[Msg!]! {
+  let current = page.target.name == t.id
+  let key = Target(t.id).elm
+  let draft = page.editor.drafts[key]
+  let badge = if (page.editor.sending[key] != null) { "Sending…" }
+    else if (draft.uncertain == true or page.editor.errors[key] != null) { "Check send" }
+    else if ((draft.body ?? "") != "" or (page.editor.uploads[key].length ?? 0) > 0) { "Draft" } else { "" }
   let e = t.sidebar
   let need = e.need
   let updates = e.updates ?? []
-  let status = [t.state, if (t.automatic) { "Fab started" } else { "" }, if (t.keepGoing) { "Keep going" } else { "" },
+  let status = [badge, t.state, if (t.automatic) { "Fab started" } else { "" }, if (t.keepGoing) { "Keep going" } else { "" },
     if (t.pending > 0) { "${t.pending} pending" } else { "" }, if (t.watching > 0) { "Watching ${t.watching}" } else { "" }]
   div(key: "thread-" + t.id, class: "conversation-reader-row" + (if (current) { " current" } else { "" }), dataset: ["thread": t.id]) {
     [a(t.title, href: link(t.id), class: "chat-subject", aria: ["current": toString(current)]),
@@ -36,9 +43,9 @@ let threadRow(t: Thread!, current: Boolean!): View[Msg!]! {
     }
   }
 }
-let grouped(title: String!, threads: [Thread!]!, name: String!): [View[Msg!]!]! {
+let grouped(title: String!, threads: [Thread!]!, page: Page!): [View[Msg!]!]! {
   if (threads.length == 0) { return [] }
-  [h3(title, class: "chat-group")] + threads.map { t => threadRow(t, t.id == name) }
+  [h3(title, class: "chat-group")] + threads.map { t => threadRow(t, page) }
 }
 let listing(page: Page!): View[Msg!]! {
   let filed = page.threads.filter { t => t.archived }
@@ -55,9 +62,9 @@ let listing(page: Page!): View[Msg!]! {
       (if (page.archived) { [] } else { pill("needs", "need you") + pill("updated", "updated") })
     }] + (if (!page.listed) { [span("Loading…")] }
     else if (page.archived and filed.length == 0) { [span("No archived conversations.")] }
-    else if (page.archived) { grouped("Archived", filed, page.target.name) }
+    else if (page.archived) { grouped("Archived", filed, page) }
     else if (shown.length == 0) { [span("No conversations here.")] }
-    else { grouped("Pinned", shown.filter { t => t.pinned }, page.target.name) + grouped("Recent", shown.filter { t => !t.pinned }, page.target.name) })
+    else { grouped("Pinned", shown.filter { t => t.pinned }, page) + grouped("Recent", shown.filter { t => !t.pinned }, page) })
   }
 }
 let results(page: Page!): View[Msg!]! {
@@ -81,7 +88,7 @@ let results(page: Page!): View[Msg!]! {
 let sidebar(page: Page!): View[Msg!]! {
   let s = page.search
   aside(class: "chat-index") {[
-    div(class: "row") {[h2("Conversations", class: "grow"), a("New in Elm", href: "/conversations")]},
+    div(class: "row") {[h2("Conversations", class: "grow"), a("New", href: "?page=conversations", class: "btn")]},
     div(class: "chat-search") {[
       div(class: "chat-query") {[
         input(type: InputType.SEARCH, class: "input-bare", aria: ["label": "Search conversations"], placeholder: "Search conversations",
@@ -121,8 +128,19 @@ let thread(page: Page!, d: Detail!): View[Msg!]! {
       warning(page.problem), div(d.error, class: "conversation-reader-need"),
     ]},
     transcript(page, d),
-    div(class: "conversation-reader-actions") {[span("Read only", class: "muted small"),
-      a("Reply and manage in Elm", class: "btn btn-primary", href: page.target.actions)]},
+    div(class: "chat-foot") {[
+      div(class: "row small muted") {[
+        if (d.thread.state == "failed") { Compose.retry(page.editor).map { m => Writing(m) } }
+        else { span(case (d.thread.state) {
+          "paused" => "Send queues a follow-up. Resume continues this turn."
+          "running" => "Chief is working… Send a follow-up at any time."
+          "interrupted" => "Turn interrupted. Check what finished before sending further instructions."
+          else => ""
+        }) },
+        span(class: "grow"), a("Reply and manage in Elm", href: page.target.actions),
+      ]},
+      embedView(page.editor) { m => Writing(m) },
+    ]},
   ]}
 }
 let reader(page: Page!): View[Msg!]! {
@@ -132,8 +150,9 @@ let reader(page: Page!): View[Msg!]! {
     sidebar(page),
     div(class: "chat-main") {
       if (page.target.name == "") {
-        [div(class: "chat-new") {[h1("Conversations"), p("Choose a conversation to read, or start one in Elm."),
-          a("New conversation in Elm", href: page.target.elm, class: "btn btn-primary")]}]
+        [div(class: "chat-new") {[Kit.icon(Kit.messageCircle), h1("Talk to a chief"),
+          p("Ask a question, investigate a problem or work through a design. Each conversation starts with a fresh chief.", class: "muted"),
+          embedView(page.editor) { m => Writing(m) }, a("Open in Elm", href: page.target.elm, class: "small")]}]
       } else if (page.detail == null) {
         [a("← List", href: "?page=conversations"), warning(page.problem),
           p(if (page.problem == "") { "Loading…" } else { "" }), a("Open in Elm", href: page.target.actions)]

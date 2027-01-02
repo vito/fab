@@ -1,5 +1,11 @@
 dang = "2.5"
 
+[imports.Compose]
+path = "../compose"
+
+[imports.Controls]
+path = "../controls"
+
 [imports.History]
 path = "../history"
 
