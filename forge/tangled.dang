@@ -159,21 +159,21 @@ type Tangled implements Host {
 }
 
 # Compiled when Tangled is first asked something, in minutes, and then cached.
-# Its dependencies are a step of their own. A file of a synced directory is
-# known by its content, so the rest of the module can change.
+# Its dependencies are a step of their own. It gets its files as text, since
+# Dagger tells files apart by where they came from as well: so every copy of
+# this module shares one build, and the rest of the module can change.
 let tangledHelper: File! {
-  let module = currentModule.source.sync
-  let source(path: String!): File! { module.file("tangled/" + path) }
+  let source(path: String!): String! { currentModule.source.file("tangled/" + path).contents }
   let build = ["cargo", "build", "--release", "--locked"]
   container.from("rust:1.99-alpine")
     .withExec(["apk", "add", "--no-cache", "musl-dev", "cmake", "make", "perl", "g++"])
     .withWorkdir("/src")
-    .withFile("Cargo.toml", source("Cargo.toml"))
-    .withFile("Cargo.lock", source("Cargo.lock"))
+    .withNewFile("Cargo.toml", source("Cargo.toml"))
+    .withNewFile("Cargo.lock", source("Cargo.lock"))
     .withNewFile("src/main.rs", "fn main() {}\n")
     .withExec(build)
-    .withFile("src/main.rs", source("src/main.rs"))
-    .withFile("src/credentials.rs", source("src/credentials.rs"))
+    .withNewFile("src/main.rs", source("src/main.rs"))
+    .withNewFile("src/credentials.rs", source("src/credentials.rs"))
     # Cargo goes by the time of a file, which here is no time at all.
     .withExec(["sh", "-ec", "touch src/main.rs; " + build.join(" ")])
     .file("target/release/fab-tangled")

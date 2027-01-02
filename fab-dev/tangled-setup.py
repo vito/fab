@@ -107,12 +107,14 @@ first, second, third = 'first-app-password', 'second-app-password', 'third-app-p
 said = []  # what fab answered, all of it, to look for them in
 
 # This checkout's Tangled is the fixture, by its address: the engine's own
-# containers don't know its name. Nothing else about it changes.
+# containers don't know its name. Its helper is already compiled. Nothing else
+# about it changes.
 hosts, adapter = Path('forge/hosts.dang'), Path('forge/tangled.dang')
 servers = ''.join(f'.withEnvVariable("TANGLED_{name}", "http://{address}:{port}")' for name, port in [('API', 8001), ('KNOT', 8002), ('PDS', 8003)])
 for path, old, new in [(hosts, 'keys.tangledRepo, client)', f'keys.tangledRepo, client ?? tools{servers})'),
                        (adapter, '"https://tangled.org/" + id[1]!', f'"http://{address}/" + id[1]!'),
-                       (adapter, '"https://" + repo }', f'"http://{address}/" + repo }}')]:
+                       (adapter, '"https://" + repo }', f'"http://{address}/" + repo }}'),
+                       (adapter, 'fab-tangled", tangledHelper)', 'fab-tangled", currentModule.source.file("fab-tangled"))')]:
     text = path.read_text()
     assert text.count(old) == 1, (path, old)
     path.write_text(text.replace(old, new))
@@ -136,7 +138,6 @@ def ws(name):
 
 
 def until(what, test, seconds=900):
-    # The first use of Tangled compiles its helper.
     for _ in range(seconds):
         if got := test():
             return got
