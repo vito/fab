@@ -43,7 +43,8 @@ type Draft {
 # Supplied by the reader, from its current detail (not the list summary).
 type Thread {
   id: String! = ""; state: String! = ""; revision: String! = ""; turn: Int! = 0
-  query: String! = ""; choice: Controls.ModelChoice! = Controls.ModelChoice; failedRead: Boolean! = false
+  query: String! = ""; choice: Controls.ModelChoice! = Controls.ModelChoice
+  failedRead: Boolean! = false; superseded: Boolean! = false
   inTurn: Boolean! { ["running", "waiting", "paused"].contains(state) }
 }
 
@@ -120,7 +121,8 @@ type Editor implements Component[Msg!] {
   draft: Draft! { drafts[key] ?? Draft(target.seed) }
   images: [String!]! { uploads[key] ?? [] }
   busy: Boolean! { sending[key] != null or documentId == "" }
-  ready: Boolean! { mounted and !busy and reading[key] != visit and (target.fresh or (thread.id == target.name and !thread.failedRead)) }
+  current: Boolean! { thread.id == target.name and !thread.superseded }
+  ready: Boolean! { mounted and !busy and reading[key] != visit and (target.fresh or (current and !thread.failedRead)) }
   canChoose: Boolean! { ready and (target.fresh or !thread.inTurn) }
   choice: Controls.ModelChoice! { if (target.fresh) { draft.choice } else { choosing[key].next ?? thread.choice } }
   canSend: Boolean! {
@@ -128,7 +130,7 @@ type Editor implements Component[Msg!] {
       (if (target.fresh) { !unsupported and !draft.keepGoing } else { images.isEmpty or !thread.inTurn })
   }
   control: String! {
-    if (target.fresh or thread.id != target.name or (draft.body.trimSpace != "" and images.isEmpty)) { return "" }
+    if (target.fresh or !current or (draft.body.trimSpace != "" and images.isEmpty)) { return "" }
     if (thread.state == "paused") { return "resume" }
     if (thread.inTurn) { return "pause" }
     ""

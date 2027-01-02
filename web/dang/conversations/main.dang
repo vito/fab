@@ -145,6 +145,12 @@ type Page implements Subscribing[Msg!] {
 
   update(msg: Msg!): Page! {
     let next = advance(msg)
+    # A newer observation can retire actions, not authorize new ones.
+    # Only a matching detail replaces the editor's thread context.
+    let latest = next.observed[next.target.name]
+    if (latest != null and next.detail != null and latest.newerThan(next.detail!.thread)) {
+      next.editor.thread.superseded = true
+    }
     # The menu takes focus on mount. A read, receipt or editor event that
     # hides it must close it, not reopen it when choosing becomes possible.
     if (next.editor.picker.setting != "" and !next.editor.canChoose) { next.editor.picker = Controls.Picker }
@@ -534,7 +540,7 @@ type Page implements Subscribing[Msg!] {
   let accept(d: Detail!, statusOnly: Boolean! = false): Page! emits Cmd[Msg!]! {
     let latest = observed[target.name]
     if (d.thread.id != target.name or d.olderThan(detail.status) or d.olderThan(controls[target.name]) or
-        (latest != null and d.thread.updatedAt.trimSuffix("Z") < latest.revision.trimSuffix("Z"))) {
+        (latest != null and latest.newerThan(d.thread))) {
       problem = "Stale conversation"
       editor.thread.failedRead = true
       return self

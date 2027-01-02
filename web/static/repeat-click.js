@@ -24,25 +24,23 @@ export function rememberPopupClick(e, control, incoming) {
 // outside a control's fractional layout bounds.
 const covers = (r, x, y) => r && x >= Math.floor(r.left) && x <= Math.ceil(r.right) &&
   y >= Math.floor(r.top) && y <= Math.ceil(r.bottom);
+// The writer can add protection across a gap, never shrink the original
+// link. Bound the extra region by both targets so a distant press on a
+// tall activity row or wide result stays distinct.
+function acrossGap({incoming, x, y}, e) {
+  const action = incoming && e.target.closest(incoming.selector);
+  if (!action) return false;
+  const button = action.getBoundingClientRect();
+  return Math.abs(e.clientX - x) <= Math.min(incoming.region.width, button.width) &&
+    Math.abs(e.clientY - y) <= Math.min(incoming.region.height, button.height);
+}
 for (const name of ['mousedown', 'click']) {
   document.addEventListener(name, e => {
     if (!popupClick || !e.detail || e.timeStamp - popupClick.at >= 600) return;
     const r = popupClick.bounds;
     // Neither the message field nor a reopened menu can submit the draft.
     if (r && e.target.closest('model-menu, .chat-composer textarea')) return;
-    if (e.detail === 1 && !near(popupClick, e)) {
-      const {incoming, x, y} = popupClick;
-      const action = incoming && e.target.closest(incoming.selector);
-      if (action) {
-        // Navigation can leave a gap between hits. Guard taps one target
-        // apart, even across that gap. Bound the row by the action's size
-        // so a wide result or a tall activity list never locks out a
-        // separate press at the other end.
-        const button = action.getBoundingClientRect();
-        if (Math.abs(e.clientX - x) > Math.min(incoming.region.width, button.width) ||
-            Math.abs(e.clientY - y) > Math.min(incoming.region.height, button.height)) return;
-      } else if (!covers(r, e.clientX, e.clientY)) return;
-    }
+    if (e.detail === 1 && !near(popupClick, e) && !covers(r, e.clientX, e.clientY) && !acrossGap(popupClick, e)) return;
     e.preventDefault();
     e.stopImmediatePropagation();
   }, true);

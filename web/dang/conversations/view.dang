@@ -117,18 +117,23 @@ let related(r: Related!, name: String!, phase: String!): View[Msg!]! {
 let confirmation(page: Page!): View[Msg!]! {
   div(if (page.accepted[page.target.name] != null) { "Message accepted. Delivery status not yet shown in this history." } else { "" }, role: "status", class: "small")
 }
+let confirmedLabel(status: DisplayStatus!): String! {
+  "Last confirmed: " + status.state + (if (status.turn == 0) { "" } else { " · Turn ${status.turn}" })
+}
 let lastConfirmed(page: Page!): View[Msg!]! {
   let status = page.observed[page.target.name]
   if (status == null) { return span() }
-  let label = if (status.turn == 0) { status.state } else { "${status.state} · Turn ${status.turn}" }
-  div("Last confirmed: " + label, class: "chat-heading", role: "status")
+  div(confirmedLabel(status), class: "chat-heading", role: "status")
 }
 let thread(page: Page!, d: Detail!): View[Msg!]! {
+  let superseded = page.editor.thread.superseded
+  let counts = if (superseded) { confirmedLabel(page.observed[page.target.name]!) }
+    else { d.thread.state + " · Turn ${d.turn}" + (if (d.thread.model == "") { "" } else { " · " + d.thread.model }) }
   div(class: "chat-thread") {[
     div(class: "chat-heading") {[
       div(class: "row") {[a("← List", href: "?page=conversations"), strong(d.thread.title, class: "grow chat-subject"),
         button(if (page.unread) { "New · Latest ↓" } else { "Latest ↓" }, class: "btn", onClick: Latest)]},
-      div(class: "chat-counts") {[span(d.thread.state + " · Turn ${d.turn}" + (if (d.thread.model == "") { "" } else { " · " + d.thread.model })),
+      div(class: "chat-counts") {[span(counts),
         span(if (page.connected) { "" } else { "Reconnecting…" }, role: "status")]},
       div(class: "conversation-reader-links") {
         (page.links ?? d.related).map { r => related(r, page.target.name, page.phases[r.path] ?? r.phase) } +
@@ -137,12 +142,13 @@ let thread(page: Page!, d: Detail!): View[Msg!]! {
         } else { [] })
       },
       confirmation(page),
-      warning(page.problem), div(d.error, class: "conversation-reader-need"),
+      warning(page.problem), div(if (superseded) { "" } else { d.error }, class: "conversation-reader-need"),
     ]},
     transcript(page, d),
     div(class: "chat-foot") {[
       div(class: "row small muted") {[
-        if (d.thread.state == "failed") { Compose.retry(page.editor).map { m => Writing(m) } }
+        if (superseded) { span("Waiting for current conversation details.") }
+        else if (d.thread.state == "failed") { Compose.retry(page.editor).map { m => Writing(m) } }
         else { span(case (d.thread.state) {
           "paused" => "Send queues a follow-up. Resume continues this turn."
           "running" => "Chief is working… Send a follow-up at any time."

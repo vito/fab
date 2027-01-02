@@ -393,6 +393,52 @@ for (const origin of ['model failure', 'watch turn', 'detail failure']) {
   });
 }
 
+test('the incoming writer can add repeat protection but never shrink the opener', async ({chat: {page: p}}) => {
+  const f = await fake(p);
+  // Exercise the bundled capture listeners with controlled fractional
+  // rectangles. Nothing past capture can navigate or submit a form here.
+  const failures = await p.evaluate(() => {
+    const root = document.createElement('div');
+    root.className = 'conversation-reader';
+    root.innerHTML = `<div class="conversation-reader-row"><a href="?page=conversations&thread=A">Open</a></div>
+      <button type="button" data-chat-action="send"><span>Send</span></button>`;
+    document.body.append(root);
+    const link = root.querySelector('a'), button = root.querySelector('button');
+    link.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); });
+    const failed = [];
+    let time = 0;
+    const click = (el, x, y, at) => {
+      const e = new MouseEvent('click', {clientX: x, clientY: y, bubbles: true, cancelable: true, detail: 1});
+      Object.defineProperty(e, 'timeStamp', {value: at});
+      return !el.dispatchEvent(e);
+    };
+    link.parentElement.getBoundingClientRect = () => new DOMRect(0, 0, 400, 900);
+    for (const [width, height] of [[330, 22], [330, 44], [70, 240]]) {
+      link.getBoundingClientRect = () => new DOMRect(10.25, 20.25, width, height);
+      for (const size of [16, 32, 60]) {
+        const check = (x, y, blocked) => {
+          time += 1000;
+          button.getBoundingClientRect = () => new DOMRect(x - size / 2, y - size / 2, size, size);
+          click(link, 12, 22, time);
+          if (click(button.firstElementChild, x, y, time + 200) !== blocked) failed.push({width, height, size, x, y});
+        };
+        for (const x of [10, 11, 10 + width / 2, 10 + width, 11 + width]) {
+          for (const y of [20, 21, 20 + height / 2, 20 + height, 21 + height]) check(x, y, true);
+        }
+        check(350, 650, false); // only the tall row covers this distinct click
+      }
+    }
+    link.getBoundingClientRect = () => new DOMRect(10, 20, 300, 12);
+    button.getBoundingClientRect = () => new DOMRect(10, 34, 60, 32);
+    click(link, 12, 22, time + 1000);
+    if (!click(button, 12, 38, time + 1200)) failed.push('padding gap');
+    root.remove();
+    return failed;
+  });
+  assert.deepEqual(failures, []);
+  assert.deepEqual(f.writes, []);
+});
+
 // WebKit has no CDP touch timestamps. Fix the interval seen by the click
 // guard, leaving both taps, their hit testing and click counts native.
 async function driftTap(p, first, second, between, {interval = 180, blocked = true} = {}) {
@@ -419,6 +465,35 @@ for (const drift of [false, true]) test.describe(drift ? 'WebKit touch drift' : 
     test.beforeAll(async () => { webkitBrowser = await webkit.launch({channel: undefined}); });
     test.afterAll(async () => { await webkitBrowser?.close(); });
   }
+  for (const [title, from, to] of [
+    ['Can we run the integration suite today, or should we wait until next week instead?', 703, 737],
+    ['Can we run the integration suite today? I would like coverage on all platforms.', 705, 738],
+  ]) test(`two taps on a wrapped title cannot send the draft (${from} → ${to})`, async ({browser, fab}) => {
+    const p = await (webkitBrowser ?? browser).newPage({baseURL: fab, viewport: {width: 375, height: 812}, hasTouch: true, isMobile: true});
+    const f = await fake(p);
+    const draft = 'Please hold off until I';
+    await box(p).fill(draft);
+    await p.evaluate(() => document.fonts.ready);
+    f.a.conversation.title = title;
+    await p.getByRole('link', {name: '← List'}).click();
+    const link = p.getByRole('link', {name: title, exact: true});
+    await expect(link).toBeVisible();
+    const first = {x: 300, y: from}, second = {x: 300, y: to};
+    const hit = (el, point) => el.evaluate((n, {x, y}) => n.contains(document.elementFromPoint(x, y)), point);
+    assert(await hit(link, first));
+    assert(await hit(link, second));
+    await driftTap(p, first, second, async () => {
+      const send = button(p, 'Send');
+      await expect(send).toBeEnabled();
+      assert(await hit(send, second));
+      assert(!await hit(send, first));
+      assert((await send.boundingBox()).height < to - from);
+    });
+    assert.deepEqual(f.writes, []);
+    await expect(box(p)).toHaveValue(draft);
+    assert.equal((await stored(p))[key('A')].body, draft);
+    await p.close();
+  });
   const cases = ['draft', 'paused', 'search'].map(opener => ({opener}));
   if (drift) cases.push(
     {opener: 'title edge', width: 360, height: 800, x: 289},
@@ -786,6 +861,73 @@ for (const away of [false, true]) {
     await expect(button(p, 'Interrupt')).toBeEnabled();
     await switchTo(p, 'B');
     await expect(box(p)).toHaveValue('For B only');
+    assert.deepEqual(f.writes.map(w => w.path), ['/v1/conversations/A/resume']);
+  });
+}
+
+for (const order of ['list first', 'receipt first', 'detail first']) {
+  test(`a newer observation supersedes the loaded turn without authorizing a write (${order})`, async ({chat: {page: p}}) => {
+    await p.setViewportSize({width: 375, height: 812});
+    await noPoll(p);
+    const f = await fake(p, url('A'), 'paused');
+    const hold = Promise.withResolvers(), reads = Promise.withResolvers();
+    const resumed = {...f.a.conversation, state: 'running', updatedAt: '2026-12-20T12:00:01Z'};
+    const state = order === 'list first' ? 'running' : 'interrupted';
+    const latest = {...resumed, state, updatedAt: '2026-12-20T12:00:02Z'};
+    const heading = p.locator('.chat-heading');
+    const row = p.locator('[data-thread="A"]');
+    let list = f.a.conversation;
+    let detail = order === 'detail first' ? latest : null;
+    await p.route('**/v1/conversations', r => r.fulfill({json: {conversations: [list, f.b.conversation]}}));
+    await p.route('**/v1/conversations/A/live', r => r.fulfill({status: 204}));
+    await p.route(/\/v1\/conversations\/A(?:\?.*)?$/, async r => {
+      const snapshot = detail;
+      await reads.promise;
+      await r.fulfill(snapshot ? {json: {...f.a, conversation: snapshot}} : {status: 503});
+    });
+    f.write = async r => { await hold.promise; await r.fulfill({json: {...f.a, conversation: resumed}}); };
+    await button(p, 'Resume').click();
+    await expect.poll(() => f.writes.length).toBe(1);
+    if (order === 'receipt first') {
+      hold.resolve();
+      await expect(heading).toContainText('running · Turn 1');
+    }
+    list = latest;
+    await shown(p);
+    await expect(row).toContainText(state);
+    await expect(row).not.toBeVisible();
+    if (order === 'detail first') {
+      reads.resolve();
+      await expect(heading).toContainText('interrupted · Turn 1');
+      detail = null;
+    }
+    hold.resolve();
+    await expect(row).not.toContainText('Sending');
+    const verify = async () => {
+      await expect(heading).toContainText(state);
+      await expect(heading).not.toContainText('paused');
+      await expect(p.locator('.chat-foot')).not.toContainText('Resume continues');
+      await expect(button(p, 'Resume')).toHaveCount(0);
+      await expect(button(p, 'Interrupt')).toHaveCount(0);
+    };
+    await verify();
+    if (order !== 'detail first') {
+      await expect(p.locator('.chat-counts')).toContainText(`Last confirmed: ${state}`);
+      await box(p).fill('Keep this draft');
+      await expect(button(p, 'Send')).toBeDisabled();
+      await box(p).press('Control+Enter');
+    }
+    reads.resolve();
+    await expect(p.getByText(/Read failed/)).toBeVisible();
+    await verify();
+    if (order === 'detail first') await box(p).fill('Keep this draft');
+    await box(p).press('Control+Enter');
+    await expect(button(p, 'Send')).toBeDisabled();
+    detail = latest;
+    await shown(p);
+    await expect(heading).toContainText(`${state} · Turn 1`);
+    await expect(button(p, 'Send')).toBeEnabled();
+    await expect(box(p)).toHaveValue('Keep this draft');
     assert.deepEqual(f.writes.map(w => w.path), ['/v1/conversations/A/resume']);
   });
 }
