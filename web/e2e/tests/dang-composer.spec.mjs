@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
 import { test } from '../chat.mjs';
 import { dang, shown } from '../dang.mjs';
+import { doubleClick } from '../fixtures.mjs';
 
 const store = 'fab-conversation-drafts';
 const at = '2026-12-20T12:00:00.123456789Z';
@@ -262,7 +263,8 @@ test('ordered private previews: remove, switch, interrupted upload, retry and of
   await expect(thumbs(p)).toHaveCount(2);
   const hold = Promise.withResolvers();
   f.write = async route => { await hold.promise; await route.fulfill({json: f.a}); };
-  await button(p, 'Send').click();
+  // Deliberate retry, not a second pointer click on the same spot.
+  await button(p, 'Send').press('Enter');
   await expect.poll(() => f.writes.length).toBe(2);
   await switchTo(p, 'B');
   await box(p).fill('My other draft');
@@ -347,6 +349,169 @@ test('thread model changes serialize and block sending until the last effort set
   assert.deepEqual(f.writes, [route, {...route, effort: 'low'}, {...route, effort: 'high'}]
     .map(fields => ({path: '/v1/conversations/A/model', fields, types: undefined})));
 });
+
+for (const state of ['paused', 'waiting', 'lost']) {
+  test(`a double-click on Send never activates the next action (${state})`, async ({chat: {page: p}}) => {
+    const f = await fake(p, url('A'), state === 'lost' ? 'idle' : state);
+    // Answer locally, without a Playwright round trip between clicks. Count
+    // at dispatch, including a second POST whose answer hasn't arrived yet.
+    await p.evaluate(({detail, lost}) => {
+      const get = window.fetch;
+      window.attempts = [];
+      window.fetch = async (url, init) => {
+        if (init?.method !== 'POST') return get(url, init);
+        window.attempts.push(new URL(url, location.href).pathname);
+        if (lost) throw new TypeError('Lost receipt');
+        return Response.json(detail, {status: 202});
+      };
+    }, {detail: f.a, lost: state === 'lost'});
+    await box(p).fill('Queue only once');
+    await p.evaluate(() => document.fonts.ready);
+    const rect = await button(p, 'Send').boundingBox();
+    // Hold the browser's click timestamps, not the speed of the runner.
+    // A changed target can make both events have clickCount 1.
+    const spot = {x: rect.x + rect.width - 16, y: rect.y + rect.height / 2};
+    await doubleClick(p, spot, async () => {
+      if (state === 'lost') await expect(p.getByText(/Outcome unknown/)).toBeVisible();
+      else await expect(box(p)).toHaveValue('');
+      const next = state === 'paused' ? 'Resume' : state === 'waiting' ? 'Interrupt' : 'Send';
+      assert(await button(p, next).evaluate((el, {x, y}) => el.contains(document.elementFromPoint(x, y)), spot));
+    });
+    const path = '/v1/conversations/A/';
+    assert.deepEqual(await p.evaluate(() => window.attempts), [path + 'messages']);
+    // A deliberate keyboard activation of the new action is still valid.
+    if (state === 'paused') {
+      await button(p, 'Resume').press('Enter');
+      assert.deepEqual(await p.evaluate(() => window.attempts), [path + 'messages', path + 'resume']);
+    }
+  });
+}
+
+const followup = sendState => ({role: 'USER', sendState, blocks: [{kind: 'TEXT', text: 'Follow up'}]});
+
+async function holdSend(p, f, snapshot) {
+  const hold = Promise.withResolvers();
+  f.write = async route => {
+    await hold.promise;
+    await route.fulfill({status: 202, json: snapshot});
+  };
+  await box(p).fill('Follow up');
+  await box(p).press('Control+Enter');
+  await expect.poll(() => f.writes.length).toBe(1);
+  return hold.resolve;
+}
+
+test('a delayed receipt cannot undo a later interruption at the same committed base', async ({chat: {page: p}}) => {
+  const f = await fake(p, url('A'), 'waiting');
+  const release = await holdSend(p, f, {
+    conversation: {...f.a.conversation, updatedAt: '2026-12-20T12:00:00.123456790Z'},
+    messages: [...f.a.messages, followup('pending')],
+  });
+  f.a.conversation.state = 'paused';
+  f.a.conversation.updatedAt = '2026-12-20T12:00:00.123456791Z';
+  f.a.messages.push(followup('interrupted'));
+  await shown(p);
+  const history = p.locator('.chat-history');
+  await expect(history).toContainText('interrupted');
+  await p.route('**/v1/conversations/A?**', r => r.fulfill({status: 503}));
+  release();
+  await expect(box(p)).toHaveValue('');
+  await expect(p.getByText(/Read failed/)).toBeVisible();
+  await expect(history).toContainText('interrupted');
+  await expect(history).not.toContainText('pending');
+  await expect(button(p, 'Resume')).toBeVisible();
+  assert.equal((await stored(p))[key('A')], undefined);
+});
+
+// Two earlier messages are outside the default window. The reply reflects
+// the window at submit, not any changes made while the request was held.
+async function compacted(p) {
+  // Only the requested window changes should initiate a detail read here,
+  // not the reader's periodic running-turn poll.
+  await p.addInitScript(() => {
+    const later = window.setTimeout;
+    window.setTimeout = (fn, ms, ...args) => ms === 3000 ? 0 : later(fn, ms, ...args);
+  });
+  const f = await fake(p, url('A'), 'waiting');
+  const compact = {conversation: f.a.conversation, omitted: {committed: 2, messages: 2, gap: 2},
+    messages: [...f.a.messages, {role: 'SUMMARY', text: 'Compacted'}]};
+  const full = {conversation: f.a.conversation, messages: [...compact.messages,
+    {role: 'ASSISTANT', text: 'Earlier context'}, {role: 'ASSISTANT', text: 'More context'}]};
+  const reads = [];
+  await p.route(/\/v1\/conversations\/A(?:\?.*)?$/, async r => {
+    const omit = new URL(r.request().url()).searchParams.get('omit');
+    reads.push(omit);
+    if (f.fail) return r.fulfill({status: 503});
+    await f.gate;
+    await r.fulfill({json: omit == null || +omit >= 2 ? compact : full});
+  });
+  await p.reload({waitUntil: 'domcontentloaded'});
+  const earlier = p.getByRole('button', {name: /Show earlier/});
+  await expect(earlier).toBeVisible();
+  const send = snapshot => holdSend(p, f, {...snapshot, messages: [...snapshot.messages, followup('pending')]});
+  return {f, compact, full, reads, earlier, send, old: p.getByText('Earlier context', {exact: true})};
+}
+
+test('a narrow receipt still confirms the send after expanding when refresh fails', async ({chat: {page: p}}) => {
+  const {f, compact, full, earlier, send, old} = await compacted(p);
+  const release = await send(compact);
+  await earlier.click();
+  await expect(old).toBeVisible();
+  f.fail = true;
+  release();
+  await expect(p.getByText(/Read failed/)).toBeVisible();
+  await expect(box(p)).toHaveValue('');
+  await expect(old).toBeVisible();
+  await expect(p.getByText(/Message accepted/)).toBeVisible();
+  f.fail = false;
+  await shown(p);
+  await expect(p.getByText(/Read failed/)).toHaveCount(0);
+  await expect(p.getByText(/Message accepted/)).toBeVisible();
+  full.messages.push(followup('confirmed'));
+  await shown(p);
+  await expect(p.locator('.chat-history')).toContainText('Follow up');
+  await expect(p.getByText(/Message accepted/)).toHaveCount(0);
+});
+
+test('a wide receipt cannot reopen earlier history after Latest finishes', async ({chat: {page: p}}) => {
+  const {full, earlier, send, old, reads} = await compacted(p);
+  await earlier.click();
+  await expect(old).toBeVisible();
+  const release = await send(full);
+  await p.getByRole('button', {name: /Latest/}).click();
+  await expect(earlier).toBeVisible();
+  const start = reads.length;
+  release();
+  await expect(box(p)).toHaveValue('');
+  await expect.poll(() => reads[start]).toBe('2');
+  await expect(old).toHaveCount(0);
+  await expect(earlier).toBeVisible();
+});
+
+for (const latest of [false, true]) {
+  test(`a late send cannot undo a pending ${latest ? 'Latest' : 'Show earlier'}`, async ({chat: {page: p}}) => {
+    const {f, compact, full, reads, earlier, send, old} = await compacted(p);
+    if (latest) {
+      await earlier.click();
+      await expect(old).toBeVisible();
+    }
+    const release = await send(latest ? full : compact);
+    const gate = Promise.withResolvers();
+    f.gate = gate.promise;
+    const start = reads.length;
+    if (latest) await p.getByRole('button', {name: /Latest/}).click();
+    else await earlier.click();
+    await expect.poll(() => reads[start]).toBe(latest ? null : '1');
+    release();
+    await expect(box(p)).toHaveValue('');
+    gate.resolve();
+    if (latest) await expect(earlier).toBeVisible();
+    else await expect(old).toBeVisible();
+    await expect.poll(() => reads.length).toBeGreaterThan(start + 1);
+    assert(!reads.slice(start + 1).includes(latest ? '0' : '2'));
+    assert.equal(f.writes.length, 1);
+  });
+}
 
 test('an accepted follow-up is visible even when the next detail read fails', async ({chat: {page: p}}) => {
   const f = await fake(p, url('A'), 'waiting');

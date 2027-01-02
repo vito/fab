@@ -49,17 +49,17 @@ let action(e: Editor!): View[Msg!]! {
   let act = e.control
   let n = e.visit
   if (act == "pause") {
-    return button(key: act, class: "btn btn-primary btn-icon", type: ButtonType.BUTTON, aria: ["label": "Interrupt"], title: "Interrupt",
+    return button(key: act, dataset: ["chat-action": act], class: "btn btn-primary btn-icon", type: ButtonType.BUTTON, aria: ["label": "Interrupt"], title: "Interrupt",
       disabled: !e.ready, onClick: Submit(n, act, "")) {[Kit.icon('<rect width="16" height="16" x="4" y="4" rx="2"/>')]}
   }
   if (act == "resume") {
-    return button("Resume", key: act, type: ButtonType.BUTTON, class: "btn btn-primary", disabled: !e.ready, onClick: Submit(n, act, ""))
+    return button("Resume", key: act, dataset: ["chat-action": act], type: ButtonType.BUTTON, class: "btn btn-primary", disabled: !e.ready, onClick: Submit(n, act, ""))
   }
-  button("Send", key: "send", class: "btn btn-primary", type: ButtonType.SUBMIT, disabled: !e.canSend,
+  button("Send", key: "send", dataset: ["chat-action": "send"], class: "btn btn-primary", type: ButtonType.SUBMIT, disabled: !e.canSend,
     title: "Send (Ctrl+Enter)", aria: ["keyshortcuts": "Control+Enter"])
 }
 
 retry(e: Editor!): View[Msg!]! {
-  button("Retry", class: "btn", type: ButtonType.BUTTON, disabled: !e.ready or e.choosing[e.key] != null,
+  button("Retry", dataset: ["chat-action": "retry"], class: "btn", type: ButtonType.BUTTON, disabled: !e.ready or e.choosing[e.key] != null,
     onClick: Submit(e.visit, "retry", e.thread.revision))
 }

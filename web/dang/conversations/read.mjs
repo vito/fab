@@ -191,7 +191,7 @@ function project(d, message, followup, selected, match) {
   for (const g of d.grants || []) for (const a of g.actions || []) {
     cards.push({turn: a.turn, title: `Keep going · ${a.verb} ${a.target || ''}`, path: a.workstream, text: a.reason || ''});
   }
-  return {thread: d.conversation, lines, turn: number, base, omitted: o, related: [...d.related || [], ...d.workstreams || []], proposals, cards, error: d.error};
+  return {thread: d.conversation, lines, turn: number, base, sends, omitted: o, related: [...d.related || [], ...d.workstreams || []], proposals, cards, error: d.error};
 }
 
 // One attempt, no Last-Event-ID. Every frame is a complete replacement.

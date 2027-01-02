@@ -58,6 +58,10 @@ type Page implements Subscribing[Msg!] {
   loadingLinks: Boolean! = false
   groups: [Group!]! = []
   receipts: [Line!]! = []
+  # A write outlives a visit; its snapshot only belongs to the window
+  # that requested it. A new Page or a window change retires this claim.
+  windowPost: Compose.Attempt
+  accepted: Accepted
   records: Map[Recorded!]! = [:]
   checking: Map[Int!]! = [:]
   checkAgain: Boolean! = false
@@ -91,11 +95,19 @@ type Page implements Subscribing[Msg!] {
   }
 
   let compose(msg: Compose.Msg!): Page! emits Cmd[Msg!]! {
+    let wasBusy = editor.busy
     editor = editor.update(msg) handle { cmd: Cmd! => emit cmd.map { m => Writing(m) } }
     if (!mounted) { return self }
+    if (!wasBusy and editor.busy and reveal == "" and omit == detail.omitted.committed) {
+      windowPost = editor.sending[editor.key]
+    }
     if (editor.created != "") { emit Kit.follow(link(editor.created)); return self }
-    # Fence any older detail read without ending a same-turn stream.
-    if (editor.refresh) { return readList.readDetail }
+    if (editor.refresh) {
+      # A read of a newly requested window still has to land. Refresh it
+      # afterwards, not by cancelling it with the POST's old window.
+      if (reading) { dirty = true; return readList }
+      return readList.readDetail
+    }
     self
   }
 
@@ -126,13 +138,20 @@ type Page implements Subscribing[Msg!] {
           ok: Ok[Detail!]! => {
             let d = ok.value
             let reply = Compose.Receipt(sent, Compose.Outcome(name: d.thread.id))
-            if (mounted and sent.id != "" and sent.id == target.name and d.base >= (detail.base ?? 0) and
-                d.omitted.committed <= (detail.omitted.committed ?? d.omitted.committed)) {
-              # Preserve a rename and any earlier history opened while waiting.
-              d.thread.title = detail.thread.title ?? d.thread.title
-              serial += 1
-              reading = false
-              return accept(d).compose(reply)
+            if (mounted and sent.id != "" and sent.id == target.name and !d.olderThan(detail)) {
+              if (windowPost == sent and d.omitted.committed == detail.omitted.committed) {
+                # Preserve a rename and fence reads started before the receipt.
+                d.thread.title = detail.thread.title ?? d.thread.title
+                serial += 1
+                reading = false
+                return accept(d).compose(reply)
+              }
+              # Confirmation is still useful if the current window can't
+              # show this snapshot and the next read fails.
+              let received = Accepted(d.base, d.sends)
+              if (sent.action == "send" and (detail == null or !detail!.includes(received))) {
+                accepted = received
+              }
             }
             return compose(reply)
           }
@@ -202,6 +221,7 @@ type Page implements Subscribing[Msg!] {
       }
       e: Earlier! => {
         if (reading or detail == null) { return self }
+        windowPost = null
         omit = detail!.omitted.committed - 1
         if (omit < 0) { omit = 0 }
         expanded = true
@@ -220,6 +240,7 @@ type Page implements Subscribing[Msg!] {
         unread = false
         reveal = ""
         if (pinned) {
+          windowPost = null
           expanded = false
           match = ""
           return readDetail
@@ -386,6 +407,7 @@ type Page implements Subscribing[Msg!] {
   let active: Boolean! { ["running", "waiting", "paused"].contains(detail.thread.state ?? "") }
 
   let arrive(v: Visit!): Page! emits Cmd[Msg!]! {
+    windowPost = null
     target = v.target
     emit hostNotify("./scroll.mjs", "visibility", {{visit, restored: false}})
     if (v.returning) { emit Kit.toPlace } else { emit Kit.toTop }
@@ -449,7 +471,7 @@ type Page implements Subscribing[Msg!] {
   # A preview belongs to exactly the next committed position. While a GET
   # catches up keep the outgoing reply and the newest ahead frame separately.
   let accept(d: Detail!): Page! emits Cmd[Msg!]! {
-    if (d.thread.id != target.name or d.base < (detail.base ?? 0)) {
+    if (d.thread.id != target.name or d.olderThan(detail)) {
       problem = "Stale conversation"
       editor.thread.failedRead = true
       return self
@@ -464,6 +486,7 @@ type Page implements Subscribing[Msg!] {
       if (d.base >= (ahead.base ?? 0)) { ahead = null }
     }
     if (below and d.base > (detail.base ?? d.base)) { unread = true }
+    if (accepted != null and d.includes(accepted!)) { accepted = null }
     problem = ""
     let t = d.thread
     let show = if (expanded) { target } else { Target(target.name) }

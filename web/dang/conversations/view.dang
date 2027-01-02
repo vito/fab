@@ -125,6 +125,7 @@ let thread(page: Page!, d: Detail!): View[Msg!]! {
           [button(if (page.linksError) { "Retry earlier links" } else { "${d.omitted.related} earlier links" }, class: "btn", onClick: AllLinks)]
         } else { [] })
       },
+      div(if (page.accepted != null) { "Message accepted. Delivery status not yet shown in this history." } else { "" }, role: "status", class: "small"),
       warning(page.problem), div(d.error, class: "conversation-reader-need"),
     ]},
     transcript(page, d),

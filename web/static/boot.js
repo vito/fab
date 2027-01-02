@@ -618,7 +618,9 @@ function insertNotePath(event, option) {
 }
 // Capture before Elm commits a model or reset and removes the menu.
 document.addEventListener('click', e => {
-  const control = e.target.closest('model-menu button, model-menu [role=option]');
+  // A fast receipt can replace Send with Interrupt or Resume (or offer
+  // the same Send again) under the second click of a double-click.
+  const control = e.target.closest('model-menu button, model-menu [role=option], .conversation-reader [data-chat-action]');
   if (control) rememberPopupClick(e, control);
   // A reader or composer appearing under a second click must not submit.
   if (e.target.closest('.floor :is(.floor-need, .inbox-row, [data-queue], [data-shortcut], [data-floor-popup])')) rememberPopupClick(e);

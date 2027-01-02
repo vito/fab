@@ -157,7 +157,20 @@ type Line {
 }
 type Group { rows: [Line!]! = []; interactive: Line; proposals: [Proposal!]! = []; cards: [Card!]! = [] }
 type Omitted { messages: Int! = 0; committed: Int! = 0; related: Int! = 0 }
+# Both counts include omitted history. A follow-up can be accepted without
+# advancing the committed base, and can later move into that base.
+type Accepted { base: Int!; sends: Int! }
 type Detail {
+  sends: Int! = 0
+  includes(a: Accepted!): Boolean! { base >= a.base and sends >= a.sends }
+  # Mailbox and control changes needn't advance the committed base. The
+  # ledger uses fixed-width UTC nanoseconds (store.go); don't round-trip
+  # through a JS Date and lose the last six digits.
+  olderThan(current: Detail): Boolean! {
+    if (current == null) { return false }
+    if (base != current.base) { return base < current.base }
+    thread.updatedAt.trimSuffix("Z") < current.thread.updatedAt.trimSuffix("Z")
+  }
   thread: Thread!
   lines: [Line!]!
   turn: Int!
